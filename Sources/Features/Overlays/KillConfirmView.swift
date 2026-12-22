@@ -245,7 +245,7 @@ public struct KillConfirmView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("正在读取进程列表…")
+                    Text(L10n.s("正在读取进程列表…", "Loading process tree…"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary.swiftUIColor)
                 }
@@ -265,7 +265,7 @@ public struct KillConfirmView: View {
                 }
                 .frame(maxHeight: 120)
             } else {
-                Text("无活动子进程")
+                Text(L10n.s("无活动子进程", "No active child processes"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textMuted.swiftUIColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -349,10 +349,10 @@ public struct KillConfirmView: View {
                         ProgressView()
                             .controlSize(.mini)
                     }
-                    Text(model.isExecuting ? "正在关闭…" : model.confirmButtonTitle)
+                    Text(model.isExecuting ? L10n.s("正在关闭…", "Closing…") : model.confirmButtonTitle)
                         .font(.system(size: 12.5, weight: .semibold))
                 }
-                .foregroundStyle(Color.white)
+                .foregroundStyle(palette.stateDanger.relativeLuminance > 0.5 ? Color.black : Color.white)
                 .padding(.horizontal, 14)
                 .frame(height: 28)
                 .background(

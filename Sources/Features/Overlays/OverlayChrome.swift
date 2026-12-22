@@ -55,19 +55,20 @@ public struct OverlayGlassCard<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(macOS 26.0, *) {
             content()
-                .background(
-                    shape.fill(
+                .clipShape(shape)
+                .glassEffect(
+                    .regular.tint(
                         palette.isDark
-                            ? Color.black.opacity(0.26)
-                            : Color.white.opacity(0.58)
-                    )
+                            ? Color.black.opacity(0.18)
+                            : Color.white.opacity(0.22)
+                    ),
+                    in: .rect(cornerRadius: cornerRadius)
                 )
-                .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.45 : 0.14),
-                    radius: 28,
+                    color: Color.black.opacity(palette.isDark ? 0.42 : 0.14),
+                    radius: 26,
                     x: 0,
-                    y: 14
+                    y: 12
                 )
         } else {
             content()

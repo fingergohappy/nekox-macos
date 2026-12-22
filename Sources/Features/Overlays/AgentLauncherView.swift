@@ -24,10 +24,11 @@ public final class AgentLauncherModel {
         self.cwd = cwd.isEmpty ? "~" : cwd
 
         var merged: [AgentPreset] = []
-        var seenCommands = Set<String>()
+        var userCommands = Set<String>()
         for preset in userPresets {
             let cmd = preset.command.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cmd.isEmpty, seenCommands.insert(cmd).inserted else { continue }
+            guard !cmd.isEmpty else { continue }
+            userCommands.insert(cmd)
             merged.append(preset)
         }
 
@@ -36,7 +37,7 @@ public final class AgentLauncherModel {
             AgentPreset(id: "builtin-codex", name: "Codex", command: "codex"),
             AgentPreset(id: "builtin-agy", name: "Agy", command: "agy"),
         ]
-        for builtin in builtIns where seenCommands.insert(builtin.command).inserted {
+        for builtin in builtIns where !userCommands.contains(builtin.command) {
             merged.append(builtin)
         }
         merged.append(AgentPreset(id: "builtin-shell", name: "Shell", command: ""))

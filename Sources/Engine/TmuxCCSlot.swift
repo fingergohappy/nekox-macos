@@ -11,6 +11,19 @@ private final class CCSlotIOBridge: @unchecked Sendable {
     private var lastColumns: Int = 0
     private var lastRows: Int = 0
     private var pendingInput = Data()
+    private var queryFilter = TerminalQueryResponseFilter()
+
+    func filterInput(_ data: Data) -> Data {
+        lock.withLock {
+            queryFilter.feed(data)
+        }
+    }
+
+    func resetFilter() {
+        lock.withLock {
+            queryFilter.reset()
+        }
+    }
 
     func update(connection: TmuxCCConnection?, paneID: String) {
         lock.withLock {
@@ -357,7 +370,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let bridge = ioBridge
         let session = InMemoryTerminalSession(
             write: { data in
-                let cleaned = TmuxCCParser.stripTerminalQueryResponses(data)
+                let cleaned = bridge.filterInput(data)
                 guard !cleaned.isEmpty else { return }
                 guard let target = bridge.enqueueOrGetTarget(cleaned) else { return }
                 Task {
@@ -526,6 +539,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         }
         fallback.onLoadingChange = { [weak self] loading in
             self?.setLoading(loading)
+        }
+        fallback.onHoverLinkChange = { [weak self] url in
+            self?.onHoverLinkChange?(url)
         }
 
         self.fallbackSlot = fallback

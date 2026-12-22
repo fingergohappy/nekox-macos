@@ -178,7 +178,7 @@ extension LocalTerminalSlot:
     }
 
     public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        NekoxURLOpener.openIfSupported(url)
+        NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: true)
     }
 
     public func terminalDidUpdateHoverLink(_ url: String?) {
@@ -186,15 +186,28 @@ extension LocalTerminalSlot:
     }
 }
 
-enum NekoxURLOpener {
-    @MainActor
-    static func openIfSupported(_ rawURL: String) {
+public enum NekoxURLOpener {
+    public static func isAllowedExternalURL(_ rawURL: String) -> Bool {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              ["http", "https", "mailto", "file"].contains(scheme)
+              let scheme = url.scheme?.lowercased()
+        else { return false }
+        return ["http", "https", "mailto"].contains(scheme)
+    }
+
+    @MainActor
+    public static func openIfSupported(_ rawURL: String, allowLocalFileReveal: Bool = false) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased()
         else { return }
-        NSWorkspace.shared.open(url)
+        if ["http", "https", "mailto"].contains(scheme) {
+            NSWorkspace.shared.open(url)
+        } else if allowLocalFileReveal && scheme == "file" {
+            // Reveal in Finder instead of launching potentially executable files/scripts.
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
     }
 }

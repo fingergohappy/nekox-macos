@@ -150,98 +150,10 @@ public struct TmuxCCParser: Sendable {
         return out
     }
 
-    /// Strips Ghostty auto-generated terminal query replies (DA1/DA2/DA3/XTVERSION/OSC 10-12)
-    /// so `tmux -C` never feeds them back to a shell prompt via `send-keys -H`.
+    /// Strips Ghostty auto-generated terminal query replies in a single buffer pass.
     public static func stripTerminalQueryResponses(_ data: Data) -> Data {
-        guard !data.isEmpty, data.contains(0x1B) else { return data }
-        let bytes = Array(data)
-        var out: [UInt8] = []
-        out.reserveCapacity(bytes.count)
-
-        var i = 0
-        let count = bytes.count
-
-        while i < count {
-            if bytes[i] == 0x1B, i + 1 < count {
-                let next = bytes[i + 1]
-
-                // DA1 (`ESC [ ? <0-9;>+ c`) or DA2 (`ESC [ > <0-9;>+ c`)
-                if next == 0x5B, i + 3 < count, (bytes[i + 2] == 0x3F || bytes[i + 2] == 0x3E) {
-                    var j = i + 3
-                    var hasDigit = false
-                    while j < count {
-                        let b = bytes[j]
-                        if b >= 0x30 && b <= 0x39 {
-                            hasDigit = true
-                            j += 1
-                        } else if b == 0x3B {
-                            j += 1
-                        } else {
-                            break
-                        }
-                    }
-                    if hasDigit, j < count, bytes[j] == 0x63 { // 'c'
-                        i = j + 1
-                        continue
-                    }
-                }
-
-                // DA3 (`ESC P ! | ... ST`) or XTVERSION (`ESC P > | ... ST`)
-                if next == 0x50, i + 3 < count,
-                   (bytes[i + 2] == 0x21 || bytes[i + 2] == 0x3E),
-                   bytes[i + 3] == 0x7C
-                {
-                    var j = i + 4
-                    var foundEnd: Int?
-                    while j < count {
-                        if bytes[j] == 0x07 {
-                            foundEnd = j + 1
-                            break
-                        }
-                        if bytes[j] == 0x1B, j + 1 < count, bytes[j + 1] == 0x5C {
-                            foundEnd = j + 2
-                            break
-                        }
-                        j += 1
-                    }
-                    if let end = foundEnd {
-                        i = end
-                        continue
-                    }
-                }
-
-                // OSC 10/11/12 color reply (`ESC ] (10|11|12) ; rgb:... (BEL|ST)`)
-                if next == 0x5D, i + 8 < count,
-                   bytes[i + 2] == 0x31,
-                   (bytes[i + 3] == 0x30 || bytes[i + 3] == 0x31 || bytes[i + 3] == 0x32),
-                   bytes[i + 4] == 0x3B,
-                   bytes[i + 5] == 0x72, bytes[i + 6] == 0x67, bytes[i + 7] == 0x62, bytes[i + 8] == 0x3A
-                {
-                    var j = i + 9
-                    var foundEnd: Int?
-                    while j < count {
-                        if bytes[j] == 0x07 {
-                            foundEnd = j + 1
-                            break
-                        }
-                        if bytes[j] == 0x1B, j + 1 < count, bytes[j + 1] == 0x5C {
-                            foundEnd = j + 2
-                            break
-                        }
-                        j += 1
-                    }
-                    if let end = foundEnd {
-                        i = end
-                        continue
-                    }
-                }
-            }
-
-            out.append(bytes[i])
-            i += 1
-        }
-
-        return out.count == bytes.count ? data : Data(out)
+        var filter = TerminalQueryResponseFilter()
+        return filter.feed(data)
     }
 
     /// Generates chunked `send-keys -H -t %<id> <hh> ...` commands for raw input bytes.
@@ -699,5 +611,190 @@ public struct TmuxPassthroughUnwrapper: Sendable {
         }
 
         return out
+    }
+}
+
+/// Bounded streaming filter stripping Ghostty auto-generated terminal query replies
+/// (DA1/DA2/DA3/XTVERSION/DSR/DECRQM/Kitty-kb/OSC 4,10,11,12) across chunk boundaries
+/// while preserving all user keystrokes.
+public struct TerminalQueryResponseFilter: Sendable {
+    private static let maxPendingBytes = 256
+    private var pending: [UInt8] = []
+
+    public init() {}
+
+    public mutating func reset() {
+        pending.removeAll(keepingCapacity: false)
+    }
+
+    public mutating func feed(_ data: Data) -> Data {
+        if pending.isEmpty && (data.isEmpty || !data.contains(0x1B)) {
+            return data
+        }
+        var bytes: [UInt8]
+        if pending.isEmpty {
+            bytes = Array(data)
+        } else {
+            bytes = pending
+            bytes.append(contentsOf: data)
+            pending.removeAll(keepingCapacity: true)
+        }
+
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        let count = bytes.count
+
+        while i < count {
+            if bytes[i] == 0x1B {
+                switch Self.matchProbe(bytes, at: i) {
+                case let .matched(end):
+                    i = end
+                    continue
+                case .incomplete:
+                    let remaining = count - i
+                    if remaining <= Self.maxPendingBytes {
+                        pending.append(contentsOf: bytes[i..<count])
+                        return Data(out)
+                    }
+                    // Exceeded bounded buffer without closing; flush literally.
+                    out.append(bytes[i])
+                    i += 1
+                    continue
+                case .noMatch:
+                    out.append(bytes[i])
+                    i += 1
+                    continue
+                }
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+
+        return Data(out)
+    }
+
+    private enum ProbeMatch {
+        case matched(Int)
+        case incomplete
+        case noMatch
+    }
+
+    private static func matchProbe(_ bytes: [UInt8], at start: Int) -> ProbeMatch {
+        let count = bytes.count
+        let i = start
+        guard i + 1 < count else { return .incomplete }
+        let intro = bytes[i + 1]
+
+        // CSI replies: DA1, DA2, DSR/CPR, DECRQM, Kitty keyboard query
+        if intro == 0x5B { // '['
+            guard i + 2 < count else { return .incomplete }
+            let marker = bytes[i + 2]
+
+            if marker == 0x3F || marker == 0x3E { // '?' or '>'
+                var j = i + 3
+                var hasDigit = false
+                while j < count {
+                    let b = bytes[j]
+                    if b >= 0x30 && b <= 0x39 {
+                        hasDigit = true
+                        j += 1
+                    } else if b == 0x3B {
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                guard j < count else { return .incomplete }
+                let term = bytes[j]
+                if hasDigit && term == 0x63 { // DA1 / DA2: ...c
+                    return .matched(j + 1)
+                }
+                if marker == 0x3F && hasDigit && term == 0x75 { // Kitty query: ESC [ ? flags u
+                    return .matched(j + 1)
+                }
+                if marker == 0x3F && hasDigit && term == 0x24 { // DECRQM: ESC [ ? mode ; val $ y
+                    guard j + 1 < count else { return .incomplete }
+                    if bytes[j + 1] == 0x79 { // 'y'
+                        return .matched(j + 2)
+                    }
+                    return .noMatch
+                }
+                return .noMatch
+            }
+
+            // DSR / CPR: ESC [ <digits;>+ R or ESC [ <digits;>+ n
+            if marker >= 0x30 && marker <= 0x39 {
+                var j = i + 2
+                var hasSemi = false
+                while j < count {
+                    let b = bytes[j]
+                    if b >= 0x30 && b <= 0x39 {
+                        j += 1
+                    } else if b == 0x3B {
+                        hasSemi = true
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                guard j < count else { return .incomplete }
+                let term = bytes[j]
+                if (hasSemi && term == 0x52) || (!hasSemi && term == 0x6E) { // CPR 'R' or DSR 'n'
+                    return .matched(j + 1)
+                }
+                return .noMatch
+            }
+            return .noMatch
+        }
+
+        // DCS replies: DA3 (`ESC P ! | ... ST`) or XTVERSION (`ESC P > | ... ST`)
+        if intro == 0x50 { // 'P'
+            guard i + 2 < count else { return .incomplete }
+            if bytes[i + 2] != 0x21 && bytes[i + 2] != 0x3E { return .noMatch }
+            guard i + 3 < count else { return .incomplete }
+            if bytes[i + 3] != 0x7C { return .noMatch }
+            return matchTerminated(bytes, from: i + 4)
+        }
+
+        // OSC color replies: `ESC ] (4|10|11|12) ; ... (BEL | ST)`
+        if intro == 0x5D { // ']'
+            guard i + 2 < count else { return .incomplete }
+            let d0 = bytes[i + 2]
+            if d0 == 0x34 { // '4'
+                guard i + 3 < count else { return .incomplete }
+                guard bytes[i + 3] == 0x3B else { return .noMatch }
+                return matchTerminated(bytes, from: i + 4)
+            }
+            if d0 == 0x31 { // '1'
+                guard i + 3 < count else { return .incomplete }
+                let d1 = bytes[i + 3]
+                guard d1 == 0x30 || d1 == 0x31 || d1 == 0x32 else { return .noMatch }
+                guard i + 4 < count else { return .incomplete }
+                guard bytes[i + 4] == 0x3B else { return .noMatch }
+                return matchTerminated(bytes, from: i + 5)
+            }
+            return .noMatch
+        }
+
+        return .noMatch
+    }
+
+    private static func matchTerminated(_ bytes: [UInt8], from start: Int) -> ProbeMatch {
+        var j = start
+        let count = bytes.count
+        while j < count {
+            if bytes[j] == 0x07 { // BEL
+                return .matched(j + 1)
+            }
+            if bytes[j] == 0x1B {
+                guard j + 1 < count else { return .incomplete }
+                if bytes[j + 1] == 0x5C { // ST
+                    return .matched(j + 2)
+                }
+            }
+            j += 1
+        }
+        return .incomplete
     }
 }

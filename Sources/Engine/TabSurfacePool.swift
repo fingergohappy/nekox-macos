@@ -433,6 +433,15 @@ public final class TabSurfacePool {
             wireTmuxSlotCallbacks(hostSlot)
             hostSlot.updateMetadata(from: item)
             insertBeforePreview(tab)
+            for paneSlot in tab.tmuxPaneSlots.values {
+                wireTmuxSlotCallbacks(paneSlot)
+                if let conn = paneSlot.activeCCConnection ?? (hostSlot as? TmuxCCSlot)?.activeCCConnection {
+                    let targetTabID = tab.id
+                    paneSlot.onViewportSizeChange = { [weak self] _, _, _ in
+                        self?.syncSplitSizes(forTabID: targetTabID, connection: conn)
+                    }
+                }
+            }
             if let ccSlot = hostSlot as? TmuxCCSlot {
                 wireControlModeLayoutTracking(ccSlot, in: tab)
                 if let conn = ccSlot.activeCCConnection {
@@ -621,10 +630,11 @@ public final class TabSurfacePool {
             teardownTmuxSlots(in: tab)
         case .preview:
             teardownPreviewSplits(in: tab)
-            if let hostID = tab.item?.pane.hostID,
-               let slot = previewSlotsByHost.removeValue(forKey: hostID)
-            {
-                slot.terminate()
+            if let hostID = tab.item?.pane.hostID {
+                previewHostAccessTicks.removeValue(forKey: hostID)
+                if let slot = previewSlotsByHost.removeValue(forKey: hostID) {
+                    slot.terminate()
+                }
             }
         }
 
@@ -980,8 +990,56 @@ public final class TabSurfacePool {
                     self.applyTmuxLayout(liveUpdate, toTabID: tab.id, connection: conn)
                 }
             }
-            self.layoutObservers[tab.id] = (connection: conn, observerID: obsID)
+            guard self.tabs.contains(where: { $0.id == tab.id }) else {
+                await conn.removeLayoutObserver(obsID)
+                return
+            }
+            if let prev = self.layoutObservers.updateValue((connection: conn, observerID: obsID), forKey: tab.id) {
+                let oldConn = prev.connection
+                let oldID = prev.observerID
+                Task.detached(priority: .utility) {
+                    await oldConn.removeLayoutObserver(oldID)
+                }
+            }
             self.applyTmuxLayout(update, toTabID: tab.id, connection: conn)
+        }
+    }
+
+    private func syncSplitSizes(forTabID tabID: UUID, connection: TmuxCCConnection) {
+        guard let tab = tabs.first(where: { $0.id == tabID }),
+              let layout = tab.tmuxLayout,
+              let winID = tab.tmuxWindowID
+        else { return }
+        var leafSizes: [String: (columns: Int, rows: Int)] = [:]
+        for (pid, paneSlot) in tab.tmuxPaneSlots {
+            let vp = paneSlot.lastViewportSize
+            if vp.columns > 1 && vp.rows > 1 {
+                leafSizes[pid] = vp
+            }
+        }
+        guard let agg = TmuxLayoutParser.aggregateWindowSize(root: layout.root, leafSizes: leafSizes) else {
+            return
+        }
+        let paneCommands = TmuxLayoutParser.paneResizeCommands(root: layout.root, leafSizes: leafSizes)
+        let shouldRehydrate = tab.needsPostSplitRehydrate
+        if shouldRehydrate {
+            tab.needsPostSplitRehydrate = false
+        }
+        let slotsToRehydrate = shouldRehydrate ? Array(tab.tmuxPaneSlots.values) : []
+        Task { @MainActor [weak self] in
+            await connection.setSplitWindowLayoutSize(
+                windowID: winID,
+                columns: agg.columns,
+                rows: agg.rows,
+                paneResizeCommands: paneCommands
+            )
+            guard !slotsToRehydrate.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self, let tab = self.tabs.first(where: { $0.id == tabID }) else { return }
+            let liveIDs = Set(tab.tmuxPaneSlots.values.map(\.id))
+            for paneSlot in slotsToRehydrate where liveIDs.contains(paneSlot.id) {
+                await paneSlot.rehydrate()
+            }
         }
     }
 
@@ -997,16 +1055,39 @@ public final class TabSurfacePool {
         tab.tmuxLayout = update.layout
 
         if leaves.count <= 1 {
-            // Collapse back to single-pane rendering cleanly.
-            let primaryID = primarySlot?.id
-            for (_, extraSlot) in tab.tmuxPaneSlots where extraSlot.id != primaryID {
-                extraSlot.terminate()
+            // Collapse back to single-pane rendering; if the old primary pane was killed,
+            // promote the surviving pane slot so we never kill the live view.
+            let survivingPaneID = leaves.first
+            let survivingSlot = survivingPaneID.flatMap { tab.tmuxPaneSlots[$0] }
+            if let survivingSlot, survivingSlot.id != primarySlot?.id {
+                if tab.kind == .committedTmux {
+                    tab.tmuxSlot = survivingSlot
+                } else if tab.kind == .preview, let hostID = tab.item?.pane.hostID {
+                    previewSlotsByHost[hostID] = survivingSlot
+                }
+                tab.item = survivingSlot.target
+                tab.title = Self.displayTitle(for: survivingSlot.target)
+                wireTmuxSlotCallbacks(survivingSlot)
+                wireControlModeLayoutTracking(survivingSlot, in: tab)
+                for (_, extraSlot) in tab.tmuxPaneSlots where extraSlot.id != survivingSlot.id {
+                    extraSlot.terminate()
+                }
+                if let oldPrimary = primarySlot, oldPrimary.id != survivingSlot.id {
+                    oldPrimary.terminate()
+                }
+                survivingSlot.managesWindowSize = true
+                survivingSlot.onViewportSizeChange = nil
+            } else {
+                let primaryID = primarySlot?.id
+                for (_, extraSlot) in tab.tmuxPaneSlots where extraSlot.id != primaryID {
+                    extraSlot.terminate()
+                }
+                primarySlot?.managesWindowSize = true
+                primarySlot?.onViewportSizeChange = nil
             }
             tab.tmuxPaneSlots.removeAll()
             tab.tmuxSplitTree = nil
             tab.needsPostSplitRehydrate = false
-            primarySlot?.managesWindowSize = true
-            primarySlot?.onViewportSizeChange = nil
             syncVisibility()
             onChange?()
             return
@@ -1027,42 +1108,6 @@ public final class TabSurfacePool {
         for (existingPaneID, existingSlot) in tab.tmuxPaneSlots where !leafSet.contains(existingPaneID) {
             if existingSlot.id != primarySlot?.id {
                 existingSlot.terminate()
-            }
-        }
-
-        let syncSplitSizesIfReady: @MainActor () -> Void = { [weak self, weak tab] in
-            guard let self, let tab, let layout = tab.tmuxLayout, let winID = tab.tmuxWindowID else { return }
-            let _ = self
-            var leafSizes: [String: (columns: Int, rows: Int)] = [:]
-            for (pid, paneSlot) in tab.tmuxPaneSlots {
-                let vp = paneSlot.lastViewportSize
-                if vp.columns > 1 && vp.rows > 1 {
-                    leafSizes[pid] = vp
-                }
-            }
-            guard let agg = TmuxLayoutParser.aggregateWindowSize(root: layout.root, leafSizes: leafSizes) else {
-                return
-            }
-            let paneCommands = TmuxLayoutParser.paneResizeCommands(root: layout.root, leafSizes: leafSizes)
-            let shouldRehydrate = tab.needsPostSplitRehydrate
-            if shouldRehydrate {
-                tab.needsPostSplitRehydrate = false
-            }
-            let slotsToRehydrate = shouldRehydrate ? Array(tab.tmuxPaneSlots.values) : []
-            Task { @MainActor [weak tab] in
-                await connection.setSplitWindowLayoutSize(
-                    windowID: winID,
-                    columns: agg.columns,
-                    rows: agg.rows,
-                    paneResizeCommands: paneCommands
-                )
-                guard !slotsToRehydrate.isEmpty else { return }
-                try? await Task.sleep(for: .milliseconds(180))
-                guard let tab else { return }
-                let liveIDs = Set(tab.tmuxPaneSlots.values.map(\.id))
-                for paneSlot in slotsToRehydrate where liveIDs.contains(paneSlot.id) {
-                    await paneSlot.rehydrate()
-                }
             }
         }
 
@@ -1096,8 +1141,8 @@ public final class TabSurfacePool {
             }
 
             slot.managesWindowSize = false
-            slot.onViewportSizeChange = { _, _, _ in
-                syncSplitSizesIfReady()
+            slot.onViewportSizeChange = { [weak self] _, _, _ in
+                self?.syncSplitSizes(forTabID: tabID, connection: connection)
             }
             nextSlots[paneID] = slot
         }
@@ -1226,12 +1271,13 @@ public final class TabSurfacePool {
 
     private func handleTmuxSlotExit(slotID: UUID) {
         if let tab = tabs.first(where: { $0.kind == .committedTmux && $0.tmuxSlot?.id == slotID }) {
-            tab.tmuxSlot = nil
+            teardownTmuxSlots(in: tab)
             onChange?()
             return
         }
         if let entry = previewSlotsByHost.first(where: { $0.value.id == slotID }) {
             previewSlotsByHost.removeValue(forKey: entry.key)
+            previewHostAccessTicks.removeValue(forKey: entry.key)
             onChange?()
         }
     }

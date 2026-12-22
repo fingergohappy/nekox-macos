@@ -279,5 +279,18 @@ final class TmuxCCParserTests: XCTestCase {
 
         let normalKeys = Data("你好\u{1B}[A\u{03}\r".utf8)
         XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(normalKeys), normalKeys)
+
+        // Stateful streaming filter strips split-chunk OSC 11 and DSR/DECRQM/Kitty replies
+        var streamFilter = TerminalQueryResponseFilter()
+        let chunk1 = Data("ok\u{1B}]11;rgb:".utf8)
+        let chunk2 = Data("1111/2222/3333\u{07}!\u{1B}[12;34R\u{1B}[0n\u{1B}[?2026;2$y\u{1B}[?1u\r".utf8)
+        var combined = Data()
+        combined.append(streamFilter.feed(chunk1))
+        combined.append(streamFilter.feed(chunk2))
+        XCTAssertEqual(String(decoding: combined, as: UTF8.self), "ok!\r")
+
+        // Verify DA3 and XTVERSION replies are stripped cleanly
+        let dcsReplies = Data("\u{1B}P!|00000000\u{1B}\\\u{1B}P>|ghostty 1.0\u{1B}\\hi".utf8)
+        XCTAssertEqual(String(decoding: TmuxCCParser.stripTerminalQueryResponses(dcsReplies), as: UTF8.self), "hi")
     }
 }

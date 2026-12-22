@@ -654,6 +654,9 @@ public actor TmuxCCConnection {
         var cursorY: Int
         var paneWidth: Int
         var paneHeight: Int
+        var windowWidth: Int
+        var windowHeight: Int
+        var windowPanes: Int
         var cursorVisible: Bool
         var alternateOn: Bool
     }
@@ -661,7 +664,7 @@ public actor TmuxCCConnection {
     private func fetchHydrationMeta(paneID: String) async -> PaneHydrationMeta? {
         guard state == .connected else { return nil }
         guard let metaRaw = try? await sendCommand(
-            "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag} #{alternate_on} #{pane_width}\"",
+            "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag} #{alternate_on} #{pane_width} #{window_width} #{window_height} #{window_panes}\"",
             timeout: 2.0
         ) else {
             return nil
@@ -685,12 +688,18 @@ public actor TmuxCCConnection {
         }
         let altOn = parts.count >= 6 ? (parts[5] == "1") : false
         let pw = parts.count >= 7 ? (Int(parts[6]) ?? 0) : 0
+        let ww = parts.count >= 8 ? (Int(parts[7]) ?? pw) : pw
+        let wh = parts.count >= 9 ? (Int(parts[8]) ?? ph) : ph
+        let wp = parts.count >= 10 ? (Int(parts[9]) ?? 1) : 1
         return PaneHydrationMeta(
             windowID: validWinID,
             cursorX: cx,
             cursorY: cy,
             paneWidth: pw,
             paneHeight: ph,
+            windowWidth: ww,
+            windowHeight: wh,
+            windowPanes: wp,
             cursorVisible: cf != 0,
             alternateOn: altOn
         )
@@ -714,19 +723,25 @@ public actor TmuxCCConnection {
     ) async {
         var meta = await fetchHydrationMeta(paneID: paneID)
 
-        // Resize the tmux window BEFORE capturing so alternate/normal TUIs (`agy`, `nvim`)
+        // Resize single-pane tmux windows immediately BEFORE capturing so TUIs (`agy`, `nvim`)
         // don't get wiped by SIGWINCH immediately after initial hydration.
         if let vp = initialViewport,
            vp.columns > 1,
            vp.rows > 1,
            let current = meta,
+           current.windowPanes <= 1,
            let winID = current.windowID,
-           (current.paneWidth != vp.columns || current.paneHeight != vp.rows)
+           (current.windowWidth != vp.columns || current.windowHeight != vp.rows)
         {
-            setWindowSize(windowID: winID, columns: vp.columns, rows: vp.rows)
+            sendResizeCommand(windowID: winID, columns: vp.columns, rows: vp.rows, key: winID)
             try? await Task.sleep(for: .milliseconds(120))
             if let refreshed = await fetchHydrationMeta(paneID: paneID) {
                 meta = refreshed
+            }
+            // Drop pre-capture SIGWINCH redraw chunks so they aren't replayed on top of the post-resize snapshot.
+            if var sub = subscribers[tokenID] {
+                sub.bufferedChunks.removeAll(keepingCapacity: true)
+                subscribers[tokenID] = sub
             }
         }
 
@@ -1211,12 +1226,14 @@ public actor TmuxCCConnection {
             scheduleStructureEvent()
 
         case let .exit(reason):
+            scheduleStructureEvent()
             let lowered = (reason ?? "").lowercased()
-            let cleanSessionEnd = reason == nil
-                || lowered.contains("session")
-                || lowered.contains("server exited")
-                || lowered.contains("no sessions")
-            if cleanSessionEnd {
+            let confirmedSessionEnd = reason != nil && (
+                lowered.contains("session")
+                    || lowered.contains("server exited")
+                    || lowered.contains("no sessions")
+            )
+            if confirmedSessionEnd {
                 if let dead = transport {
                     dead.close()
                     transport = nil
@@ -1229,7 +1246,7 @@ public actor TmuxCCConnection {
                 setState(.disconnected)
                 return
             }
-            let msg = reason ?? "tmux control mode exited"
+            let msg = reason ?? "tmux control mode detached"
             handleUnexpectedDisconnect(
                 error: TmuxCCError.processExited(status: 0, stderr: msg),
                 generation: activeGen

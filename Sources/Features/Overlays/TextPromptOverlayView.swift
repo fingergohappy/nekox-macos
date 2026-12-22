@@ -183,16 +183,19 @@ public struct TextPromptOverlayView: View {
                         .buttonStyle(.plain)
                         .disabled(model.isSubmitting)
 
-                        Button(action: onConfirm) {
+                        Button(action: {
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                            onConfirm()
+                        }) {
                             HStack(spacing: 5) {
                                 if model.isSubmitting {
                                     ProgressView()
                                         .controlSize(.mini)
                                 }
-                                Text(model.isSubmitting ? "处理中…" : model.confirmLabel)
+                                Text(model.isSubmitting ? L10n.s("处理中…", "Working…") : model.confirmLabel)
                                     .font(.system(size: 12.5, weight: .semibold))
                             }
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(palette.borderFocusSidebar.relativeLuminance > 0.5 ? Color.black : Color.white)
                             .padding(.horizontal, 14)
                             .frame(height: 28)
                             .background(

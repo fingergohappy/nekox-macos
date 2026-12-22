@@ -163,9 +163,13 @@ public struct SidebarView: View {
                 && (appState.showBareShells || $0.provider.isAgent)
         }.count
         let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
+        let queueCount = projection.allItems.filter {
+            ($0.state == .waiting || $0.state == .done || $0.unreadDone)
+                && !appState.hiddenStore.isItemHidden($0).0
+        }.count
 
         VStack(spacing: 0) {
-            header(attentionCount: projection.attentionCount, hiddenCount: hiddenBadgeCount)
+            header(attentionCount: queueCount, hiddenCount: hiddenBadgeCount)
             SidebarSearchTrigger(palette: palette, action: onOpenSearch)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
@@ -181,83 +185,87 @@ public struct SidebarView: View {
     // MARK: - Header (34pt inside 6pt floating glass inset)
 
     private func header(attentionCount: Int, hiddenCount: Int) -> some View {
-        HStack(spacing: 0) {
-            // Traffic-light safe area nestled inside the floating Liquid Glass island.
-            Color.clear
-                .frame(width: 72, height: 34)
+        ZStack {
+            SidebarWindowDragArea()
 
-            Text("Nekox")
-                .font(.system(size: 12.5, weight: .semibold))
-                .tracking(-0.2)
-                .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.90))
-                .fixedSize()
+            HStack(spacing: 0) {
+                // Traffic-light safe area nestled inside the floating Liquid Glass island.
+                Color.clear
+                    .frame(width: 72, height: 34)
 
-            Spacer(minLength: 4)
+                Text("Nekox")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .tracking(-0.2)
+                    .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.90))
+                    .fixedSize()
 
-            HStack(spacing: 5) {
-                if appState.notificationsMuted {
-                    Button(action: onToggleMute) {
-                        Image(systemName: "bell.slash.fill")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    if appState.notificationsMuted {
+                        Button(action: onToggleMute) {
+                            Image(systemName: "bell.slash.fill")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.textMuted.swiftUIColor)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.s("通知已静音（按 M 恢复）", "Notifications muted (press M to unmute)"))
                     }
-                    .buttonStyle(.plain)
-                    .help("通知已静音（按 M 恢复）")
-                }
 
-                if isThemePickerOpen {
-                    Text("THEME")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .tracking(0.45)
-                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
-                        )
-                        .fixedSize()
-                } else if appState.peekHidden {
-                    Button(action: onTogglePeekHidden) {
-                        Text(hiddenCount > 0 ? "PEEK · \(hiddenCount)" : "PEEK")
+                    if isThemePickerOpen {
+                        Text(L10n.s("主题", "THEME"))
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .tracking(0.4)
-                            .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                            .tracking(0.45)
+                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 2)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
+                                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
                             )
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                } else if attentionCount > 0 {
-                    Button(action: onOpenAttentionQueue) {
-                        HStack(spacing: 3.5) {
-                            Circle()
-                                .fill(palette.stateWaiting.swiftUIColor)
-                                .frame(width: 5, height: 5)
-                            Text("\(attentionCount)")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .fixedSize()
+                    } else if appState.peekHidden {
+                        Button(action: onTogglePeekHidden) {
+                            Text(hiddenCount > 0 ? "\(L10n.s("偷看", "PEEK")) · \(hiddenCount)" : L10n.s("偷看", "PEEK"))
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .tracking(0.4)
                                 .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
+                                )
                         }
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.13))
-                        )
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                    } else if attentionCount > 0 {
+                        Button(action: onOpenAttentionQueue) {
+                            HStack(spacing: 3.5) {
+                                Circle()
+                                    .fill(palette.stateWaiting.swiftUIColor)
+                                    .frame(width: 5, height: 5)
+                                Text("\(attentionCount)")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                            }
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.13))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.s("待处理 Agent (⌘J)", "Pending Agents (⌘J)"))
+                        .fixedSize()
                     }
-                    .buttonStyle(.plain)
-                    .help(L10n.s("待处理 Agent (⌘J)", "Pending Agents (⌘J)"))
-                    .fixedSize()
                 }
             }
+            .padding(.trailing, 10)
         }
-        .padding(.trailing, 10)
         .frame(height: 34)
     }
 
@@ -313,7 +321,7 @@ public struct SidebarView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "eye")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                Text("显示隐藏项")
+                                Text(L10n.s("显示隐藏项", "Showing Hidden"))
                                     .font(.system(size: 10, weight: .medium))
                             }
                             .foregroundStyle(palette.stateWaiting.swiftUIColor)
@@ -424,7 +432,7 @@ public struct SidebarView: View {
             VStack(alignment: .leading, spacing: 1) {
                 if !projection.pinnedItems.isEmpty {
                     sectionHeader(
-                        title: "PINNED",
+                        title: L10n.s("置顶", "PINNED"),
                         icon: "pin.fill",
                         meta: "\(projection.pinnedItems.count)",
                         color: palette.textMuted.swiftUIColor.opacity(0.82),
@@ -489,7 +497,7 @@ public struct SidebarView: View {
                 } else {
                     if !projection.unreadItems.isEmpty {
                         sectionHeader(
-                            title: "UNREAD",
+                            title: L10n.s("未读", "UNREAD"),
                             icon: "bell.badge.fill",
                             meta: "\(projection.unreadItems.count)",
                             color: palette.stateWaiting.swiftUIColor.opacity(0.92),
@@ -521,7 +529,7 @@ public struct SidebarView: View {
                     }
 
                     sectionHeader(
-                        title: "WORKSPACES",
+                        title: L10n.s("工作区", "WORKSPACES"),
                         color: palette.textMuted.swiftUIColor.opacity(0.82),
                         topPadding: projection.pinnedItems.isEmpty && projection.unreadItems.isEmpty ? 4 : 6
                     )
@@ -532,6 +540,7 @@ public struct SidebarView: View {
                         SidebarHostRow(
                             host: host,
                             palette: palette,
+                            sidebarWidth: sidebarWidth,
                             isSelected: isHostSelected,
                             isSidebarFocused: isSidebarFocused,
                             onSelect: { onSelectRow(hostRowID) },
@@ -710,7 +719,7 @@ public struct SidebarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("已静音（按 M 恢复）")
+                .help(L10n.s("已静音（按 M 恢复）", "Muted (press M to unmute)"))
             }
 
             Button(action: onOpenHelp) {
@@ -721,7 +730,7 @@ public struct SidebarView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("快捷键帮助 (?)")
+            .help(L10n.s("快捷键帮助 (?)", "Keyboard shortcuts (?)"))
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
@@ -797,9 +806,22 @@ private struct SidebarSearchTrigger: View {
     }
 }
 
+private struct SidebarWindowDragArea: NSViewRepresentable {
+    func makeNSView(context _: Context) -> NSView {
+        DraggableView()
+    }
+
+    func updateNSView(_: NSView, context _: Context) {}
+
+    private final class DraggableView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+}
+
 private struct SidebarHostRow: View {
     let host: HostGroup
     let palette: NekoxThemePalette
+    let sidebarWidth: CGFloat
     let isSelected: Bool
     let isSidebarFocused: Bool
     let onSelect: () -> Void
@@ -840,27 +862,29 @@ private struct SidebarHostRow: View {
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
 
-            Text(hostTag)
-                .font(.system(size: 9.5, weight: .regular))
-                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.65))
-                .fixedSize()
+            if sidebarWidth >= 245 {
+                Text(hostTag)
+                    .font(.system(size: 9.5, weight: .regular))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.65))
+                    .fixedSize()
+            }
 
             Spacer(minLength: 4)
 
-            if isHovered || isSelected {
-                Button(action: onNewSession) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(L10n.s("新建 Session (n / ⇧N)", "New Session (n / ⇧N)"))
+            Button(action: onNewSession) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                    .frame(width: 18, height: 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
+                    )
             }
+            .buttonStyle(.plain)
+            .opacity(isHovered || isSelected ? 1 : 0)
+            .allowsHitTesting(isHovered || isSelected)
+            .help(L10n.s("新建 Session (n / ⇧N)", "New Session (n / ⇧N)"))
 
             if host.isHidden {
                 HiddenBadgeView(palette: palette)
@@ -944,20 +968,20 @@ private struct SidebarSessionRow: View {
 
             Spacer(minLength: 4)
 
-            if isHovered || isSelected {
-                Button(action: onNewWindow) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        .frame(width: 17, height: 17)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(L10n.s("新建 Window (n)", "New Window (n)"))
+            Button(action: onNewWindow) {
+                Image(systemName: "plus")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                    .frame(width: 17, height: 17)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
+                    )
             }
+            .buttonStyle(.plain)
+            .opacity(isHovered || isSelected ? 1 : 0)
+            .allowsHitTesting(isHovered || isSelected)
+            .help(L10n.s("新建 Agent / Window (⇧A)", "New Agent / Window (⇧A)"))
 
             if session.isHidden {
                 HiddenBadgeView(palette: palette)

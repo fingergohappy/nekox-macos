@@ -266,6 +266,9 @@ public struct ConfigStore: Sendable {
         for preset in normalized.agentPresets {
             lines.append("")
             lines.append("[[agent_presets]]")
+            if !preset.id.isEmpty && !preset.id.hasPrefix("preset-") {
+                lines.append("id = \(tomlQuote(preset.id))")
+            }
             lines.append("name = \(tomlQuote(preset.name))")
             lines.append("command = \(tomlQuote(preset.command))")
             if !preset.cwd.isEmpty {

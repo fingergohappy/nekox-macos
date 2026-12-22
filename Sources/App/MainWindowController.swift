@@ -53,6 +53,8 @@ private final class SidebarContainerViewController: NSViewController {
             effect.wantsLayer = true
             effect.layer?.cornerRadius = 14
             effect.layer?.masksToBounds = true
+            effect.layer?.borderWidth = 0.5
+            effect.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
             effect.translatesAutoresizingMaskIntoConstraints = false
 
             effect.addSubview(host)
@@ -131,6 +133,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let notificationManager = NotificationManager()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
     public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
+    public var onLanguageDidChange: (() -> Void)?
 
     public private(set) var focusZone: FocusZone = .sidebar
     public private(set) var sidebarWidth: CGFloat
@@ -530,6 +533,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 focusTerminal()
             } else if let item = sidebarNav.selectedItem {
                 handleSidebarCommand(.commitAndFocus(item))
+            } else if let firstItem = appState.projection.visibleItems.first?.item {
+                handleSidebarCommand(.commitAndFocus(firstItem))
             }
         } else {
             focusSidebar()
@@ -560,6 +565,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
            let conn = slot.activeCCConnection
         {
             let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+            guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
             Task {
                 await conn.runControlCommand("kill-pane -t \(activePaneID)")
             }
@@ -796,6 +802,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard !model.isSubmitting else { return }
         model.isSubmitting = true
         model.errorMessage = nil
+        let targetHost = model.host
+        let targetSession = model.sessionName
         let targetCwd = preset.cwd.isEmpty ? model.cwd : preset.cwd
         let winName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "agent"
@@ -805,20 +813,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             do {
                 let createdPane = try await self.appState.discoveryEngine.createWindow(
-                    host: model?.host ?? self.appState.config.hosts[0],
-                    sessionName: model?.sessionName ?? "agents",
+                    host: targetHost,
+                    sessionName: targetSession,
                     windowName: winName,
                     cwd: targetCwd,
                     command: preset.command
                 )
-                let hostID = model?.host.id ?? self.appState.config.hosts[0].id
-                let createdKey = "\(hostID):\(createdPane.paneID)"
-                self.clearOverlayState()
+                let createdKey = "\(targetHost.id):\(createdPane.paneID)"
+                let stillActive: Bool = {
+                    if case let .agentLauncher(current) = self.activeOverlay, let model {
+                        return current === model
+                    }
+                    return false
+                }()
+                if stillActive {
+                    self.clearOverlayState()
+                }
                 await self.appState.refreshNow()
-                if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
-                    self.handleSidebarCommand(.commitAndFocus(createdItem))
-                } else {
-                    self.focusSidebar()
+                if stillActive {
+                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
+                        self.handleSidebarCommand(.commitAndFocus(createdItem))
+                    } else {
+                        self.focusSidebar()
+                    }
                 }
             } catch {
                 model?.isSubmitting = false
@@ -871,9 +888,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     let beforeModes = Dictionary(
                         uniqueKeysWithValues: self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) }
                     )
+                    let prevLanguage = self.appState.config.language
                     mutate(&self.appState.config)
                     self.appState.config.normalize()
                     L10n.shared.language = AppLanguage(rawValue: self.appState.config.language) ?? .system
+                    if prevLanguage != self.appState.config.language {
+                        self.settingsWindowController?.window?.title = L10n.s("Nekox 设置", "Nekox Settings")
+                        self.onLanguageDidChange?()
+                    }
                     self.appState.showBareShells = self.appState.config.showBareShells
                     if self.appState.notificationsMuted != self.appState.config.disableNotifications {
                         self.appState.notificationsMuted = self.appState.config.disableNotifications
@@ -970,7 +992,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         refreshSidebar()
     }
 
-    private func clearOverlayState() {
+    private func clearOverlayState(restoreThemePreview: Bool = true) {
+        if restoreThemePreview, case let .themePicker(model) = activeOverlay {
+            model.cancel(restoring: themeRegistry, controller: terminalController)
+            activeOverlay = nil
+            syncWindowAndChromeTheme()
+        }
         killPreviewTask?.cancel()
         killPreviewTask = nil
         activeOverlay = nil
@@ -1180,7 +1207,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 persist: true
             )
             let restoreZone = previousFocusZone
-            clearOverlayState()
+            clearOverlayState(restoreThemePreview: false)
             syncWindowAndChromeTheme()
             switch restoreZone {
             case .terminal:
@@ -1462,6 +1489,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func targetItemForOps() -> AgentItem? {
+        if focusZone == .sidebar {
+            return sidebarNav.selectedItem
+        }
         if let selected = sidebarNav.selectedItem {
             return selected
         }
@@ -1478,6 +1508,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         switch action {
         // Global hotkeys
         case .focusSidebar:
+            focusSidebar()
+        case .toggleSidebarTerminalFocus:
             toggleSidebarTerminalFocus()
         case .focusTerminal:
             focusTerminal()
@@ -1788,6 +1820,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             stageViewController.commitTmuxItem(item, activate: false, focusTerminal: false)
             refreshAllChrome()
         case .stateChanged:
+            appState.cancelPendingPreview()
             refreshAllChrome()
         }
     }

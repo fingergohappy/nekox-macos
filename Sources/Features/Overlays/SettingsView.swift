@@ -113,7 +113,7 @@ public final class SettingsViewModel {
     }
 
     public static func isDarkTheme(_ theme: GhosttyThemeDefinition) -> Bool {
-        (ThemeColorHex(parsing: theme.background)?.relativeLuminance ?? 0.0) < 0.35
+        theme.isDark
     }
 
     public func updateThemeSearchQuery(_ query: String) {
@@ -293,12 +293,15 @@ public struct SettingsView: View {
 
     private func beginCapture(for action: ShortcutActionID) {
         model.errorMessage = nil
-        model.statusMessage = "请按下「\(action.title)」的新快捷键（Esc 取消）"
+        model.statusMessage = L10n.s("请按下「\(action.localizedTitle)」的新快捷键（Esc 取消）", "Press a new shortcut for “\(action.localizedTitle)” (Esc to cancel)")
         captureMonitor.start(
             onCapture: { shortcut in
                 let registry = ShortcutRegistry(configMap: model.config.shortcuts)
                 if let conflict = registry.conflictingAction(for: shortcut, excluding: action) {
-                    model.errorMessage = "快捷键 \(shortcut.displayString) 已被「\(conflict.title)」占用"
+                    model.errorMessage = L10n.s(
+                        "快捷键 \(shortcut.displayString) 已被「\(conflict.localizedTitle)」占用",
+                        "\(shortcut.displayString) is already used by “\(conflict.localizedTitle)”"
+                    )
                     model.statusMessage = nil
                     stopRecording()
                     return
@@ -311,7 +314,10 @@ public struct SettingsView: View {
                     }
                 }
                 model.errorMessage = nil
-                model.statusMessage = "已更新「\(action.title)」为 \(shortcut.displayString)"
+                model.statusMessage = L10n.s(
+                    "已更新「\(action.localizedTitle)」为 \(shortcut.displayString)",
+                    "Updated “\(action.localizedTitle)” to \(shortcut.displayString)"
+                )
                 stopRecording()
             },
             onCancel: {
@@ -319,7 +325,10 @@ public struct SettingsView: View {
                 stopRecording()
             },
             onInvalid: {
-                model.errorMessage = "全局快捷键需包含 ⌘ / ⌥ / ⌃ 修饰键（或 F1–F12）"
+                model.errorMessage = L10n.s(
+                    "全局快捷键需包含 ⌘ / ⌥ / ⌃ 修饰键（或 F1–F12）",
+                    "Global shortcuts require ⌘ / ⌥ / ⌃ (or F1–F12)"
+                )
                 model.statusMessage = nil
                 stopRecording()
             }
@@ -927,7 +936,7 @@ public struct SettingsView: View {
         let currentShortcut = registry.binding(for: action)
 
         return HStack(spacing: 10) {
-            Text(action.title)
+            Text(action.localizedTitle)
                 .font(.system(size: 13))
                 .foregroundStyle(.primary)
 
@@ -940,7 +949,10 @@ public struct SettingsView: View {
                         cfg.shortcuts.removeValue(forKey: action.rawValue)
                     }
                     model.errorMessage = nil
-                    model.statusMessage = "已恢复「\(action.title)」为默认快捷键 \(action.defaultBinding.displayString)"
+                    model.statusMessage = L10n.s(
+                        "已恢复「\(action.localizedTitle)」为默认快捷键 \(action.defaultBinding.displayString)",
+                        "Restored “\(action.localizedTitle)” to \(action.defaultBinding.displayString)"
+                    )
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.system(size: 11, weight: .medium))
@@ -949,7 +961,7 @@ public struct SettingsView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("恢复默认（\(action.defaultBinding.displayString)）")
+                .help(L10n.s("恢复默认（\(action.defaultBinding.displayString)）", "Restore default (\(action.defaultBinding.displayString))"))
             }
 
             Button {
@@ -960,7 +972,7 @@ public struct SettingsView: View {
                     model.recordingAction = action
                 }
             } label: {
-                Text(isRecording ? "按下快捷键…" : currentShortcut.displayString)
+                Text(isRecording ? L10n.s("按下快捷键…", "Press shortcut…") : currentShortcut.displayString)
                     .font(.system(size: 11.5, weight: .medium, design: isRecording ? .default : .monospaced))
                     .foregroundStyle(isRecording ? Color.white : Color.primary)
                     .padding(.horizontal, 10)
@@ -1069,7 +1081,10 @@ public struct SettingsView: View {
     private var presetsSections: some View {
         Section {
             if model.config.agentPresets.isEmpty {
-                Text("还没有自定义预设，可在下方添加如 cl、cltt 等常用启动命令。")
+                Text(L10n.s(
+                    "还没有自定义预设，可在下方添加常用启动命令（如 claude --continue、codex）。",
+                    "No custom presets yet. Add launch commands below (e.g. claude --continue, codex)."
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
@@ -1095,7 +1110,7 @@ public struct SettingsView: View {
                             onUpdateConfig { cfg in
                                 cfg.agentPresets.removeAll { $0.id == preset.id }
                             }
-                            model.statusMessage = "已删除预设「\(preset.name)」"
+                            model.statusMessage = L10n.s("已删除预设「\(preset.name)」", "Removed preset “\(preset.name)”")
                         } label: {
                             Image(systemName: "trash")
                                 .font(.system(size: 11.5))
@@ -1106,24 +1121,27 @@ public struct SettingsView: View {
                 }
             }
         } header: {
-            Text("已注册命令预设")
+            Text(L10n.s("已注册命令预设", "Saved Command Presets"))
         } footer: {
-            Text("在侧边栏按 ⇧A 或点击 Session 的 + 即可通过 1–9 一键启动这些命令，退出命令后 shell 仍保留。")
+            Text(L10n.s(
+                "在侧边栏按 ⇧A 或点击 Session 的 + 即可通过 1–9 一键启动这些命令，退出命令后 shell 仍保留。",
+                "Press ⇧A in the sidebar or click + on a session to launch with keys 1–9. The shell stays open after exit."
+            ))
         }
 
-        Section("添加预设") {
-            TextField("名称（如 Claude 团队版）", text: $model.newPresetName)
+        Section(L10n.s("添加预设", "Add Preset")) {
+            TextField(L10n.s("名称（如 Claude 续聊）", "Name (e.g. Claude Resume)"), text: $model.newPresetName)
                 .textFieldStyle(.roundedBorder)
-            TextField("命令（如 cl、cltt、codex）", text: $model.newPresetCommand)
+            TextField(L10n.s("命令（如 claude --continue、codex）", "Command (e.g. claude --continue, codex)"), text: $model.newPresetCommand)
                 .textFieldStyle(.roundedBorder)
-            TextField("默认目录（可选，留空继承当前目录）", text: $model.newPresetCwd)
+            TextField(L10n.s("默认目录（可选，留空继承当前目录）", "Default directory (optional)"), text: $model.newPresetCwd)
                 .textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
-                Button("添加预设") {
+                Button(L10n.s("添加预设", "Add Preset")) {
                     let cmd = model.newPresetCommand.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !cmd.isEmpty else {
-                        model.errorMessage = "启动命令不能为空"
+                        model.errorMessage = L10n.s("启动命令不能为空", "Command cannot be empty")
                         return
                     }
                     let name = model.newPresetName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1136,7 +1154,7 @@ public struct SettingsView: View {
                     model.newPresetCommand = ""
                     model.newPresetCwd = ""
                     model.errorMessage = nil
-                    model.statusMessage = "已添加预设「\(preset.name)」"
+                    model.statusMessage = L10n.s("已添加预设「\(preset.name)」", "Added preset “\(preset.name)”")
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -1164,7 +1182,7 @@ public final class SettingsWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "Nekox 设置"
+        window.title = L10n.s("Nekox 设置", "Nekox Settings")
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -1193,6 +1211,7 @@ public final class SettingsWindowController: NSWindowController {
 
     public func present(relativeTo parentWindow: NSWindow?, appearance: NSAppearance?) {
         guard let window else { return }
+        window.title = L10n.s("Nekox 设置", "Nekox Settings")
         window.appearance = appearance
         if !hasPositionedOnce {
             hasPositionedOnce = true

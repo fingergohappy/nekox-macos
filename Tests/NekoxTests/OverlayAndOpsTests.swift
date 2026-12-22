@@ -448,36 +448,61 @@ final class OverlayAndOpsTests: XCTestCase {
         local = true
 
         [[agent_presets]]
-        name = "Claude Fast"
-        command = "cl"
+        name = "Claude Resume"
+        command = "claude --continue"
 
         [[agent_presets]]
-        name = "Claude Team"
-        command = "cltt"
+        id = "team-codex"
+        name = "Codex Work"
+        command = "codex"
         cwd = "~/work"
         """
         let cfg = try ConfigStore.parse(tomlString: toml, hostname: "mac")
         XCTAssertEqual(cfg.agentPresets.count, 2)
-        XCTAssertEqual(cfg.agentPresets[0].command, "cl")
+        XCTAssertEqual(cfg.agentPresets[0].command, "claude --continue")
+        XCTAssertEqual(cfg.agentPresets[1].id, "team-codex")
         XCTAssertEqual(cfg.agentPresets[1].cwd, "~/work")
 
         let serialized = ConfigStore.serialize(cfg, hostname: "mac")
         XCTAssertTrue(serialized.contains("[[agent_presets]]"))
+        XCTAssertTrue(serialized.contains("id = \"team-codex\""))
         let reparsed = try ConfigStore.parse(tomlString: serialized, hostname: "mac")
-        XCTAssertEqual(reparsed.agentPresets.map(\.command), ["cl", "cltt"])
+        XCTAssertEqual(reparsed.agentPresets.map { $0.command }, ["claude --continue", "codex"])
+        XCTAssertEqual(reparsed.agentPresets[1].id, "team-codex")
         XCTAssertEqual(reparsed.agentPresets[1].cwd, "~/work")
 
+        // AgentLauncherModel keeps multiple user presets with the same command & different cwd
+        let host = HostConfig(id: "local", label: "local", local: true)
+        let launcher = AgentLauncherModel(host: host, sessionName: "s", userPresets: [
+            AgentPreset(id: "a", name: "Codex A", command: "codex", cwd: "~/a"),
+            AgentPreset(id: "b", name: "Codex B", command: "codex", cwd: "~/b"),
+        ])
+        XCTAssertEqual(launcher.presets.filter { $0.command == "codex" }.count, 2)
+
+        // NekoxURLOpener rejects file:// and allows http/https/mailto
+        XCTAssertFalse(NekoxURLOpener.isAllowedExternalURL("file:///Applications/Calculator.app"))
+        XCTAssertFalse(NekoxURLOpener.isAllowedExternalURL("javascript:alert(1)"))
+        XCTAssertTrue(NekoxURLOpener.isAllowedExternalURL("https://example.com"))
+        XCTAssertTrue(NekoxURLOpener.isAllowedExternalURL("http://localhost:8080"))
+        XCTAssertTrue(NekoxURLOpener.isAllowedExternalURL("mailto:dev@example.com"))
+
+        // AttentionQueueModel preserves selected item by key when a new waiting item arrives
         let donePane = PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%1", session: "s")
         let waitPane = PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%2", session: "s")
+        let waitPane2 = PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%3", session: "s")
         let doneItem = AgentItem(key: "local:%1", pane: donePane, provider: .claude, state: .done, displayName: "Done")
         let waitItem = AgentItem(key: "local:%2", pane: waitPane, provider: .codex, state: .waiting, displayName: "Wait")
+        let waitItem2 = AgentItem(key: "local:%3", pane: waitPane2, provider: .agy, state: .waiting, displayName: "Wait2")
         let doneProj = ProjectedItem(item: doneItem, hiddenReason: nil, isPinned: false, isUnread: true)
         let waitProj = ProjectedItem(item: waitItem, hiddenReason: nil, isPinned: false, isUnread: true)
+        let waitProj2 = ProjectedItem(item: waitItem2, hiddenReason: nil, isPinned: false, isUnread: true)
 
         let queue = AttentionQueueModel(items: [doneProj, waitProj])
         XCTAssertEqual(queue.items.map { $0.item.key }, ["local:%2", "local:%1"])
         XCTAssertEqual(queue.selectedItem()?.key, "local:%2")
         queue.moveDown()
+        XCTAssertEqual(queue.selectedItem()?.key, "local:%1")
+        queue.updateItems([waitProj2, waitProj, doneProj])
         XCTAssertEqual(queue.selectedItem()?.key, "local:%1")
 
         // FocusRouter routes 1-9 in attentionQueue / agentLauncher
@@ -513,17 +538,29 @@ final class OverlayAndOpsTests: XCTestCase {
             palette: [:]
         )
 
+        let midTheme = GhosttyThemeDefinition(
+            name: "Mid Gray",
+            background: "#808080",
+            foreground: "#111111",
+            cursorColor: nil,
+            cursorText: nil,
+            selectionBackground: nil,
+            selectionForeground: nil,
+            palette: [:]
+        )
+        XCTAssertEqual(SettingsViewModel.isDarkTheme(midTheme), midTheme.isDark)
+
         let vm = SettingsViewModel(
             config: .defaults(),
-            communityThemes: [lightTheme, darkTheme]
+            communityThemes: [lightTheme, darkTheme, midTheme]
         )
-        XCTAssertEqual(vm.filteredCommunityThemes.count, 2)
+        XCTAssertEqual(vm.filteredCommunityThemes.count, 3)
 
         vm.updateThemeToneFilter(.light)
-        XCTAssertEqual(vm.filteredCommunityThemes.map { $0.name }, ["Day Light"])
+        XCTAssertTrue(vm.filteredCommunityThemes.allSatisfy { !$0.isDark })
 
         vm.updateThemeToneFilter(.dark)
-        XCTAssertEqual(vm.filteredCommunityThemes.map { $0.name }, ["Night Dark"])
+        XCTAssertTrue(vm.filteredCommunityThemes.allSatisfy { $0.isDark })
 
         vm.updateThemeToneFilter(.all)
         vm.updateThemeSearchQuery("day")

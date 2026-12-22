@@ -351,6 +351,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var mountedTmuxRoot: SplitNode<String>?
     private var wasLoadingOverlayVisible = false
     private var isHandlingSplitResize = false
+    private var currentHoverURL: String?
     private nonisolated(unsafe) var clickMonitor: Any?
 
     public init(pool: TabSurfacePool, themeRegistry: ThemeRegistry) {
@@ -362,7 +363,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             self?.refreshUI()
         }
         pool.onHoverLinkChange = { [weak self] url in
-            guard let self, self.isViewLoaded else { return }
+            guard let self else { return }
+            self.currentHoverURL = url
+            guard self.isViewLoaded else { return }
             self.hoverLinkPill.configure(url: url, palette: self.themeRegistry.activePalette)
         }
     }
@@ -526,6 +529,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
         }
         updateDividerColors(in: stageHost, color: .clear)
+        hoverLinkPill.configure(url: currentHoverURL, palette: palette)
         updateActivePaneStyles()
         updateLoadingOverlay()
         refreshTabBar()
@@ -698,12 +702,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             emptyPlaceholder.isHidden = false
             loadingOverlay.isHidden = true
             reconnectingPill.isHidden = true
+            currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
             return
         }
 
         let didChangeTab = (mountedTabID != tab.id)
         if didChangeTab {
+            currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
         }
 

@@ -36,6 +36,7 @@ public enum FocusZone: Sendable, Equatable {
 public enum FocusAction: Equatable, Sendable {
     // Global hotkeys (active in every focus zone)
     case focusSidebar
+    case toggleSidebarTerminalFocus
     case focusTerminal
     case toggleZenMode
     case shrinkSidebar
@@ -295,7 +296,7 @@ public final class FocusRouter {
         if mods == [.command] {
             if keyCode == kVK_LeftArrow { return .previousTab }
             if keyCode == kVK_RightArrow { return .nextTab }
-            if keyCode == kVK_ANSI_E || lowerChar == "e" { return .focusSidebar }
+            if keyCode == kVK_ANSI_E || lowerChar == "e" { return .toggleSidebarTerminalFocus }
             if keyCode == kVK_ANSI_B || lowerChar == "b" { return .toggleZenMode }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .newLocalTab }
             if keyCode == kVK_ANSI_W || lowerChar == "w" { return .closeCurrentPaneOrTab }

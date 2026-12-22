@@ -137,7 +137,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var focusAction: FocusAction {
         switch self {
-        case .focusSidebar: .focusSidebar
+        case .focusSidebar: .toggleSidebarTerminalFocus
         case .focusTerminal: .focusTerminal
         case .toggleZenMode: .toggleZenMode
         case .openSearchPalette: .openSearchPalette

@@ -32,6 +32,12 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         controller.onShortcutsDidChange = { [weak self] registry in
             self?.updateMenuShortcuts(registry)
         }
+        controller.onLanguageDidChange = { [weak self] in
+            guard let self else { return }
+            NSApp.mainMenu = self.makeMainMenu()
+            self.updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
+            self.updateMenuShortcuts(ShortcutRegistry(configMap: controller.appState.config.shortcuts))
+        }
         self.mainWindowController = controller
 
         NSApp.mainMenu = makeMainMenu()
@@ -130,7 +136,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: ""
         )
         let settingsItem = appMenu.addItem(
-            withTitle: "Settings…",
+            withTitle: L10n.s("设置…", "Settings…"),
             action: #selector(openSettingsAction(_:)),
             keyEquivalent: ","
         )
@@ -161,28 +167,28 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
 
         // Edit menu (routes Cmd+C/V/X/A to the active Ghostty TerminalView or text field)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let editMenu = NSMenu(title: L10n.s("编辑", "Edit"))
+        editMenu.addItem(withTitle: L10n.s("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.s("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.s("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.s("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
         // Shell menu
-        let shellMenu = NSMenu(title: "Shell")
-        let newTab = shellMenu.addItem(withTitle: "New Tab", action: #selector(newTabAction(_:)), keyEquivalent: "t")
+        let shellMenu = NSMenu(title: L10n.s("终端", "Shell"))
+        let newTab = shellMenu.addItem(withTitle: L10n.s("新建标签页", "New Tab"), action: #selector(newTabAction(_:)), keyEquivalent: "t")
         newTab.target = self
         shortcutMenuItems[.newLocalTab] = newTab
         shellMenu.addItem(.separator())
         let splitH = shellMenu.addItem(
-            withTitle: "Split Horizontally",
+            withTitle: L10n.s("左右分屏", "Split Horizontally"),
             action: #selector(splitHorizontalAction(_:)),
             keyEquivalent: "d"
         )
         splitH.target = self
         shortcutMenuItems[.splitHorizontal] = splitH
         let splitV = shellMenu.addItem(
-            withTitle: "Split Vertically",
+            withTitle: L10n.s("上下分屏", "Split Vertically"),
             action: #selector(splitVerticalAction(_:)),
             keyEquivalent: "D"
         )
@@ -191,7 +197,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems[.splitVertical] = splitV
         shellMenu.addItem(.separator())
         let closeItem = shellMenu.addItem(
-            withTitle: "Close Pane or Tab",
+            withTitle: L10n.s("关闭分屏或标签页", "Close Pane or Tab"),
             action: #selector(closePaneOrTabAction(_:)),
             keyEquivalent: "w"
         )
@@ -199,9 +205,9 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems[.closeCurrentPaneOrTab] = closeItem
 
         // View menu (Sidebar / Zen / Focus)
-        let viewMenu = NSMenu(title: "View")
+        let viewMenu = NSMenu(title: L10n.s("显示", "View"))
         let toggleSidebar = viewMenu.addItem(
-            withTitle: "Toggle Sidebar (Zen Mode)",
+            withTitle: L10n.s("切换侧边栏（禅模式）", "Toggle Sidebar (Zen Mode)"),
             action: #selector(toggleSidebarAction(_:)),
             keyEquivalent: "b"
         )
@@ -209,7 +215,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems[.toggleZenMode] = toggleSidebar
         viewMenu.addItem(.separator())
         let focusSidebar = viewMenu.addItem(
-            withTitle: "Toggle Sidebar / Terminal Focus",
+            withTitle: L10n.s("切换侧栏 / 终端焦点", "Toggle Sidebar / Terminal Focus"),
             action: #selector(focusSidebarAction(_:)),
             keyEquivalent: "e"
         )
@@ -217,7 +223,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         focusSidebar.target = self
         shortcutMenuItems[.focusSidebar] = focusSidebar
         let focusTerminal = viewMenu.addItem(
-            withTitle: "Focus Terminal",
+            withTitle: L10n.s("聚焦终端", "Focus Terminal"),
             action: #selector(focusTerminalAction(_:)),
             keyEquivalent: "l"
         )
@@ -226,7 +232,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems[.focusTerminal] = focusTerminal
         viewMenu.addItem(.separator())
         let quickJump = viewMenu.addItem(
-            withTitle: "Quick Jump",
+            withTitle: L10n.s("快速跳转", "Quick Jump"),
             action: #selector(openSearchPaletteAction(_:)),
             keyEquivalent: "k"
         )
@@ -234,7 +240,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         quickJump.target = self
         shortcutMenuItems[.openSearchPalette] = quickJump
         let pendingQueue = viewMenu.addItem(
-            withTitle: "Pending Agents",
+            withTitle: L10n.s("待处理 Agent", "Pending Agents"),
             action: #selector(openAttentionQueueAction(_:)),
             keyEquivalent: "j"
         )

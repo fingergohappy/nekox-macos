@@ -13,9 +13,14 @@ public final class AttentionQueueModel {
     }
 
     public func updateItems(_ next: [ProjectedItem]) {
+        let previousKey = selectedItem()?.key
         items = Self.sort(next)
         if items.isEmpty {
             selectedIndex = 0
+        } else if let previousKey,
+                  let restored = items.firstIndex(where: { $0.item.key == previousKey })
+        {
+            selectedIndex = restored
         } else if selectedIndex >= items.count {
             selectedIndex = items.count - 1
         }

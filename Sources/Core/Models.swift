@@ -227,15 +227,23 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         shortcuts = normalizedShortcuts
 
         var normalizedPresets: [AgentPreset] = []
+        var usedPresetIDs = Set<String>()
         for (idx, preset) in agentPresets.enumerated() {
             let cmd = preset.command.trimmingCharacters(in: .whitespacesAndNewlines)
             var name = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let cwd = preset.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
-            var id = preset.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseID = preset.id.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cmd.isEmpty else { continue }
             if name.isEmpty { name = cmd }
-            if id.isEmpty { id = "preset-\(idx + 1)" }
-            normalizedPresets.append(AgentPreset(id: id, name: name, command: cmd, cwd: cwd))
+            let candidateID = baseID.isEmpty ? "preset-\(idx + 1)" : baseID
+            var uniqueID = candidateID
+            var suffix = 2
+            while usedPresetIDs.contains(uniqueID) {
+                uniqueID = "\(candidateID)-\(suffix)"
+                suffix += 1
+            }
+            usedPresetIDs.insert(uniqueID)
+            normalizedPresets.append(AgentPreset(id: uniqueID, name: name, command: cmd, cwd: cwd))
         }
         agentPresets = normalizedPresets
 
