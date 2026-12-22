@@ -72,7 +72,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyWindow.performClose(nil)
             return
         }
-        mainWindowController?.stageViewController.closeFocusedPaneOrTab()
+        mainWindowController?.closeFocusedPaneOrTab()
     }
 
     @objc private func previousTabAction(_: Any?) {
@@ -156,7 +156,15 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: "q"
         )
 
-        // Shell menu (No Edit menu: terminal handles Cmd+C / Cmd+V directly.)
+        // Edit menu (routes Cmd+C/V/X/A to the active Ghostty TerminalView or text field)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        // Shell menu
         let shellMenu = NSMenu(title: "Shell")
         let newTab = shellMenu.addItem(withTitle: "New Tab", action: #selector(newTabAction(_:)), keyEquivalent: "t")
         newTab.target = self
@@ -272,7 +280,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         nextTab.target = self
 
         let mainMenu = NSMenu()
-        for menu in [appMenu, shellMenu, viewMenu, appearanceMenu, windowMenu] {
+        for menu in [appMenu, editMenu, shellMenu, viewMenu, appearanceMenu, windowMenu] {
             let container = mainMenu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "")
             container.submenu = menu
         }

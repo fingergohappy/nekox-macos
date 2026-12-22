@@ -146,7 +146,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 state?.config.hosts.first(where: { $0.id == hostID })
             }
         )
-        let pool = TabSurfacePool(slotFactory: slotFactory)
+        let pool = TabSurfacePool(
+            slotFactory: slotFactory,
+            maxCommittedTmuxSurfaces: 3,
+            maxPreviewSlots: 1
+        )
         let stage = StageViewController(pool: pool, themeRegistry: registry)
 
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
@@ -261,7 +265,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         appState.onSnapshotsUpdated = { [weak self] snapshots in
             guard let self else { return }
-            self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
+            let closedDeadTabs = self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
             self.sidebarNav.sync(with: self.appState.projection)
             self.syncActiveOverlayData()
             let activeNotificationKey: String? = (self.focusZone == .terminal && NSApp.isActive)
@@ -274,6 +278,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 activeKey: activeNotificationKey,
                 isAppActive: NSApp.isActive
             )
+            if closedDeadTabs {
+                self.stageViewController.refreshUI()
+                if self.tabPool.activeTab == nil && self.focusZone == .terminal {
+                    self.focusSidebar()
+                } else if self.focusZone == .terminal {
+                    self.stageViewController.focusActiveTerminal()
+                }
+            }
             self.refreshAllChrome()
             self.syncSiliGoIfNeeded()
         }
@@ -445,6 +457,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, self.focusZone == .terminal else { return }
             self.stageViewController.focusActiveTerminal()
         }
+    }
+
+    public func closeFocusedPaneOrTab() {
+        if let tab = tabPool.activeTab,
+           tab.kind != .localNative,
+           tab.paneCount > 1,
+           let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+           let conn = slot.activeCCConnection
+        {
+            let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+            Task {
+                await conn.runControlCommand("kill-pane -t \(activePaneID)")
+            }
+            return
+        }
+        stageViewController.closeFocusedPaneOrTab()
+        refreshAllChrome()
     }
 
     public func toggleZenMode() {
@@ -1234,8 +1263,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             focusTerminal()
         case .closeCurrentPaneOrTab:
             clearOverlayState()
-            stageViewController.closeFocusedPaneOrTab()
-            refreshAllChrome()
+            closeFocusedPaneOrTab()
         case .previousTab:
             clearOverlayState()
             stageViewController.selectPreviousTab()

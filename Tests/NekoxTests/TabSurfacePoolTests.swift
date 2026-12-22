@@ -21,6 +21,7 @@ private final class MockSurfaceSlot: TmuxSlotHandle {
     var onFocusChange: ((Bool) -> Void)?
     var onExit: ((Int32) -> Void)?
     var onLoadingChange: ((Bool) -> Void)?
+    var onHoverLinkChange: ((String?) -> Void)?
 
     private(set) var startCount = 0
     private(set) var terminateCount = 0
@@ -387,5 +388,64 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertNil(closingPreview.tmuxSplitTree)
         XCTAssertNil(pool.previewSlotsByHost["linux"])
         XCTAssertEqual(warmSlot.terminateCount, 1)
+    }
+
+    func testSyncSnapshotsClosesDeadTabOnlyOnOnlineHost() {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+        let hiddenStore = HiddenStore()
+
+        let itemA = makeItem(hostID: "linux", paneID: "%1")
+        let itemB = makeItem(hostID: "mac", paneID: "%2")
+        let tabA = pool.commit(item: itemA, activate: true)
+        let tabB = pool.commit(item: itemB, activate: false)
+
+        let linuxHost = HostConfig(id: "linux", label: "linux", local: false, ssh: "linux")
+        let macHost = HostConfig(id: "mac", label: "mac", local: false, ssh: "mac")
+
+        // When host "linux" is offline, tabA must stay open.
+        let closedOffline = pool.syncSnapshots([
+            HostSnapshot(host: linuxHost, online: false, items: []),
+            HostSnapshot(host: macHost, online: true, items: [itemB]),
+        ], hiddenStore: hiddenStore)
+        XCTAssertFalse(closedOffline)
+        XCTAssertTrue(pool.tabs.contains(where: { $0.id == tabA.id }))
+
+        // When host "linux" is online and %1 vanished (e.g. kill-pane / exit), tabA closes cleanly.
+        let closedOnline = pool.syncSnapshots([
+            HostSnapshot(host: linuxHost, online: true, items: []),
+            HostSnapshot(host: macHost, online: true, items: [itemB]),
+        ], hiddenStore: hiddenStore)
+        XCTAssertTrue(closedOnline)
+        XCTAssertFalse(pool.tabs.contains(where: { $0.id == tabA.id }))
+        XCTAssertEqual(pool.activeTabID, tabB.id)
+    }
+
+    func testMaxPreviewSlotsEvictsLRUAndCommitPromotesExactPreviewSlot() {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory, maxCommittedTmuxSurfaces: 3, maxPreviewSlots: 1)
+
+        let linuxItem = makeItem(hostID: "linux", paneID: "%1")
+        let macItem = makeItem(hostID: "mac", paneID: "%2")
+
+        pool.preview(item: linuxItem)
+        let linuxSlot = pool.previewSlotsByHost["linux"] as? MockSurfaceSlot
+        XCTAssertEqual(pool.previewSlotsByHost.count, 1)
+
+        // Previewing another host evicts the previous host's warm preview slot.
+        pool.preview(item: macItem)
+        XCTAssertEqual(pool.previewSlotsByHost.count, 1)
+        XCTAssertNil(pool.previewSlotsByHost["linux"])
+        XCTAssertEqual(linuxSlot?.terminateCount, 1)
+
+        let macSlot = pool.previewSlotsByHost["mac"] as? MockSurfaceSlot
+        let createdBefore = factory.createdTmuxSlots.count
+
+        // Committing the exact previewed item promotes the warm slot directly (zero new slot).
+        let committed = pool.commit(item: macItem, activate: true)
+        XCTAssertEqual(factory.createdTmuxSlots.count, createdBefore)
+        XCTAssertTrue(committed.tmuxSlot === macSlot)
+        XCTAssertEqual(macSlot?.terminateCount, 0)
+        XCTAssertNil(pool.previewSlotsByHost["mac"])
     }
 }

@@ -17,6 +17,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     public var onFocusChange: ((Bool) -> Void)?
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
+    public var onHoverLinkChange: ((String?) -> Void)?
 
     private let controller: TerminalController
     private let launchConfig: PTYProcess.LaunchConfig
@@ -150,7 +151,9 @@ extension LocalTerminalSlot:
     TerminalSurfaceTitleDelegate,
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
-    TerminalSurfaceCloseDelegate
+    TerminalSurfaceCloseDelegate,
+    TerminalSurfaceOpenURLDelegate,
+    TerminalSurfaceHoverLinkDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,5 +175,26 @@ extension LocalTerminalSlot:
     public func terminalDidClose(processAlive _: Bool) {
         guard !didTerminate else { return }
         onExit?(0)
+    }
+
+    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
+        NekoxURLOpener.openIfSupported(url)
+    }
+
+    public func terminalDidUpdateHoverLink(_ url: String?) {
+        onHoverLinkChange?(url)
+    }
+}
+
+enum NekoxURLOpener {
+    @MainActor
+    static func openIfSupported(_ rawURL: String) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https", "mailto", "file"].contains(scheme)
+        else { return }
+        NSWorkspace.shared.open(url)
     }
 }

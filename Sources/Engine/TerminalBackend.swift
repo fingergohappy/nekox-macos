@@ -22,6 +22,7 @@ public protocol SurfaceSlotHandle: AnyObject {
     var onFocusChange: ((Bool) -> Void)? { get set }
     var onExit: ((Int32) -> Void)? { get set }
     var onLoadingChange: ((Bool) -> Void)? { get set }
+    var onHoverLinkChange: ((String?) -> Void)? { get set }
 
     func start() throws
     func setVisible(_ visible: Bool)

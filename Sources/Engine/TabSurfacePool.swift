@@ -194,12 +194,15 @@ public final class TabSurfacePool {
     public static let defaultMaxCommittedTmuxSurfaces = 12
 
     public let maxCommittedTmuxSurfaces: Int
+    public let maxPreviewSlots: Int
     public private(set) var tabs: [ManagedTab] = []
     public private(set) var activeTabID: UUID?
     public private(set) var previewSlotsByHost: [String: any TmuxSlotHandle] = [:]
 
     @ObservationIgnored
     public var onChange: (() -> Void)?
+    @ObservationIgnored
+    public var onHoverLinkChange: ((String?) -> Void)?
 
     @ObservationIgnored
     private let slotFactory: any TabSurfaceSlotFactory
@@ -208,15 +211,19 @@ public final class TabSurfacePool {
     @ObservationIgnored
     private var accessClock: UInt64 = 0
     @ObservationIgnored
+    private var previewHostAccessTicks: [String: UInt64] = [:]
+    @ObservationIgnored
     private var layoutObservers: [UUID: (connection: TmuxCCConnection, observerID: UUID)] = [:]
 
     public init(
         slotFactory: any TabSurfaceSlotFactory,
         maxCommittedTmuxSurfaces: Int = TabSurfacePool.defaultMaxCommittedTmuxSurfaces,
+        maxPreviewSlots: Int = .max,
         poolInstanceTag: String? = nil
     ) {
         self.slotFactory = slotFactory
         self.maxCommittedTmuxSurfaces = max(1, maxCommittedTmuxSurfaces)
+        self.maxPreviewSlots = max(1, maxPreviewSlots)
         self.poolInstanceTag = poolInstanceTag ?? String(UUID().uuidString.prefix(6).lowercased())
     }
 
@@ -289,6 +296,8 @@ public final class TabSurfacePool {
         }
 
         let hostID = item.pane.hostID
+        previewHostAccessTicks[hostID] = nextTick()
+        evictPreviewSlotsIfNeeded(keepingHostID: hostID)
         let wantsCC = slotFactory.prefersControlMode(for: item)
         if let existingHostSlot = previewSlotsByHost[hostID] {
             let transportMismatch =
@@ -382,6 +391,62 @@ public final class TabSurfacePool {
             syncVisibility()
             onChange?()
             return existingSplit
+        }
+
+        // Zero-flash promotion: if the active preview tab and its warm slot are already showing
+        // this exact item, transfer the live slot(s) directly into the committed tab without tearing down.
+        let exactPreview = tabs.first(where: { $0.kind == .preview && $0.itemKey == item.key })
+        if let exactPreview,
+           let hostSlot = previewSlotsByHost[item.pane.hostID],
+           hostSlot.target.key == item.key
+        {
+            let wasPreviewActive = (exactPreview.id == activeTabID)
+            let promotedWindowID = exactPreview.tmuxWindowID
+            let promotedLayout = exactPreview.tmuxLayout
+            let promotedSplitTree = exactPreview.tmuxSplitTree
+            let promotedPaneSlots = exactPreview.tmuxPaneSlots
+            let promotedPrevFocus = exactPreview.previousFocusedTmuxPaneID
+
+            previewSlotsByHost.removeValue(forKey: item.pane.hostID)
+            previewHostAccessTicks.removeValue(forKey: item.pane.hostID)
+            teardownLayoutObserver(for: exactPreview.id)
+            exactPreview.tmuxPaneSlots.removeAll()
+            exactPreview.tmuxSplitTree = nil
+            exactPreview.tmuxLayout = nil
+            exactPreview.tmuxWindowID = nil
+            exactPreview.previousFocusedTmuxPaneID = nil
+            tabs.removeAll(where: { $0.id == exactPreview.id })
+
+            let tab = ManagedTab(
+                id: UUID(),
+                kind: .committedTmux,
+                title: Self.displayTitle(for: item),
+                lastAccessedTick: nextTick(),
+                item: item,
+                tmuxSlot: hostSlot
+            )
+            tab.tmuxWindowID = promotedWindowID
+            tab.tmuxLayout = promotedLayout
+            tab.tmuxSplitTree = promotedSplitTree
+            tab.tmuxPaneSlots = promotedPaneSlots
+            tab.previousFocusedTmuxPaneID = promotedPrevFocus
+            wireTmuxSlotCallbacks(hostSlot)
+            hostSlot.updateMetadata(from: item)
+            insertBeforePreview(tab)
+            if let ccSlot = hostSlot as? TmuxCCSlot {
+                wireControlModeLayoutTracking(ccSlot, in: tab)
+                if let conn = ccSlot.activeCCConnection {
+                    attachLayoutTracking(connection: conn, paneID: item.pane.paneID, to: tab)
+                }
+            }
+            if activate || wasPreviewActive || activeTabID == nil {
+                activeTabID = tab.id
+                tab.lastAccessedTick = nextTick()
+            }
+            evictCommittedTmuxIfNeeded()
+            syncVisibility()
+            onChange?()
+            return tab
         }
 
         let tabID = UUID()
@@ -658,9 +723,14 @@ public final class TabSurfacePool {
         }
     }
 
-    public func syncSnapshots(_ snapshots: [HostSnapshot], hiddenStore: HiddenStore) {
+    @discardableResult
+    public func syncSnapshots(_ snapshots: [HostSnapshot], hiddenStore: HiddenStore) -> Bool {
         var byKey: [String: AgentItem] = [:]
+        var onlineHostIDs = Set<String>()
         for snapshot in snapshots {
+            if snapshot.online {
+                onlineHostIDs.insert(snapshot.host.id)
+            }
             for var item in snapshot.items {
                 if let custom = hiddenStore.customName(for: item.key) {
                     item.displayName = custom
@@ -670,32 +740,56 @@ public final class TabSurfacePool {
         }
 
         var changed = false
+        var deadTabIDs: [UUID] = []
+
         for tab in tabs where tab.kind != .localNative {
-            guard let key = tab.itemKey, let updated = byKey[key] else { continue }
-            let newTitle = Self.displayTitle(for: updated)
-            if tab.item != updated || tab.title != newTitle {
-                tab.item = updated
-                tab.title = newTitle
-                changed = true
-            }
-            tab.tmuxSlot?.updateMetadata(from: updated)
-            if let hostID = tab.item?.pane.hostID {
+            guard let key = tab.itemKey, let hostID = tab.item?.pane.hostID else { continue }
+            if let updated = byKey[key] {
+                let newTitle = Self.displayTitle(for: updated)
+                if tab.item != updated || tab.title != newTitle {
+                    tab.item = updated
+                    tab.title = newTitle
+                    changed = true
+                }
+                tab.tmuxSlot?.updateMetadata(from: updated)
                 for (paneID, paneSlot) in tab.tmuxPaneSlots {
                     if let siblingUpdated = byKey["\(hostID):\(paneID)"] {
                         paneSlot.updateMetadata(from: siblingUpdated)
                     }
                 }
-            }
-            if tab.kind == .preview,
-               let hostSlot = previewSlotsByHost[updated.pane.hostID],
-               hostSlot.target.key == updated.key
-            {
-                hostSlot.updateMetadata(from: updated)
+                if tab.kind == .preview,
+                   let hostSlot = previewSlotsByHost[updated.pane.hostID],
+                   hostSlot.target.key == updated.key
+                {
+                    hostSlot.updateMetadata(from: updated)
+                }
+            } else if onlineHostIDs.contains(hostID) {
+                // Target pane disappeared on an online host (e.g. `kill-pane`, `ctrl-opt-q`, or exit).
+                if let tree = tab.tmuxSplitTree,
+                   let survivorPaneID = tree.root.paneIDs.first(where: { byKey["\(hostID):\($0)"] != nil }),
+                   let survivor = byKey["\(hostID):\(survivorPaneID)"]
+                {
+                    tab.item = survivor
+                    tab.title = Self.displayTitle(for: survivor)
+                    if byKey["\(hostID):\(tree.focusedPaneID)"] == nil {
+                        tab.tmuxSplitTree = tree.focusing(survivorPaneID)
+                    }
+                    changed = true
+                } else {
+                    deadTabIDs.append(tab.id)
+                }
             }
         }
-        if changed {
+
+        var closedAny = false
+        for deadID in deadTabIDs {
+            closeTab(id: deadID)
+            closedAny = true
+        }
+        if changed && !closedAny {
             onChange?()
         }
+        return closedAny
     }
 
     /// Terminates all open tmux slots for `hostID` and immediately rehydrates the active tab if it belongs to that host.
@@ -751,9 +845,28 @@ public final class TabSurfacePool {
             slot.terminate()
         }
         previewSlotsByHost.removeAll()
+        previewHostAccessTicks.removeAll()
         tabs.removeAll()
         activeTabID = nil
+        onHoverLinkChange?(nil)
         onChange?()
+    }
+
+    private func evictPreviewSlotsIfNeeded(keepingHostID: String) {
+        guard maxPreviewSlots < Int.max else { return }
+        let reserve = previewSlotsByHost[keepingHostID] == nil ? 1 : 0
+        while previewSlotsByHost.count + reserve > maxPreviewSlots {
+            let candidate = previewSlotsByHost.keys
+                .filter { $0 != keepingHostID }
+                .min { (previewHostAccessTicks[$0] ?? 0) < (previewHostAccessTicks[$1] ?? 0) }
+            guard let evictHostID = candidate,
+                  let evicted = previewSlotsByHost.removeValue(forKey: evictHostID)
+            else {
+                break
+            }
+            previewHostAccessTicks.removeValue(forKey: evictHostID)
+            evicted.terminate()
+        }
     }
 
     // MARK: - Private Helpers
@@ -1080,6 +1193,12 @@ public final class TabSurfacePool {
             guard let self, let tab else { return }
             self.closeLocalPane(paneID: slot.id, in: tab.id)
         }
+        slot.onHoverLinkChange = { [weak self, weak slot] url in
+            guard let self, let slot, let active = self.activeTab, self.activeSlot(for: active)?.id == slot.id else {
+                return
+            }
+            self.onHoverLinkChange?(url)
+        }
     }
 
     private func wireTmuxSlotCallbacks(_ slot: any TmuxSlotHandle) {
@@ -1088,6 +1207,11 @@ public final class TabSurfacePool {
         }
         slot.onLoadingChange = { [weak self] _ in
             self?.onChange?()
+        }
+        slot.onHoverLinkChange = { [weak self, weak slot] url in
+            guard let self, let slot else { return }
+            guard self.activeSurfaceSlots().contains(where: { $0.id == slot.id }) else { return }
+            self.onHoverLinkChange?(url)
         }
         if let reporter = slot as? any ConnectionStateReporting {
             reporter.onConnectionStateChange = { [weak self] _ in

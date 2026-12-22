@@ -19,6 +19,7 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
     public var onFocusChange: ((Bool) -> Void)?
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
+    public var onHoverLinkChange: ((String?) -> Void)?
 
     private let controller: TerminalController
     private let controlDir: String
@@ -352,7 +353,9 @@ extension TmuxTerminalSlot:
     TerminalSurfaceTitleDelegate,
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
-    TerminalSurfaceCloseDelegate
+    TerminalSurfaceCloseDelegate,
+    TerminalSurfaceOpenURLDelegate,
+    TerminalSurfaceHoverLinkDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
         // Keep tmux/custom sidebar name authoritative when non-empty; only backfill empty titles.
@@ -376,5 +379,13 @@ extension TmuxTerminalSlot:
     public func terminalDidClose(processAlive _: Bool) {
         guard !didTerminate else { return }
         onExit?(0)
+    }
+
+    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
+        NekoxURLOpener.openIfSupported(url)
+    }
+
+    public func terminalDidUpdateHoverLink(_ url: String?) {
+        onHoverLinkChange?(url)
     }
 }

@@ -150,6 +150,100 @@ public struct TmuxCCParser: Sendable {
         return out
     }
 
+    /// Strips Ghostty auto-generated terminal query replies (DA1/DA2/DA3/XTVERSION/OSC 10-12)
+    /// so `tmux -C` never feeds them back to a shell prompt via `send-keys -H`.
+    public static func stripTerminalQueryResponses(_ data: Data) -> Data {
+        guard !data.isEmpty, data.contains(0x1B) else { return data }
+        let bytes = Array(data)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+
+        var i = 0
+        let count = bytes.count
+
+        while i < count {
+            if bytes[i] == 0x1B, i + 1 < count {
+                let next = bytes[i + 1]
+
+                // DA1 (`ESC [ ? <0-9;>+ c`) or DA2 (`ESC [ > <0-9;>+ c`)
+                if next == 0x5B, i + 3 < count, (bytes[i + 2] == 0x3F || bytes[i + 2] == 0x3E) {
+                    var j = i + 3
+                    var hasDigit = false
+                    while j < count {
+                        let b = bytes[j]
+                        if b >= 0x30 && b <= 0x39 {
+                            hasDigit = true
+                            j += 1
+                        } else if b == 0x3B {
+                            j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if hasDigit, j < count, bytes[j] == 0x63 { // 'c'
+                        i = j + 1
+                        continue
+                    }
+                }
+
+                // DA3 (`ESC P ! | ... ST`) or XTVERSION (`ESC P > | ... ST`)
+                if next == 0x50, i + 3 < count,
+                   (bytes[i + 2] == 0x21 || bytes[i + 2] == 0x3E),
+                   bytes[i + 3] == 0x7C
+                {
+                    var j = i + 4
+                    var foundEnd: Int?
+                    while j < count {
+                        if bytes[j] == 0x07 {
+                            foundEnd = j + 1
+                            break
+                        }
+                        if bytes[j] == 0x1B, j + 1 < count, bytes[j + 1] == 0x5C {
+                            foundEnd = j + 2
+                            break
+                        }
+                        j += 1
+                    }
+                    if let end = foundEnd {
+                        i = end
+                        continue
+                    }
+                }
+
+                // OSC 10/11/12 color reply (`ESC ] (10|11|12) ; rgb:... (BEL|ST)`)
+                if next == 0x5D, i + 8 < count,
+                   bytes[i + 2] == 0x31,
+                   (bytes[i + 3] == 0x30 || bytes[i + 3] == 0x31 || bytes[i + 3] == 0x32),
+                   bytes[i + 4] == 0x3B,
+                   bytes[i + 5] == 0x72, bytes[i + 6] == 0x67, bytes[i + 7] == 0x62, bytes[i + 8] == 0x3A
+                {
+                    var j = i + 9
+                    var foundEnd: Int?
+                    while j < count {
+                        if bytes[j] == 0x07 {
+                            foundEnd = j + 1
+                            break
+                        }
+                        if bytes[j] == 0x1B, j + 1 < count, bytes[j + 1] == 0x5C {
+                            foundEnd = j + 2
+                            break
+                        }
+                        j += 1
+                    }
+                    if let end = foundEnd {
+                        i = end
+                        continue
+                    }
+                }
+            }
+
+            out.append(bytes[i])
+            i += 1
+        }
+
+        return out.count == bytes.count ? data : Data(out)
+    }
+
     /// Generates chunked `send-keys -H -t %<id> <hh> ...` commands for raw input bytes.
     public static func encodeSendKeysHex(
         paneID: String,

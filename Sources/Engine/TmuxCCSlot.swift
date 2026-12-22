@@ -80,6 +80,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     public var onFocusChange: ((Bool) -> Void)?
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
+    public var onHoverLinkChange: ((String?) -> Void)?
     public var onConnectionStateChange: ((CCConnectionState) -> Void)?
     public var onViewportSizeChange: ((_ paneID: String, _ columns: Int, _ rows: Int) -> Void)?
     public var onConnected: ((_ connection: TmuxCCConnection, _ windowID: String?, _ paneID: String) -> Void)?
@@ -222,11 +223,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let oldKey = activeKey
         let oldToken = activeToken
 
-        // Reset canvas in-place without destroying the Metal surface.
-        memorySession?.receive(Data("\u{1B}[?1049l\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8))
-
         if let conn = activeConnection, oldKey == targetKey {
             // Same session: unsubscribe old pane and subscribe new pane on the same `-C` pipe.
+            // Keep the previous frame on screen until the new atomic synchronized snapshot arrives.
             if let oldToken {
                 _ = await conn.unsubscribe(oldToken)
                 activeToken = nil
@@ -358,10 +357,11 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let bridge = ioBridge
         let session = InMemoryTerminalSession(
             write: { data in
-                guard !data.isEmpty else { return }
-                guard let target = bridge.enqueueOrGetTarget(data) else { return }
+                let cleaned = TmuxCCParser.stripTerminalQueryResponses(data)
+                guard !cleaned.isEmpty else { return }
+                guard let target = bridge.enqueueOrGetTarget(cleaned) else { return }
                 Task {
-                    try? await target.connection.sendInput(paneID: target.paneID, data: data)
+                    try? await target.connection.sendInput(paneID: target.paneID, data: cleaned)
                 }
             },
             resize: { [weak self] viewport in
@@ -410,10 +410,16 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let paneID = item.pane.paneID
         ioBridge.update(connection: conn, paneID: paneID)
 
+        let snap = ioBridge.snapshot()
+        let initialViewport: (columns: Int, rows: Int)? = (managesWindowSize && snap.columns > 1 && snap.rows > 1)
+            ? (snap.columns, snap.rows)
+            : nil
+
         do {
             let token = try await conn.subscribe(
                 paneID: paneID,
                 hydrate: true,
+                initialViewport: initialViewport,
                 onOutput: { [weak session] data in
                     session?.receive(data)
                 },
@@ -448,9 +454,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             }
 
             let resolvedWindowID = await conn.windowID(forPane: paneID)
-            let snap = ioBridge.snapshot()
-            if managesWindowSize, snap.columns > 1 && snap.rows > 1 {
-                await conn.setPaneViewportSize(paneID: paneID, columns: snap.columns, rows: snap.rows)
+            let postSnap = ioBridge.snapshot()
+            if managesWindowSize, postSnap.columns > 1 && postSnap.rows > 1 {
+                await conn.setPaneViewportSize(paneID: paneID, columns: postSnap.columns, rows: postSnap.rows)
             }
             if isVisibleNow {
                 terminalView.fitToSize()
@@ -558,7 +564,9 @@ extension TmuxCCSlot:
     TerminalSurfaceTitleDelegate,
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
-    TerminalSurfaceCloseDelegate
+    TerminalSurfaceCloseDelegate,
+    TerminalSurfaceOpenURLDelegate,
+    TerminalSurfaceHoverLinkDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
         guard title.isEmpty else { return }
@@ -581,5 +589,13 @@ extension TmuxCCSlot:
     public func terminalDidClose(processAlive _: Bool) {
         guard !didTerminate else { return }
         onExit?(0)
+    }
+
+    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
+        NekoxURLOpener.openIfSupported(url)
+    }
+
+    public func terminalDidUpdateHoverLink(_ url: String?) {
+        onHoverLinkChange?(url)
     }
 }

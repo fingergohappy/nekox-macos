@@ -219,6 +219,50 @@ private final class ReconnectingPillView: NSView {
     }
 }
 
+private final class HoverLinkPillView: NSView {
+    private let label = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.borderWidth = 0.5
+
+        label.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        label.lineBreakMode = .byTruncatingMiddle
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 22),
+            widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    func configure(url: String?, palette: NekoxThemePalette) {
+        guard let url, !url.isEmpty else {
+            isHidden = true
+            return
+        }
+        label.stringValue = url
+        label.textColor = palette.textSecondary.nsColor
+        layer?.backgroundColor = palette.bgHeader.nsColor.withAlphaComponent(0.94).cgColor
+        layer?.borderColor = palette.borderSubtle.nsColor.cgColor
+        isHidden = false
+    }
+}
+
 private final class EmptyStagePlaceholderView: NSView {
     private let titleLabel = NSTextField(labelWithString: "没有打开的终端 Tab")
     private let hintLabel = NSTextField(labelWithString: "⌘T 新建本机原生终端  ·  ⌥H 返回侧栏")
@@ -293,6 +337,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let stageHost = NSView()
     private let loadingOverlay = LoadingOverlayView()
     private let reconnectingPill = ReconnectingPillView()
+    private let hoverLinkPill = HoverLinkPillView()
     private let emptyPlaceholder = EmptyStagePlaceholderView()
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?
@@ -314,6 +359,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         pool.onChange = { [weak self] in
             self?.refreshUI()
+        }
+        pool.onHoverLinkChange = { [weak self] url in
+            guard let self, self.isViewLoaded else { return }
+            self.hoverLinkPill.configure(url: url, palette: self.themeRegistry.activePalette)
         }
     }
 
@@ -584,6 +633,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         loadingOverlay.isHidden = true
         reconnectingPill.translatesAutoresizingMaskIntoConstraints = false
         reconnectingPill.isHidden = true
+        hoverLinkPill.translatesAutoresizingMaskIntoConstraints = false
+        hoverLinkPill.isHidden = true
         emptyPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         emptyPlaceholder.layer?.cornerRadius = 10
         emptyPlaceholder.layer?.masksToBounds = true
@@ -597,6 +648,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
         view.addSubview(reconnectingPill)
+        view.addSubview(hoverLinkPill)
         view.addSubview(overlayHostView)
 
         NSLayoutConstraint.activate([
@@ -623,6 +675,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             reconnectingPill.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 10),
             reconnectingPill.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor, constant: -12),
 
+            hoverLinkPill.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor, constant: 10),
+            hoverLinkPill.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor, constant: -10),
+
             overlayHostView.topAnchor.constraint(equalTo: stageHost.topAnchor),
             overlayHostView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
             overlayHostView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
@@ -642,7 +697,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             emptyPlaceholder.isHidden = false
             loadingOverlay.isHidden = true
             reconnectingPill.isHidden = true
+            hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
             return
+        }
+
+        if mountedTabID != tab.id {
+            hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
         }
 
         emptyPlaceholder.isHidden = true

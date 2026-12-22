@@ -20,6 +20,7 @@ private final class OpsMockSlot: TmuxSlotHandle {
     var onFocusChange: ((Bool) -> Void)?
     var onExit: ((Int32) -> Void)?
     var onLoadingChange: ((Bool) -> Void)?
+    var onHoverLinkChange: ((String?) -> Void)?
 
     private(set) var terminateCount = 0
 

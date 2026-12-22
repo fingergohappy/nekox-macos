@@ -260,4 +260,24 @@ final class TmuxCCParserTests: XCTestCase {
             "\u{1B}[?1049h\u{1B}[0m\u{1B}[2J\u{1B}[Ha\r\nb\u{1B}[0m\u{1B}[2;2H\u{1B}[?25l"
         )
     }
+
+    func testStripTerminalQueryResponsesRemovesProbeRepliesOnly() {
+        let da1 = Data("\u{1B}[?62;22;52c".utf8)
+        XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(da1), Data())
+
+        let da2 = Data("\u{1B}[>1;10;0c".utf8)
+        XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(da2), Data())
+
+        let osc11 = Data("\u{1B}]11;rgb:ffff/ffff/ffff\u{07}".utf8)
+        XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(osc11), Data())
+
+        let osc10ST = Data("\u{1B}]10;rgb:0000/0000/0000\u{1B}\\".utf8)
+        XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(osc10ST), Data())
+
+        let mixed = Data("ls\u{1B}[?62;22;52c\r".utf8)
+        XCTAssertEqual(String(decoding: TmuxCCParser.stripTerminalQueryResponses(mixed), as: UTF8.self), "ls\r")
+
+        let normalKeys = Data("你好\u{1B}[A\u{03}\r".utf8)
+        XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(normalKeys), normalKeys)
+    }
 }
