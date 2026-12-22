@@ -34,6 +34,34 @@ public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable
         }
     }
 
+    public func hasSameStructure(as other: SplitNode<PaneID>) -> Bool {
+        switch (self, other) {
+        case let (.leaf(lhsID), .leaf(rhsID)):
+            lhsID == rhsID
+        case let (.split(lhsAxis, _, lhsFirst, lhsSecond), .split(rhsAxis, _, rhsFirst, rhsSecond)):
+            lhsAxis == rhsAxis
+                && lhsFirst.hasSameStructure(as: rhsFirst)
+                && lhsSecond.hasSameStructure(as: rhsSecond)
+        default:
+            false
+        }
+    }
+
+    public func hasMateriallyDifferentRatios(from other: SplitNode<PaneID>, tolerance: Double = 0.03) -> Bool {
+        switch (self, other) {
+        case let (.leaf(lhsID), .leaf(rhsID)):
+            return lhsID != rhsID
+        case let (.split(lhsAxis, lhsRatio, lhsFirst, lhsSecond), .split(rhsAxis, rhsRatio, rhsFirst, rhsSecond)):
+            if lhsAxis != rhsAxis || abs(lhsRatio - rhsRatio) > tolerance {
+                return true
+            }
+            return lhsFirst.hasMateriallyDifferentRatios(from: rhsFirst, tolerance: tolerance)
+                || lhsSecond.hasMateriallyDifferentRatios(from: rhsSecond, tolerance: tolerance)
+        default:
+            return true
+        }
+    }
+
     fileprivate func splitting(
         target: PaneID,
         axis: SplitAxis,

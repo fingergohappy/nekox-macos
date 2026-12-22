@@ -956,7 +956,11 @@ public final class TabSurfacePool {
             nextSlots[paneID] = slot
         }
 
-        let currentFocused = tab.tmuxSplitTree?.focusedPaneID
+        let previousRoot = tab.tmuxSplitTree?.root
+        let previousFocus = tab.tmuxSplitTree?.focusedPaneID
+        let previousPaneIDs = Set(tab.tmuxPaneSlots.keys)
+
+        let currentFocused = previousFocus
         let chosenFocus: String
         if let currentFocused, leafSet.contains(currentFocused) {
             chosenFocus = currentFocused
@@ -970,8 +974,13 @@ public final class TabSurfacePool {
 
         tab.tmuxPaneSlots = nextSlots
         tab.tmuxSplitTree = SplitTree(root: update.layout.root, focusedPaneID: chosenFocus)
-        syncVisibility()
-        onChange?()
+
+        let sameStructure = (previousRoot?.hasSameStructure(as: update.layout.root) ?? false) && previousPaneIDs == leafSet
+        let ratioChanged = previousRoot?.hasMateriallyDifferentRatios(from: update.layout.root, tolerance: 0.03) ?? true
+        if !sameStructure || ratioChanged || previousFocus != chosenFocus {
+            syncVisibility()
+            onChange?()
+        }
     }
 
     private func teardownPreviewSplits(in tab: ManagedTab) {

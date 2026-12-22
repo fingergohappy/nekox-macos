@@ -463,6 +463,7 @@ public actor TmuxCCConnection {
     private var pausedPanes = Set<String>()
     private var paneToWindowID: [String: String] = [:]
     private var lastWindowSizes: [String: (columns: Int, rows: Int)] = [:]
+    private var lastSentWindowSizes: [String: (columns: Int, rows: Int)] = [:]
     private var lastResizeSentAt: [String: ContinuousClock.Instant] = [:]
     private var pendingResizeTasks: [String: Task<Void, Never>] = [:]
     private var isManualDisconnect = false
@@ -543,6 +544,7 @@ public actor TmuxCCConnection {
         failAllPendingCommands(with: TmuxCCError.disconnected)
         parser.reset()
         pausedPanes.removeAll()
+        lastSentWindowSizes.removeAll()
         setState(.disconnected)
     }
 
@@ -750,6 +752,13 @@ public actor TmuxCCConnection {
 
         guard transport != nil, state == .connected else { return }
 
+        if pendingResizeTasks[key] == nil,
+           let sent = lastSentWindowSizes[key],
+           sent.columns == cols && sent.rows == rws
+        {
+            return
+        }
+
         if resizeThrottleMs <= 0 {
             sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: key)
             return
@@ -793,6 +802,7 @@ public actor TmuxCCConnection {
         failAllPendingCommands(with: TmuxCCError.disconnected)
         parser.reset()
         stderrRecent = ""
+        lastSentWindowSizes.removeAll()
 
         let invocation = ShellRunner.buildControlModeInvocation(
             host: host,
@@ -903,12 +913,16 @@ public actor TmuxCCConnection {
     private func flushPendingResize(key: String, windowID: String?) {
         pendingResizeTasks.removeValue(forKey: key)
         guard transport != nil, state == .connected, let size = lastWindowSizes[key] else { return }
+        if let sent = lastSentWindowSizes[key], sent.columns == size.columns && sent.rows == size.rows {
+            return
+        }
         sendResizeCommand(windowID: windowID, columns: size.columns, rows: size.rows, key: key)
     }
 
     private func sendResizeCommand(windowID: String?, columns: Int, rows: Int, key: String) {
         guard transport != nil else { return }
         lastResizeSentAt[key] = .now
+        lastSentWindowSizes[key] = (columns, rows)
         if let windowID, DiscoveryScripts.isValidWindowID(windowID) {
             enqueueFireAndForget("refresh-client -C \(windowID):\(columns)x\(rows)")
         } else {
@@ -1106,6 +1120,7 @@ public actor TmuxCCConnection {
         failAllPendingCommands(with: error)
         parser.reset()
         pausedPanes.removeAll()
+        lastSentWindowSizes.removeAll()
 
         // If disconnected manually or nobody is subscribed, stay disconnected cleanly.
         guard !isManualDisconnect, !subscribers.isEmpty else {

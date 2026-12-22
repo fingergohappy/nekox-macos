@@ -118,4 +118,29 @@ final class TmuxLayoutAndKeymapTests: XCTestCase {
         XCTAssertEqual(TmuxKeymap.commandWithTarget("kill-pane", paneID: "%370"), "kill-pane -t %370")
         XCTAssertEqual(TmuxKeymap.commandWithTarget("resize-pane -Z", paneID: "%1"), "resize-pane -t %1 -Z")
     }
+
+    func testSplitNodeStructureAndRatioTolerance() {
+        let base = SplitNode<String>.split(axis: .horizontal, ratio: 62.0 / 122.0, first: .leaf("%1"), second: .leaf("%2"))
+        let jitter = SplitNode<String>.split(axis: .horizontal, ratio: 62.0 / 123.0, first: .leaf("%1"), second: .leaf("%2"))
+        let resized = SplitNode<String>.split(axis: .horizontal, ratio: 40.0 / 122.0, first: .leaf("%1"), second: .leaf("%2"))
+        let rotated = SplitNode<String>.split(axis: .vertical, ratio: 62.0 / 122.0, first: .leaf("%1"), second: .leaf("%2"))
+        let threePanes = SplitNode<String>.split(
+            axis: .horizontal,
+            ratio: 0.5,
+            first: .leaf("%1"),
+            second: .split(axis: .vertical, ratio: 0.5, first: .leaf("%2"), second: .leaf("%3"))
+        )
+
+        XCTAssertTrue(base.hasSameStructure(as: jitter))
+        XCTAssertFalse(base.hasMateriallyDifferentRatios(from: jitter, tolerance: 0.03))
+
+        XCTAssertTrue(base.hasSameStructure(as: resized))
+        XCTAssertTrue(base.hasMateriallyDifferentRatios(from: resized, tolerance: 0.03))
+
+        XCTAssertFalse(base.hasSameStructure(as: rotated))
+        XCTAssertTrue(base.hasMateriallyDifferentRatios(from: rotated, tolerance: 0.03))
+
+        XCTAssertFalse(base.hasSameStructure(as: threePanes))
+        XCTAssertTrue(base.hasMateriallyDifferentRatios(from: threePanes, tolerance: 0.03))
+    }
 }

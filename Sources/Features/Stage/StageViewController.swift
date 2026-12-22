@@ -638,7 +638,10 @@ public final class StageViewController: NSViewController {
 
         case .committedTmux, .preview:
             if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty, tmuxTree.paneCount > 1 {
-                if mountedTabID != tab.id || mountedTmuxRoot != tmuxTree.root {
+                let sameStructure = mountedTabID == tab.id
+                    && (mountedTmuxRoot?.hasSameStructure(as: tmuxTree.root) ?? false)
+                    && !stageHost.subviews.isEmpty
+                if !sameStructure {
                     stageHost.subviews.forEach { $0.removeFromSuperview() }
                     pruneOrphanTmuxPaneContainers()
                     if let rootView = buildTmuxSplitView(from: tmuxTree.root, in: tab) {
@@ -664,6 +667,12 @@ public final class StageViewController: NSViewController {
                     mountedTabID = tab.id
                     mountedSlotID = nil
                     mountedLocalRoot = nil
+                    mountedTmuxRoot = tmuxTree.root
+                } else if view.window?.inLiveResize != true,
+                          let existingRoot = stageHost.subviews.first,
+                          (mountedTmuxRoot?.hasMateriallyDifferentRatios(from: tmuxTree.root, tolerance: 0.035) ?? false)
+                {
+                    updateSplitDividerRatios(in: existingRoot, from: tmuxTree.root)
                     mountedTmuxRoot = tmuxTree.root
                 }
                 updateActivePaneStyles()
@@ -840,6 +849,26 @@ public final class StageViewController: NSViewController {
         for subview in view.subviews {
             applySplitDividerPositions(in: subview)
         }
+    }
+
+    private func updateSplitDividerRatios(in view: NSView, from node: SplitNode<String>) {
+        guard let splitView = view as? ProportionalSplitView,
+              case let .split(_, ratio, first, second) = node,
+              splitView.arrangedSubviews.count == 2
+        else { return }
+
+        splitView.targetRatio = CGFloat(ratio)
+        let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
+        let currentFirst = splitView.isVertical
+            ? splitView.arrangedSubviews[0].frame.width
+            : splitView.arrangedSubviews[0].frame.height
+        if total > 10 && abs((currentFirst / total) - CGFloat(ratio)) > 0.035 {
+            let maxPos = max(1.0, total - splitView.dividerThickness - 1.0)
+            let clamped = min(max(total * CGFloat(ratio), 1.0), maxPos)
+            splitView.setPosition(clamped, ofDividerAt: 0)
+        }
+        updateSplitDividerRatios(in: splitView.arrangedSubviews[0], from: first)
+        updateSplitDividerRatios(in: splitView.arrangedSubviews[1], from: second)
     }
 
     private func pruneOrphanPaneContainers() {
