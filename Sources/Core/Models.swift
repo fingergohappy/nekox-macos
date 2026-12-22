@@ -290,6 +290,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var windowIndex: Int
     public var windowName: String
     public var paneIndex: Int
+    public var windowPaneCount: Int
     public var panePID: Int
     public var paneTTY: String
     public var fgCommand: String
@@ -312,6 +313,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         windowIndex: Int = 0,
         windowName: String = "",
         paneIndex: Int = 0,
+        windowPaneCount: Int = 1,
         panePID: Int = 0,
         paneTTY: String = "",
         fgCommand: String = "",
@@ -333,6 +335,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         self.windowIndex = windowIndex
         self.windowName = windowName
         self.paneIndex = paneIndex
+        self.windowPaneCount = max(1, windowPaneCount)
         self.panePID = panePID
         self.paneTTY = paneTTY
         self.fgCommand = fgCommand

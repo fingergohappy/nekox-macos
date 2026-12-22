@@ -203,6 +203,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let activeRouter = FocusRouter(initialZone: focusZone, targetWindow: window) { [weak self] action in
             self?.handleFocusAction(action)
         }
+        activeRouter.terminalKeyInterceptor = { [weak self] snapshot in
+            self?.handleTerminalKeyIntercept(snapshot) ?? false
+        }
         // Rebind focus router reference via a helper wrapper.
         wireRouter(activeRouter)
 
@@ -221,9 +224,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         stage.onOpenThemePicker = { [weak self] in
             self?.openThemePicker()
-        }
-        stage.onOpenSettings = { [weak self] in
-            self?.openSettings()
         }
         stage.onFocusSidebar = { [weak self] in
             self?.focusSidebar()
@@ -283,9 +283,110 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private var activeFocusRouter: FocusRouter?
+    private var tmuxPrefixArmed = false
+    private var tmuxPrefixTimeoutTask: Task<Void, Never>?
 
     private func wireRouter(_ router: FocusRouter) {
         self.activeFocusRouter = router
+    }
+
+    private func clearTmuxPrefixState() {
+        tmuxPrefixArmed = false
+        tmuxPrefixTimeoutTask?.cancel()
+        tmuxPrefixTimeoutTask = nil
+    }
+
+    private func handleTerminalKeyIntercept(_ snapshot: KeyEventSnapshot) -> Bool {
+        guard let tab = tabPool.activeTab,
+              tab.kind != .localNative,
+              let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+              let keymap = slot.cachedKeymap,
+              let chord = TmuxKeyChord.from(snapshot: snapshot)
+        else {
+            if tmuxPrefixArmed {
+                clearTmuxPrefixState()
+            }
+            return false
+        }
+
+        if tmuxPrefixArmed {
+            clearTmuxPrefixState()
+            if let binding = keymap.prefixBindings[chord] {
+                performTmuxBinding(binding, tab: tab, slot: slot)
+                return true
+            }
+            if keymap.isPrefix(chord) {
+                return false
+            }
+            return true
+        }
+
+        if keymap.isPrefix(chord) {
+            tmuxPrefixArmed = true
+            tmuxPrefixTimeoutTask?.cancel()
+            tmuxPrefixTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                self?.tmuxPrefixArmed = false
+            }
+            return true
+        }
+
+        if let binding = keymap.rootBindings[chord] {
+            performTmuxBinding(binding, tab: tab, slot: slot)
+            return true
+        }
+
+        return false
+    }
+
+    private func performTmuxBinding(_ binding: TmuxKeyBinding, tab: ManagedTab, slot: TmuxCCSlot) {
+        switch binding.action {
+        case .sendPrefix:
+            return
+
+        case let .selectPane(direction):
+            if let layout = tab.tmuxLayout, let tree = tab.tmuxSplitTree {
+                if let targetPane = TmuxLayoutParser.neighborPane(
+                    from: tree.focusedPaneID,
+                    direction: direction,
+                    in: layout
+                ) {
+                    tabPool.focusTmuxPane(paneID: targetPane, in: tab.id)
+                    stageViewController.focusActiveTerminal()
+                }
+                return
+            }
+            if let conn = slot.activeCCConnection {
+                let flag: String = switch direction {
+                case .left: "-L"
+                case .right: "-R"
+                case .up: "-U"
+                case .down: "-D"
+                }
+                Task { await conn.runControlCommand("select-pane \(flag)") }
+            }
+
+        case .lastPane:
+            if let prev = tab.previousFocusedTmuxPaneID,
+               let tree = tab.tmuxSplitTree,
+               tree.root.contains(prev)
+            {
+                tabPool.focusTmuxPane(paneID: prev, in: tab.id)
+                stageViewController.focusActiveTerminal()
+                return
+            }
+            if let conn = slot.activeCCConnection {
+                Task { await conn.runControlCommand("last-pane") }
+            }
+
+        case let .rawCommand(command):
+            let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+            let targeted = TmuxKeymap.commandWithTarget(command, paneID: activePaneID)
+            if let conn = slot.activeCCConnection {
+                Task { await conn.runControlCommand(targeted) }
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -716,12 +817,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     },
                     onUpdateConfig: { [weak self] mutate in
                         guard let self else { return }
+                        let beforeModes = Dictionary(
+                            uniqueKeysWithValues: self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) }
+                        )
                         mutate(&self.appState.config)
                         self.appState.config.normalize()
                         self.appState.showBareShells = self.appState.config.showBareShells
                         if self.appState.notificationsMuted != self.appState.config.disableNotifications {
                             self.appState.notificationsMuted = self.appState.config.disableNotifications
                             self.notificationManager.setMuted(self.appState.notificationsMuted)
+                        }
+                        var reboundAny = false
+                        for host in self.appState.config.hosts where beforeModes[host.id] != host.effectiveControlMode {
+                            self.tabPool.rebindHost(hostID: host.id)
+                            reboundAny = true
                         }
                         do {
                             try ConfigStore.save(self.appState.config)
@@ -730,6 +839,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                             model.errorMessage = error.localizedDescription
                         }
                         self.sidebarNav.sync(with: self.appState.projection)
+                        if reboundAny {
+                            self.stageViewController.refreshUI()
+                        }
                         self.refreshAllChrome()
                         self.renderActiveOverlay()
                     },
@@ -1109,9 +1221,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             stageViewController.selectTab(at: index, focusTerminal: false)
             focusTerminal()
         case .splitHorizontal:
-            stageViewController.splitFocused(axis: .horizontal)
+            if let tab = tabPool.activeTab,
+               tab.kind != .localNative,
+               let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+               let conn = slot.activeCCConnection
+            {
+                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+                Task {
+                    await conn.runControlCommand("split-window -t \(activePaneID) -h -c \"#{pane_current_path}\"")
+                }
+            } else {
+                stageViewController.splitFocused(axis: .horizontal)
+            }
         case .splitVertical:
-            stageViewController.splitFocused(axis: .vertical)
+            if let tab = tabPool.activeTab,
+               tab.kind != .localNative,
+               let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+               let conn = slot.activeCCConnection
+            {
+                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+                Task {
+                    await conn.runControlCommand("split-window -t \(activePaneID) -v -c \"#{pane_current_path}\"")
+                }
+            } else {
+                stageViewController.splitFocused(axis: .vertical)
+            }
         case .openSearchPalette:
             openSearchPalette()
         case .openSettings:
@@ -1407,10 +1541,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             onOpenHelp: { [weak self] in
                 guard let self else { return }
                 self.presentOverlay(.help)
-            },
-            onOpenSettings: { [weak self] in
-                guard let self else { return }
-                self.openSettings()
             }
         )
     }

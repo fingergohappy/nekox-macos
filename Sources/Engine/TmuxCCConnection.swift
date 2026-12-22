@@ -51,6 +51,20 @@ public struct PaneSubscriptionToken: Sendable, Hashable {
     }
 }
 
+public struct TmuxWindowLayoutUpdate: Sendable, Equatable {
+    public let windowID: String
+    public let layout: TmuxParsedLayout
+    public let isZoomed: Bool
+    public let activePaneID: String?
+
+    public init(windowID: String, layout: TmuxParsedLayout, isZoomed: Bool, activePaneID: String?) {
+        self.windowID = windowID
+        self.layout = layout
+        self.isZoomed = isZoomed
+        self.activePaneID = activePaneID
+    }
+}
+
 private enum CCTransportEvent: Sendable {
     case stdout(Data)
     case stderr(Data)
@@ -430,6 +444,7 @@ public actor TmuxCCConnection {
     public let reconnectBackoffSchedule: [TimeInterval]
 
     public private(set) var state: CCConnectionState = .disconnected
+    public private(set) var keymap: TmuxKeymap?
 
     private var onStructureEvent: (@Sendable () -> Void)?
     private var onRawEvent: (@Sendable (TmuxCCEvent) -> Void)?
@@ -444,6 +459,7 @@ public actor TmuxCCConnection {
     private var stderrRecent = ""
 
     private var subscribers: [UUID: PaneSubscriber] = [:]
+    private var layoutObservers: [UUID: (windowID: String, handler: @Sendable (TmuxWindowLayoutUpdate) -> Void)] = [:]
     private var pausedPanes = Set<String>()
     private var paneToWindowID: [String: String] = [:]
     private var lastWindowSizes: [String: (columns: Int, rows: Int)] = [:]
@@ -673,6 +689,51 @@ public actor TmuxCCConnection {
         paneToWindowID[paneID]
     }
 
+    public func addLayoutObserver(
+        windowID: String,
+        handler: @escaping @Sendable (TmuxWindowLayoutUpdate) -> Void
+    ) -> UUID {
+        let id = UUID()
+        layoutObservers[id] = (windowID: windowID, handler: handler)
+        return id
+    }
+
+    public func removeLayoutObserver(_ id: UUID) {
+        layoutObservers.removeValue(forKey: id)
+    }
+
+    public func fetchWindowLayout(paneID: String) async -> TmuxWindowLayoutUpdate? {
+        guard state == .connected, DiscoveryScripts.isValidPaneID(paneID) else { return nil }
+        let sep = DiscoveryScripts.paneFieldSep
+        let cmd = "display-message -p -t \(paneID) \"#{window_id}\(sep)#{window_zoomed_flag}\(sep)#{pane_id}\(sep)#{window_layout}\""
+        guard let raw = try? await sendCommand(cmd, timeout: 2.5) else { return nil }
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = line.components(separatedBy: sep)
+        guard parts.count >= 4 else { return nil }
+        let winID = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        let isZoomed = parts[1].trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        let activePane = parts[2].trimmingCharacters(in: .whitespacesAndNewlines)
+        let layoutRaw = parts[3...].joined(separator: sep)
+        guard DiscoveryScripts.isValidWindowID(winID),
+              let parsed = TmuxLayoutParser.parse(layoutRaw)
+        else { return nil }
+        for leaf in parsed.paneIDs {
+            paneToWindowID[leaf] = winID
+        }
+        return TmuxWindowLayoutUpdate(
+            windowID: winID,
+            layout: parsed,
+            isZoomed: isZoomed,
+            activePaneID: parsed.activePaneID ?? (DiscoveryScripts.isValidPaneID(activePane) ? activePane : nil)
+        )
+    }
+
+    public func runControlCommand(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, transport != nil else { return }
+        enqueueFireAndForget(trimmed)
+    }
+
     // MARK: - Throttled Window Sizing
 
     public func setPaneViewportSize(paneID: String, columns: Int, rows: Int) {
@@ -780,7 +841,23 @@ public actor TmuxCCConnection {
 
         setState(.connected)
         await refreshPaneWindowMap()
+        await loadKeymap()
         replayLastWindowSizes()
+    }
+
+    private func loadKeymap() async {
+        guard transport != nil, state == .connected else { return }
+        let prefixRaw = (try? await sendCommand("show-options -gv prefix", timeout: 2.0)) ?? ""
+        let prefix2Raw = (try? await sendCommand("show-options -gv prefix2", timeout: 2.0)) ?? ""
+        let prefixKeysRaw = (try? await sendCommand("list-keys -T prefix", timeout: 2.5)) ?? ""
+        let rootKeysRaw = (try? await sendCommand("list-keys -T root", timeout: 2.5)) ?? ""
+        guard !prefixRaw.isEmpty || !prefixKeysRaw.isEmpty || !rootKeysRaw.isEmpty else { return }
+        keymap = TmuxKeymap.parse(
+            prefixRaw: prefixRaw,
+            prefix2Raw: prefix2Raw,
+            prefixKeysRaw: prefixKeysRaw,
+            rootKeysRaw: rootKeysRaw
+        )
     }
 
     private func cleanupFailedConnection(generation activeGen: UInt64) {
@@ -900,9 +977,29 @@ public actor TmuxCCConnection {
             pausedPanes.remove(paneID)
             notifyPauseChange(paneID: paneID, paused: false)
 
+        case let .layoutChange(windowID, layoutStr, visibleLayoutStr, flags):
+            let isZoomed = flags.contains("Z")
+            let primaryRaw = isZoomed ? visibleLayoutStr : layoutStr
+            let secondaryRaw = isZoomed ? layoutStr : visibleLayoutStr
+            if let parsed = TmuxLayoutParser.parse(primaryRaw) ?? TmuxLayoutParser.parse(secondaryRaw) {
+                for leaf in parsed.paneIDs {
+                    paneToWindowID[leaf] = windowID
+                }
+                let update = TmuxWindowLayoutUpdate(
+                    windowID: windowID,
+                    layout: parsed,
+                    isZoomed: isZoomed,
+                    activePaneID: parsed.activePaneID
+                )
+                for observer in layoutObservers.values where observer.windowID == windowID {
+                    observer.handler(update)
+                }
+            }
+            scheduleStructureEvent()
+
         case .windowAdd, .windowClose, .windowRenamed,
              .unlinkedWindowAdd, .unlinkedWindowClose, .unlinkedWindowRenamed,
-             .layoutChange, .sessionChanged, .sessionsChanged:
+             .sessionChanged, .sessionsChanged:
             scheduleStructureEvent()
 
         case let .exit(reason):

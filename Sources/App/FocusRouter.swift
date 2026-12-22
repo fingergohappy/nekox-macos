@@ -146,6 +146,7 @@ public final class FocusRouter {
 
     public var zone: FocusZone
     public weak var targetWindow: NSWindow?
+    public var terminalKeyInterceptor: (@MainActor (KeyEventSnapshot) -> Bool)?
 
     private nonisolated(unsafe) var eventMonitor: Any?
     private let onAction: ActionHandler
@@ -176,6 +177,9 @@ public final class FocusRouter {
             let snapshot = KeyEventSnapshot(event: event)
             if let action = Self.route(snapshot, zone: self.zone) {
                 self.onAction(action)
+                return nil
+            }
+            if self.zone == .terminal, self.terminalKeyInterceptor?(snapshot) == true {
                 return nil
             }
             switch self.zone {

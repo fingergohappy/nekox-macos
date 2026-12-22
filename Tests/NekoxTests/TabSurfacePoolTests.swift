@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GhosttyTerminal
 @testable import Nekox
 import XCTest
 
@@ -256,6 +257,65 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertNil(committedTabs[2].tmuxSlot)
         XCTAssertEqual(pool.liveCommittedTmuxSurfaceCount, 12)
         XCTAssertEqual(pool.activeTabID, committedTabs[0].id)
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+    }
+
+    func testMultiPaneWindowCountsAndRoutesAwayFromControlMode() {
+        let host = HostConfig(id: "linux", label: "linux", ssh: "linux", controlMode: true)
+        let raw = [
+            DiscoveryScripts.markerPanes,
+            "%1<|NX|>dev<|NX|>1<|NX|>lead<|NX|>0<|NX|>100<|NX|>/dev/pts/1<|NX|>claude<|NX|>/tmp/app<|NX|>claude",
+            "%2<|NX|>dev<|NX|>1<|NX|>lead<|NX|>1<|NX|>101<|NX|>/dev/pts/2<|NX|>nvim<|NX|>/tmp/app<|NX|>nvim",
+            "%3<|NX|>dev<|NX|>2<|NX|>solo<|NX|>0<|NX|>102<|NX|>/dev/pts/3<|NX|>claude<|NX|>/tmp/solo<|NX|>claude",
+            DiscoveryScripts.markerPS,
+        ].joined(separator: "\n")
+
+        let (panes, _) = DiscoveryEngine.parseHostOutput(host: host, raw: raw)
+        XCTAssertEqual(panes.count, 3)
+        XCTAssertEqual(panes[0].windowPaneCount, 2)
+        XCTAssertEqual(panes[1].windowPaneCount, 2)
+        XCTAssertEqual(panes[2].windowPaneCount, 1)
+
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let ccManager = TmuxCCSessionManager()
+        let liveFactory = LiveTabSurfaceSlotFactory(
+            controller: controller,
+            ccSessionManager: ccManager,
+            hostConfigProvider: { _ in host }
+        )
+
+        let splitItem = AgentItem(key: "linux:%1", pane: panes[0], provider: .claude, state: .idle, displayName: "lead")
+        let soloItem = AgentItem(key: "linux:%3", pane: panes[2], provider: .claude, state: .idle, displayName: "solo")
+        // Multi-pane windows now stay on tmux -C so Ghostty renders native splits side-by-side.
+        XCTAssertTrue(liveFactory.prefersControlMode(for: splitItem))
+        XCTAssertTrue(liveFactory.prefersControlMode(for: soloItem))
+    }
+
+    func testRebindHostTerminatesOldSlotsAndRehydratesActiveTab() {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+
+        let item1 = makeItem(hostID: "linux", paneID: "%1")
+        let item2 = makeItem(hostID: "linux", paneID: "%2")
+        let other = makeItem(hostID: "mini", paneID: "%9")
+
+        let tab1 = pool.commit(item: item1, activate: true)
+        let tab2 = pool.commit(item: item2, activate: false)
+        let otherTab = pool.commit(item: other, activate: false)
+
+        let oldSlot1 = tab1.tmuxSlot as? MockSurfaceSlot
+        let oldSlot2 = tab2.tmuxSlot as? MockSurfaceSlot
+        let otherSlot = otherTab.tmuxSlot as? MockSurfaceSlot
+
+        pool.rebindHost(hostID: "linux")
+
+        XCTAssertEqual(oldSlot1?.terminateCount, 1)
+        XCTAssertEqual(oldSlot2?.terminateCount, 1)
+        XCTAssertEqual(otherSlot?.terminateCount, 0)
+        XCTAssertNotNil(tab1.tmuxSlot)
+        XCTAssertTrue(tab1.tmuxSlot !== oldSlot1)
+        XCTAssertNil(tab2.tmuxSlot)
+        XCTAssertTrue(otherTab.tmuxSlot === otherSlot)
         assertOnlyActiveTabVisible(in: pool, factory: factory)
     }
 }

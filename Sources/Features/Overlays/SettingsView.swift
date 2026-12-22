@@ -592,7 +592,7 @@ public struct SettingsView: View {
     private var hostsContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                sectionLabel("主机 tmux -C 流式模式（新打开 Tab 生效）")
+                sectionLabel("主机 tmux -C 流式模式（立即生效）")
                 Spacer()
                 Button(action: onOpenConfigFile) {
                     HStack(spacing: 5) {
@@ -653,7 +653,7 @@ public struct SettingsView: View {
                                                 cfg.hosts[idx].controlMode = newValue
                                             }
                                         }
-                                        model.statusMessage = "\(host.effectiveLabel) 的 tmux -C 已\(newValue ? "开启" : "关闭")（新 Tab 生效）"
+                                        model.statusMessage = "\(host.effectiveLabel) 的 tmux -C 已\(newValue ? "开启" : "关闭")（已立即重连）"
                                     }
                                 )
                             )

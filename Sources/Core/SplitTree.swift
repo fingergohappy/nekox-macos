@@ -98,9 +98,9 @@ public struct SplitTree<PaneID: Hashable & Sendable>: Sendable, Equatable {
         self.focusedPaneID = rootPaneID
     }
 
-    private init(root: SplitNode<PaneID>, focusedPaneID: PaneID) {
+    public init(root: SplitNode<PaneID>, focusedPaneID: PaneID) {
         self.root = root
-        self.focusedPaneID = focusedPaneID
+        self.focusedPaneID = root.contains(focusedPaneID) ? focusedPaneID : (root.paneIDs.first ?? focusedPaneID)
     }
 
     public var paneIDs: [PaneID] {

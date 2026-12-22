@@ -81,6 +81,20 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
     public var onConnectionStateChange: ((CCConnectionState) -> Void)?
+    public var onViewportSizeChange: ((_ paneID: String, _ columns: Int, _ rows: Int) -> Void)?
+    public var onConnected: ((_ connection: TmuxCCConnection, _ windowID: String?, _ paneID: String) -> Void)?
+
+    public var managesWindowSize: Bool = true
+    public private(set) var cachedKeymap: TmuxKeymap?
+
+    public var activeCCConnection: TmuxCCConnection? {
+        activeConnection
+    }
+
+    public var lastViewportSize: (columns: Int, rows: Int) {
+        let snap = ioBridge.snapshot()
+        return (snap.columns, snap.rows)
+    }
 
     private let controller: TerminalController
     private let controlDir: String
@@ -342,13 +356,17 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                     try? await target.connection.sendInput(paneID: target.paneID, data: data)
                 }
             },
-            resize: { viewport in
+            resize: { [weak self] viewport in
                 let cols = Int(viewport.columns)
                 let rows = Int(viewport.rows)
                 bridge.updateSize(columns: cols, rows: rows)
                 let snap = bridge.snapshot()
-                guard let conn = snap.connection, !snap.paneID.isEmpty else { return }
-                Task {
+                Task { @MainActor [weak self] in
+                    guard let self, !self.didTerminate else { return }
+                    if !snap.paneID.isEmpty {
+                        self.onViewportSizeChange?(snap.paneID, cols, rows)
+                    }
+                    guard self.managesWindowSize, let conn = snap.connection, !snap.paneID.isEmpty else { return }
                     await conn.setPaneViewportSize(paneID: snap.paneID, columns: cols, rows: rows)
                 }
             }
@@ -410,6 +428,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 return
             }
             activeToken = token
+            cachedKeymap = await conn.keymap
             setConnectionState(await conn.state)
             setLoading(false)
 
@@ -420,14 +439,16 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 }
             }
 
+            let resolvedWindowID = await conn.windowID(forPane: paneID)
             let snap = ioBridge.snapshot()
-            if snap.columns > 1 && snap.rows > 1 {
+            if managesWindowSize, snap.columns > 1 && snap.rows > 1 {
                 await conn.setPaneViewportSize(paneID: paneID, columns: snap.columns, rows: snap.rows)
             }
             if isVisibleNow {
                 terminalView.fitToSize()
                 await resumeIfPaused()
             }
+            onConnected?(conn, resolvedWindowID, paneID)
         } catch {
             guard !didTerminate else { return }
             NSLog("Nekox failed to subscribe pane %@, falling back to grouped PTY: %@", paneID, String(describing: error))

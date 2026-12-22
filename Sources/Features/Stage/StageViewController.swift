@@ -242,7 +242,6 @@ public final class StageViewController: NSViewController {
     public var onOpenSearch: (() -> Void)?
     public var onCycleAppearance: (() -> Void)?
     public var onOpenThemePicker: (() -> Void)?
-    public var onOpenSettings: (() -> Void)?
 
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
@@ -254,9 +253,11 @@ public final class StageViewController: NSViewController {
     private var overlayHostingView: NSHostingView<AnyView>?
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
+    private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
     private var mountedSlotID: UUID?
     private var mountedTabID: UUID?
     private var mountedLocalRoot: SplitNode<UUID>?
+    private var mountedTmuxRoot: SplitNode<String>?
     private var wasLoadingOverlayVisible = false
     private nonisolated(unsafe) var clickMonitor: Any?
 
@@ -410,9 +411,11 @@ public final class StageViewController: NSViewController {
     public func terminateAll() {
         pool.terminateAll()
         paneContainers.removeAll()
+        tmuxPaneContainers.removeAll()
         mountedSlotID = nil
         mountedTabID = nil
         mountedLocalRoot = nil
+        mountedTmuxRoot = nil
     }
 
     public func applyTheme() {
@@ -496,9 +499,6 @@ public final class StageViewController: NSViewController {
             },
             onOpenThemePicker: { [weak self] in
                 self?.onOpenThemePicker?()
-            },
-            onOpenSettings: { [weak self] in
-                self?.onOpenSettings?()
             }
         )
 
@@ -583,6 +583,7 @@ public final class StageViewController: NSViewController {
             mountedTabID = nil
             mountedSlotID = nil
             mountedLocalRoot = nil
+            mountedTmuxRoot = nil
             emptyPlaceholder.isHidden = false
             loadingOverlay.isHidden = true
             reconnectingPill.isHidden = true
@@ -611,34 +612,60 @@ public final class StageViewController: NSViewController {
                     mountedTabID = tab.id
                     mountedSlotID = nil
                     mountedLocalRoot = root
+                    mountedTmuxRoot = nil
                 }
                 updateActivePaneStyles()
             }
 
         case .committedTmux, .preview:
-            guard let slot = pool.activeSlot(for: tab), let contentView = slot.nsView else {
-                stageHost.subviews.forEach { $0.removeFromSuperview() }
-                mountedTabID = tab.id
-                mountedSlotID = nil
-                mountedLocalRoot = nil
-                updateLoadingOverlay()
-                return
-            }
-            if mountedTabID != tab.id || mountedSlotID != slot.id || contentView.superview !== stageHost {
-                stageHost.subviews.forEach { $0.removeFromSuperview() }
-                contentView.removeFromSuperview()
-                contentView.translatesAutoresizingMaskIntoConstraints = false
-                stageHost.addSubview(contentView)
-                NSLayoutConstraint.activate([
-                    contentView.topAnchor.constraint(equalTo: stageHost.topAnchor),
-                    contentView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-                    contentView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-                    contentView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
-                ])
-                stageHost.layoutSubtreeIfNeeded()
-                mountedTabID = tab.id
-                mountedSlotID = slot.id
-                mountedLocalRoot = nil
+            if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty, tmuxTree.paneCount > 1 {
+                if mountedTabID != tab.id || mountedTmuxRoot != tmuxTree.root {
+                    stageHost.subviews.forEach { $0.removeFromSuperview() }
+                    pruneOrphanTmuxPaneContainers()
+                    if let rootView = buildTmuxSplitView(from: tmuxTree.root, in: tab) {
+                        rootView.translatesAutoresizingMaskIntoConstraints = false
+                        stageHost.addSubview(rootView)
+                        NSLayoutConstraint.activate([
+                            rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
+                            rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+                            rootView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+                            rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+                        ])
+                        stageHost.layoutSubtreeIfNeeded()
+                    }
+                    mountedTabID = tab.id
+                    mountedSlotID = nil
+                    mountedLocalRoot = nil
+                    mountedTmuxRoot = tmuxTree.root
+                }
+                updateActivePaneStyles()
+            } else {
+                guard let slot = pool.activeSlot(for: tab), let contentView = slot.nsView else {
+                    stageHost.subviews.forEach { $0.removeFromSuperview() }
+                    mountedTabID = tab.id
+                    mountedSlotID = nil
+                    mountedLocalRoot = nil
+                    mountedTmuxRoot = nil
+                    updateLoadingOverlay()
+                    return
+                }
+                if mountedTabID != tab.id || mountedSlotID != slot.id || mountedTmuxRoot != nil || contentView.superview !== stageHost {
+                    stageHost.subviews.forEach { $0.removeFromSuperview() }
+                    contentView.removeFromSuperview()
+                    contentView.translatesAutoresizingMaskIntoConstraints = false
+                    stageHost.addSubview(contentView)
+                    NSLayoutConstraint.activate([
+                        contentView.topAnchor.constraint(equalTo: stageHost.topAnchor),
+                        contentView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+                        contentView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+                        contentView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+                    ])
+                    stageHost.layoutSubtreeIfNeeded()
+                    mountedTabID = tab.id
+                    mountedSlotID = slot.id
+                    mountedLocalRoot = nil
+                    mountedTmuxRoot = nil
+                }
             }
         }
 
@@ -720,6 +747,51 @@ public final class StageViewController: NSViewController {
         }
     }
 
+    private func buildTmuxSplitView(from node: SplitNode<String>, in tab: ManagedTab) -> NSView? {
+        switch node {
+        case let .leaf(paneID):
+            guard let slot = tab.tmuxPaneSlots[paneID], let contentView = slot.nsView else { return nil }
+            let containerKey = "\(tab.id.uuidString):\(paneID)"
+            let container = tmuxPaneContainers[containerKey] ?? {
+                let created = SplitPaneContainerView(paneID: slot.id, contentView: contentView)
+                created.onMouseDown = { [weak self, weak tab] _ in
+                    guard let self, let tab else { return }
+                    self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
+                    self.onFocusTerminal?()
+                    self.updateActivePaneStyles()
+                }
+                tmuxPaneContainers[containerKey] = created
+                return created
+            }()
+            container.removeFromSuperview()
+            container.translatesAutoresizingMaskIntoConstraints = true
+            return container
+
+        case let .split(axis, ratio, first, second):
+            guard let firstView = buildTmuxSplitView(from: first, in: tab),
+                  let secondView = buildTmuxSplitView(from: second, in: tab)
+            else {
+                return buildTmuxSplitView(from: first, in: tab) ?? buildTmuxSplitView(from: second, in: tab)
+            }
+            let splitView = ProportionalSplitView()
+            splitView.isVertical = (axis == .horizontal)
+            splitView.dividerStyle = .thin
+            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor
+            splitView.addArrangedSubview(firstView)
+            splitView.addArrangedSubview(secondView)
+            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
+            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+
+            DispatchQueue.main.async { [weak splitView] in
+                guard let splitView else { return }
+                let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
+                guard total > 10 else { return }
+                splitView.setPosition(total * CGFloat(ratio), ofDividerAt: 0)
+            }
+            return splitView
+        }
+    }
+
     private func pruneOrphanPaneContainers() {
         var livePaneIDs = Set<UUID>()
         for tab in pool.tabs where tab.kind == .localNative {
@@ -728,19 +800,43 @@ public final class StageViewController: NSViewController {
         paneContainers = paneContainers.filter { livePaneIDs.contains($0.key) }
     }
 
+    private func pruneOrphanTmuxPaneContainers() {
+        var liveKeys = Set<String>()
+        for tab in pool.tabs where tab.kind != .localNative {
+            for paneID in tab.tmuxPaneSlots.keys {
+                liveKeys.insert("\(tab.id.uuidString):\(paneID)")
+            }
+        }
+        tmuxPaneContainers = tmuxPaneContainers.filter { liveKeys.contains($0.key) }
+    }
+
     private func updateActivePaneStyles() {
-        guard let tab = pool.activeTab, tab.kind == .localNative, let tree = tab.splitTree else { return }
+        guard let tab = pool.activeTab else { return }
         let palette = themeRegistry.activePalette
-        let showsSplitBorder = tree.paneCount > 1
-        let focusedID = tree.focusedPaneID
-        for paneID in tab.localSlots.keys {
-            paneContainers[paneID]?.applyStyle(
-                isFocused: paneID == focusedID,
-                showsSplitBorder: showsSplitBorder,
-                accentColor: palette.borderFocusTerminal.nsColor,
-                subtleBorderColor: palette.borderSubtle.nsColor,
-                backgroundColor: palette.bgTerminal.nsColor
-            )
+        if tab.kind == .localNative, let tree = tab.splitTree {
+            let showsSplitBorder = tree.paneCount > 1
+            let focusedID = tree.focusedPaneID
+            for paneID in tab.localSlots.keys {
+                paneContainers[paneID]?.applyStyle(
+                    isFocused: paneID == focusedID,
+                    showsSplitBorder: showsSplitBorder,
+                    accentColor: palette.borderFocusTerminal.nsColor,
+                    subtleBorderColor: palette.borderSubtle.nsColor,
+                    backgroundColor: palette.bgTerminal.nsColor
+                )
+            }
+        } else if let tree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty {
+            let showsSplitBorder = tree.paneCount > 1
+            let focusedID = tree.focusedPaneID
+            for paneID in tab.tmuxPaneSlots.keys {
+                tmuxPaneContainers["\(tab.id.uuidString):\(paneID)"]?.applyStyle(
+                    isFocused: paneID == focusedID,
+                    showsSplitBorder: showsSplitBorder,
+                    accentColor: palette.borderFocusTerminal.nsColor,
+                    subtleBorderColor: palette.borderSubtle.nsColor,
+                    backgroundColor: palette.bgTerminal.nsColor
+                )
+            }
         }
     }
 
@@ -775,13 +871,27 @@ public final class StageViewController: NSViewController {
                 self.onFocusTerminal?()
             }
 
-            if let tab = self.pool.activeTab, tab.kind == .localNative {
-                for (paneID, container) in self.paneContainers where tab.localSlots[paneID] != nil {
-                    let point = container.convert(location, from: nil)
-                    if container.bounds.contains(point) {
-                        self.pool.focusLocalPane(paneID: paneID, in: tab.id)
-                        self.updateActivePaneStyles()
-                        break
+            if let tab = self.pool.activeTab {
+                if tab.kind == .localNative {
+                    for (paneID, container) in self.paneContainers where tab.localSlots[paneID] != nil {
+                        let point = container.convert(location, from: nil)
+                        if container.bounds.contains(point) {
+                            self.pool.focusLocalPane(paneID: paneID, in: tab.id)
+                            self.updateActivePaneStyles()
+                            break
+                        }
+                    }
+                } else if !tab.tmuxPaneSlots.isEmpty {
+                    let prefix = "\(tab.id.uuidString):"
+                    for (key, container) in self.tmuxPaneContainers where key.hasPrefix(prefix) {
+                        let paneID = String(key.dropFirst(prefix.count))
+                        guard tab.tmuxPaneSlots[paneID] != nil else { continue }
+                        let point = container.convert(location, from: nil)
+                        if container.bounds.contains(point) {
+                            self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
+                            self.updateActivePaneStyles()
+                            break
+                        }
                     }
                 }
             }

@@ -82,7 +82,6 @@ public struct SidebarView: View {
     public let onTogglePeekHidden: () -> Void
     public let onToggleMute: () -> Void
     public let onOpenHelp: () -> Void
-    public let onOpenSettings: () -> Void
 
     private var palette: NekoxThemePalette {
         chromeState.palette
@@ -118,8 +117,7 @@ public struct SidebarView: View {
         onCycleHostFilter: @escaping () -> Void,
         onTogglePeekHidden: @escaping () -> Void = {},
         onToggleMute: @escaping () -> Void = {},
-        onOpenHelp: @escaping () -> Void = {},
-        onOpenSettings: @escaping () -> Void = {}
+        onOpenHelp: @escaping () -> Void = {}
     ) {
         self.appState = appState
         self.navModel = navModel
@@ -135,7 +133,6 @@ public struct SidebarView: View {
         self.onTogglePeekHidden = onTogglePeekHidden
         self.onToggleMute = onToggleMute
         self.onOpenHelp = onOpenHelp
-        self.onOpenSettings = onOpenSettings
     }
 
     public var body: some View {
@@ -841,13 +838,6 @@ public struct SidebarView: View {
                 .buttonStyle(.plain)
                 .help("已静音 (M 恢复)")
             }
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            .buttonStyle(.plain)
-            .help("设置 (⌘,)")
         }
         .padding(.horizontal, 10)
         .frame(height: 36)

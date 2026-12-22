@@ -216,6 +216,16 @@ public actor DiscoveryEngine {
             ))
         }
 
+        var windowCounts: [String: Int] = [:]
+        for pane in panes {
+            let winKey = "\(pane.session)\u{0}\(pane.windowIndex)"
+            windowCounts[winKey, default: 0] += 1
+        }
+        for i in panes.indices {
+            let winKey = "\(panes[i].session)\u{0}\(panes[i].windowIndex)"
+            panes[i].windowPaneCount = windowCounts[winKey] ?? 1
+        }
+
         let tree = parseProcessTree(psLines.joined(separator: "\n"))
         return (panes, tree)
     }
