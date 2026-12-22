@@ -97,200 +97,135 @@ public struct TabBarView: View {
             // Traffic lights live in the tab bar only when sidebar is collapsed (Zen mode).
             if isZenMode {
                 Color.clear
-                    .frame(width: 78, height: 38)
+                    .frame(width: 78, height: 40)
             } else {
                 Color.clear
-                    .frame(width: 8, height: 38)
+                    .frame(width: 10, height: 40)
             }
 
             // Hybrid tab strip (committed tmux + local native + single italic preview)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                         TabChipView(
                             tab: tab,
                             tabIndex: index < 9 ? index + 1 : nil,
                             palette: palette,
-                            isTerminalFocused: isTerminalFocused,
                             onSelect: { onSelectTab(tab.id) },
                             onClose: { onCloseTab(tab.id) }
                         )
                     }
 
-                    Button(action: onNewTab) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("⌘T")
-                                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .foregroundStyle(palette.textMuted.swiftUIColor)
-                        }
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(palette.bgElevated.swiftUIColor.opacity(0.65))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Local Tab (⌘T)")
+                    HeaderIconButton(
+                        systemName: "plus",
+                        palette: palette,
+                        helpText: "New Local Tab (⌘T)",
+                        fontSize: 11.5,
+                        action: onNewTab
+                    )
                     .padding(.leading, 2)
                 }
-                .padding(.vertical, 5)
+                .padding(.vertical, 6)
                 .padding(.trailing, 8)
             }
 
             Spacer(minLength: 8)
 
-            // Trailing status badges
-            HStack(spacing: 6) {
+            // Trailing minimal icon actions
+            HStack(spacing: 4) {
                 if isThemePreviewing {
-                    Text("预览中: \(palette.name.uppercased())")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    Text("Preview · \(palette.name)")
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
                         .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(0.38), lineWidth: 1)
+                            Capsule(style: .continuous)
+                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
                         )
                         .fixedSize()
                 } else if isZenMode {
-                    pillBadge(
-                        text: "ZEN · 100%",
-                        dotColor: palette.stateDone.swiftUIColor,
-                        textColor: palette.stateDone.swiftUIColor,
-                        bgColor: palette.stateDone.swiftUIColor.opacity(palette.isDark ? 0.14 : 0.10),
-                        borderColor: palette.stateDone.swiftUIColor.opacity(0.30)
+                    HeaderIconButton(
+                        systemName: "sidebar.left",
+                        palette: palette,
+                        helpText: "Expand Sidebar (⌥H)",
+                        badgeColor: attentionCount > 0 ? palette.stateWaiting.swiftUIColor : nil,
+                        action: onFocusSidebar
                     )
-                    if attentionCount > 0 {
-                        Button(action: onFocusSidebar) {
-                            HStack(spacing: 4) {
-                                Text("◆ \(attentionCount) 待处理")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(palette.stateWaiting.swiftUIColor)
-                            }
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.15 : 0.11))
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(palette.stateWaiting.swiftUIColor.opacity(0.32), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    hintButton(key: "⌥H", label: "展开侧栏", action: onFocusSidebar)
+                    HeaderIconButton(
+                        systemName: "magnifyingglass",
+                        palette: palette,
+                        helpText: "Quick Jump (⌘K)",
+                        action: onOpenSearch
+                    )
                 } else {
-                    hintButton(key: "⌘K", label: "跳转", action: onOpenSearch)
-                    if isTerminalFocused {
-                        pillBadge(
-                            text: "TERMINAL",
-                            dotColor: palette.borderFocusTerminal.swiftUIColor,
-                            textColor: palette.borderFocusTerminal.swiftUIColor,
-                            bgColor: palette.borderFocusTerminal.swiftUIColor.opacity(palette.isDark ? 0.14 : 0.10),
-                            borderColor: palette.borderFocusTerminal.swiftUIColor.opacity(0.32)
-                        )
-                        hintButton(key: "⌥H", label: "列表", action: onFocusSidebar)
-                    } else {
-                        hintButton(key: "⌥L", label: "进终端", action: onFocusTerminal)
-                    }
-
-                    Button(action: { (onOpenThemePicker ?? onCycleAppearance)() }) {
-                        Text(themeBadgeText ?? appearanceMode.shortBadge)
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
-                            .padding(.horizontal, 6)
-                            .frame(height: 22)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(palette.bgElevated.swiftUIColor.opacity(0.75))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Choose Theme (T in sidebar)")
+                    HeaderIconButton(
+                        systemName: "magnifyingglass",
+                        palette: palette,
+                        helpText: "Quick Jump (⌘K)",
+                        action: onOpenSearch
+                    )
+                    HeaderIconButton(
+                        systemName: "paintpalette",
+                        palette: palette,
+                        helpText: "Themes (T)",
+                        action: { (onOpenThemePicker ?? onCycleAppearance)() }
+                    )
                 }
             }
-            .padding(.trailing, 12)
+            .padding(.trailing, 10)
         }
-        .frame(height: 38)
+        .frame(height: 40)
         .background(palette.bgHeader.swiftUIColor)
         .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor)
-                .frame(height: 1)
+                .fill(palette.borderSubtle.swiftUIColor.opacity(0.70))
+                .frame(height: 0.5)
         }
     }
+}
 
-    private func pillBadge(
-        text: String,
-        dotColor: Color,
-        textColor: Color,
-        bgColor: Color,
-        borderColor: Color
-    ) -> some View {
-        HStack(spacing: 4.5) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 5.5, height: 5.5)
-            Text(text)
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .tracking(0.4)
-                .foregroundStyle(textColor)
-        }
-        .padding(.horizontal, 7)
-        .frame(height: 22)
-        .background(
-            Capsule(style: .continuous)
-                .fill(bgColor)
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
-        )
-        .fixedSize()
-    }
+private struct HeaderIconButton: View {
+    let systemName: String
+    let palette: NekoxThemePalette
+    let helpText: String
+    var fontSize: CGFloat = 12
+    var badgeColor: Color? = nil
+    let action: () -> Void
 
-    private func hintButton(key: String, label: String, action: @escaping () -> Void) -> some View {
+    @State private var isHovered = false
+
+    var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Text(key)
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(palette.isDark ? Color(white: 0.145) : Color.white)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-                    )
-                Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
+            Image(systemName: systemName)
+                .font(.system(size: fontSize, weight: .medium))
+                .foregroundStyle(isHovered ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .fill(
+                            isHovered
+                                ? palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06)
+                                : Color.clear
+                        )
+                )
+                .overlay(alignment: .topTrailing) {
+                    if let badgeColor {
+                        Circle()
+                            .fill(badgeColor)
+                            .frame(width: 5.5, height: 5.5)
+                            .padding(.top, 4.5)
+                            .padding(.trailing, 4.5)
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .help(helpText)
+        .onHover { hovering in
+            isHovered = hovering
+        }
     }
 }
 
@@ -298,24 +233,24 @@ private struct TabChipView: View {
     let tab: TabBarItemModel
     let tabIndex: Int?
     let palette: NekoxThemePalette
-    let isTerminalFocused: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
 
     @State private var isHovered = false
+    @State private var isCloseHovered = false
 
     var body: some View {
         HStack(spacing: 6) {
             if let tabIndex {
                 Text("\(tabIndex)")
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.45))
             }
 
             leadingGlyph
 
             Text(tab.title)
-                .font(.system(size: 11.8, weight: tab.isActive ? .semibold : .regular))
+                .font(.system(size: 12, weight: tab.isActive ? .medium : .regular))
                 .italic(tab.kind == .preview)
                 .foregroundStyle(
                     tab.isActive
@@ -327,54 +262,55 @@ private struct TabChipView: View {
                 .frame(maxWidth: 170, alignment: .leading)
 
             if !tab.subtitleHost.isEmpty && tab.kind != .preview {
-                Text(tab.subtitleHost)
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                            .fill(palette.bgElevated.swiftUIColor)
-                    )
+                Text("· \(tab.subtitleHost)")
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.70))
                     .fixedSize()
             }
 
-            if tab.kind == .localNative && tab.paneCount > 1 {
-                Text("⌘D×\(tab.paneCount)")
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.borderFocusTerminal.swiftUIColor)
+            if tab.paneCount > 1 {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
                     .fixedSize()
             }
 
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
-                    .frame(width: 14, height: 14)
-                    .contentShape(Rectangle())
+                    .foregroundStyle(isCloseHovered ? palette.textPrimary.swiftUIColor : palette.textMuted.swiftUIColor)
+                    .frame(width: 16, height: 16)
+                    .background(
+                        Circle()
+                            .fill(
+                                isCloseHovered
+                                    ? palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.12 : 0.08)
+                                    : Color.clear
+                            )
+                    )
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .opacity(tab.isActive || isHovered ? 0.95 : 0.35)
+            .opacity(tab.isActive || isHovered ? 0.75 : 0)
+            .onHover { hovering in
+                isCloseHovered = hovering
+            }
             .help(tab.kind == .localNative ? "Close Tab (⌘W)" : "Detach Viewer Tab (⌘W)")
         }
-        .padding(.leading, 9)
+        .padding(.leading, 10)
         .padding(.trailing, 7)
-        .frame(height: 26)
+        .frame(height: 28)
         .background(backgroundShape)
         .overlay(borderShape)
-        .overlay(alignment: .bottom) {
-            if tab.isActive {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(
-                        isTerminalFocused
-                            ? palette.borderFocusTerminal.swiftUIColor
-                            : palette.borderFocusSidebar.swiftUIColor
-                    )
-                    .frame(height: 2)
-                    .padding(.horizontal, 8)
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .shadow(
+            color: tab.isActive
+                ? Color.black.opacity(palette.isDark ? 0.28 : 0.06)
+                : Color.clear,
+            radius: 2.5,
+            x: 0,
+            y: 1
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { hovering in
             isHovered = hovering
@@ -385,25 +321,32 @@ private struct TabChipView: View {
     private var leadingGlyph: some View {
         switch tab.kind {
         case .localNative:
-            Text(">_")
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
+            Image(systemName: "terminal")
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(
                     tab.isActive
-                        ? palette.borderFocusTerminal.swiftUIColor
-                        : palette.brandShell.swiftUIColor
+                        ? palette.textPrimary.swiftUIColor.opacity(0.80)
+                        : palette.textMuted.swiftUIColor
                 )
         case .committedTmux:
             if let state = tab.state, state != .idle {
-                AgentStatusGlyph(state: state, palette: palette, size: 10)
+                AgentStatusGlyph(state: state, palette: palette, size: 11)
             } else if let icon = tab.iconKind {
                 ProviderIconView(kind: icon, palette: palette, compact: true)
             } else {
-                AgentStatusGlyph(state: .idle, palette: palette, size: 10)
+                Image(systemName: "terminal")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
             }
         case .preview:
-            Circle()
-                .fill(previewDotColor)
-                .frame(width: 6, height: 6)
+            if let icon = tab.iconKind {
+                ProviderIconView(kind: icon, palette: palette, compact: true)
+                    .opacity(0.82)
+            } else {
+                Circle()
+                    .fill(previewDotColor)
+                    .frame(width: 6, height: 6)
+            }
         }
     }
 
@@ -419,11 +362,15 @@ private struct TabChipView: View {
     @ViewBuilder
     private var backgroundShape: some View {
         if tab.isActive {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(palette.bgTerminal.swiftUIColor)
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .fill(
+                    tab.kind == .preview
+                        ? palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.72 : 0.78)
+                        : palette.bgTerminal.swiftUIColor
+                )
         } else if isHovered {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(palette.bgElevated.swiftUIColor.opacity(0.6))
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.05 : 0.04))
         } else {
             Color.clear
         }
@@ -431,15 +378,14 @@ private struct TabChipView: View {
 
     @ViewBuilder
     private var borderShape: some View {
-        if tab.kind == .preview {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+        if tab.isActive {
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                 .strokeBorder(
-                    palette.textMuted.swiftUIColor.opacity(tab.isActive ? 0.65 : 0.45),
-                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
+                    palette.isDark
+                        ? Color.white.opacity(tab.kind == .preview ? 0.07 : 0.10)
+                        : Color.black.opacity(tab.kind == .preview ? 0.06 : 0.08),
+                    lineWidth: 0.5
                 )
-        } else if tab.isActive {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
         } else {
             EmptyView()
         }

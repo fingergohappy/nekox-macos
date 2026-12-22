@@ -492,8 +492,8 @@ public enum ThemePresets {
         builder.withFontSize(13)
         builder.withCursorStyle(.block)
         builder.withCursorStyleBlink(true)
-        builder.withWindowPaddingX(18)
-        builder.withWindowPaddingY(16)
+        builder.withWindowPaddingX(16)
+        builder.withWindowPaddingY(14)
         builder.withCustom("window-padding-balance", "true")
         builder.withCustom("image-storage-limit", "320000000")
     }
@@ -1035,11 +1035,11 @@ public enum ThemePresets {
         subtitle: "纯白高对比代码评审",
         isDark: false,
         bgTerminal: ThemeColorHex("#FFFFFF"),
-        bgSidebar: ThemeColorHex("#F6F8FA"),
-        bgHeader: ThemeColorHex("#FAFBFC"),
+        bgSidebar: ThemeColorHex("#F5F6F8"),
+        bgHeader: ThemeColorHex("#F8F9FB"),
         bgElevated: ThemeColorHex("#EAEEF2"),
-        bgSelected: ThemeColorHex("#DDF4FF"),
-        borderSubtle: ThemeColorHex("#D0D7DE"),
+        bgSelected: ThemeColorHex("#E6F0FF"),
+        borderSubtle: ThemeColorHex("#E2E7ED"),
         borderFocusSidebar: ThemeColorHex("#0969DA"),
         borderFocusTerminal: ThemeColorHex("#0550AE"),
         textPrimary: ThemeColorHex("#1F2328"),

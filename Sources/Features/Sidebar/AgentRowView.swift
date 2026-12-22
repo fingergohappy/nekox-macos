@@ -66,10 +66,9 @@ public struct AgentStatusGlyph: View {
                     size: size
                 )
             case .done:
-                RoundedRectangle(cornerRadius: 1.6, style: .continuous)
+                Circle()
                     .fill(palette.stateDone.swiftUIColor)
-                    .frame(width: max(5, size * 0.5), height: max(5, size * 0.5))
-                    .rotationEffect(.degrees(45))
+                    .frame(width: min(6.5, max(5, size * 0.54)), height: min(6.5, max(5, size * 0.54)))
             case .idle:
                 Circle()
                     .stroke(palette.textMuted.swiftUIColor, lineWidth: 1.25)
@@ -139,30 +138,33 @@ public struct AgentRowView: View {
             : "\(winPane) \(paneID)"
     }
 
+    private static func compactPaneTag(for item: AgentItem, includeHost: Bool) -> String {
+        let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
+        return includeHost ? "\(host) · \(item.pane.paneID)" : item.pane.paneID
+    }
+
     public var body: some View {
         let item = projected.item
         let iconKind = SidebarIconKind.resolve(for: item)
         let isAgent = item.provider.isAgent
         let subtitle = showSubtitle && isAgent ? item.summary.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        let tag = Self.rightTag(for: item, sidebarWidth: sidebarWidth, includeHost: includeHost)
+        let tag = Self.compactPaneTag(for: item, includeHost: includeHost)
 
-        HStack(spacing: 7) {
-            AgentStatusGlyph(state: item.state, palette: palette)
-                .fixedSize()
-
+        HStack(spacing: 8) {
             ProviderIconView(kind: iconKind, palette: palette)
+                .frame(width: 15, height: 15)
                 .fixedSize()
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 1.5) {
                 Text(item.displayName.isEmpty ? item.pane.windowName : item.displayName)
-                    .font(.system(size: 12.2, weight: isAgent ? .medium : .regular))
+                    .font(.system(size: 12.5, weight: isAgent ? .medium : .regular))
                     .foregroundStyle(isAgent ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 if !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 10, weight: .regular))
+                        .font(.system(size: 10.5, weight: .regular))
                         .foregroundStyle(
                             item.state == .waiting
                                 ? palette.stateWaiting.swiftUIColor
@@ -175,39 +177,33 @@ public struct AgentRowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 
-            if projected.isHidden {
-                HiddenBadgeView(palette: palette)
-                    .fixedSize()
-                    .layoutPriority(1)
-            } else {
-                Text(tag)
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .layoutPriority(1)
+            HStack(spacing: 5) {
+                if item.state != .idle {
+                    AgentStatusGlyph(state: item.state, palette: palette, size: 12)
+                        .fixedSize()
+                }
+
+                if projected.isHidden {
+                    HiddenBadgeView(palette: palette)
+                        .fixedSize()
+                } else {
+                    Text(tag)
+                        .font(.system(size: 10, weight: .regular, design: .monospaced))
+                        .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
+            .layoutPriority(1)
         }
         .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
-        .padding(.leading, indented ? 28 : 8)
-        .padding(.trailing, 8)
-        .padding(.vertical, subtitle.isEmpty ? 5 : 4.5)
-        .frame(minHeight: 28)
+        .padding(.leading, indented ? 26 : 10)
+        .padding(.trailing, 10)
+        .padding(.vertical, subtitle.isEmpty ? 5.5 : 5)
+        .frame(minHeight: 30)
         .background(rowBackground)
         .overlay(rowBorder)
-        .overlay(alignment: .leading) {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(
-                        isSidebarFocused
-                            ? palette.borderFocusSidebar.swiftUIColor
-                            : palette.textMuted.swiftUIColor
-                    )
-                    .frame(width: isSidebarFocused ? 3 : 2.5)
-                    .padding(.vertical, 5)
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
         .onHover { hovering in
             isHovered = hovering
         }
@@ -218,15 +214,15 @@ public struct AgentRowView: View {
     @ViewBuilder
     private var rowBackground: some View {
         if isSelected {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                 .fill(
                     isSidebarFocused
-                        ? palette.bgSelected.swiftUIColor
-                        : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.055 : 0.05)
+                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.11)
+                        : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06)
                 )
         } else if isHovered {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.045 : 0.035))
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.045 : 0.038))
         } else {
             Color.clear
         }
@@ -235,20 +231,18 @@ public struct AgentRowView: View {
     @ViewBuilder
     private var rowBorder: some View {
         if projected.isHidden {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                 .strokeBorder(
                     isSelected
-                        ? palette.stateWaiting.swiftUIColor.opacity(0.60)
+                        ? palette.stateWaiting.swiftUIColor.opacity(0.55)
                         : palette.borderSubtle.swiftUIColor,
                     style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                 )
-        } else if isSelected {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+        } else if isSelected && isSidebarFocused {
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                 .strokeBorder(
-                    isSidebarFocused
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.32)
-                        : palette.borderSubtle.swiftUIColor,
-                    lineWidth: 1
+                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.30 : 0.22),
+                    lineWidth: 0.5
                 )
         } else {
             EmptyView()

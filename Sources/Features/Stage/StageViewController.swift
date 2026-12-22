@@ -9,6 +9,7 @@ private final class WindowDragHeaderContainer: NSView {
 private final class SplitPaneContainerView: NSView {
     let paneID: UUID
     let contentView: NSView
+    private let topFocusBar = NSView()
     var onMouseDown: ((UUID) -> Void)?
 
     init(paneID: UUID, contentView: NSView) {
@@ -18,14 +19,24 @@ private final class SplitPaneContainerView: NSView {
         wantsLayer = true
         layer?.borderWidth = 0
 
+        topFocusBar.wantsLayer = true
+        topFocusBar.isHidden = true
+        topFocusBar.translatesAutoresizingMaskIntoConstraints = false
+
         contentView.removeFromSuperview()
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
+        addSubview(topFocusBar)
         NSLayoutConstraint.activate([
             contentView.topAnchor.constraint(equalTo: topAnchor),
             contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
             contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            topFocusBar.topAnchor.constraint(equalTo: topAnchor),
+            topFocusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            topFocusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            topFocusBar.heightAnchor.constraint(equalToConstant: 2),
         ])
     }
 
@@ -43,16 +54,14 @@ private final class SplitPaneContainerView: NSView {
         isFocused: Bool,
         showsSplitBorder: Bool,
         accentColor: NSColor,
-        subtleBorderColor: NSColor,
+        subtleBorderColor _: NSColor,
         backgroundColor: NSColor
     ) {
         layer?.backgroundColor = backgroundColor.cgColor
-        if showsSplitBorder {
-            layer?.borderWidth = isFocused ? 1.5 : 0.75
-            layer?.borderColor = (isFocused ? accentColor : subtleBorderColor).cgColor
-        } else {
-            layer?.borderWidth = 0
-        }
+        layer?.borderWidth = 0
+        topFocusBar.layer?.backgroundColor = accentColor.withAlphaComponent(0.85).cgColor
+        topFocusBar.isHidden = !(showsSplitBorder && isFocused)
+        contentView.alphaValue = (showsSplitBorder && !isFocused) ? 0.90 : 1.0
     }
 }
 
@@ -425,7 +434,7 @@ public final class StageViewController: NSViewController {
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
         emptyPlaceholder.applyPalette(palette)
-        updateDividerColors(in: stageHost, color: palette.borderSubtle.nsColor)
+        updateDividerColors(in: stageHost, color: palette.borderSubtle.nsColor.withAlphaComponent(0.75))
         updateActivePaneStyles()
         updateLoadingOverlay()
         refreshTabBar()
@@ -549,7 +558,7 @@ public final class StageViewController: NSViewController {
             headerContainer.topAnchor.constraint(equalTo: view.topAnchor),
             headerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             headerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            headerContainer.heightAnchor.constraint(equalToConstant: 38),
+            headerContainer.heightAnchor.constraint(equalToConstant: 40),
 
             stageHost.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
             stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -759,7 +768,7 @@ public final class StageViewController: NSViewController {
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
             splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor
+            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
             splitView.addArrangedSubview(firstView)
             splitView.addArrangedSubview(secondView)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
@@ -804,7 +813,7 @@ public final class StageViewController: NSViewController {
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
             splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor
+            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
             splitView.addArrangedSubview(firstView)
             splitView.addArrangedSubview(secondView)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)

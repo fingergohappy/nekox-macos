@@ -125,30 +125,23 @@ public struct ProviderIconView: View {
     public var body: some View {
         let fg = kind.foregroundColor(in: palette)
         let brandImage = ProviderIconAssets.image(for: kind)
-        let glyphSize: CGFloat = brandImage != nil ? (compact ? 12 : 13) : 11
-        if compact {
-            iconContent(brandImage: brandImage, fallbackColor: fg)
-                .frame(width: glyphSize, height: glyphSize)
-        } else {
-            iconContent(brandImage: brandImage, fallbackColor: fg)
-                .frame(width: glyphSize, height: glyphSize)
-                .frame(width: 18, height: 18)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(kind.badgeBackgroundColor(in: palette))
-                )
-        }
-    }
-
-    @ViewBuilder
-    private func iconContent(brandImage: NSImage?, fallbackColor: Color) -> some View {
+        let boxSize: CGFloat = compact ? 13 : 15
         if let brandImage {
             Image(nsImage: brandImage)
                 .interpolation(.high)
                 .resizable()
                 .scaledToFit()
+                .frame(width: boxSize, height: boxSize)
+                .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+        } else if kind == .shell || kind == .editor {
+            Image(systemName: kind == .shell ? "terminal" : "doc.text")
+                .font(.system(size: compact ? 11 : 12, weight: .medium))
+                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.85))
+                .frame(width: boxSize, height: boxSize)
         } else {
-            glyph(color: fallbackColor)
+            glyph(color: fg)
+                .frame(width: compact ? 11 : 13, height: compact ? 11 : 13)
+                .frame(width: boxSize, height: boxSize)
         }
     }
 

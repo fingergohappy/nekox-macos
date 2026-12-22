@@ -145,123 +145,26 @@ public struct SidebarView: View {
             header(attentionCount: projection.attentionCount, hiddenCount: hiddenBadgeCount)
             filterStrip(waitCount: waitCount, runCount: runCount)
             treeScrollView(projection: projection)
-            footer
+            footer(projection: projection, runCount: runCount)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.bgSidebar.swiftUIColor)
         .ignoresSafeArea(.container, edges: .top)
-        .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor)
-                .frame(width: 1)
-        }
-        .opacity(focusZone == .terminal ? 0.88 : 1.0)
     }
 
-    // MARK: - Header (38pt)
+    // MARK: - Header (40pt)
 
     private func header(attentionCount: Int, hiddenCount: Int) -> some View {
         HStack(spacing: 0) {
             // Traffic-light safe area (when sidebar is visible, macOS traffic lights sit here).
             Color.clear
-                .frame(width: 78, height: 38)
+                .frame(width: 78, height: 40)
 
-            HStack(spacing: 6) {
-                Text("Nekox")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    .fixedSize()
-
-                if isThemePickerOpen {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(palette.borderFocusSidebar.swiftUIColor)
-                            .frame(width: 5, height: 5)
-                        Text("THEME")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .tracking(0.5)
-                    }
-                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(
-                                palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.38 : 0.28),
-                                lineWidth: 1
-                            )
-                    )
-                    .fixedSize()
-                } else if appState.peekHidden {
-                    Button(action: onTogglePeekHidden) {
-                        Text("PEEK HIDDEN")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .tracking(0.45)
-                            .foregroundStyle(palette.stateWaiting.swiftUIColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(
-                                        palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.45 : 0.35),
-                                        lineWidth: 1
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                } else if isSidebarFocused {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(palette.borderFocusSidebar.swiftUIColor)
-                            .frame(width: 5, height: 5)
-                        Text("SIDEBAR")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .tracking(0.5)
-                    }
-                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(
-                                palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.38 : 0.28),
-                                lineWidth: 1
-                            )
-                    )
-                    .fixedSize()
-                } else {
-                    Button(action: onFocusSidebar) {
-                        Text("⌥H 聚焦")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(palette.bgElevated.swiftUIColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                }
-            }
+            Text("Nekox")
+                .font(.system(size: 12.5, weight: .semibold))
+                .tracking(-0.2)
+                .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.90))
+                .fixedSize()
 
             Spacer(minLength: 4)
 
@@ -269,163 +172,204 @@ public struct SidebarView: View {
                 if appState.notificationsMuted {
                     Button(action: onToggleMute) {
                         Image(systemName: "bell.slash.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(palette.textMuted.swiftUIColor)
-                            .padding(4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(palette.bgElevated.swiftUIColor)
-                            )
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("通知已静音（按 M 恢复）")
                 }
 
                 if isThemePickerOpen {
-                    Text("\(ThemePresets.allPresets.count) 预设")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    Text("THEME")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .tracking(0.45)
                         .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
                         )
                         .fixedSize()
                 } else if appState.peekHidden {
-                    Text("\(hiddenCount) 隐藏")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
-                        )
-                        .fixedSize()
-                } else if attentionCount > 0 {
-                    Text("\(attentionCount) 待办")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
-                        )
-                        .fixedSize()
-                }
-            }
-        }
-        .padding(.trailing, 10)
-        .frame(height: 38)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor)
-                .frame(height: 1)
-        }
-    }
-
-    // MARK: - Filter Strip
-
-    private func filterStrip(waitCount: Int, runCount: Int) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                filterChip(label: "全部", key: "a", active: appState.filter == .all) {
-                    onFilterChange(.all)
-                }
-                filterChip(label: "Agent", key: "s", active: !appState.showBareShells) {
-                    onToggleBareShells()
-                }
-                filterChip(
-                    label: "等待",
-                    count: waitCount > 0 ? waitCount : nil,
-                    countColor: palette.stateWaiting.swiftUIColor,
-                    key: "b",
-                    active: appState.filter == .waiting
-                ) {
-                    onFilterChange(.waiting)
-                }
-                filterChip(
-                    label: "运行",
-                    count: runCount > 0 ? runCount : nil,
-                    countColor: palette.stateRunning.swiftUIColor,
-                    key: "w",
-                    active: appState.filter == .running
-                ) {
-                    onFilterChange(.running)
-                }
-                if appState.peekHidden {
                     Button(action: onTogglePeekHidden) {
-                        HStack(spacing: 3.5) {
-                            Text("H 偷看")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(palette.stateWaiting.swiftUIColor)
-                        }
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.stateWaiting.swiftUIColor.opacity(0.35), lineWidth: 1)
-                        )
+                        Text(hiddenCount > 0 ? "PEEK · \(hiddenCount)" : "PEEK")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .tracking(0.4)
+                            .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
+                            )
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
-                }
-                if !appState.hostFilter.isEmpty {
-                    let hostLabel = appState.config.hosts.first(where: { $0.id == appState.hostFilter })?.effectiveLabel
-                        ?? appState.hostFilter
-                    filterChip(label: hostLabel, key: "f", active: true) {
-                        onCycleHostFilter()
-                    }
+                } else if attentionCount > 0 {
+                    Text("\(attentionCount)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
+                        )
+                        .fixedSize()
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.trailing, 12)
+        .frame(height: 40)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor.opacity(0.6))
-                .frame(height: 1)
+                .fill(palette.borderSubtle.swiftUIColor.opacity(0.70))
+                .frame(height: 0.5)
         }
     }
 
-    private func filterChip(
+    // MARK: - Segmented Filter Bar
+
+    private func filterStrip(waitCount: Int, runCount: Int) -> some View {
+        let isAllActive = appState.filter == .all && appState.showBareShells
+        let isAgentActive = appState.filter == .all && !appState.showBareShells
+        let isWaitingActive = appState.filter == .waiting
+        let isRunningActive = appState.filter == .running
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 2) {
+                segmentedFilterButton(label: "全部", active: isAllActive) {
+                    if !appState.showBareShells {
+                        onToggleBareShells()
+                    }
+                    onFilterChange(.all)
+                }
+                segmentedFilterButton(label: "Agent", active: isAgentActive) {
+                    if appState.filter != .all {
+                        onFilterChange(.all)
+                    }
+                    if appState.showBareShells {
+                        onToggleBareShells()
+                    }
+                }
+                segmentedFilterButton(
+                    label: "等待",
+                    count: waitCount > 0 ? waitCount : nil,
+                    countColor: palette.stateWaiting.swiftUIColor,
+                    active: isWaitingActive
+                ) {
+                    onFilterChange(.waiting)
+                }
+                segmentedFilterButton(
+                    label: "运行",
+                    count: runCount > 0 ? runCount : nil,
+                    countColor: palette.stateRunning.swiftUIColor,
+                    active: isRunningActive
+                ) {
+                    onFilterChange(.running)
+                }
+            }
+            .padding(2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.065 : 0.05))
+            )
+
+            if !appState.hostFilter.isEmpty || appState.peekHidden {
+                HStack(spacing: 5) {
+                    if appState.peekHidden {
+                        Button(action: onTogglePeekHidden) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "eye")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text("显示隐藏项")
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.11))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if !appState.hostFilter.isEmpty {
+                        let hostLabel = appState.config.hosts.first(where: { $0.id == appState.hostFilter })?.effectiveLabel
+                            ?? appState.hostFilter
+                        Button(action: onCycleHostFilter) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "server.rack")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text(hostLabel)
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .foregroundStyle(palette.textSecondary.swiftUIColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.borderSubtle.swiftUIColor.opacity(0.45))
+                .frame(height: 0.5)
+        }
+    }
+
+    private func segmentedFilterButton(
         label: String,
         count: Int? = nil,
         countColor: Color? = nil,
-        key: String,
         active: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 3.5) {
                 Text(label)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11, weight: active ? .semibold : .medium))
                     .foregroundStyle(active ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                 if let count, let countColor {
                     Text("\(count)")
                         .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(countColor)
                 }
-                Text(key)
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
             }
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity)
+            .frame(height: 24)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(active ? palette.bgElevated.swiftUIColor : Color.clear)
+                Group {
+                    if active {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(palette.isDark ? palette.bgElevated.swiftUIColor : palette.bgTerminal.swiftUIColor)
+                            .shadow(
+                                color: Color.black.opacity(palette.isDark ? 0.25 : 0.07),
+                                radius: 1.5,
+                                x: 0,
+                                y: 0.5
+                            )
+                    } else {
+                        Color.clear
+                    }
+                }
             )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
-        .fixedSize()
     }
 
     // MARK: - Main Scroll Tree
@@ -435,11 +379,8 @@ public struct SidebarView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if !projection.pinnedItems.isEmpty {
                     sectionHeader(
-                        title: "★ PINNED",
-                        meta: "p 置顶",
-                        color: palette.isDark
-                            ? Color(.sRGB, red: 0.984, green: 0.749, blue: 0.141, opacity: 1)
-                            : Color(.sRGB, red: 0.851, green: 0.467, blue: 0.024, opacity: 1)
+                        title: "PINNED",
+                        color: palette.textMuted.swiftUIColor.opacity(0.82)
                     )
                     ForEach(projection.pinnedItems) { projected in
                         let rowID = "pin:\(projected.id)"
@@ -499,9 +440,8 @@ public struct SidebarView: View {
                 } else {
                     if !projection.unreadItems.isEmpty {
                         sectionHeader(
-                            title: "◆ UNREAD",
-                            meta: "Tab 跳转",
-                            color: palette.stateWaiting.swiftUIColor
+                            title: "UNREAD",
+                            color: palette.stateWaiting.swiftUIColor.opacity(0.90)
                         )
                         ForEach(projection.unreadItems) { projected in
                             let rowID = "unread:\(projected.id)"
@@ -529,11 +469,8 @@ public struct SidebarView: View {
                     }
 
                     sectionHeader(
-                        title: appState.showBareShells ? "HOSTS · ALL TERMINALS" : "HOSTS · AGENTS ONLY",
-                        meta: appState.peekHidden
-                            ? "已展开隐藏组"
-                            : (appState.showBareShells ? "s 切Agent" : "s 含终端"),
-                        color: palette.textMuted.swiftUIColor
+                        title: "WORKSPACES",
+                        color: palette.textMuted.swiftUIColor.opacity(0.82)
                     )
 
                     ForEach(projection.hostGroups) { host in
@@ -559,28 +496,37 @@ public struct SidebarView: View {
                                     }
                                     .id(sessRowID)
 
-                                if !session.isCollapsed {
-                                    ForEach(session.items) { projected in
-                                        let itemRowID = "item:\(projected.id)"
-                                        let isItemSelected = navModel.selectedRowID == itemRowID
-                                        AgentRowView(
-                                            projected: projected,
-                                            palette: palette,
-                                            isSelected: isItemSelected,
-                                            isSidebarFocused: isSidebarFocused,
-                                            sidebarWidth: sidebarWidth,
-                                            includeHost: false,
-                                            indented: true,
-                                            showSubtitle: false,
-                                            onSelect: { onSelectRow(itemRowID) },
-                                            onCommit: { onCommitItem(projected.item) }
-                                        )
-                                        .background {
-                                            if isItemSelected {
-                                                RowScrollIntoViewAnchor(rowID: itemRowID)
+                                if !session.isCollapsed && !session.items.isEmpty {
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        ForEach(session.items) { projected in
+                                            let itemRowID = "item:\(projected.id)"
+                                            let isItemSelected = navModel.selectedRowID == itemRowID
+                                            AgentRowView(
+                                                projected: projected,
+                                                palette: palette,
+                                                isSelected: isItemSelected,
+                                                isSidebarFocused: isSidebarFocused,
+                                                sidebarWidth: sidebarWidth,
+                                                includeHost: false,
+                                                indented: true,
+                                                showSubtitle: false,
+                                                onSelect: { onSelectRow(itemRowID) },
+                                                onCommit: { onCommitItem(projected.item) }
+                                            )
+                                            .background {
+                                                if isItemSelected {
+                                                    RowScrollIntoViewAnchor(rowID: itemRowID)
+                                                }
                                             }
+                                            .id(itemRowID)
                                         }
-                                        .id(itemRowID)
+                                    }
+                                    .overlay(alignment: .leading) {
+                                        Rectangle()
+                                            .fill(palette.borderSubtle.swiftUIColor.opacity(0.42))
+                                            .frame(width: 1)
+                                            .padding(.leading, 18)
+                                            .padding(.vertical, 3)
                                     }
                                 }
                             }
@@ -597,34 +543,36 @@ public struct SidebarView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func sectionHeader(title: String, meta: String, color: Color) -> some View {
+    private func sectionHeader(title: String, meta: String? = nil, color: Color) -> some View {
         HStack {
             Text(title)
-                .font(.system(size: 10, weight: .bold))
-                .tracking(0.8)
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.6)
                 .foregroundStyle(color)
             Spacer()
-            Text(meta)
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+            if let meta, !meta.isEmpty {
+                Text(meta)
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
+            }
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 6)
-        .padding(.bottom, 3)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
     }
 
     private var dividerLine: some View {
         Rectangle()
-            .fill(palette.borderSubtle.swiftUIColor)
-            .frame(height: 1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .fill(palette.borderSubtle.swiftUIColor.opacity(0.5))
+            .frame(height: 0.5)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
     }
 
     private func hostRow(_ host: HostGroup, isSelected: Bool) -> some View {
@@ -635,29 +583,28 @@ public struct SidebarView: View {
         }()
 
         return HStack(spacing: 6) {
-            Text(host.isCollapsed ? "▸" : "▾")
-                .font(.system(size: 9.5))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-                .frame(width: 10)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
+                .rotationEffect(.degrees(host.isCollapsed ? 0 : 90))
+                .frame(width: 10, height: 10)
 
             Circle()
-                .fill(host.online ? palette.stateDone.swiftUIColor : palette.textMuted.swiftUIColor)
-                .frame(width: 6.5, height: 6.5)
+                .fill(
+                    host.online
+                        ? palette.stateDone.swiftUIColor
+                        : palette.textMuted.swiftUIColor.opacity(0.45)
+                )
+                .frame(width: 6, height: 6)
 
             Text(host.host.effectiveLabel)
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
 
             Text(hostTag)
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(palette.bgElevated.swiftUIColor)
-                )
+                .font(.system(size: 10, weight: .regular))
+                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.65))
                 .fixedSize()
 
             Spacer(minLength: 4)
@@ -667,25 +614,22 @@ public struct SidebarView: View {
                     .fixedSize()
             } else if host.totalItemCount > 0 {
                 Text("\(host.totalItemCount)")
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
                     .fixedSize()
             } else if host.seen && !host.online {
                 Text("offline")
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.stateDanger.swiftUIColor.opacity(0.85))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(palette.stateDanger.swiftUIColor.opacity(0.80))
                     .fixedSize()
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .frame(minHeight: 25)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4.5)
+        .frame(minHeight: 28)
         .background(nodeRowBackground(isSelected: isSelected))
         .overlay(nodeRowBorder(isSelected: isSelected, isHidden: host.isHidden))
-        .overlay(alignment: .leading) {
-            nodeSelectionBar(isSelected: isSelected)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onTapGesture {
             onToggleHost(host.id)
         }
@@ -693,13 +637,14 @@ public struct SidebarView: View {
 
     private func sessionRow(_ session: SessionGroup, isSelected: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(session.isCollapsed ? "▸" : "▾")
-                .font(.system(size: 9.5))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-                .frame(width: 10)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.65))
+                .rotationEffect(.degrees(session.isCollapsed ? 0 : 90))
+                .frame(width: 10, height: 10)
 
             Text(session.name)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -711,21 +656,18 @@ public struct SidebarView: View {
                     .fixedSize()
             } else {
                 Text("\(session.items.count)")
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.70))
                     .fixedSize()
             }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 3)
-        .frame(minHeight: 24)
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 3.5)
+        .frame(minHeight: 26)
         .background(nodeRowBackground(isSelected: isSelected))
         .overlay(nodeRowBorder(isSelected: isSelected, isHidden: session.isHidden))
-        .overlay(alignment: .leading) {
-            nodeSelectionBar(isSelected: isSelected)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onTapGesture {
             onToggleSession(session.id)
         }
@@ -734,11 +676,11 @@ public struct SidebarView: View {
     @ViewBuilder
     private func nodeRowBackground(isSelected: Bool) -> some View {
         if isSelected {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(
                     isSidebarFocused
-                        ? palette.bgSelected.swiftUIColor
-                        : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.055 : 0.05)
+                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.10)
+                        : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.06 : 0.05)
                 )
         } else {
             Color.clear
@@ -748,37 +690,21 @@ public struct SidebarView: View {
     @ViewBuilder
     private func nodeRowBorder(isSelected: Bool, isHidden: Bool = false) -> some View {
         if isHidden {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
                     isSelected
-                        ? palette.stateWaiting.swiftUIColor.opacity(0.6)
+                        ? palette.stateWaiting.swiftUIColor.opacity(0.55)
                         : palette.borderSubtle.swiftUIColor,
                     style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                 )
-        } else if isSelected {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+        } else if isSelected && isSidebarFocused {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
-                    isSidebarFocused
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.28)
-                        : palette.borderSubtle.swiftUIColor,
-                    lineWidth: 1
+                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.28 : 0.20),
+                    lineWidth: 0.5
                 )
         } else {
             EmptyView()
-        }
-    }
-
-    @ViewBuilder
-    private func nodeSelectionBar(isSelected: Bool) -> some View {
-        if isSelected {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(
-                    isSidebarFocused
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : palette.textMuted.swiftUIColor
-                )
-                .frame(width: isSidebarFocused ? 3 : 2.5)
-                .padding(.vertical, 4)
         }
     }
 
@@ -800,74 +726,61 @@ public struct SidebarView: View {
         }
     }
 
-    // MARK: - Footer (36pt)
+    // MARK: - Footer (28pt)
 
-    private var footer: some View {
-        HStack(spacing: 6) {
-            if isThemePickerOpen {
-                keyHint("T", "换主题")
-                keyHint("j/k", "预览")
-                keyHint("↵", "应用")
-                Spacer(minLength: 4)
-                keyHint("Esc", "还原")
-            } else if appState.peekHidden {
-                keyHint("h", "取消隐藏")
-                keyHint("H", "退出偷看")
-                keyHint("v", "规则")
-            } else if isSidebarFocused {
-                keyHint("j/k", "移")
-                keyHint("↵", "固Tab")
-                keyHint("/", "搜")
-                Button(action: onOpenHelp) {
-                    keyHint("?", "帮助")
-                }
-                .buttonStyle(.plain)
-            } else {
-                keyHint("⌥H", "回列表")
-                keyHint("⌘T", "新终端")
-                Spacer(minLength: 4)
-                keyHint("⌘B", "禅模式")
+    private func footer(projection: SidebarProjection, runCount: Int) -> some View {
+        let onlineHostCount = appState.snapshots.filter(\.online).count
+        let statusText: String = {
+            if appState.peekHidden {
+                return "Peek Hidden · H"
             }
-            Spacer(minLength: 0)
+            if runCount > 0 {
+                return "\(onlineHostCount) hosts · \(runCount) running"
+            }
+            return "\(onlineHostCount) hosts · \(projection.allItems.count) panes"
+        }()
+
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(onlineHostCount > 0 ? palette.stateDone.swiftUIColor : palette.textMuted.swiftUIColor)
+                .frame(width: 5.5, height: 5.5)
+
+            Text(statusText)
+                .font(.system(size: 10.5, weight: .regular))
+                .foregroundStyle(palette.textMuted.swiftUIColor)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
             if appState.notificationsMuted {
                 Button(action: onToggleMute) {
                     Image(systemName: "bell.slash")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("已静音 (M 恢复)")
+                .help("已静音（按 M 恢复）")
             }
+
+            Button(action: onOpenHelp) {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.85))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("快捷键帮助 (?)")
         }
-        .padding(.horizontal, 10)
-        .frame(height: 36)
-        .background(palette.bgHeader.swiftUIColor)
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(palette.bgSidebar.swiftUIColor)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor)
-                .frame(height: 1)
+                .fill(palette.borderSubtle.swiftUIColor.opacity(0.65))
+                .frame(height: 0.5)
         }
-    }
-
-    private func keyHint(_ cap: String, _ label: String) -> some View {
-        HStack(spacing: 3) {
-            Text(cap)
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(palette.isDark ? Color(white: 0.145) : Color.white)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-                )
-            Text(label)
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-        }
-        .fixedSize()
     }
 }
