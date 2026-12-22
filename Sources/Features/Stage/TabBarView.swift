@@ -376,9 +376,19 @@ private struct TabChipView: View {
         if tab.isActive {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    palette.isDark
-                        ? Color.white.opacity(tab.kind == .preview ? 0.08 : 0.11)
-                        : Color.black.opacity(tab.kind == .preview ? 0.06 : 0.08),
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [
+                                Color.white.opacity(tab.kind == .preview ? 0.12 : 0.16),
+                                Color.white.opacity(tab.kind == .preview ? 0.03 : 0.04),
+                            ]
+                            : [
+                                Color.white.opacity(tab.kind == .preview ? 0.72 : 0.85),
+                                Color.black.opacity(tab.kind == .preview ? 0.06 : 0.09),
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
                     lineWidth: 0.5
                 )
         } else {

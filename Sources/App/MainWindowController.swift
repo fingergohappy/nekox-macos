@@ -4,24 +4,11 @@ import GhosttyTerminal
 import SwiftUI
 
 private final class SidebarContainerViewController: NSViewController {
-    private let vibrancyView = NSVisualEffectView()
     private var hostingView: NSHostingView<SidebarView>?
 
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: MainWindowController.defaultSidebarWidth, height: 822))
         root.wantsLayer = false
-
-        vibrancyView.material = .sidebar
-        vibrancyView.blendingMode = .behindWindow
-        vibrancyView.state = .followsWindowActiveState
-        vibrancyView.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(vibrancyView)
-        NSLayoutConstraint.activate([
-            vibrancyView.topAnchor.constraint(equalTo: root.topAnchor),
-            vibrancyView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            vibrancyView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            vibrancyView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
         self.view = root
     }
 
@@ -162,10 +149,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let pool = TabSurfacePool(slotFactory: slotFactory)
         let stage = StageViewController(pool: pool, themeRegistry: registry)
 
-        let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
         sidebarItem.minimumThickness = Self.minSidebarWidth
         sidebarItem.maximumThickness = Self.maxSidebarWidth
         sidebarItem.canCollapse = true
+        sidebarItem.allowsFullHeightLayout = true
         sidebarItem.holdingPriority = .defaultLow
 
         let stageItem = NSSplitViewItem(viewController: stage)
@@ -1582,6 +1570,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             onOpenHelp: { [weak self] in
                 guard let self else { return }
                 self.presentOverlay(.help)
+            },
+            onOpenSearch: { [weak self] in
+                self?.openSearchPalette()
             }
         )
     }

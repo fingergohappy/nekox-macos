@@ -157,8 +157,8 @@ public struct AgentRowView: View {
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(item.displayName.isEmpty ? item.pane.windowName : item.displayName)
-                    .font(.system(size: 12.5, weight: isAgent ? .medium : .regular))
-                    .foregroundStyle(isAgent ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : (isAgent ? .medium : .regular)))
+                    .foregroundStyle(isAgent || isSelected ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -197,13 +197,16 @@ public struct AgentRowView: View {
             .layoutPriority(1)
         }
         .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
-        .padding(.leading, indented ? 26 : 10)
+        .padding(.leading, indented ? 22 : 10)
         .padding(.trailing, 10)
         .padding(.vertical, subtitle.isEmpty ? 5.5 : 5)
         .frame(minHeight: 32)
         .background(rowBackground)
+        .overlay(alignment: .leading) {
+            selectedLeadingIndicator
+        }
         .overlay(rowBorder)
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
         .onHover { hovering in
             isHovered = hovering
         }
@@ -212,24 +215,41 @@ public struct AgentRowView: View {
     }
 
     @ViewBuilder
+    private var selectedLeadingIndicator: some View {
+        if isSelected && !projected.isHidden {
+            Capsule(style: .continuous)
+                .fill(
+                    isSidebarFocused
+                        ? palette.borderFocusSidebar.swiftUIColor
+                        : palette.textMuted.swiftUIColor.opacity(0.45)
+                )
+                .frame(width: isSidebarFocused ? 2.5 : 2, height: isSidebarFocused ? 15 : 12)
+                .padding(.leading, 3)
+        }
+    }
+
+    @ViewBuilder
     private var rowBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
         if isSelected {
-            if palette.isDark {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.white.opacity(isSidebarFocused ? 0.12 : 0.075))
+            if isSidebarFocused {
+                if palette.isDark {
+                    shape
+                        .fill(Color.white.opacity(0.07))
+                        .overlay(shape.fill(palette.borderFocusSidebar.swiftUIColor.opacity(0.24)))
+                } else {
+                    shape
+                        .fill(Color.white)
+                        .overlay(shape.fill(palette.borderFocusSidebar.swiftUIColor.opacity(0.085)))
+                        .shadow(color: Color.black.opacity(0.09), radius: 3, x: 0, y: 1)
+                }
             } else {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.white.opacity(0.96))
-                    .shadow(
-                        color: Color.black.opacity(isSidebarFocused ? 0.08 : 0.05),
-                        radius: 3.5,
-                        x: 0,
-                        y: 1
-                    )
+                shape
+                    .fill(palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.058))
             }
         } else if isHovered {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(palette.isDark ? 0.055 : 0.04))
+            shape
+                .fill(Color.primary.opacity(palette.isDark ? 0.055 : 0.038))
         } else {
             Color.clear
         }
@@ -237,20 +257,40 @@ public struct AgentRowView: View {
 
     @ViewBuilder
     private var rowBorder: some View {
+        let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
         if projected.isHidden {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            shape
                 .strokeBorder(
                     isSelected
                         ? palette.stateWaiting.swiftUIColor.opacity(0.55)
                         : palette.borderSubtle.swiftUIColor,
                     style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                 )
+        } else if isSelected && isSidebarFocused {
+            if palette.isDark {
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.22),
+                                palette.borderFocusSidebar.swiftUIColor.opacity(0.20),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.5
+                    )
+            } else {
+                shape
+                    .strokeBorder(
+                        palette.borderFocusSidebar.swiftUIColor.opacity(0.36),
+                        lineWidth: 0.75
+                    )
+            }
         } else if isSelected {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            shape
                 .strokeBorder(
-                    palette.isDark
-                        ? (isSidebarFocused ? palette.borderFocusSidebar.swiftUIColor.opacity(0.45) : Color.white.opacity(0.11))
-                        : (isSidebarFocused ? palette.borderFocusSidebar.swiftUIColor.opacity(0.42) : Color.black.opacity(0.08)),
+                    palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
                     lineWidth: 0.5
                 )
         } else {
