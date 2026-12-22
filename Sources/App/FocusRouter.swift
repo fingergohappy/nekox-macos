@@ -4,6 +4,8 @@ import Foundation
 
 public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case search
+    case attentionQueue
+    case agentLauncher
     case renameAgent
     case renameWindow
     case killConfirm
@@ -19,7 +21,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
         switch self {
         case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             true
-        case .killConfirm, .hiddenManager, .help, .themePicker:
+        case .attentionQueue, .agentLauncher, .killConfirm, .hiddenManager, .help, .themePicker:
             false
         }
     }
@@ -47,6 +49,7 @@ public enum FocusAction: Equatable, Sendable {
     case splitHorizontal
     case splitVertical
     case openSearchPalette
+    case openAttentionQueue
     case openSettings
     case quitApp
 
@@ -82,6 +85,7 @@ public enum FocusAction: Equatable, Sendable {
     case sidebarRenameWindow
     case sidebarNewWindow
     case sidebarNewSession
+    case sidebarNewAgent
     case sidebarSendEscape
     case sidebarKillPane
     case sidebarToggleMute
@@ -106,6 +110,7 @@ public enum FocusAction: Equatable, Sendable {
     case overlayHiddenDelete
     case overlayHiddenAddRule(HiddenRuleKind)
     case overlayHiddenClearAll
+    case overlaySelectIndex(Int)
 }
 
 public struct KeyEventSnapshot: Sendable, Equatable {
@@ -297,6 +302,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_D || lowerChar == "d" { return .splitHorizontal }
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .openSearchPalette }
             if keyCode == kVK_ANSI_P || lowerChar == "p" { return .openSearchPalette }
+            if keyCode == kVK_ANSI_J || lowerChar == "j" { return .openAttentionQueue }
             if keyCode == kVK_ANSI_Comma || lowerChar == "," { return .openSettings }
             if keyCode == kVK_ANSI_Q || lowerChar == "q" { return .quitApp }
             if let digitIndex = digitIndex(keyCode: keyCode, lowerChar: lowerChar) {
@@ -356,6 +362,26 @@ public final class FocusRouter {
 
         // Non-text overlays use IME-immune physical keyCode routing.
         switch kind {
+        case .attentionQueue, .agentLauncher:
+            guard mods.isEmpty else { return nil }
+            switch keyCode {
+            case kVK_ANSI_J, kVK_DownArrow:
+                return .overlayMoveDown
+            case kVK_ANSI_K, kVK_UpArrow:
+                return .overlayMoveUp
+            case kVK_Return, kVK_ANSI_KeypadEnter:
+                return .overlayConfirm
+            case kVK_Escape:
+                return .overlayDismiss
+            default:
+                if let idx = digitIndex(keyCode: keyCode, lowerChar: lowerChar) {
+                    return .overlaySelectIndex(idx)
+                }
+                if lowerChar == "j" { return .overlayMoveDown }
+                if lowerChar == "k" { return .overlayMoveUp }
+                return nil
+            }
+
         case .killConfirm:
             guard mods.isEmpty else { return nil }
             switch keyCode {
@@ -474,6 +500,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_H || lowerChar == "h" { return .sidebarTogglePeekHidden }
             if keyCode == kVK_ANSI_R || lowerChar == "r" { return .sidebarRenameWindow }
             if keyCode == kVK_ANSI_N || lowerChar == "n" { return .sidebarNewSession }
+            if keyCode == kVK_ANSI_A || lowerChar == "a" { return .sidebarNewAgent }
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .sidebarKillPane }
             if keyCode == kVK_ANSI_M || lowerChar == "m" { return .sidebarToggleMute }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .sidebarOpenThemePicker }

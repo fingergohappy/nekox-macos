@@ -55,6 +55,20 @@ public struct HostConfig: Sendable, Equatable, Hashable, Identifiable, Codable {
     }
 }
 
+public struct AgentPreset: Sendable, Equatable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var name: String
+    public var command: String
+    public var cwd: String
+
+    public init(id: String = UUID().uuidString, name: String, command: String, cwd: String = "") {
+        self.id = id
+        self.name = name
+        self.command = command
+        self.cwd = cwd
+    }
+}
+
 public struct NekoxConfig: Sendable, Equatable, Codable {
     public static let defaultPollIntervalMs = 1500
     public static let minPollIntervalMs = 500
@@ -82,6 +96,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var theme: String
     public var themeCustom: [String: String]
     public var shortcuts: [String: String]
+    public var agentPresets: [AgentPreset]
 
     public init(
         hosts: [HostConfig] = [],
@@ -95,7 +110,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         siligodToken: String = "",
         theme: String = defaultTheme,
         themeCustom: [String: String] = [:],
-        shortcuts: [String: String] = [:]
+        shortcuts: [String: String] = [:],
+        agentPresets: [AgentPreset] = []
     ) {
         self.hosts = hosts
         self.pollIntervalMs = pollIntervalMs
@@ -109,6 +125,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.theme = theme
         self.themeCustom = themeCustom
         self.shortcuts = shortcuts
+        self.agentPresets = agentPresets
     }
 
     public static func shortHostname(_ override: String? = nil) -> String {
@@ -202,6 +219,19 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
             }
         }
         shortcuts = normalizedShortcuts
+
+        var normalizedPresets: [AgentPreset] = []
+        for (idx, preset) in agentPresets.enumerated() {
+            let cmd = preset.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            var name = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = preset.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            var id = preset.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cmd.isEmpty else { continue }
+            if name.isEmpty { name = cmd }
+            if id.isEmpty { id = "preset-\(idx + 1)" }
+            normalizedPresets.append(AgentPreset(id: id, name: name, command: cmd, cwd: cwd))
+        }
+        agentPresets = normalizedPresets
 
         siligodURL = siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
         siligodToken = siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)

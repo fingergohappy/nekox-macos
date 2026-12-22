@@ -435,4 +435,58 @@ final class OverlayAndOpsTests: XCTestCase {
             bundleURL: URL(fileURLWithPath: "/Applications/Nekox.app")
         ))
     }
+
+    func testAgentPresetsRoundTripAndAttentionQueueOrdering() throws {
+        let toml = """
+        poll_interval_ms = 1500
+        show_bare_shells = true
+        theme = "crisp-light"
+
+        [[hosts]]
+        id = "local"
+        local = true
+
+        [[agent_presets]]
+        name = "Claude Fast"
+        command = "cl"
+
+        [[agent_presets]]
+        name = "Claude Team"
+        command = "cltt"
+        cwd = "~/work"
+        """
+        let cfg = try ConfigStore.parse(tomlString: toml, hostname: "mac")
+        XCTAssertEqual(cfg.agentPresets.count, 2)
+        XCTAssertEqual(cfg.agentPresets[0].command, "cl")
+        XCTAssertEqual(cfg.agentPresets[1].cwd, "~/work")
+
+        let serialized = ConfigStore.serialize(cfg, hostname: "mac")
+        XCTAssertTrue(serialized.contains("[[agent_presets]]"))
+        let reparsed = try ConfigStore.parse(tomlString: serialized, hostname: "mac")
+        XCTAssertEqual(reparsed.agentPresets.map(\.command), ["cl", "cltt"])
+        XCTAssertEqual(reparsed.agentPresets[1].cwd, "~/work")
+
+        let donePane = PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%1", session: "s")
+        let waitPane = PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%2", session: "s")
+        let doneItem = AgentItem(key: "local:%1", pane: donePane, provider: .claude, state: .done, displayName: "Done")
+        let waitItem = AgentItem(key: "local:%2", pane: waitPane, provider: .codex, state: .waiting, displayName: "Wait")
+        let doneProj = ProjectedItem(item: doneItem, hiddenReason: nil, isPinned: false, isUnread: true)
+        let waitProj = ProjectedItem(item: waitItem, hiddenReason: nil, isPinned: false, isUnread: true)
+
+        let queue = AttentionQueueModel(items: [doneProj, waitProj])
+        XCTAssertEqual(queue.items.map { $0.item.key }, ["local:%2", "local:%1"])
+        XCTAssertEqual(queue.selectedItem()?.key, "local:%2")
+        queue.moveDown()
+        XCTAssertEqual(queue.selectedItem()?.key, "local:%1")
+
+        // FocusRouter routes 1-9 in attentionQueue / agentLauncher
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: 19, modifierFlags: [], charactersIgnoringModifiers: "2"), zone: .overlay(.attentionQueue)),
+            .overlaySelectIndex(1)
+        )
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: 18, modifierFlags: [], charactersIgnoringModifiers: "1"), zone: .overlay(.agentLauncher)),
+            .overlaySelectIndex(0)
+        )
+    }
 }

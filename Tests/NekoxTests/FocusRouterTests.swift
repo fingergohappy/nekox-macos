@@ -42,6 +42,7 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_D, mods: [.command, .shift], charsIgnoringMods: "D"), .splitVertical),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),
             (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .openSearchPalette),
+            (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .openAttentionQueue),
             (snap(kVK_ANSI_Comma, mods: [.command], charsIgnoringMods: ","), .openSettings),
             (snap(kVK_ANSI_Q, mods: [.command], charsIgnoringMods: "q"), .quitApp),
         ]
@@ -133,6 +134,7 @@ final class FocusRouterTests: XCTestCase {
             (kVK_ANSI_R, [.shift], .sidebarRenameWindow),
             (kVK_ANSI_N, [], .sidebarNewWindow),
             (kVK_ANSI_N, [.shift], .sidebarNewSession),
+            (kVK_ANSI_A, [.shift], .sidebarNewAgent),
             (kVK_ANSI_X, [], .sidebarSendEscape),
             (kVK_ANSI_K, [.shift], .sidebarKillPane),
             (kVK_ANSI_M, [.shift], .sidebarToggleMute),

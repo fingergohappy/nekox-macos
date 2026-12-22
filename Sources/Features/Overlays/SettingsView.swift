@@ -8,6 +8,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case appearance
     case general
     case shortcuts
+    case presets
     case hosts
 
     public var id: String { rawValue }
@@ -17,6 +18,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .appearance: "外观"
         case .general: "通用"
         case .shortcuts: "快捷键"
+        case .presets: "Agent 预设"
         case .hosts: "主机与同步"
         }
     }
@@ -26,6 +28,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .appearance: "paintbrush.fill"
         case .general: "gearshape.fill"
         case .shortcuts: "command"
+        case .presets: "sparkles"
         case .hosts: "server.rack"
         }
     }
@@ -35,6 +38,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .appearance: .indigo
         case .general: .gray
         case .shortcuts: .orange
+        case .presets: .purple
         case .hosts: .blue
         }
     }
@@ -50,6 +54,9 @@ public final class SettingsViewModel {
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
     public var siligodURL: String
     public var siligodToken: String
+    public var newPresetName: String = ""
+    public var newPresetCommand: String = ""
+    public var newPresetCwd: String = ""
     public var recordingAction: ShortcutActionID?
     public var statusMessage: String?
     public var errorMessage: String?
@@ -341,6 +348,8 @@ public struct SettingsView: View {
                 generalSections
             case .shortcuts:
                 shortcutsSections
+            case .presets:
+                presetsSections
             case .hosts:
                 hostsSections
             }
@@ -968,6 +977,86 @@ public struct SettingsView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
+            }
+        }
+    }
+
+    // MARK: - Presets Tab
+
+    @ViewBuilder
+    private var presetsSections: some View {
+        Section {
+            if model.config.agentPresets.isEmpty {
+                Text("还没有自定义预设，可在下方添加如 cl、cltt 等常用启动命令。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(model.config.agentPresets) { preset in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(preset.name)
+                                .font(.system(size: 12.5, weight: .semibold))
+                            HStack(spacing: 6) {
+                                Text(preset.command)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                if !preset.cwd.isEmpty {
+                                    Text("· \(preset.cwd)")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Button(role: .destructive) {
+                            onUpdateConfig { cfg in
+                                cfg.agentPresets.removeAll { $0.id == preset.id }
+                            }
+                            model.statusMessage = "已删除预设「\(preset.name)」"
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11.5))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        } header: {
+            Text("已注册命令预设")
+        } footer: {
+            Text("在侧边栏按 ⇧A 或点击 Session 的 + 即可通过 1–9 一键启动这些命令，退出命令后 shell 仍保留。")
+        }
+
+        Section("添加预设") {
+            TextField("名称（如 Claude 团队版）", text: $model.newPresetName)
+                .textFieldStyle(.roundedBorder)
+            TextField("命令（如 cl、cltt、codex）", text: $model.newPresetCommand)
+                .textFieldStyle(.roundedBorder)
+            TextField("默认目录（可选，留空继承当前目录）", text: $model.newPresetCwd)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("添加预设") {
+                    let cmd = model.newPresetCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !cmd.isEmpty else {
+                        model.errorMessage = "启动命令不能为空"
+                        return
+                    }
+                    let name = model.newPresetName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cwd = model.newPresetCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let preset = AgentPreset(name: name.isEmpty ? cmd : name, command: cmd, cwd: cwd)
+                    onUpdateConfig { cfg in
+                        cfg.agentPresets.append(preset)
+                    }
+                    model.newPresetName = ""
+                    model.newPresetCommand = ""
+                    model.newPresetCwd = ""
+                    model.errorMessage = nil
+                    model.statusMessage = "已添加预设「\(preset.name)」"
+                }
+                .buttonStyle(.borderedProminent)
             }
         }
     }

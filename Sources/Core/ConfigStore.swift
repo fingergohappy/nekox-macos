@@ -134,6 +134,27 @@ public struct ConfigStore: Sendable {
             config.shortcuts = readStringMap(shortcutsTable)
         }
 
+        if table.contains(key: "agent_presets") {
+            guard let presetsArray = table["agent_presets"]?.array else {
+                throw ConfigStoreError.invalidFieldType(key: "agent_presets", expected: "array of tables")
+            }
+            var parsedPresets: [AgentPreset] = []
+            parsedPresets.reserveCapacity(presetsArray.count)
+            for (index, element) in presetsArray.enumerated() {
+                guard let pTable = element.table else {
+                    throw ConfigStoreError.invalidFieldType(key: "agent_presets[\(index)]", expected: "table")
+                }
+                let preset = AgentPreset(
+                    id: try optionalString(pTable, key: "id") ?? "preset-\(index + 1)",
+                    name: try optionalString(pTable, key: "name") ?? "",
+                    command: try optionalString(pTable, key: "command") ?? "",
+                    cwd: try optionalString(pTable, key: "cwd") ?? ""
+                )
+                parsedPresets.append(preset)
+            }
+            config.agentPresets = parsedPresets
+        }
+
         if table.contains(key: "hosts") {
             guard let hostsArray = table["hosts"]?.array else {
                 throw ConfigStoreError.invalidFieldType(key: "hosts", expected: "array of tables")
@@ -233,6 +254,16 @@ public struct ConfigStore: Sendable {
             }
             if let controlMode = host.controlMode {
                 lines.append("control_mode = \(controlMode ? "true" : "false")")
+            }
+        }
+
+        for preset in normalized.agentPresets {
+            lines.append("")
+            lines.append("[[agent_presets]]")
+            lines.append("name = \(tomlQuote(preset.name))")
+            lines.append("command = \(tomlQuote(preset.command))")
+            if !preset.cwd.isEmpty {
+                lines.append("cwd = \(tomlQuote(preset.cwd))")
             }
         }
 

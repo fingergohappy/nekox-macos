@@ -138,6 +138,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private enum ActiveOverlay {
         case search(SearchPaletteModel)
+        case attentionQueue(AttentionQueueModel)
+        case agentLauncher(AgentLauncherModel)
         case killConfirm(KillConfirmModel)
         case textPrompt(TextPromptModel)
         case hiddenManager(HiddenManagerModel)
@@ -147,6 +149,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         @MainActor var kind: OverlayKind {
             switch self {
             case .search: .search
+            case .attentionQueue: .attentionQueue
+            case .agentLauncher: .agentLauncher
             case .killConfirm: .killConfirm
             case let .textPrompt(model): model.overlayKind
             case .hiddenManager: .hiddenManager
@@ -716,6 +720,112 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentOverlay(.search(model))
     }
 
+    public func toggleAttentionQueue() {
+        if case .attentionQueue = activeOverlay {
+            dismissOverlay()
+            return
+        }
+        let model = AttentionQueueModel(items: makeAttentionCandidates())
+        presentOverlay(.attentionQueue(model))
+    }
+
+    public func openAgentLauncher(host: HostConfig? = nil, sessionName: String? = nil, cwd: String? = nil) {
+        let resolvedHost: HostConfig?
+        let resolvedSession: String
+        let resolvedCwd: String
+
+        if let host {
+            resolvedHost = host
+            resolvedSession = sessionName ?? "agents"
+            resolvedCwd = cwd ?? "~"
+        } else if let row = sidebarNav.selectedRow {
+            switch row {
+            case let .host(h):
+                resolvedHost = h.host
+                resolvedSession = h.sessions.first?.name ?? "agents"
+                resolvedCwd = "~"
+            case let .session(s):
+                resolvedHost = appState.config.hosts.first(where: { $0.id == s.hostID })
+                resolvedSession = s.name
+                resolvedCwd = "~"
+            case let .pinnedItem(p),
+                 let .unreadItem(p),
+                 let .treeItem(p, _, _),
+                 let .statusItem(p):
+                resolvedHost = resolveHostConfig(for: p.item)
+                resolvedSession = p.item.pane.session
+                resolvedCwd = p.item.pane.cwd.isEmpty ? "~" : p.item.pane.cwd
+            }
+        } else {
+            resolvedHost = appState.config.hosts.first
+            resolvedSession = "agents"
+            resolvedCwd = "~"
+        }
+
+        guard let finalHost = resolvedHost else { return }
+        let model = AgentLauncherModel(
+            host: finalHost,
+            sessionName: resolvedSession,
+            cwd: resolvedCwd,
+            userPresets: appState.config.agentPresets
+        )
+        presentOverlay(.agentLauncher(model))
+    }
+
+    private func makeAttentionCandidates() -> [ProjectedItem] {
+        var out: [ProjectedItem] = []
+        for snap in appState.snapshots {
+            for var item in snap.items {
+                guard item.state == .waiting || item.state == .done || item.unreadDone else { continue }
+                item.displayName = appState.resolvedDisplayName(for: item)
+                let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
+                if isHidden { continue }
+                out.append(ProjectedItem(
+                    item: item,
+                    hiddenReason: reason,
+                    isPinned: appState.hiddenStore.isPinned(item.key),
+                    isUnread: true
+                ))
+            }
+        }
+        return out
+    }
+
+    private func executeAgentLauncher(_ model: AgentLauncherModel, preset: AgentPreset) {
+        guard !model.isSubmitting else { return }
+        model.isSubmitting = true
+        model.errorMessage = nil
+        let targetCwd = preset.cwd.isEmpty ? model.cwd : preset.cwd
+        let winName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "agent"
+            : preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        Task { @MainActor [weak self, weak model] in
+            guard let self else { return }
+            do {
+                let createdPane = try await self.appState.discoveryEngine.createWindow(
+                    host: model?.host ?? self.appState.config.hosts[0],
+                    sessionName: model?.sessionName ?? "agents",
+                    windowName: winName,
+                    cwd: targetCwd,
+                    command: preset.command
+                )
+                let hostID = model?.host.id ?? self.appState.config.hosts[0].id
+                let createdKey = "\(hostID):\(createdPane.paneID)"
+                self.clearOverlayState()
+                await self.appState.refreshNow()
+                if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
+                    self.handleSidebarCommand(.commitAndFocus(createdItem))
+                } else {
+                    self.focusSidebar()
+                }
+            } catch {
+                model?.isSubmitting = false
+                model?.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     public func openThemePicker() {
         if case let .themePicker(model) = activeOverlay {
             if model.isSearching {
@@ -899,9 +1009,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 includeHidden: appState.peekHidden,
                 showBareShells: appState.showBareShells
             )
+        case let .attentionQueue(model):
+            model.updateItems(makeAttentionCandidates())
         case let .hiddenManager(model):
             model.sync(from: appState.hiddenStore)
-        case .killConfirm, .textPrompt, .themePicker, .help:
+        case .agentLauncher, .killConfirm, .textPrompt, .themePicker, .help:
             break
         }
     }
@@ -920,6 +1032,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onSelectItem: { [weak self] item in
                         self?.commitSearchItem(item)
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .attentionQueue(model):
+            stageViewController.setOverlayView(AnyView(
+                AttentionQueueView(
+                    model: model,
+                    palette: palette,
+                    onSelectItem: { [weak self] item in
+                        self?.commitSearchItem(item)
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .agentLauncher(model):
+            stageViewController.setOverlayView(AnyView(
+                AgentLauncherView(
+                    model: model,
+                    palette: palette,
+                    onLaunchPreset: { [weak self] preset in
+                        self?.executeAgentLauncher(model, preset: preset)
+                    },
+                    onOpenPresetSettings: { [weak self] in
+                        self?.dismissOverlay()
+                        self?.openSettings(initialTab: .presets)
                     },
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
@@ -1396,6 +1538,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         case .openSearchPalette:
             openSearchPalette()
+        case .openAttentionQueue:
+            toggleAttentionQueue()
         case .openSettings:
             openSettings()
         case .quitApp:
@@ -1467,6 +1611,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             openNewWindowPrompt()
         case .sidebarNewSession:
             openNewSessionPrompt()
+        case .sidebarNewAgent:
+            openAgentLauncher()
         case .sidebarSendEscape:
             if let item = targetItemForOps() {
                 let host = resolveHostConfig(for: item)
@@ -1510,6 +1656,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if let item = model.selectedItem() {
                     commitSearchItem(item)
                 }
+            case let .attentionQueue(model):
+                if let item = model.selectedItem() {
+                    commitSearchItem(item)
+                }
+            case let .agentLauncher(model):
+                if let preset = model.selectedPreset() {
+                    executeAgentLauncher(model, preset: preset)
+                }
             case let .killConfirm(model):
                 executeKillConfirm(model)
             case let .textPrompt(model):
@@ -1519,10 +1673,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .hiddenManager, .help:
                 break
             }
+        case let .overlaySelectIndex(index):
+            guard let activeOverlay else { break }
+            switch activeOverlay {
+            case let .attentionQueue(model):
+                if let item = model.item(at: index) {
+                    commitSearchItem(item)
+                }
+            case let .agentLauncher(model):
+                if let preset = model.preset(at: index) {
+                    executeAgentLauncher(model, preset: preset)
+                }
+            default:
+                break
+            }
         case .overlayMoveUp:
             guard let activeOverlay else { break }
             switch activeOverlay {
             case let .search(model):
+                model.moveUp()
+            case let .attentionQueue(model):
+                model.moveUp()
+            case let .agentLauncher(model):
                 model.moveUp()
             case let .hiddenManager(model):
                 model.moveUp()
@@ -1535,6 +1707,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let activeOverlay else { break }
             switch activeOverlay {
             case let .search(model):
+                model.moveDown()
+            case let .attentionQueue(model):
+                model.moveDown()
+            case let .agentLauncher(model):
                 model.moveDown()
             case let .hiddenManager(model):
                 model.moveDown()
@@ -1701,13 +1877,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 guard let self,
                       let host = self.appState.config.hosts.first(where: { $0.id == session.hostID })
                 else { return }
-                self.presentOverlay(.textPrompt(TextPromptModel(
-                    kind: .newWindow(host: host, sessionName: session.name, cwd: "~")
-                )))
+                self.openAgentLauncher(host: host, sessionName: session.name, cwd: "~")
             },
             onOpenAttentionQueue: { [weak self] in
-                guard let self else { return }
-                self.handleSidebarCommand(self.sidebarNav.handleJumpNextAttention(appState: self.appState))
+                self?.toggleAttentionQueue()
             }
         )
     }

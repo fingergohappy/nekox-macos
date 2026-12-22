@@ -23,9 +23,9 @@ public struct OverlayBackdrop<Content: View>: View {
         ZStack(alignment: alignment) {
             Rectangle()
                 .fill(.ultraThinMaterial)
-                .opacity(palette.isDark ? 0.58 : 0.72)
+                .opacity(palette.isDark ? 0.50 : 0.62)
                 .overlay(
-                    Color.black.opacity(palette.isDark ? 0.44 : 0.08)
+                    Color.black.opacity(palette.isDark ? 0.36 : 0.14)
                 )
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onDismiss)
@@ -52,35 +52,51 @@ public struct OverlayGlassCard<Content: View>: View {
     }
 
     public var body: some View {
-        content()
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(.regularMaterial)
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(macOS 26.0, *) {
+            content()
+                .background(
+                    shape.fill(
+                        palette.isDark
+                            ? Color.black.opacity(0.26)
+                            : Color.white.opacity(0.58)
+                    )
+                )
+                .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+                .shadow(
+                    color: Color.black.opacity(palette.isDark ? 0.45 : 0.14),
+                    radius: 28,
+                    x: 0,
+                    y: 14
+                )
+        } else {
+            content()
+                .background(
+                    ZStack {
+                        shape.fill(.regularMaterial)
+                        shape.fill(
                             palette.isDark
                                 ? palette.bgSidebar.swiftUIColor.opacity(0.88)
                                 : Color.white.opacity(0.88)
                         )
-                }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
+                    }
+                )
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(
                         palette.isDark
                             ? Color.white.opacity(0.11)
                             : Color.black.opacity(0.09),
-                        lineWidth: 1
+                        lineWidth: 0.5
                     )
-            )
-            .shadow(
-                color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
-                radius: 26,
-                x: 0,
-                y: 12
-            )
+                )
+                .shadow(
+                    color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
+                    radius: 26,
+                    x: 0,
+                    y: 12
+                )
+        }
     }
 }
 

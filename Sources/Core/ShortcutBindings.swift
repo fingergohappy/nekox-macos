@@ -23,6 +23,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case focusTerminal = "focus_terminal"
     case toggleZenMode = "toggle_zen"
     case openSearchPalette = "quick_jump"
+    case openAttentionQueue = "attention_queue"
     case shrinkSidebar = "shrink_sidebar"
     case widenSidebar = "widen_sidebar"
     case resetSidebarWidth = "reset_sidebar"
@@ -42,6 +43,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: "聚焦终端"
         case .toggleZenMode: "切换侧边栏（禅模式）"
         case .openSearchPalette: "快速跳转"
+        case .openAttentionQueue: "待处理 Agent 浮动框"
         case .shrinkSidebar: "收窄侧边栏"
         case .widenSidebar: "加宽侧边栏"
         case .resetSidebarWidth: "重置侧边栏宽度"
@@ -57,7 +59,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var category: ShortcutCategory {
         switch self {
-        case .focusSidebar, .focusTerminal, .toggleZenMode, .openSearchPalette,
+        case .focusSidebar, .focusTerminal, .toggleZenMode, .openSearchPalette, .openAttentionQueue,
              .shrinkSidebar, .widenSidebar, .resetSidebarWidth:
             .windowFocus
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
@@ -78,6 +80,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_B), command: true)
         case .openSearchPalette:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_K), command: true)
+        case .openAttentionQueue:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_J), command: true)
         case .shrinkSidebar:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_LeftBracket), option: true)
         case .widenSidebar:
@@ -107,6 +111,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: .focusTerminal
         case .toggleZenMode: .toggleZenMode
         case .openSearchPalette: .openSearchPalette
+        case .openAttentionQueue: .openAttentionQueue
         case .shrinkSidebar: .shrinkSidebar
         case .widenSidebar: .widenSidebar
         case .resetSidebarWidth: .resetSidebarWidth

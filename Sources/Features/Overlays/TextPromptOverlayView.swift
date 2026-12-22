@@ -111,18 +111,29 @@ public struct TextPromptOverlayView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onCancel) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(model.title)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(palette.textPrimary.swiftUIColor)
+            OverlayGlassCard(palette: palette, cornerRadius: 16) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 11) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: iconSymbol)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary.swiftUIColor)
 
-                        Text(model.subtitle)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            Text(model.subtitle)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
                     }
 
                     OverlayTextField(
@@ -136,41 +147,38 @@ public struct TextPromptOverlayView: View {
                     .padding(.horizontal, 11)
                     .padding(.vertical, 8)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.78 : 0.96))
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.05))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(0.55), lineWidth: 1.2)
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(0.45), lineWidth: 1)
                     )
 
                     if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
                         Text(errorMessage)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11))
                             .foregroundStyle(palette.stateDanger.swiftUIColor)
                             .lineLimit(2)
                     }
 
                     HStack(spacing: 8) {
+                        Text("Esc 取消 · ↵ \(model.confirmLabel)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.textMuted.swiftUIColor)
+
                         Spacer(minLength: 0)
 
                         Button(action: onCancel) {
-                            HStack(spacing: 5) {
-                                OverlayKeycap("Esc", palette: palette)
-                                Text("取消")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(palette.textPrimary.swiftUIColor)
-                            }
-                            .padding(.horizontal, 11)
-                            .frame(height: 29)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(palette.bgElevated.swiftUIColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-                            )
+                            Text("取消")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(palette.textPrimary.swiftUIColor)
+                                .padding(.horizontal, 14)
+                                .frame(height: 28)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.065))
+                                )
                         }
                         .buttonStyle(.plain)
                         .disabled(model.isSubmitting)
@@ -180,16 +188,13 @@ public struct TextPromptOverlayView: View {
                                 if model.isSubmitting {
                                     ProgressView()
                                         .controlSize(.mini)
-                                } else {
-                                    Text("↵")
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
                                 }
                                 Text(model.isSubmitting ? "处理中…" : model.confirmLabel)
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 12.5, weight: .semibold))
                             }
                             .foregroundStyle(Color.white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 29)
+                            .padding(.horizontal, 14)
+                            .frame(height: 28)
                             .background(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .fill(palette.borderFocusSidebar.swiftUIColor)
@@ -201,9 +206,17 @@ public struct TextPromptOverlayView: View {
                 }
                 .padding(18)
             }
-            .frame(maxWidth: 440)
+            .frame(maxWidth: 400)
             .padding(.horizontal, 24)
             .padding(.top, 96)
+        }
+    }
+
+    private var iconSymbol: String {
+        switch model.kind {
+        case .renameAgent, .renameSession, .renameWindow: "pencil"
+        case .newWindow: "plus.rectangle.on.rectangle"
+        case .newSession: "folder.badge.plus"
         }
     }
 }

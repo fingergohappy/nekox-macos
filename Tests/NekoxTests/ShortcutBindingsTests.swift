@@ -73,7 +73,7 @@ final class ShortcutBindingsTests: XCTestCase {
 
     func testRegistryConflictDetectionAndFocusRouterOverride() throws {
         let registry = ShortcutRegistry(configMap: [
-            "quick_jump": "cmd+j",
+            "quick_jump": "cmd+shift+k",
             "new_tab": "cmd+t", // equals default -> dropped from overrides
             "invalid_key": "bogus", // malformed -> ignored
         ])
@@ -82,15 +82,17 @@ final class ShortcutBindingsTests: XCTestCase {
         XCTAssertFalse(registry.isCustomized(.newLocalTab))
         XCTAssertEqual(registry.overrides.count, 1)
 
-        let cmdJ = try XCTUnwrap(KeyShortcut(parsing: "cmd+j"))
+        let cmdShiftK = try XCTUnwrap(KeyShortcut(parsing: "cmd+shift+k"))
         let cmdT = try XCTUnwrap(KeyShortcut(parsing: "cmd+t"))
-        XCTAssertNil(registry.conflictingAction(for: cmdJ, excluding: .openSearchPalette))
-        XCTAssertEqual(registry.conflictingAction(for: cmdJ, excluding: .newLocalTab), .openSearchPalette)
+        let cmdJ = try XCTUnwrap(KeyShortcut(parsing: "cmd+j"))
+        XCTAssertEqual(ShortcutActionID.openAttentionQueue.defaultBinding, cmdJ)
+        XCTAssertNil(registry.conflictingAction(for: cmdShiftK, excluding: .openSearchPalette))
+        XCTAssertEqual(registry.conflictingAction(for: cmdShiftK, excluding: .newLocalTab), .openSearchPalette)
         XCTAssertEqual(registry.conflictingAction(for: cmdT, excluding: .openSearchPalette), .newLocalTab)
 
-        // New custom binding ⌘J triggers .openSearchPalette.
+        // New custom binding ⇧⌘K triggers .openSearchPalette.
         XCTAssertEqual(
-            FocusRouter.route(snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), zone: .terminal, shortcuts: registry),
+            FocusRouter.route(snap(kVK_ANSI_K, mods: [.command, .shift], charsIgnoringMods: "K"), zone: .terminal, shortcuts: registry),
             .openSearchPalette
         )
         // Old default bindings ⌘K and ⌘P are suppressed once overridden.

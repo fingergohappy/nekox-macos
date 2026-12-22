@@ -99,6 +99,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.openSearchPalette()
     }
 
+    @objc private func openAttentionQueueAction(_: Any?) {
+        mainWindowController?.toggleAttentionQueue()
+    }
+
     @objc private func openThemePickerAction(_: Any?) {
         mainWindowController?.openThemePicker()
     }
@@ -229,6 +233,14 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         quickJump.keyEquivalentModifierMask = [.command]
         quickJump.target = self
         shortcutMenuItems[.openSearchPalette] = quickJump
+        let pendingQueue = viewMenu.addItem(
+            withTitle: "Pending Agents",
+            action: #selector(openAttentionQueueAction(_:)),
+            keyEquivalent: "j"
+        )
+        pendingQueue.keyEquivalentModifierMask = [.command]
+        pendingQueue.target = self
+        shortcutMenuItems[.openAttentionQueue] = pendingQueue
 
         // Appearance menu (Choose Theme… + Auto / Crisp Light / Crisp Dark)
         let appearanceMenu = NSMenu(title: "Appearance")
