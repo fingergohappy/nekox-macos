@@ -254,5 +254,14 @@ public struct OverlayTextField: NSViewRepresentable {
             }
             parent.onTextChange?(updated)
         }
+
+        public func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            let updated = field.stringValue
+            if parent.text != updated {
+                parent.text = updated
+            }
+            parent.onTextChange?(updated)
+        }
     }
 }

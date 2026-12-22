@@ -153,7 +153,12 @@ public struct TmuxCCParser: Sendable {
     /// Strips Ghostty auto-generated terminal query replies in a single buffer pass.
     public static func stripTerminalQueryResponses(_ data: Data) -> Data {
         var filter = TerminalQueryResponseFilter()
-        return filter.feed(data)
+        var out = filter.feed(data)
+        let trailing = filter.flushPending()
+        if !trailing.isEmpty {
+            out.append(trailing)
+        }
+        return out
     }
 
     /// Generates chunked `send-keys -H -t %<id> <hh> ...` commands for raw input bytes.
@@ -622,6 +627,17 @@ public struct TerminalQueryResponseFilter: Sendable {
     private var pending: [UInt8] = []
 
     public init() {}
+
+    public var hasPending: Bool {
+        !pending.isEmpty
+    }
+
+    public mutating func flushPending() -> Data {
+        guard !pending.isEmpty else { return Data() }
+        let flushed = Data(pending)
+        pending.removeAll(keepingCapacity: true)
+        return flushed
+    }
 
     public mutating func reset() {
         pending.removeAll(keepingCapacity: false)

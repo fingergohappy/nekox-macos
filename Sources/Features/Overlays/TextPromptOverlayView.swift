@@ -195,7 +195,7 @@ public struct TextPromptOverlayView: View {
                                 Text(model.isSubmitting ? L10n.s("处理中…", "Working…") : model.confirmLabel)
                                     .font(.system(size: 12.5, weight: .semibold))
                             }
-                            .foregroundStyle(palette.borderFocusSidebar.relativeLuminance > 0.5 ? Color.black : Color.white)
+                            .foregroundStyle(palette.borderFocusSidebar.relativeLuminance > 0.30 ? Color.black : Color.white)
                             .padding(.horizontal, 14)
                             .frame(height: 28)
                             .background(

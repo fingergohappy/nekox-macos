@@ -4,6 +4,7 @@ import GhosttyTerminal
 
 private final class CCSlotIOBridge: @unchecked Sendable {
     private static let maxPendingInputBytes = 4096
+    private static let flushQueue = DispatchQueue(label: "com.nekox.cc-query-filter-flush", qos: .userInteractive)
 
     private let lock = NSLock()
     private var connection: TmuxCCConnection?
@@ -12,15 +13,45 @@ private final class CCSlotIOBridge: @unchecked Sendable {
     private var lastRows: Int = 0
     private var pendingInput = Data()
     private var queryFilter = TerminalQueryResponseFilter()
+    private var flushWorkItem: DispatchWorkItem?
+    private var flushGeneration: UInt64 = 0
 
-    func filterInput(_ data: Data) -> Data {
-        lock.withLock {
-            queryFilter.feed(data)
+    func filterInput(_ data: Data, onDeferredFlush: @escaping @Sendable (Data) -> Void) -> Data {
+        var scheduled: DispatchWorkItem?
+        let out: Data = lock.withLock {
+            flushWorkItem?.cancel()
+            flushWorkItem = nil
+            flushGeneration &+= 1
+            let result = queryFilter.feed(data)
+            if queryFilter.hasPending {
+                let gen = flushGeneration
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    let flushed: Data = self.lock.withLock {
+                        guard self.flushGeneration == gen else { return Data() }
+                        self.flushWorkItem = nil
+                        return self.queryFilter.flushPending()
+                    }
+                    if !flushed.isEmpty {
+                        onDeferredFlush(flushed)
+                    }
+                }
+                flushWorkItem = item
+                scheduled = item
+            }
+            return result
         }
+        if let scheduled {
+            Self.flushQueue.asyncAfter(deadline: .now() + .milliseconds(15), execute: scheduled)
+        }
+        return out
     }
 
     func resetFilter() {
         lock.withLock {
+            flushWorkItem?.cancel()
+            flushWorkItem = nil
+            flushGeneration &+= 1
             queryFilter.reset()
         }
     }
@@ -239,6 +270,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         if let conn = activeConnection, oldKey == targetKey {
             // Same session: unsubscribe old pane and subscribe new pane on the same `-C` pipe.
             // Keep the previous frame on screen until the new atomic synchronized snapshot arrives.
+            ioBridge.resetFilter()
             if let oldToken {
                 _ = await conn.unsubscribe(oldToken)
                 activeToken = nil
@@ -246,6 +278,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             await subscribe(on: conn, key: targetKey, item: item)
         } else {
             // Cross-session switch: release old subscriber and acquire target session's connection.
+            ioBridge.resetFilter()
             if let oldKey, let oldToken {
                 activeToken = nil
                 activeConnection = nil
@@ -352,6 +385,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         activeConnection = nil
         memorySession = nil
         ioBridge.update(connection: nil, paneID: "")
+        ioBridge.resetFilter()
         ioBridge.clearPendingInput()
         setConnectionState(.disconnected)
 
@@ -368,14 +402,17 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     private func configureInMemorySession() {
         guard memorySession == nil else { return }
         let bridge = ioBridge
+        let deliverInput: @Sendable (Data) -> Void = { bytes in
+            guard !bytes.isEmpty else { return }
+            guard let target = bridge.enqueueOrGetTarget(bytes) else { return }
+            Task {
+                try? await target.connection.sendInput(paneID: target.paneID, data: bytes)
+            }
+        }
         let session = InMemoryTerminalSession(
             write: { data in
-                let cleaned = bridge.filterInput(data)
-                guard !cleaned.isEmpty else { return }
-                guard let target = bridge.enqueueOrGetTarget(cleaned) else { return }
-                Task {
-                    try? await target.connection.sendInput(paneID: target.paneID, data: cleaned)
-                }
+                let cleaned = bridge.filterInput(data, onDeferredFlush: deliverInput)
+                deliverInput(cleaned)
             },
             resize: { [weak self] viewport in
                 let cols = Int(viewport.columns)
@@ -502,6 +539,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         activeConnection = nil
         memorySession = nil
         ioBridge.update(connection: nil, paneID: "")
+        ioBridge.resetFilter()
         ioBridge.clearPendingInput()
         setConnectionState(.disconnected)
 

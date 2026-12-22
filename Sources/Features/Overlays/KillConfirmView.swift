@@ -352,7 +352,7 @@ public struct KillConfirmView: View {
                     Text(model.isExecuting ? L10n.s("正在关闭…", "Closing…") : model.confirmButtonTitle)
                         .font(.system(size: 12.5, weight: .semibold))
                 }
-                .foregroundStyle(palette.stateDanger.relativeLuminance > 0.5 ? Color.black : Color.white)
+                .foregroundStyle(palette.stateDanger.relativeLuminance > 0.30 ? Color.black : Color.white)
                 .padding(.horizontal, 14)
                 .frame(height: 28)
                 .background(

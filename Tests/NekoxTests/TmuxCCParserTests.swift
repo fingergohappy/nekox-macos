@@ -293,4 +293,27 @@ final class TmuxCCParserTests: XCTestCase {
         let dcsReplies = Data("\u{1B}P!|00000000\u{1B}\\\u{1B}P>|ghostty 1.0\u{1B}\\hi".utf8)
         XCTAssertEqual(String(decoding: TmuxCCParser.stripTerminalQueryResponses(dcsReplies), as: UTF8.self), "hi")
     }
+
+    func testStandaloneEscapeAndTrailingEscapeArePreserved() {
+        XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(Data([0x1B])), Data([0x1B]))
+        XCTAssertEqual(TmuxCCParser.stripTerminalQueryResponses(Data("abc\u{1B}".utf8)), Data("abc\u{1B}".utf8))
+
+        var filter = TerminalQueryResponseFilter()
+        XCTAssertEqual(filter.feed(Data([0x1B])), Data())
+        XCTAssertTrue(filter.hasPending)
+        XCTAssertEqual(filter.flushPending(), Data([0x1B]))
+        XCTAssertFalse(filter.hasPending)
+
+        // Standalone Esc followed immediately by another key emits both without needing flush
+        XCTAssertEqual(filter.feed(Data([0x1B])), Data())
+        XCTAssertEqual(filter.feed(Data("j".utf8)), Data([0x1B, 0x6A]))
+        XCTAssertFalse(filter.hasPending)
+
+        // reset() clears pending buffer cleanly
+        XCTAssertEqual(filter.feed(Data([0x1B])), Data())
+        XCTAssertTrue(filter.hasPending)
+        filter.reset()
+        XCTAssertFalse(filter.hasPending)
+        XCTAssertEqual(filter.flushPending(), Data())
+    }
 }
