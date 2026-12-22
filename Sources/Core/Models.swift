@@ -97,6 +97,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var themeCustom: [String: String]
     public var shortcuts: [String: String]
     public var agentPresets: [AgentPreset]
+    public var language: String
 
     public init(
         hosts: [HostConfig] = [],
@@ -111,7 +112,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         theme: String = defaultTheme,
         themeCustom: [String: String] = [:],
         shortcuts: [String: String] = [:],
-        agentPresets: [AgentPreset] = []
+        agentPresets: [AgentPreset] = [],
+        language: String = AppLanguage.system.rawValue
     ) {
         self.hosts = hosts
         self.pollIntervalMs = pollIntervalMs
@@ -126,6 +128,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.themeCustom = themeCustom
         self.shortcuts = shortcuts
         self.agentPresets = agentPresets
+        self.language = language
     }
 
     public static func shortHostname(_ override: String? = nil) -> String {
@@ -199,6 +202,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         if theme.isEmpty {
             theme = Self.defaultTheme
         }
+
+        let trimmedLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        language = AppLanguage(rawValue: trimmedLang)?.rawValue ?? AppLanguage.system.rawValue
 
         var normalizedCustom: [String: String] = [:]
         for (key, value) in themeCustom {

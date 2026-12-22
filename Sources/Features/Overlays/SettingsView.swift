@@ -23,6 +23,17 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .appearance: L10n.s("外观", "Appearance")
+        case .general: L10n.s("通用", "General")
+        case .shortcuts: L10n.s("快捷键", "Shortcuts")
+        case .presets: L10n.s("Agent 预设", "Agent Presets")
+        case .hosts: L10n.s("主机与同步", "Hosts & Sync")
+        }
+    }
+
     public var symbolName: String {
         switch self {
         case .appearance: "paintbrush.fill"
@@ -44,6 +55,23 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum CommunityThemeToneFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .all: L10n.s("全部", "All")
+        case .light: L10n.s("浅色", "Light")
+        case .dark: L10n.s("深色", "Dark")
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class SettingsViewModel {
@@ -51,6 +79,7 @@ public final class SettingsViewModel {
     public var config: NekoxConfig
     public var activeSelection: ThemeSelection
     public var themeSearchQuery: String = ""
+    public var themeToneFilter: CommunityThemeToneFilter = .all
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
     public var siligodURL: String
     public var siligodToken: String
@@ -83,15 +112,35 @@ public final class SettingsViewModel {
         self.activeSelection = activeSelection
     }
 
+    public static func isDarkTheme(_ theme: GhosttyThemeDefinition) -> Bool {
+        (ThemeColorHex(parsing: theme.background)?.relativeLuminance ?? 0.0) < 0.35
+    }
+
     public func updateThemeSearchQuery(_ query: String) {
         themeSearchQuery = query
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmed.isEmpty {
-            filteredCommunityThemes = allCommunityThemes
-        } else {
-            filteredCommunityThemes = allCommunityThemes.filter {
-                $0.name.lowercased().contains(trimmed)
+        recomputeFilteredCommunityThemes()
+    }
+
+    public func updateThemeToneFilter(_ filter: CommunityThemeToneFilter) {
+        themeToneFilter = filter
+        recomputeFilteredCommunityThemes()
+    }
+
+    private func recomputeFilteredCommunityThemes() {
+        let trimmed = themeSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        filteredCommunityThemes = allCommunityThemes.filter { theme in
+            switch themeToneFilter {
+            case .all:
+                break
+            case .light:
+                if Self.isDarkTheme(theme) { return false }
+            case .dark:
+                if !Self.isDarkTheme(theme) { return false }
             }
+            if !trimmed.isEmpty {
+                return theme.name.lowercased().contains(trimmed)
+            }
+            return true
         }
     }
 }
@@ -301,7 +350,7 @@ public struct SettingsView: View {
                         }
                         .frame(width: 22, height: 22)
 
-                        Text(tab.title)
+                        Text(tab.localizedTitle)
                             .font(.system(size: 13, weight: isSelected ? .medium : .regular))
                             .foregroundStyle(isSelected ? Color.white : Color.primary)
 
@@ -330,7 +379,7 @@ public struct SettingsView: View {
     private var detailHeader: some View {
         ZStack(alignment: .leading) {
             SettingsWindowDragArea()
-            Text(model.selectedTab.title)
+            Text(model.selectedTab.localizedTitle)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
                 .padding(.leading, 20)
@@ -446,13 +495,27 @@ public struct SettingsView: View {
             .padding(.vertical, 4)
         }
 
-        Section("Ghostty 社区主题 (\(model.filteredCommunityThemes.count))") {
+        Section(L10n.s("Ghostty 社区主题 (\(model.filteredCommunityThemes.count))", "Ghostty Community Themes (\(model.filteredCommunityThemes.count))")) {
+            Picker(
+                L10n.s("色系筛选", "Theme Tone"),
+                selection: Binding(
+                    get: { model.themeToneFilter },
+                    set: { model.updateThemeToneFilter($0) }
+                )
+            ) {
+                ForEach(CommunityThemeToneFilter.allCases) { tone in
+                    Text(tone.localizedTitle).tag(tone)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 TextField(
-                    "搜索主题（如 Catppuccin、Tokyo、Kanagawa…）",
+                    L10n.s("搜索主题（如 Catppuccin、Tokyo、Kanagawa…）", "Search themes (e.g. Catppuccin, Tokyo, Kanagawa…)"),
                     text: Binding(
                         get: { model.themeSearchQuery },
                         set: { model.updateThemeSearchQuery($0) }
@@ -682,7 +745,7 @@ public struct SettingsView: View {
 
             Spacer(minLength: 8)
 
-            Text(preview.isDark ? "深色" : "浅色")
+            Text(preview.isDark ? L10n.s("深色", "Dark") : L10n.s("浅色", "Light"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
 
@@ -704,19 +767,38 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private var generalSections: some View {
-        Section("侧边栏") {
+        Section(L10n.s("语言", "Language")) {
+            Picker(
+                L10n.s("界面语言", "Interface Language"),
+                selection: Binding(
+                    get: { AppLanguage(rawValue: model.config.language) ?? .system },
+                    set: { newLang in
+                        onUpdateConfig { $0.language = newLang.rawValue }
+                        model.statusMessage = L10n.s("已切换界面语言", "Language updated")
+                    }
+                )
+            ) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            }
+        }
+
+        Section(L10n.s("侧边栏", "Sidebar")) {
             Toggle(
                 isOn: Binding(
                     get: { model.config.showBareShells },
                     set: { newValue in
                         onUpdateConfig { $0.showBareShells = newValue }
-                        model.statusMessage = newValue ? "已开启显示普通终端" : "已切换为仅显示 Agent"
+                        model.statusMessage = newValue
+                            ? L10n.s("已开启显示普通终端", "Showing standard terminals")
+                            : L10n.s("已切换为仅显示 Agent", "Showing agents only")
                     }
                 )
             ) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("显示普通终端")
-                    Text("在侧边栏中同时列出 zsh / nvim 等非 Agent 窗格（快捷键 s）")
+                    Text(L10n.s("显示普通终端", "Show Standard Terminals"))
+                    Text(L10n.s("在侧边栏中同时列出 zsh / nvim 等非 Agent 窗格（快捷键 s）", "Also list non-agent panes such as zsh / nvim (shortcut: s)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -789,7 +871,7 @@ public struct SettingsView: View {
 
         ForEach(ShortcutCategory.allCases) { category in
             let actions = ShortcutActionID.allCases.filter { $0.category == category }
-            Section(category.title) {
+            Section(category.localizedTitle) {
                 ForEach(actions) { action in
                     shortcutRecorderRow(action: action, registry: registry)
                 }
@@ -797,13 +879,13 @@ public struct SettingsView: View {
                 if category == .app {
                     HStack {
                         Spacer()
-                        Button("恢复全部默认快捷键") {
+                        Button(L10n.s("恢复全部默认快捷键", "Reset All Shortcuts")) {
                             stopRecording()
                             onUpdateConfig { cfg in
                                 cfg.shortcuts.removeAll()
                             }
                             model.errorMessage = nil
-                            model.statusMessage = "已恢复全部默认快捷键"
+                            model.statusMessage = L10n.s("已恢复全部默认快捷键", "Restored all default shortcuts")
                         }
                         .buttonStyle(.bordered)
                         .disabled(registry.overrides.isEmpty)

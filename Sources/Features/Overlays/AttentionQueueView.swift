@@ -116,7 +116,7 @@ public struct AttentionQueueView: View {
                     .foregroundStyle(palette.stateWaiting.swiftUIColor)
             }
 
-            Text("待处理 Agent")
+            Text(L10n.s("待处理 Agent", "Pending Agents"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
@@ -147,10 +147,10 @@ public struct AttentionQueueView: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 28))
                 .foregroundStyle(palette.stateDone.swiftUIColor)
-            Text("全部已处理")
+            Text(L10n.s("全部已处理", "All Caught Up"))
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
-            Text("当前没有等待确认或未读完成的 Agent")
+            Text(L10n.s("当前没有等待确认或未读完成的 Agent", "No agents waiting for input or unread completions"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
         }
@@ -191,7 +191,7 @@ public struct AttentionQueueView: View {
                             .foregroundStyle(palette.textPrimary.swiftUIColor)
                             .lineLimit(1)
 
-                        Text(isWaiting ? "等待回复" : "已完成")
+                        Text(isWaiting ? L10n.s("等待回复", "Waiting") : L10n.s("已完成", "Done"))
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(accent)
                             .padding(.horizontal, 5.5)
@@ -238,7 +238,7 @@ public struct AttentionQueueView: View {
 
     private var footer: some View {
         HStack {
-            Text("1–9 秒跳 · j/k 选择 · ↵ 聚焦 · Esc 关闭")
+            Text(L10n.s("1–9 秒跳 · j/k 选择 · ↵ 聚焦 · Esc 关闭", "1–9 Jump · j/k Select · ↵ Focus · Esc Close"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(palette.textMuted.swiftUIColor)
             Spacer()

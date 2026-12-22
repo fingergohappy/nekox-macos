@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GhosttyTheme
 @testable import Nekox
 import XCTest
 
@@ -488,5 +489,56 @@ final class OverlayAndOpsTests: XCTestCase {
             FocusRouter.route(KeyEventSnapshot(keyCode: 18, modifierFlags: [], charactersIgnoringModifiers: "1"), zone: .overlay(.agentLauncher)),
             .overlaySelectIndex(0)
         )
+    }
+
+    func testCommunityThemeToneFilterAndLanguageRoundTrip() throws {
+        let lightTheme = GhosttyThemeDefinition(
+            name: "Day Light",
+            background: "#FFFFFF",
+            foreground: "#111111",
+            cursorColor: nil,
+            cursorText: nil,
+            selectionBackground: nil,
+            selectionForeground: nil,
+            palette: [:]
+        )
+        let darkTheme = GhosttyThemeDefinition(
+            name: "Night Dark",
+            background: "#0D1117",
+            foreground: "#E6EDF3",
+            cursorColor: nil,
+            cursorText: nil,
+            selectionBackground: nil,
+            selectionForeground: nil,
+            palette: [:]
+        )
+
+        let vm = SettingsViewModel(
+            config: .defaults(),
+            communityThemes: [lightTheme, darkTheme]
+        )
+        XCTAssertEqual(vm.filteredCommunityThemes.count, 2)
+
+        vm.updateThemeToneFilter(.light)
+        XCTAssertEqual(vm.filteredCommunityThemes.map { $0.name }, ["Day Light"])
+
+        vm.updateThemeToneFilter(.dark)
+        XCTAssertEqual(vm.filteredCommunityThemes.map { $0.name }, ["Night Dark"])
+
+        vm.updateThemeToneFilter(.all)
+        vm.updateThemeSearchQuery("day")
+        XCTAssertEqual(vm.filteredCommunityThemes.map { $0.name }, ["Day Light"])
+
+        var cfg = NekoxConfig.defaults()
+        cfg.language = AppLanguage.en.rawValue
+        let serialized = ConfigStore.serialize(cfg, hostname: "mac")
+        XCTAssertTrue(serialized.contains("language = \"en\""))
+        let reparsed = try ConfigStore.parse(tomlString: serialized, hostname: "mac")
+        XCTAssertEqual(reparsed.language, "en")
+
+        let l10n = L10n(language: .en)
+        XCTAssertEqual(l10n.t("全部", "All"), "All")
+        l10n.language = .zhHans
+        XCTAssertEqual(l10n.t("全部", "All"), "全部")
     }
 }

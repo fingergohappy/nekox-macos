@@ -252,7 +252,7 @@ public struct SidebarView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help("待处理 Agent (⌘J)")
+                    .help(L10n.s("待处理 Agent (⌘J)", "Pending Agents (⌘J)"))
                     .fixedSize()
                 }
             }
@@ -278,14 +278,14 @@ public struct SidebarView: View {
                         onToggleBareShells()
                     }
                 }
-                segmentedFilterButton(label: "全部", active: isAllActive) {
+                segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
                     if !appState.showBareShells {
                         onToggleBareShells()
                     }
                     onFilterChange(.all)
                 }
                 segmentedFilterButton(
-                    label: "活跃",
+                    label: L10n.s("活跃", "Active"),
                     count: activeCount > 0 ? activeCount : nil,
                     countColor: palette.stateRunning.swiftUIColor,
                     active: isActiveFilter
@@ -605,7 +605,7 @@ public struct SidebarView: View {
                 }
 
                 if projection.allItems.isEmpty && projection.hostGroups.isEmpty {
-                    Text("正在发现 tmux 会话…")
+                    Text(L10n.s("正在发现 tmux 会话…", "Discovering tmux sessions…"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textMuted.swiftUIColor)
                         .padding(.horizontal, 12)
@@ -747,7 +747,7 @@ private struct SidebarSearchTrigger: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(isHovered ? 0.95 : 0.78))
 
-                Text("搜索 Agent 或终端…")
+                Text(L10n.s("搜索 Agent 或终端…", "Search agents or terminals…"))
                     .font(.system(size: 11.5, weight: .regular))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(isHovered ? 0.92 : 0.76))
                     .lineLimit(1)
@@ -793,7 +793,7 @@ private struct SidebarSearchTrigger: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        .help("快速跳转 (⌘K)")
+        .help(L10n.s("快速跳转 (⌘K)", "Quick Jump (⌘K)"))
     }
 }
 
@@ -859,7 +859,7 @@ private struct SidebarHostRow: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("新建 Session (n / ⇧N)")
+                .help(L10n.s("新建 Session (n / ⇧N)", "New Session (n / ⇧N)"))
             }
 
             if host.isHidden {
@@ -956,7 +956,7 @@ private struct SidebarSessionRow: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("新建 Window (n)")
+                .help(L10n.s("新建 Window (n)", "New Window (n)"))
             }
 
             if session.isHidden {

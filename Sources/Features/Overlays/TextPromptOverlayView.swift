@@ -163,14 +163,14 @@ public struct TextPromptOverlayView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text("Esc 取消 · ↵ \(model.confirmLabel)")
+                        Text(L10n.s("Esc 取消 · ↵ \(model.confirmLabel)", "Esc Cancel · ↵ Confirm"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(palette.textMuted.swiftUIColor)
 
                         Spacer(minLength: 0)
 
                         Button(action: onCancel) {
-                            Text("取消")
+                            Text(L10n.s("取消", "Cancel"))
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                                 .padding(.horizontal, 14)

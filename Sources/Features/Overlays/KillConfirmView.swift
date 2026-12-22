@@ -217,7 +217,7 @@ public struct KillConfirmView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("关闭「\(titleName)」？")
+                Text(L10n.s("关闭「\(titleName)」？", "Close “\(titleName)”?"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
                     .lineLimit(1)
@@ -316,21 +316,21 @@ public struct KillConfirmView: View {
     }
 
     private var captionLine: some View {
-        Text("将关闭该 tmux pane 并终止其子进程")
+        Text(L10n.s("将关闭该 tmux pane 并终止其子进程", "This closes the tmux pane and terminates its child processes."))
             .font(.system(size: 11.5))
             .foregroundStyle(palette.textSecondary.swiftUIColor)
     }
 
     private var actionButtons: some View {
         HStack(spacing: 8) {
-            Text("Esc 取消 · ↵ 确认")
+            Text(L10n.s("Esc 取消 · ↵ 确认", "Esc Cancel · ↵ Confirm"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(palette.textMuted.swiftUIColor)
 
             Spacer(minLength: 0)
 
             Button(action: onCancel) {
-                Text("取消")
+                Text(L10n.s("取消", "Cancel"))
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
                     .padding(.horizontal, 14)

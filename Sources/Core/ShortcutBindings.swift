@@ -16,6 +16,15 @@ public enum ShortcutCategory: String, CaseIterable, Identifiable, Sendable {
         case .app: "应用"
         }
     }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .windowFocus: L10n.s("窗口与焦点", "Window & Focus")
+        case .tabsSplits: L10n.s("标签页与分屏", "Tabs & Splits")
+        case .app: L10n.s("应用", "App")
+        }
+    }
 }
 
 public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Codable {
@@ -54,6 +63,27 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .splitHorizontal: "左右分屏"
         case .splitVertical: "上下分屏"
         case .openSettings: "打开设置"
+        }
+    }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .focusSidebar: L10n.s("切换侧栏 / 终端焦点", "Toggle Sidebar / Terminal Focus")
+        case .focusTerminal: L10n.s("聚焦终端", "Focus Terminal")
+        case .toggleZenMode: L10n.s("切换侧边栏（禅模式）", "Toggle Sidebar (Zen Mode)")
+        case .openSearchPalette: L10n.s("快速跳转", "Quick Jump")
+        case .openAttentionQueue: L10n.s("待处理 Agent 浮动框", "Pending Agents Queue")
+        case .shrinkSidebar: L10n.s("收窄侧边栏", "Narrow Sidebar")
+        case .widenSidebar: L10n.s("加宽侧边栏", "Widen Sidebar")
+        case .resetSidebarWidth: L10n.s("重置侧边栏宽度", "Reset Sidebar Width")
+        case .newLocalTab: L10n.s("新建本机标签页", "New Local Tab")
+        case .closeCurrentPaneOrTab: L10n.s("关闭分屏或标签页", "Close Split or Tab")
+        case .previousTab: L10n.s("上一个标签页", "Previous Tab")
+        case .nextTab: L10n.s("下一个标签页", "Next Tab")
+        case .splitHorizontal: L10n.s("左右分屏", "Split Horizontally")
+        case .splitVertical: L10n.s("上下分屏", "Split Vertically")
+        case .openSettings: L10n.s("打开设置", "Open Settings")
         }
     }
 

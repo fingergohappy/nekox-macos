@@ -96,6 +96,9 @@ public struct ConfigStore: Sendable {
         if let siligodToken = try optionalString(table, key: "siligod_token") {
             config.siligodToken = siligodToken
         }
+        if let language = try optionalString(table, key: "language") {
+            config.language = language
+        }
 
         // Support both `theme = "preset"` and `[theme]` table (`preset`/`name` + `[theme.custom]`),
         // as well as `[theme_custom]` alongside a top-level `theme` string.
@@ -208,6 +211,9 @@ public struct ConfigStore: Sendable {
         }
         if !normalized.siligodToken.isEmpty {
             lines.append("siligod_token = \(tomlQuote(normalized.siligodToken))")
+        }
+        if normalized.language != AppLanguage.system.rawValue {
+            lines.append("language = \(tomlQuote(normalized.language))")
         }
 
         if !normalized.themeCustom.isEmpty {

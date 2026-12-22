@@ -184,6 +184,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let initialWidth = Self.clampSidebarWidth(savedWidth.map { CGFloat($0) } ?? Self.defaultSidebarWidth)
 
         let state = AppState(config: config, hiddenStore: hiddenStore)
+        L10n.shared.language = AppLanguage(rawValue: config.language) ?? .system
         let nav = SidebarNavigationModel()
         let registry = ThemeRegistry(themeName: config.theme, customOverrides: config.themeCustom)
         let chromeState = SidebarChromeState(
@@ -872,6 +873,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     )
                     mutate(&self.appState.config)
                     self.appState.config.normalize()
+                    L10n.shared.language = AppLanguage(rawValue: self.appState.config.language) ?? .system
                     self.appState.showBareShells = self.appState.config.showBareShells
                     if self.appState.notificationsMuted != self.appState.config.disableNotifications {
                         self.appState.notificationsMuted = self.appState.config.disableNotifications

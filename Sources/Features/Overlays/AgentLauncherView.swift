@@ -154,7 +154,7 @@ public struct AgentLauncherView: View {
             }
 
             VStack(alignment: .leading, spacing: 1.5) {
-                Text("新建 Agent 窗口")
+                Text(L10n.s("新建 Agent 窗口", "New Agent Window"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
                 Text("\(model.host.effectiveLabel) · \(model.sessionName)")
@@ -165,7 +165,7 @@ public struct AgentLauncherView: View {
             Spacer(minLength: 8)
 
             Button(action: onOpenPresetSettings) {
-                Text("管理预设")
+                Text(L10n.s("管理预设", "Manage"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                     .padding(.horizontal, 8)
@@ -183,7 +183,7 @@ public struct AgentLauncherView: View {
 
     private func presetRow(index: Int, preset: AgentPreset) -> some View {
         let isSelected = index == model.selectedIndex
-        let cmdLabel = preset.command.isEmpty ? "默认 shell" : preset.command
+        let cmdLabel = preset.command.isEmpty ? L10n.s("默认 shell", "default shell") : preset.command
         return Button {
             model.selectedIndex = index
             onLaunchPreset(preset)
@@ -252,7 +252,7 @@ public struct AgentLauncherView: View {
 
     private var footer: some View {
         HStack {
-            Text("1–9 秒建 · j/k 选择 · ↵ 创建 · Esc 取消")
+            Text(L10n.s("1–9 秒建 · j/k 选择 · ↵ 创建 · Esc 取消", "1–9 Launch · j/k Select · ↵ Create · Esc Cancel"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(palette.textMuted.swiftUIColor)
             Spacer()
