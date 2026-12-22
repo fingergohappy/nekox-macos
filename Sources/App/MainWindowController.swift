@@ -3,6 +3,11 @@ import Foundation
 import GhosttyTerminal
 import SwiftUI
 
+private final class NekoxSplitView: NSSplitView {
+    override var dividerColor: NSColor { .clear }
+    override var dividerThickness: CGFloat { 4.0 }
+}
+
 private final class SidebarContainerViewController: NSViewController {
     private var hostingView: NSHostingView<SidebarView>?
 
@@ -18,23 +23,76 @@ private final class SidebarContainerViewController: NSViewController {
         host.sizingOptions = []
         host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(host)
-        NSLayoutConstraint.activate([
-            host.topAnchor.constraint(equalTo: view.topAnchor),
-            host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.cornerRadius = 14
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.contentView = host
+            view.addSubview(glass)
+            NSLayoutConstraint.activate([
+                glass.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
+                glass.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+                glass.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
+                glass.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+            ])
+        } else {
+            let shadowBox = NSView()
+            shadowBox.wantsLayer = true
+            shadowBox.layer?.shadowColor = NSColor.black.cgColor
+            shadowBox.layer?.shadowOpacity = 0.14
+            shadowBox.layer?.shadowRadius = 10
+            shadowBox.layer?.shadowOffset = CGSize(width: 0, height: -2)
+            shadowBox.translatesAutoresizingMaskIntoConstraints = false
+
+            let effect = NSVisualEffectView()
+            effect.material = .sidebar
+            effect.blendingMode = .behindWindow
+            effect.state = .followsWindowActiveState
+            effect.wantsLayer = true
+            effect.layer?.cornerRadius = 14
+            effect.layer?.masksToBounds = true
+            effect.translatesAutoresizingMaskIntoConstraints = false
+
+            effect.addSubview(host)
+            shadowBox.addSubview(effect)
+            view.addSubview(shadowBox)
+            NSLayoutConstraint.activate([
+                shadowBox.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
+                shadowBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+                shadowBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
+                shadowBox.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+
+                effect.topAnchor.constraint(equalTo: shadowBox.topAnchor),
+                effect.leadingAnchor.constraint(equalTo: shadowBox.leadingAnchor),
+                effect.trailingAnchor.constraint(equalTo: shadowBox.trailingAnchor),
+                effect.bottomAnchor.constraint(equalTo: shadowBox.bottomAnchor),
+
+                host.topAnchor.constraint(equalTo: effect.topAnchor),
+                host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+                host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            ])
+        }
         hostingView = host
     }
 }
 
 private final class NekoxSplitViewController: NSSplitViewController {
     var onDividerDidMove: ((CGFloat) -> Void)?
-    var dividerColorOverride: NSColor = .separatorColor {
+    var dividerColorOverride: NSColor = .clear {
         didSet {
             splitView.needsDisplay = true
         }
+    }
+
+    override func loadView() {
+        let customSplit = NekoxSplitView()
+        customSplit.isVertical = true
+        customSplit.dividerStyle = .thin
+        self.splitView = customSplit
+        super.loadView()
     }
 
     override func viewDidLoad() {
@@ -54,11 +112,11 @@ private final class NekoxSplitViewController: NSSplitViewController {
 
 @MainActor
 public final class MainWindowController: NSWindowController, NSWindowDelegate {
-    public static let defaultSidebarWidth: CGFloat = 318
-    public static let minSidebarWidth: CGFloat = 220
-    public static let maxSidebarWidth: CGFloat = 480
+    public static let defaultSidebarWidth: CGFloat = 264
+    public static let minSidebarWidth: CGFloat = 216
+    public static let maxSidebarWidth: CGFloat = 440
     public static let sidebarWidthStep: CGFloat = 20
-    private static let sidebarWidthDefaultsKey = "nekox.sidebarWidth"
+    private static let sidebarWidthDefaultsKey = "nekox.sidebarWidth.v2"
 
     public let appState: AppState
     public let sidebarNav: SidebarNavigationModel
@@ -153,11 +211,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         let stage = StageViewController(pool: pool, themeRegistry: registry)
 
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
+        let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
         sidebarItem.minimumThickness = Self.minSidebarWidth
         sidebarItem.maximumThickness = Self.maxSidebarWidth
         sidebarItem.canCollapse = true
-        sidebarItem.allowsFullHeightLayout = true
         sidebarItem.holdingPriority = .defaultLow
 
         let stageItem = NSSplitViewItem(viewController: stage)
@@ -248,6 +305,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         stage.onOpenSearch = { [weak self] in
             self?.openSearchPalette()
+        }
+        stage.onActiveTabChanged = { [weak self] _ in
+            self?.syncSidebarSelectionToActiveTab()
         }
 
         notificationManager.onSelectItemKey = { [weak self] key in
@@ -456,6 +516,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.focusZone == .terminal else { return }
             self.stageViewController.focusActiveTerminal()
+        }
+    }
+
+    public func toggleSidebarTerminalFocus() {
+        if focusZone == .sidebar {
+            if tabPool.activeTab != nil {
+                focusTerminal()
+            } else if let item = sidebarNav.selectedItem {
+                handleSidebarCommand(.commitAndFocus(item))
+            }
+        } else {
+            focusSidebar()
+        }
+    }
+
+    private func syncSidebarSelectionToActiveTab() {
+        guard let tab = tabPool.activeTab, tab.kind != .localNative else { return }
+        let targetKey: String? = {
+            if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
+               let hostID = tab.item?.pane.hostID
+            {
+                return "\(hostID):\(focusedPaneID)"
+            }
+            return tab.itemKey
+        }()
+        guard let key = targetKey else { return }
+        if sidebarNav.selectItem(key: key) {
+            refreshSidebar()
         }
     }
 
@@ -1246,7 +1334,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         switch action {
         // Global hotkeys
         case .focusSidebar:
-            focusSidebar()
+            toggleSidebarTerminalFocus()
         case .focusTerminal:
             focusTerminal()
         case .toggleZenMode:
@@ -1267,15 +1355,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .previousTab:
             clearOverlayState()
             stageViewController.selectPreviousTab()
+            syncSidebarSelectionToActiveTab()
             refreshAllChrome()
         case .nextTab:
             clearOverlayState()
             stageViewController.selectNextTab()
+            syncSidebarSelectionToActiveTab()
             refreshAllChrome()
         case let .selectTab(index):
             guard index >= 0, index < tabPool.tabs.count else { break }
             clearOverlayState()
             stageViewController.selectTab(at: index, focusTerminal: false)
+            syncSidebarSelectionToActiveTab()
             focusTerminal()
         case .splitHorizontal:
             if let tab = tabPool.activeTab,
@@ -1601,6 +1692,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             onOpenSearch: { [weak self] in
                 self?.openSearchPalette()
+            },
+            onNewSessionForHost: { [weak self] host in
+                guard let self else { return }
+                self.presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: host))))
+            },
+            onNewWindowForSession: { [weak self] session in
+                guard let self,
+                      let host = self.appState.config.hosts.first(where: { $0.id == session.hostID })
+                else { return }
+                self.presentOverlay(.textPrompt(TextPromptModel(
+                    kind: .newWindow(host: host, sessionName: session.name, cwd: "~")
+                )))
+            },
+            onOpenAttentionQueue: { [weak self] in
+                guard let self else { return }
+                self.handleSidebarCommand(self.sidebarNav.handleJumpNextAttention(appState: self.appState))
             }
         )
     }

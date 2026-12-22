@@ -74,8 +74,7 @@ public final class SidebarNavigationModel {
     }
 
     private var selectableIndices: [Int] {
-        let itemIndices = rows.indices.filter { rows[$0].agentItem != nil }
-        return itemIndices.isEmpty ? Array(rows.indices) : itemIndices
+        Array(rows.indices)
     }
 
     public func sync(with projection: SidebarProjection) {
@@ -83,10 +82,8 @@ public final class SidebarNavigationModel {
         let nextRows = Self.flatten(projection: projection)
         rows = nextRows
 
-        let hasAnyItem = nextRows.contains(where: { $0.agentItem != nil })
         if let currentID = selectedRowID,
-           let match = nextRows.first(where: { $0.id == currentID }),
-           (!hasAnyItem || match.agentItem != nil)
+           nextRows.contains(where: { $0.id == currentID })
         {
             return
         }
@@ -94,14 +91,26 @@ public final class SidebarNavigationModel {
             selectedRowID = nil
             return
         }
-        let valid = selectableIndices
         if let prev = previousIndex {
             let clamped = min(max(0, prev), nextRows.count - 1)
-            let nearest = valid.min(by: { abs($0 - clamped) < abs($1 - clamped) }) ?? valid.first!
-            selectedRowID = nextRows[nearest].id
+            selectedRowID = nextRows[clamped].id
         } else {
-            selectedRowID = nextRows[valid.first ?? 0].id
+            selectedRowID = nextRows[0].id
         }
+    }
+
+    /// Highlights the row matching `itemKey` (preferring its tree row when expanded) without triggering preview.
+    @discardableResult
+    public func selectItem(key: String) -> Bool {
+        let match = rows.first(where: { row in
+            if case let .treeItem(p, _, _) = row {
+                return p.item.key == key
+            }
+            return false
+        }) ?? rows.first(where: { $0.agentItem?.key == key })
+        guard let match, selectedRowID != match.id else { return false }
+        selectedRowID = match.id
+        return true
     }
 
     public static func flatten(projection: SidebarProjection) -> [SidebarRow] {

@@ -290,6 +290,7 @@ public final class FocusRouter {
         if mods == [.command] {
             if keyCode == kVK_LeftArrow { return .previousTab }
             if keyCode == kVK_RightArrow { return .nextTab }
+            if keyCode == kVK_ANSI_E || lowerChar == "e" { return .focusSidebar }
             if keyCode == kVK_ANSI_B || lowerChar == "b" { return .toggleZenMode }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .newLocalTab }
             if keyCode == kVK_ANSI_W || lowerChar == "w" { return .closeCurrentPaneOrTab }
@@ -477,6 +478,8 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_M || lowerChar == "m" { return .sidebarToggleMute }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .sidebarOpenThemePicker }
             if keyCode == kVK_ANSI_Slash || lowerChar == "?" || lowerChar == "/" { return .sidebarToggleHelp }
+            if keyCode == kVK_ANSI_Comma || lowerChar == "<" { return .sidebarShrinkWidth }
+            if keyCode == kVK_ANSI_Period || lowerChar == ">" { return .sidebarWidenWidth }
             return nil
         }
 
@@ -548,8 +551,8 @@ public final class FocusRouter {
             case "n": return .sidebarNewWindow
             case "x": return .sidebarSendEscape
             case "?": return .sidebarToggleHelp
-            case "[": return .sidebarShrinkWidth
-            case "]": return .sidebarWidenWidth
+            case "[", "<": return .sidebarShrinkWidth
+            case "]", ">": return .sidebarWidenWidth
             case "=": return .sidebarResetWidth
             case "\\": return .sidebarCollapseZen
             case "q": return .sidebarQuit

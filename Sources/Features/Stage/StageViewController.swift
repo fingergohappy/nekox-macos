@@ -331,6 +331,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public var onOpenSearch: (() -> Void)?
     public var onCycleAppearance: (() -> Void)?
     public var onOpenThemePicker: (() -> Void)?
+    public var onActiveTabChanged: ((ManagedTab?) -> Void)?
 
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
@@ -701,7 +702,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             return
         }
 
-        if mountedTabID != tab.id {
+        let didChangeTab = (mountedTabID != tab.id)
+        if didChangeTab {
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
         }
 
@@ -823,6 +825,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
         updateLoadingOverlay()
+
+        if didChangeTab {
+            onActiveTabChanged?(tab)
+        }
 
         if focusTerminal {
             focusActiveTerminal()
@@ -1091,6 +1097,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         if container.bounds.contains(point) {
                             self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
                             self.updateActivePaneStyles()
+                            self.onActiveTabChanged?(tab)
                             break
                         }
                     }

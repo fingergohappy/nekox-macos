@@ -197,10 +197,10 @@ public struct AgentRowView: View {
             .layoutPriority(1)
         }
         .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
-        .padding(.leading, indented ? 22 : 10)
-        .padding(.trailing, 10)
-        .padding(.vertical, subtitle.isEmpty ? 5.5 : 5)
-        .frame(minHeight: 32)
+        .padding(.leading, indented ? 22 : 8)
+        .padding(.trailing, 8)
+        .padding(.vertical, subtitle.isEmpty ? 4.5 : 4)
+        .frame(minHeight: 29)
         .background(rowBackground)
         .overlay(alignment: .leading) {
             selectedLeadingIndicator
@@ -223,8 +223,8 @@ public struct AgentRowView: View {
                         ? palette.borderFocusSidebar.swiftUIColor
                         : palette.textMuted.swiftUIColor.opacity(0.45)
                 )
-                .frame(width: isSidebarFocused ? 2.5 : 2, height: isSidebarFocused ? 15 : 12)
-                .padding(.leading, 3)
+                .frame(width: isSidebarFocused ? 2.5 : 2, height: isSidebarFocused ? 14 : 11)
+                .padding(.leading, 2.5)
         }
     }
 
@@ -233,23 +233,15 @@ public struct AgentRowView: View {
         let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
         if isSelected {
             if isSidebarFocused {
-                if palette.isDark {
-                    shape
-                        .fill(Color.white.opacity(0.07))
-                        .overlay(shape.fill(palette.borderFocusSidebar.swiftUIColor.opacity(0.24)))
-                } else {
-                    shape
-                        .fill(Color.white)
-                        .overlay(shape.fill(palette.borderFocusSidebar.swiftUIColor.opacity(0.085)))
-                        .shadow(color: Color.black.opacity(0.09), radius: 3, x: 0, y: 1)
-                }
+                shape
+                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.28 : 0.15))
             } else {
                 shape
-                    .fill(palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.058))
+                    .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
             }
         } else if isHovered {
             shape
-                .fill(Color.primary.opacity(palette.isDark ? 0.055 : 0.038))
+                .fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.042))
         } else {
             Color.clear
         }
@@ -267,30 +259,21 @@ public struct AgentRowView: View {
                     style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                 )
         } else if isSelected && isSidebarFocused {
-            if palette.isDark {
-                shape
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(0.22),
-                                palette.borderFocusSidebar.swiftUIColor.opacity(0.20),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.5
-                    )
-            } else {
-                shape
-                    .strokeBorder(
-                        palette.borderFocusSidebar.swiftUIColor.opacity(0.36),
-                        lineWidth: 0.75
-                    )
-            }
-        } else if isSelected {
             shape
                 .strokeBorder(
-                    palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [
+                                Color.white.opacity(0.20),
+                                palette.borderFocusSidebar.swiftUIColor.opacity(0.22),
+                            ]
+                            : [
+                                Color.white.opacity(0.65),
+                                palette.borderFocusSidebar.swiftUIColor.opacity(0.28),
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
                     lineWidth: 0.5
                 )
         } else {

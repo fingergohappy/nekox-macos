@@ -88,7 +88,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func focusSidebarAction(_: Any?) {
-        mainWindowController?.focusSidebar()
+        mainWindowController?.toggleSidebarTerminalFocus()
     }
 
     @objc private func focusTerminalAction(_: Any?) {
@@ -205,11 +205,11 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems[.toggleZenMode] = toggleSidebar
         viewMenu.addItem(.separator())
         let focusSidebar = viewMenu.addItem(
-            withTitle: "Focus Sidebar",
+            withTitle: "Toggle Sidebar / Terminal Focus",
             action: #selector(focusSidebarAction(_:)),
-            keyEquivalent: "h"
+            keyEquivalent: "e"
         )
-        focusSidebar.keyEquivalentModifierMask = [.option]
+        focusSidebar.keyEquivalentModifierMask = [.command]
         focusSidebar.target = self
         shortcutMenuItems[.focusSidebar] = focusSidebar
         let focusTerminal = viewMenu.addItem(

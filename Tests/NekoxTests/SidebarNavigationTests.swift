@@ -106,41 +106,66 @@ final class SidebarNavigationTests: XCTestCase {
             XCTFail("Expected preview command, got \(cmd1)")
         }
 
-        // Move down skips host:local and session:local:api, landing directly on item:local:%2
+        // Move down visits host:local, session:local:api, then item:local:%2
         let cmd2 = nav.moveDown()
+        XCTAssertEqual(nav.selectedRowID, "host:local")
+        XCTAssertEqual(cmd2, .stateChanged)
+
+        XCTAssertEqual(nav.moveDown(), .stateChanged)
+        XCTAssertEqual(nav.selectedRowID, "session:local:api")
+
+        let cmd3 = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "item:local:%2")
-        if case let .preview(item) = cmd2 {
+        if case let .preview(item) = cmd3 {
             XCTAssertEqual(item.key, "local:%2")
         } else {
-            XCTFail("Expected preview command, got \(cmd2)")
+            XCTFail("Expected preview command, got \(cmd3)")
         }
 
-        // Move down skips host:linux and session:linux:work, landing directly on item:linux:%11
-        let cmd3 = nav.moveDown()
+        // Move down visits host:linux, session:linux:work, then item:linux:%11
+        XCTAssertEqual(nav.moveDown(), .stateChanged)
+        XCTAssertEqual(nav.selectedRowID, "host:linux")
+        XCTAssertEqual(nav.moveDown(), .stateChanged)
+        XCTAssertEqual(nav.selectedRowID, "session:linux:work")
+
+        let cmd4 = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
-        if case let .preview(item) = cmd3 {
+        if case let .preview(item) = cmd4 {
             XCTAssertEqual(item.key, "linux:%11")
         } else {
-            XCTFail("Expected preview command, got \(cmd3)")
+            XCTFail("Expected preview command, got \(cmd4)")
         }
 
         // Clamps at bottom item
         XCTAssertEqual(nav.moveDown(), .none)
 
-        // Move up skips host/session headers in reverse
+        // Move up traverses session/host headers in reverse
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "session:linux:work")
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "host:linux")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "item:local:%2")
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "session:local:api")
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "host:local")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "unread:local:%1")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
         XCTAssertEqual(nav.moveUp(), .none)
 
-        // Jump bottom & top land on pane/agent items only
+        // Jump bottom & top
         _ = nav.jumpBottom()
         XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
         _ = nav.jumpTop()
         XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
+
+        // selectItem highlights matching item without emitting preview
+        XCTAssertTrue(nav.selectItem(key: "local:%2"))
+        XCTAssertEqual(nav.selectedRowID, "item:local:%2")
+        XCTAssertFalse(nav.selectItem(key: "local:%2"))
     }
 
     func testEnterLAndTBehaviorOnNodesAndItems() {

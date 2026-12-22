@@ -38,7 +38,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var title: String {
         switch self {
-        case .focusSidebar: "聚焦侧边栏"
+        case .focusSidebar: "切换侧栏 / 终端焦点"
         case .focusTerminal: "聚焦终端"
         case .toggleZenMode: "切换侧边栏（禅模式）"
         case .openSearchPalette: "快速跳转"
@@ -71,7 +71,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     public var defaultBinding: KeyShortcut {
         switch self {
         case .focusSidebar:
-            KeyShortcut(keyCode: UInt16(kVK_ANSI_H), option: true)
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_E), command: true)
         case .focusTerminal:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_L), option: true)
         case .toggleZenMode:

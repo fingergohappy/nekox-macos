@@ -460,6 +460,7 @@ public struct HostSnapshot: Sendable, Equatable {
 
 public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
     case all
+    case active
     case waiting
     case running
     case idle
@@ -468,6 +469,8 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
         switch self {
         case .all:
             true
+        case .active:
+            state == .waiting || state == .running || state == .done
         case .waiting:
             state == .waiting
         case .running:
