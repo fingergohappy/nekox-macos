@@ -1041,8 +1041,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             stageViewController.selectNextTab()
             refreshAllChrome()
         case let .selectTab(index):
+            guard index >= 0, index < tabPool.tabs.count else { break }
             clearOverlayState()
-            stageViewController.selectTab(at: index, focusTerminal: true)
+            stageViewController.selectTab(at: index, focusTerminal: false)
             focusTerminal()
         case .splitHorizontal:
             stageViewController.splitFocused(axis: .horizontal)

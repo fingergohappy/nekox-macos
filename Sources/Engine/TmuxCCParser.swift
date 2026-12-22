@@ -497,3 +497,80 @@ public struct TmuxCCParser: Sendable {
         return lookup[Int(nibble & 0x0F)]
     }
 }
+
+/// Pure streaming byte-level state machine that unwraps tmux DCS passthrough sequences
+/// (`ESC P tmux ; ... ESC \`) emitted raw by `tmux -C` `%output` / `%extended-output`.
+public struct TmuxPassthroughUnwrapper: Sendable {
+    private enum State: Sendable {
+        case ground
+        case matchingPrefix(Int)
+        case inPassthrough
+        case inPassthroughEsc
+    }
+
+    private static let prefix: [UInt8] = [0x1B, 0x50, 0x74, 0x6D, 0x75, 0x78, 0x3B] // "\x1bPtmux;"
+    private var state: State = .ground
+
+    public init() {}
+
+    public mutating func reset() {
+        state = .ground
+    }
+
+    public mutating func feed(_ data: Data) -> Data {
+        guard !data.isEmpty else { return data }
+        var out = Data()
+        out.reserveCapacity(data.count)
+
+        for byte in data {
+            var reprocess = true
+            while reprocess {
+                reprocess = false
+                switch state {
+                case .ground:
+                    if byte == Self.prefix[0] {
+                        state = .matchingPrefix(1)
+                    } else {
+                        out.append(byte)
+                    }
+
+                case let .matchingPrefix(matched):
+                    if byte == Self.prefix[matched] {
+                        if matched + 1 == Self.prefix.count {
+                            state = .inPassthrough
+                        } else {
+                            state = .matchingPrefix(matched + 1)
+                        }
+                    } else {
+                        out.append(contentsOf: Self.prefix[0..<matched])
+                        state = .ground
+                        reprocess = true
+                    }
+
+                case .inPassthrough:
+                    if byte == 0x1B {
+                        state = .inPassthroughEsc
+                    } else {
+                        out.append(byte)
+                    }
+
+                case .inPassthroughEsc:
+                    if byte == 0x1B {
+                        // Doubled ESC inside tmux passthrough collapses to a single ESC.
+                        out.append(0x1B)
+                        state = .inPassthrough
+                    } else if byte == 0x5C { // '\'
+                        // ST (ESC \) terminates the outer tmux DCS passthrough envelope.
+                        state = .ground
+                    } else {
+                        out.append(0x1B)
+                        out.append(byte)
+                        state = .inPassthrough
+                    }
+                }
+            }
+        }
+
+        return out
+    }
+}

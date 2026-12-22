@@ -391,7 +391,13 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 onOutput: { [weak session] data in
                     session?.receive(data)
                 },
-                onPauseChange: nil,
+                onPauseChange: { [weak self] paused in
+                    guard paused else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isVisibleNow, !self.didTerminate else { return }
+                        await self.resumeIfPaused()
+                    }
+                },
                 onConnectionStateChange: { [weak self] newState in
                     Task { @MainActor [weak self] in
                         guard let self, !self.didTerminate, self.fallbackSlot == nil else { return }

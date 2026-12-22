@@ -35,6 +35,8 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_W, mods: [.command], charsIgnoringMods: "w"), .closeCurrentPaneOrTab),
             (snap(kVK_ANSI_LeftBracket, mods: [.command, .shift], charsIgnoringMods: "{"), .previousTab),
             (snap(kVK_ANSI_RightBracket, mods: [.command, .shift], charsIgnoringMods: "}"), .nextTab),
+            (snap(kVK_LeftArrow, mods: [.command, .numericPad, .function]), .previousTab),
+            (snap(kVK_RightArrow, mods: [.command, .numericPad, .function]), .nextTab),
             (snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), .splitHorizontal),
             (snap(kVK_ANSI_D, mods: [.command, .shift], charsIgnoringMods: "D"), .splitVertical),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),

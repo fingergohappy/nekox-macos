@@ -205,4 +205,32 @@ final class TmuxCCParserTests: XCTestCase {
             "top\r\n> \u{1B}[3G\u{1B}[?25h"
         )
     }
+
+    func testPassthroughUnwrapperUnwrapsKittyGraphicsAcrossChunkBoundaries() {
+        var unwrapper = TmuxPassthroughUnwrapper()
+        let wrapped = "\u{1B}Ptmux;\u{1B}\u{1B}_Ga=q,i=1;\u{1B}\u{1B}\\\u{1B}\\OK"
+        let expected = "\u{1B}_Ga=q,i=1;\u{1B}\\OK"
+
+        XCTAssertEqual(
+            String(decoding: unwrapper.feed(Data(wrapped.utf8)), as: UTF8.self),
+            expected
+        )
+
+        // Byte-by-byte chunking across \x1bPtmux;, \x1b\x1b, and \x1b\\
+        var streaming = TmuxPassthroughUnwrapper()
+        var out = Data()
+        for byte in wrapped.utf8 {
+            out.append(streaming.feed(Data([byte])))
+        }
+        XCTAssertEqual(String(decoding: out, as: UTF8.self), expected)
+
+        // Normal ANSI and non-tmux DCS pass through untouched.
+        let normalANSI = "\u{1B}[32mhi\u{1B}[0m"
+        let otherDCS = "\u{1B}P+q544e\u{1B}\\"
+        var passthroughCheck = TmuxPassthroughUnwrapper()
+        XCTAssertEqual(
+            String(decoding: passthroughCheck.feed(Data((normalANSI + otherDCS).utf8)), as: UTF8.self),
+            normalANSI + otherDCS
+        )
+    }
 }

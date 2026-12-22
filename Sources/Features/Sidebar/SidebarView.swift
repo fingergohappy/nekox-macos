@@ -1,6 +1,52 @@
+import AppKit
 import Foundation
 import Observation
 import SwiftUI
+
+private final class NonHitTestingAnchorView: NSView {
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+private struct RowScrollIntoViewAnchor: NSViewRepresentable {
+    let rowID: String
+
+    final class Coordinator {
+        var lastScrolledRowID: String?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context _: Context) -> NSView {
+        let view = NonHitTestingAnchorView(frame: .zero)
+        view.wantsLayer = false
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let targetID = rowID
+        guard context.coordinator.lastScrolledRowID != targetID else { return }
+        context.coordinator.lastScrolledRowID = targetID
+        DispatchQueue.main.async { [weak nsView] in
+            guard let nsView,
+                  nsView.window != nil,
+                  nsView.bounds.height > 0,
+                  let scrollView = nsView.enclosingScrollView,
+                  let documentView = scrollView.documentView,
+                  documentView.bounds.height > 0
+            else { return }
+            let rectInDoc = documentView.convert(nsView.bounds, from: nsView)
+            let padded = rectInDoc.insetBy(dx: 0, dy: -20).intersection(documentView.bounds)
+            guard !padded.isNull, !padded.isEmpty else { return }
+            if !scrollView.documentVisibleRect.contains(padded) {
+                documentView.scrollToVisible(padded)
+            }
+        }
+    }
+}
 
 @MainActor
 @Observable
@@ -385,23 +431,55 @@ public struct SidebarView: View {
     // MARK: - Main Scroll Tree
 
     private func treeScrollView(projection: SidebarProjection) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if !projection.pinnedItems.isEmpty {
-                        sectionHeader(
-                            title: "★ PINNED",
-                            meta: "p 置顶",
-                            color: palette.isDark
-                                ? Color(.sRGB, red: 0.984, green: 0.749, blue: 0.141, opacity: 1)
-                                : Color(.sRGB, red: 0.851, green: 0.467, blue: 0.024, opacity: 1)
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 2) {
+                if !projection.pinnedItems.isEmpty {
+                    sectionHeader(
+                        title: "★ PINNED",
+                        meta: "p 置顶",
+                        color: palette.isDark
+                            ? Color(.sRGB, red: 0.984, green: 0.749, blue: 0.141, opacity: 1)
+                            : Color(.sRGB, red: 0.851, green: 0.467, blue: 0.024, opacity: 1)
+                    )
+                    ForEach(projection.pinnedItems) { projected in
+                        let rowID = "pin:\(projected.id)"
+                        let isSelected = navModel.selectedRowID == rowID
+                        AgentRowView(
+                            projected: projected,
+                            palette: palette,
+                            isSelected: isSelected,
+                            isSidebarFocused: isSidebarFocused,
+                            sidebarWidth: sidebarWidth,
+                            includeHost: true,
+                            indented: false,
+                            showSubtitle: true,
+                            onSelect: { onSelectRow(rowID) },
+                            onCommit: { onCommitItem(projected.item) }
                         )
-                        ForEach(projection.pinnedItems) { projected in
-                            let rowID = "pin:\(projected.id)"
+                        .background {
+                            if isSelected {
+                                RowScrollIntoViewAnchor(rowID: rowID)
+                            }
+                        }
+                        .id(rowID)
+                    }
+                    dividerLine
+                }
+
+                if !projection.statusGroups.isEmpty {
+                    ForEach(projection.statusGroups) { group in
+                        sectionHeader(
+                            title: statusSectionTitle(group.state),
+                            meta: "\(group.items.count)",
+                            color: statusSectionColor(group.state)
+                        )
+                        ForEach(group.items) { projected in
+                            let rowID = "sitem:\(projected.id)"
+                            let isSelected = navModel.selectedRowID == rowID
                             AgentRowView(
                                 projected: projected,
                                 palette: palette,
-                                isSelected: navModel.selectedRowID == rowID,
+                                isSelected: isSelected,
                                 isSidebarFocused: isSidebarFocused,
                                 sidebarWidth: sidebarWidth,
                                 includeHost: true,
@@ -410,123 +488,119 @@ public struct SidebarView: View {
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
+                            .background {
+                                if isSelected {
+                                    RowScrollIntoViewAnchor(rowID: rowID)
+                                }
+                            }
+                            .id(rowID)
+                        }
+                    }
+                } else {
+                    if !projection.unreadItems.isEmpty {
+                        sectionHeader(
+                            title: "◆ UNREAD",
+                            meta: "Tab 跳转",
+                            color: palette.stateWaiting.swiftUIColor
+                        )
+                        ForEach(projection.unreadItems) { projected in
+                            let rowID = "unread:\(projected.id)"
+                            let isSelected = navModel.selectedRowID == rowID
+                            AgentRowView(
+                                projected: projected,
+                                palette: palette,
+                                isSelected: isSelected,
+                                isSidebarFocused: isSidebarFocused,
+                                sidebarWidth: sidebarWidth,
+                                includeHost: true,
+                                indented: false,
+                                showSubtitle: true,
+                                onSelect: { onSelectRow(rowID) },
+                                onCommit: { onCommitItem(projected.item) }
+                            )
+                            .background {
+                                if isSelected {
+                                    RowScrollIntoViewAnchor(rowID: rowID)
+                                }
+                            }
                             .id(rowID)
                         }
                         dividerLine
                     }
 
-                    if !projection.statusGroups.isEmpty {
-                        ForEach(projection.statusGroups) { group in
-                            sectionHeader(
-                                title: statusSectionTitle(group.state),
-                                meta: "\(group.items.count)",
-                                color: statusSectionColor(group.state)
-                            )
-                            ForEach(group.items) { projected in
-                                let rowID = "sitem:\(projected.id)"
-                                AgentRowView(
-                                    projected: projected,
-                                    palette: palette,
-                                    isSelected: navModel.selectedRowID == rowID,
-                                    isSidebarFocused: isSidebarFocused,
-                                    sidebarWidth: sidebarWidth,
-                                    includeHost: true,
-                                    indented: false,
-                                    showSubtitle: true,
-                                    onSelect: { onSelectRow(rowID) },
-                                    onCommit: { onCommitItem(projected.item) }
-                                )
-                                .id(rowID)
+                    sectionHeader(
+                        title: appState.showBareShells ? "HOSTS · ALL TERMINALS" : "HOSTS · AGENTS ONLY",
+                        meta: appState.peekHidden
+                            ? "已展开隐藏组"
+                            : (appState.showBareShells ? "s 切Agent" : "s 含终端"),
+                        color: palette.textMuted.swiftUIColor
+                    )
+
+                    ForEach(projection.hostGroups) { host in
+                        let hostRowID = "host:\(host.id)"
+                        let isHostSelected = navModel.selectedRowID == hostRowID
+                        hostRow(host, isSelected: isHostSelected)
+                            .background {
+                                if isHostSelected {
+                                    RowScrollIntoViewAnchor(rowID: hostRowID)
+                                }
                             }
-                        }
-                    } else {
-                        if !projection.unreadItems.isEmpty {
-                            sectionHeader(
-                                title: "◆ UNREAD",
-                                meta: "Tab 跳转",
-                                color: palette.stateWaiting.swiftUIColor
-                            )
-                            ForEach(projection.unreadItems) { projected in
-                                let rowID = "unread:\(projected.id)"
-                                AgentRowView(
-                                    projected: projected,
-                                    palette: palette,
-                                    isSelected: navModel.selectedRowID == rowID,
-                                    isSidebarFocused: isSidebarFocused,
-                                    sidebarWidth: sidebarWidth,
-                                    includeHost: true,
-                                    indented: false,
-                                    showSubtitle: true,
-                                    onSelect: { onSelectRow(rowID) },
-                                    onCommit: { onCommitItem(projected.item) }
-                                )
-                                .id(rowID)
-                            }
-                            dividerLine
-                        }
+                            .id(hostRowID)
 
-                        sectionHeader(
-                            title: appState.showBareShells ? "HOSTS · ALL TERMINALS" : "HOSTS · AGENTS ONLY",
-                            meta: appState.peekHidden
-                                ? "已展开隐藏组"
-                                : (appState.showBareShells ? "s 切Agent" : "s 含终端"),
-                            color: palette.textMuted.swiftUIColor
-                        )
-
-                        ForEach(projection.hostGroups) { host in
-                            let hostRowID = "host:\(host.id)"
-                            hostRow(host, isSelected: navModel.selectedRowID == hostRowID)
-                                .id(hostRowID)
-
-                            if !host.isCollapsed {
-                                ForEach(host.sessions) { session in
-                                    let sessRowID = "session:\(session.id)"
-                                    sessionRow(session, isSelected: navModel.selectedRowID == sessRowID)
-                                        .id(sessRowID)
-
-                                    if !session.isCollapsed {
-                                        ForEach(session.items) { projected in
-                                            let itemRowID = "item:\(projected.id)"
-                                            AgentRowView(
-                                                projected: projected,
-                                                palette: palette,
-                                                isSelected: navModel.selectedRowID == itemRowID,
-                                                isSidebarFocused: isSidebarFocused,
-                                                sidebarWidth: sidebarWidth,
-                                                includeHost: false,
-                                                indented: true,
-                                                showSubtitle: false,
-                                                onSelect: { onSelectRow(itemRowID) },
-                                                onCommit: { onCommitItem(projected.item) }
-                                            )
-                                            .id(itemRowID)
+                        if !host.isCollapsed {
+                            ForEach(host.sessions) { session in
+                                let sessRowID = "session:\(session.id)"
+                                let isSessSelected = navModel.selectedRowID == sessRowID
+                                sessionRow(session, isSelected: isSessSelected)
+                                    .background {
+                                        if isSessSelected {
+                                            RowScrollIntoViewAnchor(rowID: sessRowID)
                                         }
+                                    }
+                                    .id(sessRowID)
+
+                                if !session.isCollapsed {
+                                    ForEach(session.items) { projected in
+                                        let itemRowID = "item:\(projected.id)"
+                                        let isItemSelected = navModel.selectedRowID == itemRowID
+                                        AgentRowView(
+                                            projected: projected,
+                                            palette: palette,
+                                            isSelected: isItemSelected,
+                                            isSidebarFocused: isSidebarFocused,
+                                            sidebarWidth: sidebarWidth,
+                                            includeHost: false,
+                                            indented: true,
+                                            showSubtitle: false,
+                                            onSelect: { onSelectRow(itemRowID) },
+                                            onCommit: { onCommitItem(projected.item) }
+                                        )
+                                        .background {
+                                            if isItemSelected {
+                                                RowScrollIntoViewAnchor(rowID: itemRowID)
+                                            }
+                                        }
+                                        .id(itemRowID)
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    if projection.allItems.isEmpty && projection.hostGroups.isEmpty {
-                        Text("正在发现 tmux 会话…")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 18)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: navModel.selectedRowID) {
-                guard let newID = navModel.selectedRowID else { return }
-                withAnimation(.easeOut(duration: 0.12)) {
-                    proxy.scrollTo(newID)
+                if projection.allItems.isEmpty && projection.hostGroups.isEmpty {
+                    Text("正在发现 tmux 会话…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 18)
                 }
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func sectionHeader(title: String, meta: String, color: Color) -> some View {

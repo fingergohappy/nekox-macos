@@ -106,9 +106,10 @@ public struct TabBarView: View {
             // Hybrid tab strip (committed tmux + local native + single italic preview)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    ForEach(tabs) { tab in
+                    ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                         TabChipView(
                             tab: tab,
+                            tabIndex: index < 9 ? index + 1 : nil,
                             palette: palette,
                             isTerminalFocused: isTerminalFocused,
                             onSelect: { onSelectTab(tab.id) },
@@ -295,6 +296,7 @@ public struct TabBarView: View {
 
 private struct TabChipView: View {
     let tab: TabBarItemModel
+    let tabIndex: Int?
     let palette: NekoxThemePalette
     let isTerminalFocused: Bool
     let onSelect: () -> Void
@@ -304,6 +306,12 @@ private struct TabChipView: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            if let tabIndex {
+                Text("\(tabIndex)")
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
+            }
+
             leadingGlyph
 
             Text(tab.title)

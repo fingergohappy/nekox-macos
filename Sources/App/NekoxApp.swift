@@ -40,7 +40,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
-        true
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     }
 
     func applicationSupportsSecureRestorableState(_: NSApplication) -> Bool {

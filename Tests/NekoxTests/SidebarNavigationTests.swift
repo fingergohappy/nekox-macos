@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 @testable import Nekox
 import XCTest
 
@@ -325,5 +327,98 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertNil(SidebarIconKind.opencode.bundledAssetName)
         XCTAssertNil(SidebarIconKind.editor.bundledAssetName)
         XCTAssertNil(SidebarIconKind.shell.bundledAssetName)
+    }
+
+    func testSidebarScrollsToKeepSelectionVisibleOnJumpBottomAndTop() {
+        let host = HostConfig(id: "local", label: "mini", local: true)
+        let cfg = NekoxConfig(hosts: [host], showBareShells: true, followDebounceMs: 50)
+        let state = AppState(config: cfg, hiddenStore: HiddenStore())
+        let items = (0..<35).map { idx in
+            AgentItem(
+                key: "local:%\(idx)",
+                pane: PaneInfo(
+                    hostID: "local", hostLabel: "mini", local: true,
+                    paneID: "%\(idx)", session: "work", windowIndex: idx, windowName: "win-\(idx)",
+                    paneIndex: 0, fgCommand: "claude", cwd: "/tmp/p\(idx)"
+                ),
+                provider: .claude,
+                state: .idle,
+                displayName: "Agent \(idx)"
+            )
+        }
+        state.snapshots = [HostSnapshot(host: host, online: true, error: "", items: items)]
+
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        let chrome = SidebarChromeState(palette: ThemePresets.crispLight, focusZone: .sidebar, sidebarWidth: 300)
+        let sidebar = SidebarView(
+            appState: state,
+            navModel: nav,
+            chromeState: chrome,
+            onSelectRow: { _ in },
+            onCommitItem: { _ in },
+            onToggleHost: { _ in },
+            onToggleSession: { _ in },
+            onFocusSidebar: {},
+            onFilterChange: { _ in },
+            onToggleBareShells: {},
+            onCycleHostFilter: {}
+        )
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 280),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hostView = NSHostingView(rootView: sidebar)
+        hostView.sizingOptions = []
+        hostView.safeAreaRegions = []
+        hostView.frame = NSRect(x: 0, y: 0, width: 300, height: 280)
+        window.contentView = hostView
+        window.orderFront(nil)
+        defer {
+            window.orderOut(nil)
+            window.close()
+        }
+
+        func pump(_ ticks: Int = 5) {
+            for _ in 0..<ticks {
+                hostView.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        }
+
+        func findVerticalScrollView(in root: NSView) -> NSScrollView? {
+            if let sv = root as? NSScrollView,
+               let doc = sv.documentView,
+               doc.bounds.height > sv.documentVisibleRect.height + 10
+            {
+                return sv
+            }
+            for sub in root.subviews {
+                if let found = findVerticalScrollView(in: sub) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        pump(8)
+        guard let scrollView = findVerticalScrollView(in: hostView) else {
+            return XCTFail("Expected a vertically scrollable NSScrollView inside SidebarView")
+        }
+        let initialOriginY = scrollView.documentVisibleRect.origin.y
+
+        _ = nav.jumpBottom()
+        pump(8)
+        let bottomOriginY = scrollView.documentVisibleRect.origin.y
+        XCTAssertGreaterThan(bottomOriginY, initialOriginY + 100, "Expected sidebar to scroll down on jumpBottom()")
+
+        _ = nav.jumpTop()
+        pump(8)
+        let topOriginY = scrollView.documentVisibleRect.origin.y
+        XCTAssertLessThan(topOriginY, bottomOriginY - 100, "Expected sidebar to scroll back up on jumpTop()")
     }
 }

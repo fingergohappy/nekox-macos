@@ -418,6 +418,7 @@ public actor TmuxCCConnection {
         let onConnectionStateChange: (@Sendable (CCConnectionState) -> Void)?
         var isHydrating: Bool
         var bufferedChunks: [Data]
+        var passthroughUnwrapper = TmuxPassthroughUnwrapper()
     }
 
     public let host: HostConfig
@@ -917,11 +918,17 @@ public actor TmuxCCConnection {
         guard !data.isEmpty else { return }
         for id in Array(subscribers.keys) {
             guard var sub = subscribers[id], sub.token.paneID == paneID else { continue }
+            let unwrapped = sub.passthroughUnwrapper.feed(data)
             if sub.isHydrating {
-                sub.bufferedChunks.append(data)
+                if !unwrapped.isEmpty {
+                    sub.bufferedChunks.append(unwrapped)
+                }
                 subscribers[id] = sub
             } else {
-                sub.onOutput(data)
+                subscribers[id] = sub
+                if !unwrapped.isEmpty {
+                    sub.onOutput(unwrapped)
+                }
             }
         }
     }

@@ -262,6 +262,8 @@ public final class FocusRouter {
 
         // Cmd+<key>
         if mods == [.command] {
+            if keyCode == kVK_LeftArrow { return .previousTab }
+            if keyCode == kVK_RightArrow { return .nextTab }
             if keyCode == kVK_ANSI_B || lowerChar == "b" { return .toggleZenMode }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .newLocalTab }
             if keyCode == kVK_ANSI_W || lowerChar == "w" { return .closeCurrentPaneOrTab }

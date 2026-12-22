@@ -495,6 +495,7 @@ public enum ThemePresets {
         builder.withWindowPaddingX(18)
         builder.withWindowPaddingY(16)
         builder.withCustom("window-padding-balance", "true")
+        builder.withCustom("image-storage-limit", "320000000")
     }
 
     /// 1. Crisp Light — pure white, cool neutral grays, zero yellow cast.
