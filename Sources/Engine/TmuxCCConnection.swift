@@ -1,0 +1,1046 @@
+import Darwin
+import Foundation
+
+public enum CCConnectionState: String, Sendable, Equatable {
+    case connected
+    case reconnecting
+    case disconnected
+}
+
+public enum TmuxCCError: Error, LocalizedError, Sendable, Equatable {
+    case notConnected
+    case invalidPaneID(String)
+    case commandTimedOut(command: String, timeout: TimeInterval)
+    case commandFailed(command: String, message: String)
+    case handshakeFailed(String)
+    case processExited(status: Int32, stderr: String)
+    case disconnected
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            return "tmux control mode is not connected"
+        case let .invalidPaneID(id):
+            return "invalid pane id: \"\(id)\""
+        case let .commandTimedOut(command, timeout):
+            return "tmux control command timed out after \(String(format: "%.2f", timeout))s: \(command)"
+        case let .commandFailed(command, message):
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "tmux control command failed: \(command)" : trimmed
+        case let .handshakeFailed(message):
+            return "tmux control mode handshake failed: \(message)"
+        case let .processExited(status, stderr):
+            let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                return "tmux control process exited with status \(status)"
+            }
+            return "tmux control process exited (\(status)): \(trimmed)"
+        case .disconnected:
+            return "tmux control mode disconnected"
+        }
+    }
+}
+
+public struct PaneSubscriptionToken: Sendable, Hashable {
+    public let id: UUID
+    public let paneID: String
+
+    public init(id: UUID = UUID(), paneID: String) {
+        self.id = id
+        self.paneID = paneID
+    }
+}
+
+private enum CCTransportEvent: Sendable {
+    case stdout(Data)
+    case stderr(Data)
+    case exited(Int32, String)
+}
+
+/// Long-lived non-blocking subprocess transport reusing `ShellRunner`'s
+/// `DispatchSourceRead` + dedicated `stdinQueue` + exit-drain pattern.
+private final class CCProcessTransport: @unchecked Sendable {
+    private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.nekox.tmuxcc.io", qos: .userInteractive)
+    private let stdinQueue = DispatchQueue(label: "com.nekox.tmuxcc.stdin", qos: .userInteractive)
+
+    private var process: Process?
+    private var stdinHandle: FileHandle?
+    private var stdoutHandle: FileHandle?
+    private var stderrHandle: FileHandle?
+    private var stdoutSource: DispatchSourceRead?
+    private var stderrSource: DispatchSourceRead?
+    private var drainTimer: DispatchSourceTimer?
+    private var streamContinuation: AsyncStream<CCTransportEvent>.Continuation?
+
+    private var stderrTail = Data()
+    private var stdoutEOF = false
+    private var stderrEOF = false
+    private var processExited = false
+    private var exitStatus: Int32 = 0
+    private var didClose = false
+    private var didFinishStream = false
+
+    let events: AsyncStream<CCTransportEvent>
+
+    init(
+        executable: String,
+        arguments: [String],
+        environment: [String: String]
+    ) throws {
+        var capturedContinuation: AsyncStream<CCTransportEvent>.Continuation?
+        self.events = AsyncStream { continuation in
+            capturedContinuation = continuation
+        }
+        self.streamContinuation = capturedContinuation
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        proc.environment = environment
+
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardInput = stdinPipe
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        let inWrite = stdinPipe.fileHandleForWriting
+        let outRead = stdoutPipe.fileHandleForReading
+        let errRead = stderrPipe.fileHandleForReading
+
+        proc.terminationHandler = { [weak self] terminated in
+            self?.ioQueue.async {
+                self?.handleProcessExit(status: terminated.terminationStatus)
+            }
+        }
+
+        lock.withLock {
+            self.process = proc
+            self.stdinHandle = inWrite
+            self.stdoutHandle = outRead
+            self.stderrHandle = errRead
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            try? inWrite.close()
+            try? stdinPipe.fileHandleForReading.close()
+            try? stdoutPipe.fileHandleForWriting.close()
+            try? stderrPipe.fileHandleForWriting.close()
+            try? outRead.close()
+            try? errRead.close()
+            lock.withLock {
+                self.process = nil
+                self.stdinHandle = nil
+                self.stdoutHandle = nil
+                self.stderrHandle = nil
+                self.didFinishStream = true
+                let c = self.streamContinuation
+                self.streamContinuation = nil
+                c?.finish()
+            }
+            throw ShellRunnerError.launchFailed(error.localizedDescription)
+        }
+
+        // Close parent copies of child-facing ends immediately so EOF arrives promptly.
+        try? stdinPipe.fileHandleForReading.close()
+        try? stdoutPipe.fileHandleForWriting.close()
+        try? stderrPipe.fileHandleForWriting.close()
+
+        installReader(handle: outRead, isStdout: true)
+        installReader(handle: errRead, isStdout: false)
+    }
+
+    deinit {
+        close()
+    }
+
+    func write(_ data: Data) {
+        guard !data.isEmpty else { return }
+        stdinQueue.async { [weak self] in
+            guard let self else { return }
+            let handle = self.lock.withLock { self.didClose ? nil : self.stdinHandle }
+            guard let handle else { return }
+            do {
+                try handle.write(contentsOf: data)
+            } catch {
+                // Broken pipe will be observed via EOF / terminationHandler.
+            }
+        }
+    }
+
+    func close() {
+        let (proc, sources, inHandle) = lock.withLock { () -> (Process?, [DispatchSourceProtocol], FileHandle?) in
+            guard !didClose else { return (nil, [], nil) }
+            didClose = true
+            let pending: [DispatchSourceProtocol] = [
+                drainTimer,
+                stdoutSource,
+                stderrSource,
+            ].compactMap { $0 }
+            drainTimer = nil
+            stdoutSource = nil
+            stderrSource = nil
+            let stdin = stdinHandle
+            stdinHandle = nil
+            return (process, pending, stdin)
+        }
+
+        for source in sources {
+            source.cancel()
+        }
+
+        if let inHandle {
+            stdinQueue.async {
+                try? inHandle.close()
+            }
+        }
+
+        if let proc, proc.isRunning {
+            let pid = proc.processIdentifier
+            proc.terminate()
+            if pid > 1 {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) {
+                    if proc.isRunning {
+                        kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+
+        finishStreamIfNeeded(emitExit: false)
+    }
+
+    // MARK: - Serial ioQueue Handlers
+
+    private func installReader(handle: FileHandle, isStdout: Bool) {
+        let fd = handle.fileDescriptor
+        let currentFlags = fcntl(fd, F_GETFL)
+        if currentFlags >= 0 {
+            _ = fcntl(fd, F_SETFL, currentFlags | O_NONBLOCK)
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+        source.setEventHandler { [weak self] in
+            self?.drainStream(fd: fd, isStdout: isStdout)
+        }
+        source.setCancelHandler { [weak self] in
+            try? handle.close()
+            self?.lock.withLock {
+                if isStdout {
+                    self?.stdoutHandle = nil
+                } else {
+                    self?.stderrHandle = nil
+                }
+            }
+        }
+
+        let shouldResume = lock.withLock { () -> Bool in
+            if didClose || didFinishStream { return false }
+            if isStdout {
+                stdoutSource = source
+            } else {
+                stderrSource = source
+            }
+            return true
+        }
+        if shouldResume {
+            source.resume()
+        } else {
+            source.cancel()
+        }
+    }
+
+    private func drainStream(fd: Int32, isStdout: Bool) {
+        let bufferSize = 32 * 1024
+        var buffer = [UInt8](repeating: 0, count: bufferSize)
+        var reachedEOF = false
+
+        while true {
+            let count = Darwin.read(fd, &buffer, bufferSize)
+            if count > 0 {
+                let chunk = Data(buffer[..<count])
+                let continuation = lock.withLock { () -> AsyncStream<CCTransportEvent>.Continuation? in
+                    if !isStdout {
+                        stderrTail.append(chunk)
+                        if stderrTail.count > 4096 {
+                            stderrTail.removeFirst(stderrTail.count - 4096)
+                        }
+                    }
+                    return didFinishStream ? nil : streamContinuation
+                }
+                if isStdout {
+                    continuation?.yield(.stdout(chunk))
+                } else {
+                    continuation?.yield(.stderr(chunk))
+                }
+            } else if count == 0 {
+                reachedEOF = true
+                break
+            } else {
+                let err = errno
+                if err == EINTR {
+                    continue
+                }
+                if err == EAGAIN || err == EWOULDBLOCK {
+                    break
+                }
+                reachedEOF = true
+                break
+            }
+        }
+
+        if reachedEOF {
+            let (source, shouldFinalize) = lock.withLock { () -> (DispatchSourceRead?, Bool) in
+                let src: DispatchSourceRead?
+                if isStdout {
+                    stdoutEOF = true
+                    src = stdoutSource
+                    stdoutSource = nil
+                } else {
+                    stderrEOF = true
+                    src = stderrSource
+                    stderrSource = nil
+                }
+                return (src, !didFinishStream && processExited && stdoutEOF && stderrEOF)
+            }
+            source?.cancel()
+            if shouldFinalize {
+                finishStreamIfNeeded(emitExit: true)
+            }
+        }
+    }
+
+    private func handleProcessExit(status: Int32) {
+        let (shouldFinalizeNow, shouldScheduleDrain) = lock.withLock { () -> (Bool, Bool) in
+            if didFinishStream { return (false, false) }
+            processExited = true
+            exitStatus = status
+            if stdoutEOF && stderrEOF {
+                return (true, false)
+            }
+            return (false, drainTimer == nil)
+        }
+
+        if shouldFinalizeNow {
+            finishStreamIfNeeded(emitExit: true)
+            return
+        }
+
+        if shouldScheduleDrain {
+            let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+            timer.schedule(deadline: .now() + 0.2)
+            timer.setEventHandler { [weak self] in
+                self?.forceDrainAndFinalize()
+            }
+            let shouldResume = lock.withLock { () -> Bool in
+                if didFinishStream || (stdoutEOF && stderrEOF) {
+                    return false
+                }
+                drainTimer = timer
+                return true
+            }
+            if shouldResume {
+                timer.resume()
+            } else {
+                timer.cancel()
+            }
+        }
+    }
+
+    private func forceDrainAndFinalize() {
+        let (outHandle, errHandle) = lock.withLock { () -> (FileHandle?, FileHandle?) in
+            guard !didFinishStream else { return (nil, nil) }
+            return (stdoutEOF ? nil : stdoutHandle, stderrEOF ? nil : stderrHandle)
+        }
+        if let outHandle {
+            drainStream(fd: outHandle.fileDescriptor, isStdout: true)
+        }
+        if let errHandle {
+            drainStream(fd: errHandle.fileDescriptor, isStdout: false)
+        }
+        finishStreamIfNeeded(emitExit: true)
+    }
+
+    private func finishStreamIfNeeded(emitExit: Bool) {
+        let payload = lock.withLock { () -> (AsyncStream<CCTransportEvent>.Continuation?, Int32, String, [DispatchSourceProtocol])? in
+            guard !didFinishStream else { return nil }
+            didFinishStream = true
+            let sources: [DispatchSourceProtocol] = [
+                drainTimer,
+                stdoutSource,
+                stderrSource,
+            ].compactMap { $0 }
+            drainTimer = nil
+            stdoutSource = nil
+            stderrSource = nil
+            let cont = streamContinuation
+            streamContinuation = nil
+            let errText = String(decoding: stderrTail, as: UTF8.self)
+            return (cont, exitStatus, errText, sources)
+        }
+        guard let payload else { return }
+
+        for source in payload.3 {
+            source.cancel()
+        }
+        if emitExit {
+            payload.0?.yield(.exited(payload.1, payload.2))
+        }
+        payload.0?.finish()
+    }
+}
+
+/// Manages a single long-lived tmux Control Mode (`-C`) connection for `(host, session)`.
+public actor TmuxCCConnection {
+    private final class PendingCommand {
+        let id = UUID()
+        let command: String
+        var continuation: CheckedContinuation<String, Error>?
+        var timeoutTask: Task<Void, Never>?
+        var timedOut = false
+
+        init(command: String, continuation: CheckedContinuation<String, Error>?) {
+            self.command = command
+            self.continuation = continuation
+        }
+    }
+
+    private struct PaneSubscriber {
+        let token: PaneSubscriptionToken
+        let onOutput: @Sendable (Data) -> Void
+        let onPauseChange: (@Sendable (Bool) -> Void)?
+        let onConnectionStateChange: (@Sendable (CCConnectionState) -> Void)?
+        var isHydrating: Bool
+        var bufferedChunks: [Data]
+    }
+
+    public let host: HostConfig
+    public let session: String
+    public let controlDir: String
+    public let handshakeTimeout: TimeInterval
+    public let structureEventDebounceMs: Int
+    public let resizeThrottleMs: Int
+    public let reconnectBackoffSchedule: [TimeInterval]
+
+    public private(set) var state: CCConnectionState = .disconnected
+
+    private var onStructureEvent: (@Sendable () -> Void)?
+    private var onRawEvent: (@Sendable (TmuxCCEvent) -> Void)?
+    private var onStateChange: (@Sendable (CCConnectionState) -> Void)?
+
+    private var transport: CCProcessTransport?
+    private var parser = TmuxCCParser()
+    private var readLoopTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var structureDebounceTask: Task<Void, Never>?
+    private var pendingCommands: [PendingCommand] = []
+    private var stderrRecent = ""
+
+    private var subscribers: [UUID: PaneSubscriber] = [:]
+    private var pausedPanes = Set<String>()
+    private var paneToWindowID: [String: String] = [:]
+    private var lastWindowSizes: [String: (columns: Int, rows: Int)] = [:]
+    private var lastResizeSentAt: [String: ContinuousClock.Instant] = [:]
+    private var pendingResizeTasks: [String: Task<Void, Never>] = [:]
+    private var isManualDisconnect = false
+    private var generation: UInt64 = 0
+
+    public init(
+        host: HostConfig,
+        session: String,
+        controlDir: String = NekoxConfig.defaultSSHControlDir,
+        handshakeTimeout: TimeInterval = 5.0,
+        structureEventDebounceMs: Int = 150,
+        resizeThrottleMs: Int = 50,
+        reconnectBackoffSchedule: [TimeInterval] = [1.0, 2.0, 4.0, 8.0, 15.0],
+        onStructureEvent: (@Sendable () -> Void)? = nil,
+        onRawEvent: (@Sendable (TmuxCCEvent) -> Void)? = nil,
+        onStateChange: (@Sendable (CCConnectionState) -> Void)? = nil
+    ) {
+        self.host = host
+        self.session = session
+        self.controlDir = controlDir
+        self.handshakeTimeout = max(0.5, handshakeTimeout)
+        self.structureEventDebounceMs = max(0, structureEventDebounceMs)
+        self.resizeThrottleMs = max(0, resizeThrottleMs)
+        self.reconnectBackoffSchedule = reconnectBackoffSchedule.isEmpty ? [1.0, 2.0, 4.0, 15.0] : reconnectBackoffSchedule
+        self.onStructureEvent = onStructureEvent
+        self.onRawEvent = onRawEvent
+        self.onStateChange = onStateChange
+    }
+
+    public var subscriberCount: Int {
+        subscribers.count
+    }
+
+    public func setOnStructureEvent(_ handler: (@Sendable () -> Void)?) {
+        onStructureEvent = handler
+    }
+
+    public func setOnRawEvent(_ handler: (@Sendable (TmuxCCEvent) -> Void)?) {
+        onRawEvent = handler
+    }
+
+    public func setOnStateChange(_ handler: (@Sendable (CCConnectionState) -> Void)?) {
+        onStateChange = handler
+    }
+
+    // MARK: - Lifecycle
+
+    public func connect() async throws {
+        if state == .connected, transport != nil {
+            return
+        }
+        isManualDisconnect = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        try await establishConnection()
+    }
+
+    public func disconnect() {
+        isManualDisconnect = true
+        generation &+= 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        structureDebounceTask?.cancel()
+        structureDebounceTask = nil
+        for task in pendingResizeTasks.values {
+            task.cancel()
+        }
+        pendingResizeTasks.removeAll()
+        readLoopTask?.cancel()
+        readLoopTask = nil
+
+        if let currentTransport = transport {
+            currentTransport.write(Data("detach-client\n".utf8))
+            currentTransport.close()
+            transport = nil
+        }
+
+        failAllPendingCommands(with: TmuxCCError.disconnected)
+        parser.reset()
+        pausedPanes.removeAll()
+        setState(.disconnected)
+    }
+
+    // MARK: - Commands & Input
+
+    @discardableResult
+    public func sendCommand(_ command: String, timeout: TimeInterval = 5.0) async throws -> String {
+        let cleanCmd = command.trimmingCharacters(in: .newlines)
+        guard let currentTransport = transport else {
+            throw TmuxCCError.notConnected
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let entry = PendingCommand(command: cleanCmd, continuation: continuation)
+            let entryID = entry.id
+            if timeout > 0 {
+                entry.timeoutTask = Task { [weak self] in
+                    do {
+                        try await Task.sleep(for: .milliseconds(max(1, Int(timeout * 1000))))
+                    } catch {
+                        return
+                    }
+                    await self?.expirePendingCommand(id: entryID, timeout: timeout)
+                }
+            }
+            pendingCommands.append(entry)
+            currentTransport.write(Data((cleanCmd + "\n").utf8))
+        }
+    }
+
+    public func sendInput(paneID: String, data: Data) throws {
+        guard transport != nil else {
+            throw TmuxCCError.notConnected
+        }
+        let commands = try TmuxCCParser.encodeSendKeysHex(paneID: paneID, data: data, maxChunkBytes: 128)
+        for cmd in commands {
+            enqueueFireAndForget(cmd)
+        }
+    }
+
+    // MARK: - Pane Subscriptions & Cold Hydration
+
+    public func subscribe(
+        paneID: String,
+        hydrate: Bool = true,
+        onOutput: @escaping @Sendable (Data) -> Void,
+        onPauseChange: (@Sendable (Bool) -> Void)? = nil,
+        onConnectionStateChange: (@Sendable (CCConnectionState) -> Void)? = nil
+    ) async throws -> PaneSubscriptionToken {
+        guard DiscoveryScripts.isValidPaneID(paneID) else {
+            throw TmuxCCError.invalidPaneID(paneID)
+        }
+
+        let token = PaneSubscriptionToken(paneID: paneID)
+        subscribers[token.id] = PaneSubscriber(
+            token: token,
+            onOutput: onOutput,
+            onPauseChange: onPauseChange,
+            onConnectionStateChange: onConnectionStateChange,
+            isHydrating: hydrate,
+            bufferedChunks: []
+        )
+
+        onConnectionStateChange?(state)
+        if pausedPanes.contains(paneID) {
+            onPauseChange?(true)
+        }
+
+        if hydrate {
+            do {
+                let rawSnapshot = try await sendCommand(
+                    "capture-pane -e -p -J -S -2000 -t \(paneID)",
+                    timeout: handshakeTimeout
+                )
+                let hydratedData = TmuxCCParser.formatHydrationOutput(rawSnapshot)
+                flushHydration(tokenID: token.id, snapshot: hydratedData)
+            } catch {
+                // Still transition to live streaming so `%output` keeps flowing if capture-pane fails.
+                flushHydration(tokenID: token.id, snapshot: Data())
+            }
+        }
+
+        if paneToWindowID[paneID] == nil, state == .connected {
+            if let winRaw = try? await sendCommand(
+                "display-message -p -t \(paneID) \"#{window_id}\"",
+                timeout: 2.0
+            ) {
+                let winID = winRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if DiscoveryScripts.isValidWindowID(winID) {
+                    paneToWindowID[paneID] = winID
+                }
+            }
+        }
+
+        return token
+    }
+
+    @discardableResult
+    public func unsubscribe(_ token: PaneSubscriptionToken) -> Int {
+        subscribers.removeValue(forKey: token.id)
+        if !subscribers.values.contains(where: { $0.token.paneID == token.paneID }) {
+            pausedPanes.remove(token.paneID)
+        }
+        return subscribers.count
+    }
+
+    public func isPanePaused(_ paneID: String) -> Bool {
+        pausedPanes.contains(paneID)
+    }
+
+    public func resumePane(paneID: String) {
+        guard DiscoveryScripts.isValidPaneID(paneID), transport != nil else { return }
+        pausedPanes.remove(paneID)
+        enqueueFireAndForget("refresh-client -A '\(paneID):continue'")
+        notifyPauseChange(paneID: paneID, paused: false)
+    }
+
+    public func windowID(forPane paneID: String) -> String? {
+        paneToWindowID[paneID]
+    }
+
+    // MARK: - Throttled Window Sizing
+
+    public func setPaneViewportSize(paneID: String, columns: Int, rows: Int) {
+        let winID = paneToWindowID[paneID]
+        setWindowSize(windowID: winID, columns: columns, rows: rows)
+    }
+
+    public func setWindowSize(windowID: String?, columns: Int, rows: Int) {
+        let cols = max(2, columns)
+        let rws = max(2, rows)
+        let validWinID = windowID.flatMap { DiscoveryScripts.isValidWindowID($0) ? $0 : nil }
+        let key = validWinID ?? "__client__"
+        lastWindowSizes[key] = (cols, rws)
+
+        guard transport != nil, state == .connected else { return }
+
+        if resizeThrottleMs <= 0 {
+            sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: key)
+            return
+        }
+
+        let now = ContinuousClock.now
+        let minInterval = Duration.milliseconds(resizeThrottleMs)
+        if let lastSent = lastResizeSentAt[key] {
+            let elapsed = lastSent.duration(to: now)
+            if elapsed < minInterval {
+                if pendingResizeTasks[key] == nil {
+                    let remaining = minInterval - elapsed
+                    pendingResizeTasks[key] = Task { [weak self] in
+                        do {
+                            try await Task.sleep(for: remaining)
+                        } catch {
+                            return
+                        }
+                        await self?.flushPendingResize(key: key, windowID: validWinID)
+                    }
+                }
+                return
+            }
+        }
+
+        sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: key)
+    }
+
+    // MARK: - Internal Connection Logic
+
+    private func establishConnection() async throws {
+        generation &+= 1
+        let activeGen = generation
+
+        readLoopTask?.cancel()
+        readLoopTask = nil
+        if let old = transport {
+            old.close()
+            transport = nil
+        }
+        failAllPendingCommands(with: TmuxCCError.disconnected)
+        parser.reset()
+        stderrRecent = ""
+
+        let invocation = ShellRunner.buildControlModeInvocation(
+            host: host,
+            controlDir: controlDir,
+            tmuxBin: host.effectiveTmuxBin,
+            session: session
+        )
+        let newTransport = try CCProcessTransport(
+            executable: invocation.executable,
+            arguments: invocation.arguments,
+            environment: invocation.environment
+        )
+        self.transport = newTransport
+
+        let stream = newTransport.events
+        readLoopTask = Task { [weak self] in
+            for await event in stream {
+                await self?.handleTransportEvent(event, generation: activeGen)
+            }
+        }
+
+        // Flow-control handshake: verify the control-mode pipe answers stdin commands (`flags & 1`).
+        // If an older tmux rejects a flag (`%error`), ignore that rejection and stay connected.
+        do {
+            _ = try await sendCommand(
+                "refresh-client -f pause-after=5,read-size=65536",
+                timeout: handshakeTimeout
+            )
+        } catch let error as TmuxCCError {
+            switch error {
+            case .commandFailed:
+                // Older tmux rejected one of the flags; fall back quietly to pause-after=5 only.
+                _ = try? await sendCommand("refresh-client -f pause-after=5", timeout: 2.0)
+            default:
+                cleanupFailedConnection(generation: activeGen)
+                throw TmuxCCError.handshakeFailed(error.localizedDescription)
+            }
+        } catch {
+            cleanupFailedConnection(generation: activeGen)
+            throw TmuxCCError.handshakeFailed(error.localizedDescription)
+        }
+
+        guard generation == activeGen, transport != nil else {
+            throw TmuxCCError.handshakeFailed(stderrRecent.isEmpty ? "connection closed during handshake" : stderrRecent)
+        }
+
+        setState(.connected)
+        await refreshPaneWindowMap()
+        replayLastWindowSizes()
+    }
+
+    private func cleanupFailedConnection(generation activeGen: UInt64) {
+        guard generation == activeGen else { return }
+        readLoopTask?.cancel()
+        readLoopTask = nil
+        if let current = transport {
+            current.close()
+            transport = nil
+        }
+        failAllPendingCommands(with: TmuxCCError.disconnected)
+        parser.reset()
+    }
+
+    private func refreshPaneWindowMap() async {
+        guard transport != nil, state == .connected else { return }
+        let cmd = "list-panes -s -t \(Self.tmuxQuote(session)) -F \"#{pane_id} #{window_id}\""
+        guard let output = try? await sendCommand(cmd, timeout: 2.5) else { return }
+        for line in output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 2 else { continue }
+            let paneID = String(parts[0])
+            let winID = String(parts[1])
+            if DiscoveryScripts.isValidPaneID(paneID), DiscoveryScripts.isValidWindowID(winID) {
+                paneToWindowID[paneID] = winID
+            }
+        }
+    }
+
+    private func replayLastWindowSizes() {
+        for (key, size) in lastWindowSizes {
+            let winID = key == "__client__" ? nil : key
+            sendResizeCommand(windowID: winID, columns: size.columns, rows: size.rows, key: key)
+        }
+    }
+
+    private func enqueueFireAndForget(_ command: String) {
+        guard let currentTransport = transport else { return }
+        pendingCommands.append(PendingCommand(command: command, continuation: nil))
+        currentTransport.write(Data((command + "\n").utf8))
+    }
+
+    private func flushPendingResize(key: String, windowID: String?) {
+        pendingResizeTasks.removeValue(forKey: key)
+        guard transport != nil, state == .connected, let size = lastWindowSizes[key] else { return }
+        sendResizeCommand(windowID: windowID, columns: size.columns, rows: size.rows, key: key)
+    }
+
+    private func sendResizeCommand(windowID: String?, columns: Int, rows: Int, key: String) {
+        guard transport != nil else { return }
+        lastResizeSentAt[key] = .now
+        if let windowID, DiscoveryScripts.isValidWindowID(windowID) {
+            enqueueFireAndForget("refresh-client -C \(windowID):\(columns)x\(rows)")
+        } else {
+            enqueueFireAndForget("refresh-client -C \(columns)x\(rows)")
+        }
+    }
+
+    private func handleTransportEvent(_ event: CCTransportEvent, generation activeGen: UInt64) {
+        guard generation == activeGen else { return }
+        switch event {
+        case let .stdout(data):
+            let parsed = parser.feed(data)
+            for ccEvent in parsed {
+                handleParsedEvent(ccEvent, generation: activeGen)
+            }
+        case let .stderr(data):
+            let chunk = String(decoding: data, as: UTF8.self)
+            stderrRecent += chunk
+            if stderrRecent.count > 2048 {
+                stderrRecent = String(stderrRecent.suffix(2048))
+            }
+        case let .exited(status, stderr):
+            if !stderr.isEmpty {
+                stderrRecent = stderr
+            }
+            handleUnexpectedDisconnect(
+                error: TmuxCCError.processExited(status: status, stderr: stderrRecent),
+                generation: activeGen
+            )
+        }
+    }
+
+    private func handleParsedEvent(_ event: TmuxCCEvent, generation activeGen: UInt64) {
+        onRawEvent?(event)
+
+        switch event {
+        case let .commandResponse(response):
+            // Ignore unsolicited startup/binding blocks (flags bit 0 == 0).
+            guard response.isFromStdin else { return }
+            guard !pendingCommands.isEmpty else { return }
+            let entry = pendingCommands.removeFirst()
+            entry.timeoutTask?.cancel()
+            entry.timeoutTask = nil
+            guard !entry.timedOut, let continuation = entry.continuation else { return }
+            entry.continuation = nil
+            if response.isError {
+                continuation.resume(throwing: TmuxCCError.commandFailed(
+                    command: entry.command,
+                    message: response.text
+                ))
+            } else {
+                continuation.resume(returning: response.text)
+            }
+
+        case let .output(paneID, data):
+            deliverOutput(paneID: paneID, data: data)
+
+        case let .extendedOutput(paneID, _, data):
+            deliverOutput(paneID: paneID, data: data)
+
+        case let .pause(paneID):
+            pausedPanes.insert(paneID)
+            notifyPauseChange(paneID: paneID, paused: true)
+
+        case let .continue(paneID):
+            pausedPanes.remove(paneID)
+            notifyPauseChange(paneID: paneID, paused: false)
+
+        case .windowAdd, .windowClose, .windowRenamed,
+             .unlinkedWindowAdd, .unlinkedWindowClose, .unlinkedWindowRenamed,
+             .layoutChange, .sessionChanged, .sessionsChanged:
+            scheduleStructureEvent()
+
+        case let .exit(reason):
+            let msg = reason ?? "tmux control mode exited"
+            handleUnexpectedDisconnect(
+                error: TmuxCCError.processExited(status: 0, stderr: msg),
+                generation: activeGen
+            )
+        }
+    }
+
+    private func deliverOutput(paneID: String, data: Data) {
+        guard !data.isEmpty else { return }
+        for id in Array(subscribers.keys) {
+            guard var sub = subscribers[id], sub.token.paneID == paneID else { continue }
+            if sub.isHydrating {
+                sub.bufferedChunks.append(data)
+                subscribers[id] = sub
+            } else {
+                sub.onOutput(data)
+            }
+        }
+    }
+
+    private func flushHydration(tokenID: UUID, snapshot: Data) {
+        guard var sub = subscribers[tokenID] else { return }
+        let pending = sub.bufferedChunks
+        sub.bufferedChunks.removeAll(keepingCapacity: false)
+        sub.isHydrating = false
+        subscribers[tokenID] = sub
+
+        if !snapshot.isEmpty {
+            sub.onOutput(snapshot)
+        }
+        for chunk in pending where !chunk.isEmpty {
+            sub.onOutput(chunk)
+        }
+    }
+
+    private func notifyPauseChange(paneID: String, paused: Bool) {
+        for sub in subscribers.values where sub.token.paneID == paneID {
+            sub.onPauseChange?(paused)
+        }
+    }
+
+    private func scheduleStructureEvent() {
+        structureDebounceTask?.cancel()
+        let delayMs = structureEventDebounceMs
+        if delayMs == 0 {
+            onStructureEvent?()
+            return
+        }
+        structureDebounceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(delayMs))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.fireStructureEvent()
+        }
+    }
+
+    private func fireStructureEvent() {
+        onStructureEvent?()
+    }
+
+    private func expirePendingCommand(id: UUID, timeout: TimeInterval) {
+        guard let idx = pendingCommands.firstIndex(where: { $0.id == id }) else { return }
+        let entry = pendingCommands[idx]
+        guard !entry.timedOut, let continuation = entry.continuation else { return }
+        // Keep a tombstone in `pendingCommands` so later `%end` frames stay FIFO-aligned.
+        entry.timedOut = true
+        entry.timeoutTask = nil
+        entry.continuation = nil
+        continuation.resume(throwing: TmuxCCError.commandTimedOut(command: entry.command, timeout: timeout))
+    }
+
+    private func failAllPendingCommands(with error: Error) {
+        let pending = pendingCommands
+        pendingCommands.removeAll()
+        for entry in pending {
+            entry.timeoutTask?.cancel()
+            entry.timeoutTask = nil
+            if !entry.timedOut, let cont = entry.continuation {
+                entry.continuation = nil
+                cont.resume(throwing: error)
+            }
+        }
+    }
+
+    private func handleUnexpectedDisconnect(error: Error, generation activeGen: UInt64) {
+        guard generation == activeGen else { return }
+        if let dead = transport {
+            dead.close()
+            transport = nil
+        }
+        failAllPendingCommands(with: error)
+        parser.reset()
+        pausedPanes.removeAll()
+
+        // If disconnected manually or nobody is subscribed, stay disconnected cleanly.
+        guard !isManualDisconnect, !subscribers.isEmpty else {
+            setState(.disconnected)
+            return
+        }
+
+        // Keep subscribers alive with their existing InMemoryTerminalSession buffers while reconnecting.
+        setState(.reconnecting)
+        startReconnectLoopIfNeeded()
+    }
+
+    private func startReconnectLoopIfNeeded() {
+        guard reconnectTask == nil, !isManualDisconnect, !subscribers.isEmpty else { return }
+        reconnectTask = Task { [weak self] in
+            await self?.runReconnectLoop()
+        }
+    }
+
+    private func runReconnectLoop() async {
+        defer { reconnectTask = nil }
+        var attempt = 0
+
+        while !Task.isCancelled {
+            guard !isManualDisconnect, !subscribers.isEmpty else {
+                setState(.disconnected)
+                return
+            }
+            let delayIndex = min(attempt, reconnectBackoffSchedule.count - 1)
+            let delaySeconds = max(0.05, reconnectBackoffSchedule[delayIndex])
+            attempt += 1
+
+            do {
+                try await Task.sleep(for: .milliseconds(Int(delaySeconds * 1000)))
+            } catch {
+                return
+            }
+
+            guard !Task.isCancelled, !isManualDisconnect, !subscribers.isEmpty else {
+                return
+            }
+
+            do {
+                try await establishConnection()
+                scheduleStructureEvent()
+                return
+            } catch {
+                setState(.reconnecting)
+            }
+        }
+    }
+
+    private func setState(_ newState: CCConnectionState) {
+        guard state != newState else { return }
+        state = newState
+        onStateChange?(newState)
+        for sub in subscribers.values {
+            sub.onConnectionStateChange?(newState)
+        }
+    }
+
+    private static func tmuxQuote(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "$", with: "\\$")
+        return "\"\(escaped)\""
+    }
+}

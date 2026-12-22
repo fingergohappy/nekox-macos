@@ -1,0 +1,458 @@
+import Foundation
+
+public struct TmuxCCCommandResponse: Sendable, Equatable {
+    public let timestamp: Int64
+    public let number: Int
+    public let flags: Int
+    public let body: Data
+    public let isError: Bool
+
+    public init(timestamp: Int64, number: Int, flags: Int, body: Data, isError: Bool) {
+        self.timestamp = timestamp
+        self.number = number
+        self.flags = flags
+        self.body = body
+        self.isError = isError
+    }
+
+    public var text: String {
+        String(decoding: body, as: UTF8.self)
+    }
+
+    /// Per tmux control-mode protocol, bit 0 (`flags & 1`) is set iff the block
+    /// corresponds to a command read from control-mode stdin (vs unsolicited startup/binding).
+    public var isFromStdin: Bool {
+        (flags & 1) != 0
+    }
+}
+
+public enum TmuxCCEvent: Sendable, Equatable {
+    case commandResponse(TmuxCCCommandResponse)
+    case output(paneID: String, data: Data)
+    case extendedOutput(paneID: String, ageMs: Int64, data: Data)
+    case pause(paneID: String)
+    case `continue`(paneID: String)
+    case windowAdd(windowID: String)
+    case windowClose(windowID: String)
+    case windowRenamed(windowID: String, name: String)
+    case unlinkedWindowAdd(windowID: String)
+    case unlinkedWindowClose(windowID: String)
+    case unlinkedWindowRenamed(windowID: String, name: String)
+    case layoutChange(windowID: String, layout: String, visibleLayout: String, flags: String)
+    case sessionChanged(sessionID: String, name: String)
+    case sessionsChanged
+    case exit(reason: String?)
+}
+
+/// Pure byte-level state machine for tmux control mode (`-C` / `-CC`), zero IO.
+public struct TmuxCCParser: Sendable {
+    private struct BlockHeader: Equatable, Sendable {
+        let timestamp: Int64
+        let number: Int
+        let flags: Int
+    }
+
+    private struct ActiveBlock: Sendable {
+        let header: BlockHeader
+        var lines: [[UInt8]] = []
+    }
+
+    // DCS introducer emitted by `tmux -CC` on tty-attached sessions: ESC P 1 0 0 0 p
+    private static let dcsIntroducer: [UInt8] = [0x1B, 0x50, 0x31, 0x30, 0x30, 0x30, 0x70]
+    private static let extendedDelimiter: [UInt8] = [0x20, 0x3A, 0x20] // " : "
+
+    private var lineBuffer: [UInt8] = []
+    private var activeBlock: ActiveBlock?
+
+    public init() {}
+
+    public mutating func reset() {
+        lineBuffer.removeAll(keepingCapacity: false)
+        activeBlock = nil
+    }
+
+    public mutating func feed(_ data: Data) -> [TmuxCCEvent] {
+        guard !data.isEmpty else { return [] }
+        return feed(Array(data))
+    }
+
+    public mutating func feed(_ bytes: [UInt8]) -> [TmuxCCEvent] {
+        guard !bytes.isEmpty else { return [] }
+        var events: [TmuxCCEvent] = []
+        var cursor = 0
+
+        while cursor < bytes.count {
+            if let newlineIdx = bytes[cursor...].firstIndex(of: 0x0A) {
+                let slice = bytes[cursor..<newlineIdx]
+                if lineBuffer.isEmpty {
+                    if let event = processLine(slice) {
+                        events.append(event)
+                    }
+                } else {
+                    lineBuffer.append(contentsOf: slice)
+                    let fullLine = lineBuffer
+                    lineBuffer.removeAll(keepingCapacity: true)
+                    if let event = processLine(fullLine[...]) {
+                        events.append(event)
+                    }
+                }
+                cursor = newlineIdx + 1
+            } else {
+                lineBuffer.append(contentsOf: bytes[cursor...])
+                break
+            }
+        }
+
+        return events
+    }
+
+    /// Decodes tmux `%output` / `%extended-output` octal escapes (`\ooo` and `\\`) into raw bytes.
+    public static func decodeOctalEscaped(_ bytes: ArraySlice<UInt8>) -> Data {
+        var out = Data()
+        out.reserveCapacity(bytes.count)
+        var i = bytes.startIndex
+        let end = bytes.endIndex
+
+        while i < end {
+            let b = bytes[i]
+            if b == 0x5C { // '\'
+                let next = bytes.index(after: i)
+                if next < end && bytes[next] == 0x5C {
+                    out.append(0x5C)
+                    i = bytes.index(after: next)
+                    continue
+                }
+                let idx1 = next
+                if idx1 < end {
+                    let idx2 = bytes.index(after: idx1)
+                    if idx2 < end {
+                        let idx3 = bytes.index(after: idx2)
+                        if idx3 < end {
+                            let d0 = bytes[idx1]
+                            let d1 = bytes[idx2]
+                            let d2 = bytes[idx3]
+                            if d0 >= 0x30 && d0 <= 0x33 &&
+                                d1 >= 0x30 && d1 <= 0x37 &&
+                                d2 >= 0x30 && d2 <= 0x37
+                            {
+                                let value = ((d0 - 0x30) << 6) | ((d1 - 0x30) << 3) | (d2 - 0x30)
+                                out.append(value)
+                                i = bytes.index(after: idx3)
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
+            out.append(b)
+            i = bytes.index(after: i)
+        }
+        return out
+    }
+
+    /// Generates chunked `send-keys -H -t %<id> <hh> ...` commands for raw input bytes.
+    public static func encodeSendKeysHex(
+        paneID: String,
+        data: Data,
+        maxChunkBytes: Int = 128
+    ) throws -> [String] {
+        guard DiscoveryScripts.isValidPaneID(paneID) else {
+            throw DiscoveryScriptError.invalidPaneID(paneID)
+        }
+        guard !data.isEmpty else { return [] }
+
+        let chunkSize = max(1, maxChunkBytes)
+        let bytes = Array(data)
+        var commands: [String] = []
+        commands.reserveCapacity((bytes.count + chunkSize - 1) / chunkSize)
+
+        var start = 0
+        while start < bytes.count {
+            let end = min(start + chunkSize, bytes.count)
+            var cmd = "send-keys -H -t \(paneID)"
+            cmd.reserveCapacity(cmd.count + (end - start) * 3)
+            for idx in start..<end {
+                let byte = bytes[idx]
+                cmd.append(" ")
+                cmd.append(hexDigit(byte >> 4))
+                cmd.append(hexDigit(byte & 0x0F))
+            }
+            commands.append(cmd)
+            start = end
+        }
+        return commands
+    }
+
+    /// Converts LF-only `capture-pane -e -p -J -S -2000` output to CRLF without trailing blank padding rows.
+    public static func formatHydrationOutput(_ raw: String) -> Data {
+        guard !raw.isEmpty else { return Data() }
+        var lines = raw.components(separatedBy: "\n").map { line -> String in
+            line.hasSuffix("\r") ? String(line.dropLast()) : line
+        }
+        while let last = lines.last, last.isEmpty {
+            lines.removeLast()
+        }
+        guard !lines.isEmpty else { return Data() }
+        return Data(lines.joined(separator: "\r\n").utf8)
+    }
+
+    // MARK: - Line State Machine
+
+    private mutating func processLine(_ rawSlice: ArraySlice<UInt8>) -> TmuxCCEvent? {
+        var line = stripTrailingCR(rawSlice)
+
+        if var block = activeBlock {
+            if let (isError, header) = parseBlockEnd(line), header == block.header {
+                activeBlock = nil
+                var body = Data()
+                if !block.lines.isEmpty {
+                    var totalBytes = block.lines.count - 1
+                    for part in block.lines {
+                        totalBytes += part.count
+                    }
+                    body.reserveCapacity(totalBytes)
+                    for (idx, part) in block.lines.enumerated() {
+                        if idx > 0 {
+                            body.append(0x0A)
+                        }
+                        body.append(contentsOf: part)
+                    }
+                }
+                return .commandResponse(TmuxCCCommandResponse(
+                    timestamp: header.timestamp,
+                    number: header.number,
+                    flags: header.flags,
+                    body: body,
+                    isError: isError
+                ))
+            }
+            block.lines.append(Array(line))
+            activeBlock = block
+            return nil
+        }
+
+        // Defensively strip optional DCS introducer emitted by `tmux -CC` when attached to a PTY.
+        if line.count >= Self.dcsIntroducer.count,
+           line.prefix(Self.dcsIntroducer.count).elementsEqual(Self.dcsIntroducer)
+        {
+            line = line.dropFirst(Self.dcsIntroducer.count)
+        }
+
+        guard let first = line.first, first == 0x25 else { // '%'
+            return nil
+        }
+
+        if let header = parseBlockBegin(line) {
+            activeBlock = ActiveBlock(header: header)
+            return nil
+        }
+
+        let (directiveSlice, restSlice) = splitFirstSpace(line)
+        let directive = String(decoding: directiveSlice, as: UTF8.self)
+
+        switch directive {
+        case "%output":
+            let (paneSlice, payloadSlice) = splitFirstSpace(restSlice)
+            let paneID = String(decoding: paneSlice, as: UTF8.self)
+            guard !paneID.isEmpty else { return nil }
+            return .output(paneID: paneID, data: Self.decodeOctalEscaped(payloadSlice))
+
+        case "%extended-output":
+            return parseExtendedOutput(restSlice)
+
+        case "%pause":
+            let paneID = trimmedString(restSlice)
+            guard !paneID.isEmpty else { return nil }
+            return .pause(paneID: paneID)
+
+        case "%continue":
+            let paneID = trimmedString(restSlice)
+            guard !paneID.isEmpty else { return nil }
+            return .continue(paneID: paneID)
+
+        case "%window-add":
+            let windowID = trimmedString(restSlice)
+            guard !windowID.isEmpty else { return nil }
+            return .windowAdd(windowID: windowID)
+
+        case "%window-close":
+            let windowID = trimmedString(restSlice)
+            guard !windowID.isEmpty else { return nil }
+            return .windowClose(windowID: windowID)
+
+        case "%window-renamed":
+            let (winSlice, nameSlice) = splitFirstSpace(restSlice)
+            let windowID = String(decoding: winSlice, as: UTF8.self)
+            guard !windowID.isEmpty else { return nil }
+            return .windowRenamed(windowID: windowID, name: String(decoding: nameSlice, as: UTF8.self))
+
+        case "%unlinked-window-add":
+            let windowID = trimmedString(restSlice)
+            guard !windowID.isEmpty else { return nil }
+            return .unlinkedWindowAdd(windowID: windowID)
+
+        case "%unlinked-window-close":
+            let windowID = trimmedString(restSlice)
+            guard !windowID.isEmpty else { return nil }
+            return .unlinkedWindowClose(windowID: windowID)
+
+        case "%unlinked-window-renamed":
+            let (winSlice, nameSlice) = splitFirstSpace(restSlice)
+            let windowID = String(decoding: winSlice, as: UTF8.self)
+            guard !windowID.isEmpty else { return nil }
+            return .unlinkedWindowRenamed(windowID: windowID, name: String(decoding: nameSlice, as: UTF8.self))
+
+        case "%layout-change":
+            return parseLayoutChange(restSlice)
+
+        case "%session-changed":
+            let (idSlice, nameSlice) = splitFirstSpace(restSlice)
+            let sessionID = String(decoding: idSlice, as: UTF8.self)
+            guard !sessionID.isEmpty else { return nil }
+            return .sessionChanged(sessionID: sessionID, name: String(decoding: nameSlice, as: UTF8.self))
+
+        case "%sessions-changed":
+            return .sessionsChanged
+
+        case "%exit":
+            let reason = trimmedString(restSlice)
+            return .exit(reason: reason.isEmpty ? nil : reason)
+
+        default:
+            return nil
+        }
+    }
+
+    private func parseExtendedOutput(_ rest: ArraySlice<UInt8>) -> TmuxCCEvent? {
+        // Format: %<paneID> <age> [reserved...] : <octal-escaped>
+        guard let delimRange = findSubsequence(Self.extendedDelimiter, in: rest) else {
+            return nil
+        }
+        let headerSlice = rest[rest.startIndex..<delimRange.lowerBound]
+        let payloadSlice = rest[delimRange.upperBound..<rest.endIndex]
+
+        let (paneSlice, afterPane) = splitFirstSpace(headerSlice)
+        let paneID = String(decoding: paneSlice, as: UTF8.self)
+        guard !paneID.isEmpty else { return nil }
+
+        let (ageSlice, _) = splitFirstSpace(afterPane)
+        let ageMs = Int64(String(decoding: ageSlice, as: UTF8.self)) ?? 0
+        return .extendedOutput(paneID: paneID, ageMs: ageMs, data: Self.decodeOctalEscaped(payloadSlice))
+    }
+
+    private func parseLayoutChange(_ rest: ArraySlice<UInt8>) -> TmuxCCEvent? {
+        let (winSlice, r1) = splitFirstSpace(rest)
+        let windowID = String(decoding: winSlice, as: UTF8.self)
+        guard !windowID.isEmpty else { return nil }
+        let (layoutSlice, r2) = splitFirstSpace(r1)
+        let (visibleSlice, flagsSlice) = splitFirstSpace(r2)
+        return .layoutChange(
+            windowID: windowID,
+            layout: String(decoding: layoutSlice, as: UTF8.self),
+            visibleLayout: String(decoding: visibleSlice, as: UTF8.self),
+            flags: String(decoding: flagsSlice, as: UTF8.self)
+        )
+    }
+
+    private func parseBlockBegin(_ line: ArraySlice<UInt8>) -> BlockHeader? {
+        parseBlockDirective(line, expectedPrefix: "%begin")
+    }
+
+    private func parseBlockEnd(_ line: ArraySlice<UInt8>) -> (isError: Bool, header: BlockHeader)? {
+        if let header = parseBlockDirective(line, expectedPrefix: "%end") {
+            return (false, header)
+        }
+        if let header = parseBlockDirective(line, expectedPrefix: "%error") {
+            return (true, header)
+        }
+        return nil
+    }
+
+    private func parseBlockDirective(_ line: ArraySlice<UInt8>, expectedPrefix: String) -> BlockHeader? {
+        let (prefixSlice, rest1) = splitFirstSpace(line)
+        guard prefixSlice.elementsEqual(expectedPrefix.utf8) else { return nil }
+
+        let (tsSlice, rest2) = splitFirstSpace(rest1)
+        let (numSlice, rest3) = splitFirstSpace(rest2)
+        let (flagsSlice, extra) = splitFirstSpace(rest3)
+        guard extra.isEmpty,
+              let ts = parseInt64ASCII(tsSlice),
+              let num = parseIntASCII(numSlice),
+              let flags = parseIntASCII(flagsSlice)
+        else {
+            return nil
+        }
+        return BlockHeader(timestamp: ts, number: num, flags: flags)
+    }
+
+    // MARK: - Byte Slice Helpers
+
+    private func stripTrailingCR(_ slice: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+        if let last = slice.last, last == 0x0D {
+            return slice.dropLast()
+        }
+        return slice
+    }
+
+    private func splitFirstSpace(_ slice: ArraySlice<UInt8>) -> (ArraySlice<UInt8>, ArraySlice<UInt8>) {
+        if let spaceIdx = slice.firstIndex(of: 0x20) {
+            return (slice[slice.startIndex..<spaceIdx], slice[slice.index(after: spaceIdx)..<slice.endIndex])
+        }
+        return (slice, slice[slice.endIndex..<slice.endIndex])
+    }
+
+    private func trimmedString(_ slice: ArraySlice<UInt8>) -> String {
+        String(decoding: slice, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func findSubsequence(_ needle: [UInt8], in haystack: ArraySlice<UInt8>) -> Range<Int>? {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return nil }
+        let lastStart = haystack.endIndex - needle.count
+        var i = haystack.startIndex
+        while i <= lastStart {
+            if haystack[i..<(i + needle.count)].elementsEqual(needle) {
+                return i..<(i + needle.count)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private func parseInt64ASCII(_ slice: ArraySlice<UInt8>) -> Int64? {
+        guard !slice.isEmpty else { return nil }
+        var isNegative = false
+        var idx = slice.startIndex
+        if slice[idx] == 0x2D {
+            isNegative = true
+            idx = slice.index(after: idx)
+            guard idx < slice.endIndex else { return nil }
+        }
+        var value: Int64 = 0
+        while idx < slice.endIndex {
+            let b = slice[idx]
+            guard b >= 0x30 && b <= 0x39 else { return nil }
+            let digit = Int64(b - 0x30)
+            let (mul, o1) = value.multipliedReportingOverflow(by: 10)
+            let (add, o2) = mul.addingReportingOverflow(digit)
+            guard !o1 && !o2 else { return nil }
+            value = add
+            idx = slice.index(after: idx)
+        }
+        return isNegative ? -value : value
+    }
+
+    private func parseIntASCII(_ slice: ArraySlice<UInt8>) -> Int? {
+        guard let v = parseInt64ASCII(slice), v >= Int64(Int.min), v <= Int64(Int.max) else {
+            return nil
+        }
+        return Int(v)
+    }
+
+    private static func hexDigit(_ nibble: UInt8) -> Character {
+        let lookup: [Character] = [
+            "0", "1", "2", "3", "4", "5", "6", "7",
+            "8", "9", "a", "b", "c", "d", "e", "f",
+        ]
+        return lookup[Int(nibble & 0x0F)]
+    }
+}

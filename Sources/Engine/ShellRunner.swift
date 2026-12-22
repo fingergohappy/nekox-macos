@@ -6,6 +6,8 @@ public enum SSHControlRole: String, Sendable, Equatable {
     case ctl
     /// Interactive stage PTY SSH session.
     case tty
+    /// Dedicated tmux Control Mode (`-C`) streaming channel.
+    case cc
 }
 
 public struct ShellRunResult: Sendable, Equatable {
@@ -116,7 +118,7 @@ public struct ShellRunner: ScriptRunning, Sendable {
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=2",
         ]
-        if batchMode ?? (role == .ctl) {
+        if batchMode ?? (role == .ctl || role == .cc) {
             args.append(contentsOf: ["-o", "BatchMode=yes"])
         }
         let timeoutSeconds = connectTimeout ?? (role == .ctl ? 3 : 5)
@@ -179,6 +181,66 @@ public struct ShellRunner: ScriptRunning, Sendable {
         args.append(host.ssh)
         args.append(remoteCommand)
         return ("/usr/bin/ssh", args, environment)
+    }
+
+    /// Builds executable, arguments, and environment for a tmux Control Mode (`-C`) session.
+    /// Note: uses single `-C` (not `-CC`) because `-CC` calls `tcgetattr` on stdin and fails
+    /// immediately over non-PTY pipes / `ssh -T` sessions.
+    public static func buildControlModeInvocation(
+        host: HostConfig,
+        controlDir: String = NekoxConfig.defaultSSHControlDir,
+        tmuxBin: String? = nil,
+        session: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (executable: String, arguments: [String], environment: [String: String]) {
+        let trimmedBin = tmuxBin?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let bin = trimmedBin.isEmpty ? host.effectiveTmuxBin : trimmedBin
+        let cmd = "\(remotePathExport)exec \(shellQuote(bin)) -C attach-session -t \(shellQuote(session))"
+        if host.local {
+            return ("/bin/sh", ["-c", cmd], envWithoutTMUX(environment))
+        }
+        var args = ["-T"]
+        args.append(contentsOf: buildSSHControlArgs(
+            controlDir: controlDir,
+            role: .cc,
+            batchMode: true,
+            connectTimeout: 5
+        ))
+        args.append(host.ssh)
+        args.append(cmd)
+        return ("/usr/bin/ssh", args, environment)
+    }
+
+    /// Parses `tmux -V` output (e.g. `tmux 3.4`, `tmux 3.2a`, `tmux next-3.6`, `tmux 3.0a`, `tmux 2.9`).
+    public static func parseTmuxVersion(_ raw: String) -> (major: Int, minor: Int)? {
+        guard let firstLine = raw
+            .split(whereSeparator: { $0.isNewline })
+            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { !$0.isEmpty })
+        else {
+            return nil
+        }
+
+        let pattern = #"^(?:tmux\s+)?(?:[a-z]+-)?(\d+)\.(\d+)(?:[a-z0-9._+-]*)?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let range = NSRange(firstLine.startIndex..<firstLine.endIndex, in: firstLine)
+        guard let match = regex.firstMatch(in: firstLine, options: [], range: range),
+              let majorRange = Range(match.range(at: 1), in: firstLine),
+              let minorRange = Range(match.range(at: 2), in: firstLine),
+              let major = Int(firstLine[majorRange]),
+              let minor = Int(firstLine[minorRange])
+        else {
+            return nil
+        }
+        return (major, minor)
+    }
+
+    /// Control Mode with independent per-window sizing (`refresh-client -C @win:colsxrows`) requires tmux >= 3.1.
+    public static func supportsControlMode(version: (major: Int, minor: Int)?) -> Bool {
+        guard let version else { return false }
+        return version.major > 3 || (version.major == 3 && version.minor >= 1)
     }
 
     public static func findExecutable(

@@ -1,0 +1,498 @@
+import AppKit
+import Foundation
+import GhosttyTerminal
+
+private final class CCSlotIOBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connection: TmuxCCConnection?
+    private var paneID: String = ""
+    private var lastColumns: Int = 0
+    private var lastRows: Int = 0
+
+    func update(connection: TmuxCCConnection?, paneID: String) {
+        lock.withLock {
+            self.connection = connection
+            self.paneID = paneID
+        }
+    }
+
+    func updateSize(columns: Int, rows: Int) {
+        lock.withLock {
+            self.lastColumns = columns
+            self.lastRows = rows
+        }
+    }
+
+    func snapshot() -> (connection: TmuxCCConnection?, paneID: String, columns: Int, rows: Int) {
+        lock.withLock {
+            (connection, paneID, lastColumns, lastRows)
+        }
+    }
+}
+
+/// Single-pane terminal slot backed by a shared `TmuxCCConnection` (Control Mode),
+/// with transparent fallback to `TmuxTerminalSlot` (grouped `_nx_` PTY) on the same `TerminalView`.
+@MainActor
+public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle, ConnectionStateReporting {
+    public let id: UUID
+    public let kind: TerminalBackendKind = .remoteTmux
+    public let deckID: String
+    public private(set) var target: AgentItem
+    public private(set) var title: String
+    public private(set) var workingDirectory: String?
+    public private(set) var isLoading: Bool = true
+    public private(set) var connectionState: CCConnectionState = .disconnected
+    public let terminalView: TerminalView
+    public var nsView: NSView? { terminalView }
+
+    public var onTitleChange: ((String) -> Void)?
+    public var onWorkingDirectoryChange: ((String) -> Void)?
+    public var onFocusChange: ((Bool) -> Void)?
+    public var onExit: ((Int32) -> Void)?
+    public var onLoadingChange: ((Bool) -> Void)?
+    public var onConnectionStateChange: ((CCConnectionState) -> Void)?
+
+    private let controller: TerminalController
+    private let controlDir: String
+    private let scriptRunner: any ScriptRunning
+    private let sessionManager: TmuxCCSessionManager
+    private let hostConfigOverride: HostConfig?
+
+    private let ioBridge = CCSlotIOBridge()
+    private var memorySession: InMemoryTerminalSession?
+    private var activeKey: CCSessionKey?
+    private var activeConnection: TmuxCCConnection?
+    private var activeToken: PaneSubscriptionToken?
+    private var fallbackSlot: TmuxTerminalSlot?
+
+    private var lifecycleTask: Task<Void, Never>?
+    private var didStart = false
+    private var didTerminate = false
+    private var isVisibleNow = false
+
+    public var isRunning: Bool {
+        if let fallbackSlot {
+            return fallbackSlot.isRunning
+        }
+        return activeConnection != nil && connectionState != .disconnected
+    }
+
+    public var isUsingFallback: Bool {
+        fallbackSlot != nil
+    }
+
+    public var hostConfig: HostConfig {
+        hostConfigOverride ?? target.pane.hostConfig
+    }
+
+    public init(
+        id: UUID = UUID(),
+        deckID: String? = nil,
+        target: AgentItem,
+        controller: TerminalController,
+        sessionManager: TmuxCCSessionManager,
+        hostConfig: HostConfig? = nil,
+        controlDir: String = NekoxConfig.defaultSSHControlDir,
+        scriptRunner: any ScriptRunning = ShellRunner()
+    ) {
+        self.id = id
+        self.deckID = deckID ?? "cc_\(id.uuidString.prefix(8).lowercased())"
+        self.target = target
+        self.title = target.displayName.isEmpty ? target.pane.windowName : target.displayName
+        self.workingDirectory = target.pane.cwd.isEmpty ? nil : target.pane.cwd
+        self.controller = controller
+        self.sessionManager = sessionManager
+        self.hostConfigOverride = hostConfig
+        self.controlDir = controlDir
+        self.scriptRunner = scriptRunner
+        self.terminalView = TerminalView(frame: .zero)
+        super.init()
+
+        terminalView.delegate = self
+        terminalView.controller = controller
+        terminalView.setAccessibilityIdentifier("nekox.tmuxcc.\(id.uuidString)")
+        terminalView.setAccessibilityLabel("Tmux Terminal \(self.title)")
+    }
+
+    public func start() throws {
+        guard !didStart, !didTerminate else { return }
+        didStart = true
+        setLoading(true)
+
+        let host = hostConfig
+        guard host.effectiveControlMode else {
+            activateFallback(for: target)
+            return
+        }
+
+        configureInMemorySession()
+        let initialItem = target
+        lifecycleTask = Task { @MainActor [weak self] in
+            guard let self, !self.didTerminate else { return }
+            let supported = await self.sessionManager.shouldUseControlMode(for: host)
+            guard !self.didTerminate else { return }
+            if !supported {
+                self.activateFallback(for: self.target)
+                return
+            }
+            await self.attachControlMode(to: initialItem)
+        }
+    }
+
+    public func switchTarget(to item: AgentItem) async {
+        guard !didTerminate else { return }
+        let oldPane = target.pane
+        guard oldPane.hostID == item.pane.hostID else { return }
+
+        updateMetadata(from: item)
+
+        if let fallbackSlot {
+            await fallbackSlot.switchTarget(to: item)
+            return
+        }
+
+        let sameTarget = (oldPane.session == item.pane.session && oldPane.paneID == item.pane.paneID)
+        if sameTarget && activeToken != nil {
+            if isVisibleNow {
+                await resumeIfPaused()
+            }
+            return
+        }
+
+        if !didStart {
+            try? start()
+            return
+        }
+
+        // Wait for any initial attach to finish before switching so subscriptions stay consistent.
+        if let task = lifecycleTask {
+            await task.value
+            guard !didTerminate else { return }
+            if let fallbackSlot {
+                await fallbackSlot.switchTarget(to: item)
+                return
+            }
+        }
+
+        let targetKey = CCSessionKey(hostID: item.pane.hostID, session: item.pane.session)
+        let oldKey = activeKey
+        let oldToken = activeToken
+
+        // Reset canvas in-place without destroying the Metal surface.
+        memorySession?.receive(Data("\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8))
+
+        if let conn = activeConnection, oldKey == targetKey {
+            // Same session: unsubscribe old pane and subscribe new pane on the same `-C` pipe.
+            if let oldToken {
+                _ = await conn.unsubscribe(oldToken)
+                activeToken = nil
+            }
+            await subscribe(on: conn, key: targetKey, item: item)
+        } else {
+            // Cross-session switch: release old subscriber and acquire target session's connection.
+            if let oldKey, let oldToken {
+                activeToken = nil
+                activeConnection = nil
+                activeKey = nil
+                ioBridge.update(connection: nil, paneID: "")
+                await sessionManager.releaseSubscriber(for: oldKey, token: oldToken)
+            }
+            await attachControlMode(to: item)
+        }
+    }
+
+    public func updateMetadata(from item: AgentItem) {
+        let newTitle = item.displayName.isEmpty ? item.pane.windowName : item.displayName
+        target = item
+        if !newTitle.isEmpty && newTitle != title {
+            title = newTitle
+            terminalView.setAccessibilityLabel("Tmux Terminal \(newTitle)")
+            onTitleChange?(newTitle)
+        }
+        let nextCwd = item.pane.cwd.isEmpty ? nil : item.pane.cwd
+        if nextCwd != workingDirectory {
+            workingDirectory = nextCwd
+            if let nextCwd {
+                onWorkingDirectoryChange?(nextCwd)
+            }
+        }
+        fallbackSlot?.updateMetadata(from: item)
+    }
+
+    public func setVisible(_ visible: Bool) {
+        isVisibleNow = visible
+        if let fallbackSlot {
+            fallbackSlot.setVisible(visible)
+            return
+        }
+        terminalView.setSurfaceVisible(visible)
+        if visible {
+            terminalView.fitToSize()
+            Task { @MainActor [weak self] in
+                await self?.resumeIfPaused()
+            }
+        }
+    }
+
+    public func fitToSize() {
+        if let fallbackSlot {
+            fallbackSlot.fitToSize()
+            return
+        }
+        terminalView.fitToSize()
+    }
+
+    public func focus(in window: NSWindow?) {
+        window?.makeFirstResponder(terminalView)
+    }
+
+    public func sendInput(_ data: Data) {
+        if let fallbackSlot {
+            fallbackSlot.sendInput(data)
+            return
+        }
+        let snap = ioBridge.snapshot()
+        guard let conn = snap.connection, !snap.paneID.isEmpty, !data.isEmpty else { return }
+        Task {
+            try? await conn.sendInput(paneID: snap.paneID, data: data)
+        }
+    }
+
+    public func terminate() {
+        guard !didTerminate else { return }
+        didTerminate = true
+        lifecycleTask?.cancel()
+        lifecycleTask = nil
+        terminalView.setSurfaceVisible(false)
+
+        if let fallbackSlot {
+            self.fallbackSlot = nil
+            fallbackSlot.terminate()
+            setConnectionState(.disconnected)
+            return
+        }
+
+        let key = activeKey
+        let token = activeToken
+        activeKey = nil
+        activeToken = nil
+        activeConnection = nil
+        memorySession = nil
+        ioBridge.update(connection: nil, paneID: "")
+        setConnectionState(.disconnected)
+
+        if let key, let token {
+            let manager = sessionManager
+            Task.detached(priority: .utility) {
+                await manager.releaseSubscriber(for: key, token: token)
+            }
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    private func configureInMemorySession() {
+        guard memorySession == nil else { return }
+        let bridge = ioBridge
+        let session = InMemoryTerminalSession(
+            write: { data in
+                let snap = bridge.snapshot()
+                guard let conn = snap.connection, !snap.paneID.isEmpty, !data.isEmpty else { return }
+                Task {
+                    try? await conn.sendInput(paneID: snap.paneID, data: data)
+                }
+            },
+            resize: { viewport in
+                let cols = Int(viewport.columns)
+                let rows = Int(viewport.rows)
+                bridge.updateSize(columns: cols, rows: rows)
+                let snap = bridge.snapshot()
+                guard let conn = snap.connection, !snap.paneID.isEmpty else { return }
+                Task {
+                    await conn.setPaneViewportSize(paneID: snap.paneID, columns: cols, rows: rows)
+                }
+            }
+        )
+        self.memorySession = session
+        terminalView.configuration = TerminalSurfaceOptions(
+            backend: .inMemory(session),
+            workingDirectory: nil,
+            context: .split
+        )
+        terminalView.fitToSize()
+    }
+
+    private func attachControlMode(to item: AgentItem) async {
+        let key = CCSessionKey(hostID: item.pane.hostID, session: item.pane.session)
+        let host = hostConfig
+        do {
+            let conn = try await sessionManager.acquireConnection(host: host, session: item.pane.session)
+            guard !didTerminate else { return }
+            activeConnection = conn
+            activeKey = key
+            await subscribe(on: conn, key: key, item: item)
+        } catch {
+            guard !didTerminate else { return }
+            NSLog("Nekox control mode failed for %@, falling back to grouped PTY: %@", item.key, String(describing: error))
+            activateFallback(for: item)
+        }
+    }
+
+    private func subscribe(on conn: TmuxCCConnection, key: CCSessionKey, item: AgentItem) async {
+        guard !didTerminate else { return }
+        let session = memorySession
+        let paneID = item.pane.paneID
+        ioBridge.update(connection: conn, paneID: paneID)
+
+        do {
+            let token = try await conn.subscribe(
+                paneID: paneID,
+                hydrate: true,
+                onOutput: { [weak session] data in
+                    session?.receive(data)
+                },
+                onPauseChange: nil,
+                onConnectionStateChange: { [weak self] newState in
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.didTerminate, self.fallbackSlot == nil else { return }
+                        self.setConnectionState(newState)
+                    }
+                }
+            )
+            guard !didTerminate else {
+                await sessionManager.releaseSubscriber(for: key, token: token)
+                return
+            }
+            activeToken = token
+            setConnectionState(await conn.state)
+            setLoading(false)
+
+            let snap = ioBridge.snapshot()
+            if snap.columns > 1 && snap.rows > 1 {
+                await conn.setPaneViewportSize(paneID: paneID, columns: snap.columns, rows: snap.rows)
+            }
+            if isVisibleNow {
+                terminalView.fitToSize()
+                await resumeIfPaused()
+            }
+        } catch {
+            guard !didTerminate else { return }
+            NSLog("Nekox failed to subscribe pane %@, falling back to grouped PTY: %@", paneID, String(describing: error))
+            activateFallback(for: item)
+        }
+    }
+
+    private func resumeIfPaused() async {
+        guard !didTerminate, fallbackSlot == nil,
+              let conn = activeConnection,
+              let paneID = activeToken?.paneID
+        else { return }
+        if await conn.isPanePaused(paneID) {
+            await conn.resumePane(paneID: paneID)
+        }
+    }
+
+    private func activateFallback(for item: AgentItem) {
+        guard !didTerminate, fallbackSlot == nil else { return }
+        let oldKey = activeKey
+        let oldToken = activeToken
+        activeKey = nil
+        activeToken = nil
+        activeConnection = nil
+        memorySession = nil
+        ioBridge.update(connection: nil, paneID: "")
+        setConnectionState(.disconnected)
+
+        if let oldKey, let oldToken {
+            let manager = sessionManager
+            Task.detached(priority: .utility) {
+                await manager.releaseSubscriber(for: oldKey, token: oldToken)
+            }
+        }
+
+        let fallback = TmuxTerminalSlot(
+            id: id,
+            deckID: deckID,
+            target: item,
+            controller: controller,
+            terminalView: terminalView,
+            controlDir: controlDir,
+            scriptRunner: scriptRunner
+        )
+        fallback.onTitleChange = { [weak self] newTitle in
+            guard let self else { return }
+            self.title = newTitle
+            self.onTitleChange?(newTitle)
+        }
+        fallback.onWorkingDirectoryChange = { [weak self] path in
+            guard let self else { return }
+            self.workingDirectory = path
+            self.onWorkingDirectoryChange?(path)
+        }
+        fallback.onFocusChange = { [weak self] focused in
+            self?.onFocusChange?(focused)
+        }
+        fallback.onExit = { [weak self] status in
+            self?.onExit?(status)
+        }
+        fallback.onLoadingChange = { [weak self] loading in
+            self?.setLoading(loading)
+        }
+
+        self.fallbackSlot = fallback
+        setLoading(fallback.isLoading)
+        do {
+            try fallback.start()
+            if isVisibleNow {
+                fallback.setVisible(true)
+            }
+        } catch {
+            setLoading(false)
+            NSLog("Nekox fallback tmux slot failed to start (%@): %@", item.key, String(describing: error))
+        }
+    }
+
+    private func setLoading(_ loading: Bool) {
+        guard isLoading != loading else { return }
+        isLoading = loading
+        onLoadingChange?(loading)
+    }
+
+    private func setConnectionState(_ newState: CCConnectionState) {
+        guard connectionState != newState else { return }
+        connectionState = newState
+        onConnectionStateChange?(newState)
+    }
+}
+
+// MARK: - TerminalSurfaceViewDelegate
+
+extension TmuxCCSlot:
+    TerminalSurfaceTitleDelegate,
+    TerminalSurfacePwdDelegate,
+    TerminalSurfaceFocusDelegate,
+    TerminalSurfaceCloseDelegate
+{
+    public func terminalDidChangeTitle(_ newTitle: String) {
+        guard title.isEmpty else { return }
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        title = trimmed
+        onTitleChange?(trimmed)
+    }
+
+    public func terminalDidChangeWorkingDirectory(_ path: String) {
+        guard !path.isEmpty, path != workingDirectory else { return }
+        workingDirectory = path
+        onWorkingDirectoryChange?(path)
+    }
+
+    public func terminalDidChangeFocus(_ focused: Bool) {
+        onFocusChange?(focused)
+    }
+
+    public func terminalDidClose(processAlive _: Bool) {
+        guard !didTerminate else { return }
+        onExit?(0)
+    }
+}

@@ -8,6 +8,7 @@ public struct HostConfig: Sendable, Equatable, Hashable, Identifiable, Codable {
     public var transport: String
     public var tmuxBin: String
     public var siligoMachineID: String
+    public var controlMode: Bool?
 
     public init(
         id: String = "",
@@ -16,7 +17,8 @@ public struct HostConfig: Sendable, Equatable, Hashable, Identifiable, Codable {
         ssh: String = "",
         transport: String = "",
         tmuxBin: String = "",
-        siligoMachineID: String = ""
+        siligoMachineID: String = "",
+        controlMode: Bool? = nil
     ) {
         self.id = id
         self.label = label
@@ -25,6 +27,14 @@ public struct HostConfig: Sendable, Equatable, Hashable, Identifiable, Codable {
         self.transport = transport
         self.tmuxBin = tmuxBin
         self.siligoMachineID = siligoMachineID
+        self.controlMode = controlMode
+    }
+
+    public var effectiveControlMode: Bool {
+        if effectiveTransport == NekoxConfig.transportMosh {
+            return false
+        }
+        return controlMode ?? true
     }
 
     public var effectiveTransport: String {
@@ -274,6 +284,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var ssh: String
     public var transport: String
     public var tmuxBin: String
+    public var controlMode: Bool?
     public var paneID: String
     public var session: String
     public var windowIndex: Int
@@ -295,6 +306,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         ssh: String = "",
         transport: String = NekoxConfig.defaultTransport,
         tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        controlMode: Bool? = nil,
         paneID: String = "",
         session: String = "",
         windowIndex: Int = 0,
@@ -315,6 +327,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         self.ssh = ssh
         self.transport = transport
         self.tmuxBin = tmuxBin
+        self.controlMode = controlMode
         self.paneID = paneID
         self.session = session
         self.windowIndex = windowIndex
@@ -328,6 +341,18 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         self.hookState = hookState
         self.hookStateTS = hookStateTS
         self.hookMsg = hookMsg
+    }
+
+    public var hostConfig: HostConfig {
+        HostConfig(
+            id: hostID,
+            label: hostLabel,
+            local: local,
+            ssh: ssh,
+            transport: transport,
+            tmuxBin: tmuxBin,
+            controlMode: controlMode
+        )
     }
 }
 

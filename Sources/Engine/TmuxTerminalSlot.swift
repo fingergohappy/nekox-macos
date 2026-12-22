@@ -53,6 +53,7 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
         deckID: String? = nil,
         target: AgentItem,
         controller: TerminalController,
+        terminalView: TerminalView? = nil,
         controlDir: String = NekoxConfig.defaultSSHControlDir,
         scriptRunner: any ScriptRunning = ShellRunner(),
         loadingFallbackSeconds: TimeInterval = 1.2
@@ -66,13 +67,13 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
         self.controlDir = controlDir
         self.scriptRunner = scriptRunner
         self.loadingFallbackSeconds = max(0.05, loadingFallbackSeconds)
-        self.terminalView = TerminalView(frame: .zero)
+        self.terminalView = terminalView ?? TerminalView(frame: .zero)
         super.init()
 
-        terminalView.delegate = self
-        terminalView.controller = controller
-        terminalView.setAccessibilityIdentifier("nekox.tmux.\(id.uuidString)")
-        terminalView.setAccessibilityLabel("Tmux Terminal \(self.title)")
+        self.terminalView.delegate = self
+        self.terminalView.controller = controller
+        self.terminalView.setAccessibilityIdentifier("nekox.tmux.\(id.uuidString)")
+        self.terminalView.setAccessibilityLabel("Tmux Terminal \(self.title)")
     }
 
     public func start() throws {

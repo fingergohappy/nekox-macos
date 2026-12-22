@@ -20,15 +20,25 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
     private let controller: TerminalController
     private let controlDir: String
     private let scriptRunner: any ScriptRunning
+    private let ccSessionManager: TmuxCCSessionManager?
+    private let hostConfigProvider: (@MainActor (String) -> HostConfig?)?
 
     public init(
         controller: TerminalController,
         controlDir: String = NekoxConfig.defaultSSHControlDir,
-        scriptRunner: any ScriptRunning = ShellRunner()
+        scriptRunner: any ScriptRunning = ShellRunner(),
+        ccSessionManager: TmuxCCSessionManager? = nil,
+        hostConfigProvider: (@MainActor (String) -> HostConfig?)? = nil
     ) {
         self.controller = controller
         self.controlDir = controlDir
         self.scriptRunner = scriptRunner
+        self.ccSessionManager = ccSessionManager
+        self.hostConfigProvider = hostConfigProvider
+    }
+
+    public static func shouldUseControlMode(host: HostConfig, tmuxVersion: (major: Int, minor: Int)?) -> Bool {
+        host.effectiveControlMode && ShellRunner.supportsControlMode(version: tmuxVersion)
     }
 
     public func makeLocalSlot(workingDirectory: String?, initialTitle: String) -> any SurfaceSlotHandle {
@@ -44,7 +54,19 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
     }
 
     public func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
-        TmuxTerminalSlot(
+        let resolvedHost = hostConfigProvider?(item.pane.hostID) ?? item.pane.hostConfig
+        if let ccSessionManager, resolvedHost.effectiveControlMode {
+            return TmuxCCSlot(
+                deckID: deckID,
+                target: item,
+                controller: controller,
+                sessionManager: ccSessionManager,
+                hostConfig: resolvedHost,
+                controlDir: controlDir,
+                scriptRunner: scriptRunner
+            )
+        }
+        return TmuxTerminalSlot(
             deckID: deckID,
             target: item,
             controller: controller,
@@ -623,6 +645,11 @@ public final class TabSurfacePool {
         }
         slot.onLoadingChange = { [weak self] _ in
             self?.onChange?()
+        }
+        if let reporter = slot as? any ConnectionStateReporting {
+            reporter.onConnectionStateChange = { [weak self] _ in
+                self?.onChange?()
+            }
         }
         slot.onExit = { [weak self, weak slot] _ in
             guard let self, let slot else { return }

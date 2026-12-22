@@ -31,6 +31,23 @@ public enum DiscoveryScripts: Sendable {
         return true
     }
 
+    /// Validates tmux window IDs (e.g. `@12`).
+    public static func isValidWindowID(_ windowID: String) -> Bool {
+        let bytes = Array(windowID.utf8)
+        guard bytes.count >= 2, bytes[0] == UInt8(ascii: "@") else {
+            return false
+        }
+        for byte in bytes.dropFirst() where byte < UInt8(ascii: "0") || byte > UInt8(ascii: "9") {
+            return false
+        }
+        return true
+    }
+
+    /// Probes the installed tmux version on local or remote hosts.
+    public static func buildTmuxVersionScript(tmuxBin: String = NekoxConfig.defaultTmuxBin) -> String {
+        "\(ShellRunner.remotePathExport)\(ShellRunner.shellQuote(tmuxBin)) -V\n"
+    }
+
     public static func sanitizeSessionComponent(_ value: String) -> String {
         var out = ""
         var prevUnderscore = false

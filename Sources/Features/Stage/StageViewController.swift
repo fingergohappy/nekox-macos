@@ -118,6 +118,62 @@ private final class LoadingOverlayView: NSView {
     }
 }
 
+private final class ReconnectingPillView: NSView {
+    private let spinner = NSProgressIndicator()
+    private let label = NSTextField(labelWithString: "Reconnecting…")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.borderWidth = 1
+
+        spinner.style = .spinning
+        spinner.controlSize = .mini
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        label.font = .monospacedSystemFont(ofSize: 10.5, weight: .semibold)
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [spinner, label])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 22),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    func configure(palette: NekoxThemePalette, visible: Bool) {
+        let accent = palette.stateWaiting.nsColor
+        layer?.backgroundColor = palette.bgHeader.nsColor.withAlphaComponent(0.92).cgColor
+        layer?.borderColor = accent.withAlphaComponent(0.42).cgColor
+        label.textColor = accent
+        isHidden = !visible
+        if visible {
+            spinner.startAnimation(nil)
+        } else {
+            spinner.stopAnimation(nil)
+        }
+    }
+}
+
 private final class EmptyStagePlaceholderView: NSView {
     private let titleLabel = NSTextField(labelWithString: "没有打开的终端 Tab")
     private let hintLabel = NSTextField(labelWithString: "⌘T 新建本机原生终端  ·  ⌥H 返回侧栏")
@@ -189,6 +245,7 @@ public final class StageViewController: NSViewController {
     private var tabBarHost: NSHostingView<TabBarView>?
     private let stageHost = NSView()
     private let loadingOverlay = LoadingOverlayView()
+    private let reconnectingPill = ReconnectingPillView()
     private let emptyPlaceholder = EmptyStagePlaceholderView()
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
@@ -414,6 +471,8 @@ public final class StageViewController: NSViewController {
         stageHost.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.isHidden = true
+        reconnectingPill.translatesAutoresizingMaskIntoConstraints = false
+        reconnectingPill.isHidden = true
         emptyPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         emptyPlaceholder.isHidden = true
 
@@ -421,6 +480,7 @@ public final class StageViewController: NSViewController {
         view.addSubview(stageHost)
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
+        view.addSubview(reconnectingPill)
 
         NSLayoutConstraint.activate([
             headerContainer.topAnchor.constraint(equalTo: view.topAnchor),
@@ -442,6 +502,9 @@ public final class StageViewController: NSViewController {
             loadingOverlay.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
             loadingOverlay.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
             loadingOverlay.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+
+            reconnectingPill.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 10),
+            reconnectingPill.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor, constant: -12),
         ])
     }
 
@@ -455,6 +518,7 @@ public final class StageViewController: NSViewController {
             mountedLocalRoot = nil
             emptyPlaceholder.isHidden = false
             loadingOverlay.isHidden = true
+            reconnectingPill.isHidden = true
             return
         }
 
@@ -521,18 +585,22 @@ public final class StageViewController: NSViewController {
 
     private func updateLoadingOverlay() {
         guard isViewLoaded else { return }
+        let palette = themeRegistry.activePalette
         guard let tab = pool.activeTab, tab.kind != .localNative else {
             loadingOverlay.isHidden = true
+            reconnectingPill.configure(palette: palette, visible: false)
             return
         }
         let slot = pool.activeSlot(for: tab)
-        let isLoading = slot?.isLoading ?? false
+        let isReconnecting = (slot as? any ConnectionStateReporting)?.connectionState == .reconnecting
+        let isLoading = (slot?.isLoading ?? false) && !isReconnecting
         let hostLabel = tab.hostLabel.isEmpty ? "tmux" : tab.hostLabel
         loadingOverlay.configure(
             text: "正在连接 \(hostLabel)…",
-            palette: themeRegistry.activePalette,
+            palette: palette,
             visible: isLoading
         )
+        reconnectingPill.configure(palette: palette, visible: isReconnecting)
     }
 
     private func buildSplitView(from node: SplitNode<UUID>, in tab: ManagedTab) -> NSView? {

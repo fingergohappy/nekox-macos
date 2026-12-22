@@ -65,6 +65,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let sidebarNav: SidebarNavigationModel
     public let terminalController: TerminalController
     public let themeRegistry: ThemeRegistry
+    public let ccSessionManager: TmuxCCSessionManager
     public let tabPool: TabSurfacePool
     public let stageViewController: StageViewController
     public let focusRouter: FocusRouter
@@ -101,9 +102,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         registry.apply(to: controller)
 
+        let ccManager = TmuxCCSessionManager(controlDir: config.sshControlDir)
         let slotFactory = LiveTabSurfaceSlotFactory(
             controller: controller,
-            controlDir: config.sshControlDir
+            controlDir: config.sshControlDir,
+            ccSessionManager: ccManager,
+            hostConfigProvider: { [weak state] hostID in
+                state?.config.hosts.first(where: { $0.id == hostID })
+            }
         )
         let pool = TabSurfacePool(slotFactory: slotFactory)
         let stage = StageViewController(pool: pool, themeRegistry: registry)
@@ -145,6 +151,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         self.sidebarNav = nav
         self.terminalController = controller
         self.themeRegistry = registry
+        self.ccSessionManager = ccManager
         self.tabPool = pool
         self.stageViewController = stage
         self.sidebarWidth = initialWidth
@@ -196,6 +203,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
             self.sidebarNav.sync(with: self.appState.projection)
             self.refreshAllChrome()
+        }
+
+        Task {
+            await ccManager.setOnStructureEvent { [weak state] in
+                Task { @MainActor [weak state] in
+                    await state?.refreshNow()
+                }
+            }
         }
 
         sidebarNav.sync(with: appState.projection)
@@ -335,6 +350,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.stopPollingLoop()
         appState.cancelPendingPreview()
         stageViewController.terminateAll()
+        let ccManager = ccSessionManager
+        Task.detached(priority: .utility) {
+            await ccManager.shutdown()
+        }
         try? appState.hiddenStore.save()
     }
 

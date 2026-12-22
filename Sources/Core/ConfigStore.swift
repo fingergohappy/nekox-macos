@@ -144,7 +144,8 @@ public struct ConfigStore: Sendable {
                     ssh: try optionalString(hostTable, key: "ssh") ?? "",
                     transport: try optionalString(hostTable, key: "transport") ?? "",
                     tmuxBin: try optionalString(hostTable, key: "tmux_bin") ?? "",
-                    siligoMachineID: try optionalString(hostTable, key: "siligo_machine_id") ?? ""
+                    siligoMachineID: try optionalString(hostTable, key: "siligo_machine_id") ?? "",
+                    controlMode: try optionalBool(hostTable, key: "control_mode")
                 )
                 parsedHosts.append(host)
             }
@@ -212,6 +213,9 @@ public struct ConfigStore: Sendable {
             }
             if !host.siligoMachineID.isEmpty {
                 lines.append("siligo_machine_id = \(tomlQuote(host.siligoMachineID))")
+            }
+            if let controlMode = host.controlMode {
+                lines.append("control_mode = \(controlMode ? "true" : "false")")
             }
         }
 

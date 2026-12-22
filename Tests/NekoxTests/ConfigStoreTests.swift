@@ -164,4 +164,50 @@ final class ConfigStoreTests: XCTestCase {
     func testInvalidTOMLThrows() {
         XCTAssertThrowsError(try ConfigStore.parse(tomlString: "poll_interval_ms = [unclosed"))
     }
+
+    func testControlModeConfigDefaultsOverridesAndRoundTrip() throws {
+        let toml = """
+        [[hosts]]
+        id = "default-host"
+        ssh = "box-a"
+
+        [[hosts]]
+        id = "disabled-cc"
+        ssh = "box-b"
+        control_mode = false
+
+        [[hosts]]
+        id = "mosh-host"
+        ssh = "box-c"
+        transport = "mosh"
+        control_mode = true
+
+        [[hosts]]
+        id = "explicit-on"
+        ssh = "box-d"
+        control_mode = true
+        """
+        let cfg = try ConfigStore.parse(tomlString: toml, hostname: "host")
+        XCTAssertEqual(cfg.hosts.count, 4)
+
+        XCTAssertNil(cfg.hosts[0].controlMode)
+        XCTAssertTrue(cfg.hosts[0].effectiveControlMode)
+
+        XCTAssertEqual(cfg.hosts[1].controlMode, false)
+        XCTAssertFalse(cfg.hosts[1].effectiveControlMode)
+
+        // Mosh always disables control mode even if control_mode = true.
+        XCTAssertEqual(cfg.hosts[2].controlMode, true)
+        XCTAssertFalse(cfg.hosts[2].effectiveControlMode)
+
+        XCTAssertEqual(cfg.hosts[3].controlMode, true)
+        XCTAssertTrue(cfg.hosts[3].effectiveControlMode)
+
+        let serialized = ConfigStore.serialize(cfg, hostname: "host")
+        XCTAssertTrue(serialized.contains("control_mode = false"))
+        XCTAssertTrue(serialized.contains("control_mode = true"))
+
+        let reparsed = try ConfigStore.parse(tomlString: serialized, hostname: "host")
+        XCTAssertEqual(reparsed, cfg)
+    }
 }

@@ -41,6 +41,12 @@ public protocol TmuxSlotHandle: SurfaceSlotHandle {
 }
 
 @MainActor
+public protocol ConnectionStateReporting: AnyObject {
+    var connectionState: CCConnectionState { get }
+    var onConnectionStateChange: ((CCConnectionState) -> Void)? { get set }
+}
+
+@MainActor
 public protocol TerminalBackendProtocol: AnyObject {
     var id: UUID { get }
     var kind: TerminalBackendKind { get }
