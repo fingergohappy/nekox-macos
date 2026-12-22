@@ -83,6 +83,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case textPrompt(TextPromptModel)
         case hiddenManager(HiddenManagerModel)
         case themePicker(ThemePickerModel)
+        case settings(SettingsViewModel)
         case help
 
         @MainActor var kind: OverlayKind {
@@ -92,6 +93,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .textPrompt(model): model.overlayKind
             case .hiddenManager: .hiddenManager
             case let .themePicker(model): model.isSearching ? .themePickerSearch : .themePicker
+            case .settings: .settings
             case .help: .help
             }
         }
@@ -219,6 +221,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         stage.onOpenThemePicker = { [weak self] in
             self?.openThemePicker()
+        }
+        stage.onOpenSettings = { [weak self] in
+            self?.openSettings()
         }
         stage.onFocusSidebar = { [weak self] in
             self?.focusSidebar()
@@ -497,6 +502,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentOverlay(.themePicker(model))
     }
 
+    public func openSettings(initialTab: SettingsTab = .appearance) {
+        if case .settings = activeOverlay {
+            dismissOverlay()
+            return
+        }
+        let model = SettingsViewModel(initialTab: initialTab, config: appState.config)
+        presentOverlay(.settings(model))
+    }
+
     public func dismissOverlay() {
         guard let current = activeOverlay else { return }
         if case let .themePicker(model) = current {
@@ -580,7 +594,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             )
         case let .hiddenManager(model):
             model.sync(from: appState.hiddenStore)
-        case .killConfirm, .textPrompt, .themePicker, .help:
+        case .killConfirm, .textPrompt, .themePicker, .settings, .help:
             break
         }
     }
@@ -679,6 +693,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         self?.applyThemePicker(model)
                     },
                     onCancel: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .settings(model):
+            stageViewController.setOverlayView(AnyView(
+                SettingsView(
+                    model: model,
+                    config: appState.config,
+                    activeSelection: themeRegistry.selection,
+                    palette: palette,
+                    onSelectTheme: { [weak self] selection in
+                        guard let self else { return }
+                        do {
+                            try ConfigStore.updateTheme(selection.configValue, config: &self.appState.config)
+                            model.errorMessage = nil
+                        } catch {
+                            model.errorMessage = error.localizedDescription
+                        }
+                        self.applyThemeSelection(selection, isPreview: false)
+                    },
+                    onUpdateConfig: { [weak self] mutate in
+                        guard let self else { return }
+                        mutate(&self.appState.config)
+                        self.appState.config.normalize()
+                        self.appState.showBareShells = self.appState.config.showBareShells
+                        if self.appState.notificationsMuted != self.appState.config.disableNotifications {
+                            self.appState.notificationsMuted = self.appState.config.disableNotifications
+                            self.notificationManager.setMuted(self.appState.notificationsMuted)
+                        }
+                        do {
+                            try ConfigStore.save(self.appState.config)
+                            model.errorMessage = nil
+                        } catch {
+                            model.errorMessage = error.localizedDescription
+                        }
+                        self.sidebarNav.sync(with: self.appState.projection)
+                        self.refreshAllChrome()
+                        self.renderActiveOverlay()
+                    },
+                    onOpenConfigFile: { [weak self] in
+                        guard let self else { return }
+                        let url = ConfigStore.defaultConfigPath()
+                        if !FileManager.default.fileExists(atPath: url.path) {
+                            try? ConfigStore.save(self.appState.config, to: url)
+                        }
+                        NSWorkspace.shared.open(url)
+                    },
+                    onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
                 )
@@ -1051,6 +1114,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             stageViewController.splitFocused(axis: .vertical)
         case .openSearchPalette:
             openSearchPalette()
+        case .openSettings:
+            openSettings()
         case .quitApp:
             NSApp.terminate(nil)
 
@@ -1169,7 +1234,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 executeTextPrompt(model)
             case let .themePicker(model):
                 applyThemePicker(model)
-            case .hiddenManager, .help:
+            case .hiddenManager, .settings, .help:
                 break
             }
         case .overlayMoveUp:
@@ -1181,7 +1246,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .themePicker(model):
                 model.moveUp()
-            case .killConfirm, .textPrompt, .help:
+            case .killConfirm, .textPrompt, .settings, .help:
                 break
             }
         case .overlayMoveDown:
@@ -1193,7 +1258,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .themePicker(model):
                 model.moveDown()
-            case .killConfirm, .textPrompt, .help:
+            case .killConfirm, .textPrompt, .settings, .help:
                 break
             }
         case .overlayMoveLeft:
@@ -1342,6 +1407,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             onOpenHelp: { [weak self] in
                 guard let self else { return }
                 self.presentOverlay(.help)
+            },
+            onOpenSettings: { [weak self] in
+                guard let self else { return }
+                self.openSettings()
             }
         )
     }

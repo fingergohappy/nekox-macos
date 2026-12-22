@@ -13,10 +13,11 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case newWindow
     case themePicker
     case themePickerSearch
+    case settings
 
     public var isTextInput: Bool {
         switch self {
-        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch:
+        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             true
         case .killConfirm, .hiddenManager, .help, .themePicker:
             false
@@ -46,6 +47,7 @@ public enum FocusAction: Equatable, Sendable {
     case splitHorizontal
     case splitVertical
     case openSearchPalette
+    case openSettings
     case quitApp
 
     // Sidebar-only actions (IME-immune: matched by physical keyCode / charactersIgnoringModifiers)
@@ -270,6 +272,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_D || lowerChar == "d" { return .splitHorizontal }
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .openSearchPalette }
             if keyCode == kVK_ANSI_P || lowerChar == "p" { return .openSearchPalette }
+            if keyCode == kVK_ANSI_Comma || lowerChar == "," { return .openSettings }
             if keyCode == kVK_ANSI_Q || lowerChar == "q" { return .quitApp }
             if let digitIndex = digitIndex(keyCode: keyCode, lowerChar: lowerChar) {
                 return .selectTab(digitIndex)
@@ -296,7 +299,7 @@ public final class FocusRouter {
                 case kVK_Escape:
                     return .overlayDismiss
                 case kVK_Return, kVK_ANSI_KeypadEnter:
-                    return .overlayConfirm
+                    return kind == .settings ? nil : .overlayConfirm
                 case kVK_UpArrow where kind == .search:
                     return .overlayMoveUp
                 case kVK_DownArrow where kind == .search:
@@ -420,7 +423,7 @@ public final class FocusRouter {
                 }
             }
 
-        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch:
+        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             return nil
         }
     }

@@ -51,6 +51,7 @@ public struct TabBarView: View {
     public let onOpenSearch: () -> Void
     public let onCycleAppearance: () -> Void
     public let onOpenThemePicker: (() -> Void)?
+    public let onOpenSettings: (() -> Void)?
 
     public init(
         tabs: [TabBarItemModel],
@@ -68,7 +69,8 @@ public struct TabBarView: View {
         onFocusTerminal: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void = {},
         onCycleAppearance: @escaping () -> Void,
-        onOpenThemePicker: (() -> Void)? = nil
+        onOpenThemePicker: (() -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil
     ) {
         self.tabs = tabs
         self.palette = palette
@@ -86,6 +88,7 @@ public struct TabBarView: View {
         self.onOpenSearch = onOpenSearch
         self.onCycleAppearance = onCycleAppearance
         self.onOpenThemePicker = onOpenThemePicker
+        self.onOpenSettings = onOpenSettings
     }
 
     private var isTerminalFocused: Bool {
@@ -225,6 +228,25 @@ public struct TabBarView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Choose Theme (T in sidebar)")
+
+                    if let onOpenSettings {
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                                .frame(width: 24, height: 22)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(palette.bgElevated.swiftUIColor.opacity(0.75))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("设置 (⌘,)")
+                    }
                 }
             }
             .padding(.trailing, 12)

@@ -106,12 +106,37 @@ final class SidebarNavigationTests: XCTestCase {
             XCTFail("Expected preview command, got \(cmd1)")
         }
 
-        // Move up back to top; further moveUp clamps cleanly
+        // Move down skips host:local and session:local:api, landing directly on item:local:%2
+        let cmd2 = nav.moveDown()
+        XCTAssertEqual(nav.selectedRowID, "item:local:%2")
+        if case let .preview(item) = cmd2 {
+            XCTAssertEqual(item.key, "local:%2")
+        } else {
+            XCTFail("Expected preview command, got \(cmd2)")
+        }
+
+        // Move down skips host:linux and session:linux:work, landing directly on item:linux:%11
+        let cmd3 = nav.moveDown()
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
+        if case let .preview(item) = cmd3 {
+            XCTAssertEqual(item.key, "linux:%11")
+        } else {
+            XCTFail("Expected preview command, got \(cmd3)")
+        }
+
+        // Clamps at bottom item
+        XCTAssertEqual(nav.moveDown(), .none)
+
+        // Move up skips host/session headers in reverse
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "item:local:%2")
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "unread:local:%1")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
         XCTAssertEqual(nav.moveUp(), .none)
 
-        // Jump bottom & top
+        // Jump bottom & top land on pane/agent items only
         _ = nav.jumpBottom()
         XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
         _ = nav.jumpTop()

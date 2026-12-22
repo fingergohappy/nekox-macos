@@ -94,6 +94,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.openThemePicker()
     }
 
+    @objc private func openSettingsAction(_: Any?) {
+        mainWindowController?.openSettings()
+    }
+
     @objc private func setAppearanceModeAction(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = ThemeAppearanceMode(rawValue: raw)
@@ -112,6 +116,12 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
+        let settingsItem = appMenu.addItem(
+            withTitle: "Settings…",
+            action: #selector(openSettingsAction(_:)),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Hide \(appName)",

@@ -73,23 +73,34 @@ public final class SidebarNavigationModel {
         selectedRow?.agentItem
     }
 
+    private var selectableIndices: [Int] {
+        let itemIndices = rows.indices.filter { rows[$0].agentItem != nil }
+        return itemIndices.isEmpty ? Array(rows.indices) : itemIndices
+    }
+
     public func sync(with projection: SidebarProjection) {
         let previousIndex = selectedIndex
         let nextRows = Self.flatten(projection: projection)
         rows = nextRows
 
-        if let currentID = selectedRowID, nextRows.contains(where: { $0.id == currentID }) {
+        let hasAnyItem = nextRows.contains(where: { $0.agentItem != nil })
+        if let currentID = selectedRowID,
+           let match = nextRows.first(where: { $0.id == currentID }),
+           (!hasAnyItem || match.agentItem != nil)
+        {
             return
         }
-        if nextRows.isEmpty {
+        guard !nextRows.isEmpty else {
             selectedRowID = nil
             return
         }
+        let valid = selectableIndices
         if let prev = previousIndex {
             let clamped = min(max(0, prev), nextRows.count - 1)
-            selectedRowID = nextRows[clamped].id
+            let nearest = valid.min(by: { abs($0 - clamped) < abs($1 - clamped) }) ?? valid.first!
+            selectedRowID = nextRows[nearest].id
         } else {
-            selectedRowID = nextRows.first?.id
+            selectedRowID = nextRows[valid.first ?? 0].id
         }
     }
 
@@ -137,28 +148,32 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func moveDown() -> SidebarNavigationCommand {
-        guard !rows.isEmpty else { return .none }
-        let nextIdx = min((selectedIndex ?? -1) + 1, rows.count - 1)
+        let valid = selectableIndices
+        guard !valid.isEmpty else { return .none }
+        let current = selectedIndex ?? -1
+        guard let nextIdx = valid.first(where: { $0 > current }) else { return .none }
         return moveToIndex(nextIdx)
     }
 
     @discardableResult
     public func moveUp() -> SidebarNavigationCommand {
-        guard !rows.isEmpty else { return .none }
-        let nextIdx = max((selectedIndex ?? 0) - 1, 0)
-        return moveToIndex(nextIdx)
+        let valid = selectableIndices
+        guard !valid.isEmpty else { return .none }
+        let current = selectedIndex ?? rows.count
+        guard let prevIdx = valid.last(where: { $0 < current }) else { return .none }
+        return moveToIndex(prevIdx)
     }
 
     @discardableResult
     public func jumpTop() -> SidebarNavigationCommand {
-        guard !rows.isEmpty else { return .none }
-        return moveToIndex(0)
+        guard let first = selectableIndices.first else { return .none }
+        return moveToIndex(first)
     }
 
     @discardableResult
     public func jumpBottom() -> SidebarNavigationCommand {
-        guard !rows.isEmpty else { return .none }
-        return moveToIndex(rows.count - 1)
+        guard let last = selectableIndices.last else { return .none }
+        return moveToIndex(last)
     }
 
     // MARK: - Open / Commit / Expand / Collapse

@@ -41,6 +41,7 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_D, mods: [.command, .shift], charsIgnoringMods: "D"), .splitVertical),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),
             (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .openSearchPalette),
+            (snap(kVK_ANSI_Comma, mods: [.command], charsIgnoringMods: ","), .openSettings),
             (snap(kVK_ANSI_Q, mods: [.command], charsIgnoringMods: "q"), .quitApp),
         ]
 
@@ -48,6 +49,13 @@ final class FocusRouterTests: XCTestCase {
             XCTAssertEqual(FocusRouter.route(event, zone: .sidebar), expected)
             XCTAssertEqual(FocusRouter.route(event, zone: .terminal), expected)
         }
+
+        // Esc dismisses Settings overlay while Return stays free for text fields / controls.
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_Escape), zone: .overlay(.settings)),
+            .overlayDismiss
+        )
+        XCTAssertNil(FocusRouter.route(snap(kVK_Return), zone: .overlay(.settings)))
 
         // Cmd+K and Cmd+P also work inside any overlay.
         XCTAssertEqual(

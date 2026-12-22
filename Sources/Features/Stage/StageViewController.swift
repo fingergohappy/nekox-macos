@@ -242,6 +242,7 @@ public final class StageViewController: NSViewController {
     public var onOpenSearch: (() -> Void)?
     public var onCycleAppearance: (() -> Void)?
     public var onOpenThemePicker: (() -> Void)?
+    public var onOpenSettings: (() -> Void)?
 
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
@@ -495,6 +496,9 @@ public final class StageViewController: NSViewController {
             },
             onOpenThemePicker: { [weak self] in
                 self?.onOpenThemePicker?()
+            },
+            onOpenSettings: { [weak self] in
+                self?.onOpenSettings?()
             }
         )
 
