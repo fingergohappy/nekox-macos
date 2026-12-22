@@ -15,7 +15,7 @@ NekoX（Go + Bubble Tea + Kitty）验证了“多主机树状盯盘 + 全键盘�
 1. **既是主力终端，也是 Agent 控制台**：既能像 Ghostty 一样按 **`⌘T`** 随时开干净的本机原生终端 Tab（不依赖 tmux，支持 `⌘D`/`⌘⇧D` 原生分屏），也能在左侧树里统管本机与多台远端主机上的 **所有 tmux 普通终端**（`zsh` / `nvim` / `docker logs` / `htop`）与 **Coding Agent**（`claude` / `codex` / `agy` / `pi` / `opencode`）。
 2. **全键盘第一公民**：鼠标可用，但**所有高频操作必须 100% 纯键盘闭环**；中文 IME 激活时侧边栏单键导航（`j`/`k`/`h`/`l` 等）照样秒响应；焦点在右侧终端时除全局热键外 100% 键位无损直通 `libghostty`。
 3. **零迁移兼容现有生态**：直接对接现有 `tmux` 会话、共享 `~/.config/nekox/config.toml` 与 `~/.config/nekox/hidden.json`，沿用零抓屏 Hook 变量（`@nx_state`、`@nx_state_ts`、`@nx_state_msg`）。
-4. **多 Tab 常驻 Surface，同机/跨机 0ms 瞬切**：右侧采用 **VS Code / Zed 式混合顶部 Tab 栏**——`j/k` 扫盘复用单一斜体**预览 Tab**，按 `Enter`/`l`/`t` 固化为独立 Tab，按 `⌘T` 新开本机原生 Tab。每个 Tab 各自持有独立 `AppTerminalView`（隐藏 Tab 设 `isSurfaceVisible = false` 停 GPU 渲染保缓冲），**同机不同窗口与跨主机切换全部 0ms 瞬切、零闪烁**。
+4. **多 Tab 常驻 Surface + `tmux -CC` 流式引擎，全窗口 0ms 瞬切**：右侧采用 **VS Code / Zed 式混合顶部 Tab 栏**——`j/k` 扫盘复用单一斜体**预览 Tab**，按 `Enter`/`l`/`t` 固化为独立 Tab，按 `⌘T` 新开本机原生 Tab。远端 tmux 会话主走 **`tmux -CC`（Control Mode）** 实时分流至各 pane 的 `AppTerminalView`（隐藏 Tab 调 `setSurfaceVisible(false)` 停 GPU 渲染保缓冲），实现**全机器全窗口 0ms 瞬切、零闪烁、单 pane 独立视图与实时事件推送**；`tmux < 3.1` 或 Mosh 自动降级为 grouped `_nx_` PTY。
 5. **零抓屏状态驱动**：绝不调用 `tmux capture-pane` 或屏幕正则猜状态，完全由生命周期 Hook 写入 tmux pane 变量驱动 `waiting` / `running` / `done` / `idle`。普通终端保持克制素雅，Agent 带品牌徽标与实时状态动效，层次分明。
 6. **清冷原生视觉 + 热门主题预设**：摒弃发黄纸色，默认采用苹果风 **Nekox Crisp Light / Dark**（浅色纯白 `#FFFFFF` + 冷灰侧栏 `#F5F6F8`；深色碳黑 `#111214` + 石墨侧栏 `#181A1E`；钴蓝/青色焦点指示条），并内置 **12 套热门主题预设** + `GhosttyTheme` 485 套扩展，按 `T` 即可全键盘实时预览并热切换 UI 与所有 `libghostty` 画布。
 
@@ -98,8 +98,8 @@ flowchart LR
 | **固化 tmux Tab**（正体标题 + host 标签） | 侧栏按 `Enter` / `l` / `t` 固化 | 独立 `AppTerminalView` + 专属 SSH/tmux viewer PTY | **同机不同窗口 + 跨主机全部 0ms 瞬切**；`⌘W` 仅关闭本地查看器并 detach，不杀远端进程（杀进程树仍用 `K`） |
 | **本机原生终端 Tab**（`⌘T`，无 tmux） | `⌘T` 或点顶栏 `+` | 直连本机 login shell（如 `/bin/zsh -l`），支持 `⌘D` / `⌘⇧D` 原生分屏树 | 满血 Ghostty 体验；`⌘W` 干净结束本地 shell 进程 |
 
-- **资源上限与 GPU 省电**：所有非前台 Tab 立即设 `isSurfaceVisible = false`（仅暂停 Metal 绘制，保留滚动缓冲与连接）。固化 tmux Tab 软上限 `12` 个，超限时按 LRU 回收最久未访问的非本地/非活跃 Surface（Tab 元数据保留，下次切回透明重连）。
-- **V2 演进预留**：统一通过 `TerminalBackendProtocol` 抽象，后续可无缝接入 **`tmux -CC`（Control Mode）**，把单条 SSH 连接复用到所有 pane，实现更低开销和单 pane 独立渲染。
+- **资源上限与 GPU 省电**：所有非前台 Tab 立即设 `setSurfaceVisible(false)`（仅暂停 Metal 绘制，保留滚动缓冲与连接）。固化 tmux Tab 软上限 `12` 个，超限时按 LRU 回收最久未访问的非本地/非活跃 Surface（Tab 元数据保留，下次切回透明重连）。
+- **主推流式后端 `tmux -CC`**：统一通过 `TerminalBackendProtocol` 抽象，远端 SSH 默认支持 **`tmux -CC`（Control Mode）**（详见 **6.5 节**），自动对 `tmux < 3.1` / Mosh / `control_mode = false` 回退为 grouped `_nx_` PTY 后端。
 
 ---
 
@@ -259,6 +259,27 @@ enum FocusZone: Equatable {
 - **零抓屏 Hook**：读取 `@nx_state`、`@nx_state_ts`、`@nx_state_msg`；普通终端无 Hook 时安静显示当前前台命令与窗口名。
 - **`K` 完整进程树回收**：快照 `#{pane_pid}`、`#{pane_tty}`、最深优先子孙 PID、同 TTY 孤儿及启动时间 → `tmux kill-pane` → `SIGTERM → 600ms → SIGKILL`（防 PID 复用）。
 
+### 6.5 `tmux -CC`（Control Mode）极速流式引擎设计
+
+目标：**远端零新依赖、零新 server**，用 tmux 原生 Control Mode 把多窗口输出流式缓存进本机 `libghostty` Surface，达成与 Rex 同级甚至更快的 **全窗口 0ms 瞬切 + 单 pane 独立渲染 + 实时事件推送**：
+
+1. **连接拓扑与流控参数**：
+   - 每台远端主机的活跃 session 走独立 SSH ControlMaster **`nekox-cc-%C`**（与轮询 `nekox-ctl-%C`、回退交互 `nekox-tty-%C` 完全隔离），执行 `tmux -CC attach-session -t <session>`。
+   - 连接建立后立刻下发流控开关：`refresh-client -f pause-after=5,read-size=65536`——当某个后台 pane 疯狂刷日志落后 >5s 时，tmux 自动发 `%pause` 暂停该 pane，**彻底防止单窗口日志洪水堵死整条 SSH 连接**；用户切回前台时下发 `refresh-client -A '%<paneID>:continue'` 瞬间恢复。
+2. **协议状态机（`TmuxCCParser`）**：
+   - `%begin` / `%end` / `%error`：按 FIFO 队列匹配下发命令与响应体（严格区分命令输出与异步通知）。
+   - `%output %<id> <data>` / `%extended-output`：八进制 `\ooo` 解转义为原始字节流，直接喂给对应 pane 的 `InMemoryTerminalSession`。
+   - 实时结构化事件：`%window-add`、`%window-close`、`%window-renamed`、`%layout-change`、`%session-changed`、`%exit`，实时更新 `AppState` 树结构，大幅削减定时 SSH 轮询开销。
+3. **低延迟输入与按窗口独立尺寸**：
+   - 键盘输入经 `send-keys -H -t %<paneID> <hex...>`（分片 `≤256B`）写入 `-CC` stdin，单程无额外 fork，Tailscale 下约 `3–7ms`。
+   - 尺寸同步走 `50ms` 节流的 `refresh-client -C @<winID>:<cols>x<rows>`（tmux >= 3.1），每个窗口独立对齐本机视口，绝不劫持其他终端 client。
+4. **首屏历史回填（Cold Hydration）**：
+   - 首次挂载某个 pane 时，经同一条 `-CC` 管道发**一次性** `capture-pane -e -p -J -S -2000 -t %<paneID>` 回填现有屏幕与 2000 行滚屏到 `libghostty`（**仅用于初始化画布渲染，绝不用于猜 Agent 状态**；状态判定依然 100% 依赖 `@nx_state*` Hook），此后完全靠 `%output` 增量推送。
+   - 因每个 `%paneID` 独立接收自己的字节流，天然支持**“右侧只看单个 pane、不带同 window 其他分屏”**。
+5. **优雅降级与断线自愈**：
+   - 检测到 `tmux < 3.1`、`transport = "mosh"`、或用户在 `config.toml` 显式配置 `control_mode = false` 时，自动无缝降级为 grouped `_nx_` PTY 后端。
+   - SSH 闪断后按指数退避重连（`1s → 2s → 4s`，上限 `15s`），重连期间保留本机 `libghostty` 已有屏幕与滚屏缓冲不闪白屏。
+
 ---
 
 ## 7. 工程目录结构
@@ -287,7 +308,9 @@ enum FocusZone: Equatable {
 │   │   ├── DiscoveryScripts.swift      # 发现、杀进程树、新建/重命名/切换脚本构建
 │   │   ├── DiscoveryEngine.swift       # actor 并发防重入轮询 + provider/state 判定
 │   │   ├── PTYProcess.swift            # openpty + posix_spawn + DispatchSourceRead + TIOCSWINSZ
-│   │   ├── TerminalBackend.swift       # 后端协议 (Local / SSH PTY / V2 预留 tmux -CC)
+│   │   ├── TerminalBackend.swift       # 后端协议 (Local / SSH PTY / tmux -CC)
+│   │   ├── TmuxCCParser.swift          # tmux -CC 协议解析器 (%begin/%end/%output/%pause/事件)
+│   │   ├── TmuxCCBackend.swift         # tmux -CC 多 pane 流式后端、流控与冷启动回填
 │   │   └── TabSurfacePool.swift        # 预览 / 固化 tmux / 本机原生 Tab Surface 池与 LRU
 │   ├── Features/
 │   │   ├── Sidebar/
@@ -315,21 +338,21 @@ enum FocusZone: Equatable {
 
 ---
 
-## 8. 分阶段实施里程碑（M1–M5）
+## 8. 分阶段实施里程碑（M1–M6）
 
 | 里程碑 | 核心交付 | 验收标准（DoD） |
 | :---: | :--- | :--- |
-| **M1 · 骨架、`libghostty` & 原生 `⌘T` Tab** | `project.yml`、集成 `libghostty-spm`、`PTYProcess`、`TabBarView`、多本机原生 `⌘T`/`⌘W`/`⌘⇧[]` Tab + `⌘D` 分屏、`ThemePresets`（Crisp Light/Dark） | `xcodebuild` 零错误；可直接当作多 Tab 原生 Ghostty 终端使用，中文/IME/`F8`/`⌃⌥HJKL` 无损直通 |
-| **M2 · 发现引擎 & 配置兼容** | `ConfigStore`、`HiddenStore`、`DiscoveryEngine`（双通道 SSH ControlMaster）、Agent + 普通终端发现、Hook 状态与 unread 状态机 | 直接读取 `~/.config/nekox/` 配置，准确发现所有主机上的 Agent 与普通 tmux 终端，`swift test` 全绿 |
+| **M1 · 骨架、`libghostty` & 原生 `⌘T` Tab** *(已完成 `722c3cc`)* | `project.yml`、集成 `libghostty-spm`、`PTYProcess`、`TabBarView`、多本机原生 `⌘T`/`⌘W`/`⌘⇧[]` Tab + `⌘D` 分屏、`ThemePresets`（Crisp Light/Dark） | `xcodebuild` 零错误；13/13 测试通过，可直接当作多 Tab 原生 Ghostty 终端使用 |
+| **M2 · 发现引擎 & 配置兼容** *(进行中)* | `ConfigStore`、`HiddenStore`、`DiscoveryEngine`（双通道 SSH ControlMaster）、Agent + 普通终端发现、Hook 状态与 unread 状态机 | 直接读取 `~/.config/nekox/` 配置，准确发现所有主机上的 Agent 与普通 tmux 终端，全套单测与隔离 tmux 集成测试全绿 |
 | **M3 · 原生侧栏、混合 Tab 池 & 全键盘路由** | `FocusRouter`（IME 安全）、`SidebarView`（Agent + 普通终端分层展示）、`TabSurfacePool`（预览复用 + `Enter`/`l`/`t` 固化 0ms 瞬切） | 拔掉鼠标可完整完成：扫盘预览、固化多个同机/跨机 Tab 0ms 瞬切、`⌘T` 开本地 Tab、`⌥H/⌥L` 互切、`⌘B` Zen 模式 |
-| **M4 · 高级键盘浮层 & 运维能力** | `/` / `⌘K` 模糊搜索、`p` 置顶、`r`/`R` 重命名、`h/u/H/v` 隐藏与偷看、`n/N` 新建 tmux、`K` 杀进程树弹窗、macOS 通知直达、`⌘Q` 退出 | 隔离 tmux 集成测试验证 `K` 完整回收进程树；`H` 自动展开隐藏组；退出零残留 PTY / `_nx_` session |
-| **M5 · 精修与安装** | 动画打磨、宽窄自适应、`T` 主题选择器（12 预设 + 485 `GhosttyTheme`）、App 图标与打包 `/Applications/Nekox.app`、可选 SiliGo 同步 | 连续切换 3 台主机 + 本地 Tab 20 次无闪烁/泄漏（空闲 <2% CPU），多主题视觉对齐 `docs/mockups/*.png` |
+| **M4 · `tmux -CC` 极速流式引擎** | `TmuxCCParser`、`TmuxCCBackend`（`nekox-cc-%C`、`pause-after` 流控、`capture-pane` 仅首屏回填、按 pane 独立视图、`send-keys -H`、事件推送、tmux < 3.1 / Mosh 自动回退） | 隔离 tmux `-CC` 测试覆盖 `%output` 八进制解转义、`%pause` 流控与断线重连；任意远端窗口切换 **0ms 零闪烁** |
+| **M5 · 高级键盘浮层 & 运维能力** | `/` / `⌘K` 模糊搜索、`p` 置顶、`r`/`R` 重命名、`h/u/H/v` 隐藏与偷看、`n/N` 新建 tmux、`K` 杀进程树弹窗、macOS 通知直达、`⌘Q` 退出 | 隔离 tmux 集成测试验证 `K` 完整回收进程树；`H` 自动展开隐藏组；退出零残留 PTY / `_nx_` session |
+| **M6 · 精修与安装** | 动画打磨、宽窄自适应、`T` 主题选择器（12 预设 + 485 `GhosttyTheme`）、App 图标与打包 `/Applications/Nekox.app`、可选 SiliGo 同步 | 连续切换 3 台主机 + 本地 Tab 20 次无闪烁/泄漏（空闲 <2% CPU），多主题视觉对齐 `docs/mockups/*.png` |
 
 ---
 
-## 9. 派单前待确认事项
+## 9. 关键决策已确认
 
-1. **视觉与 Tab 形态**：是否满意新版 4 张图里「左侧全量树（Agent 彩色高亮 + 普通终端素雅）+ 右侧混合顶 Tab（固化 / 原生本地 / 斜体预览）」的设计？
-2. **默认显示全部终端 vs 仅 Agent**：原生版默认显示全部终端（`s` 一键切回仅 Agent），是否符合预期？
-3. **本机原生终端分屏 (`⌘D`/`⌘⇧D`)**：V1 一并带上基础水平/垂直分屏，没问题吧？
-4. **演进节奏**：V1 先用 `TabSurfacePool`（预览 + 固化 + 原生本地 Tab）快速替代 Kitty；V2 再评估是否引入 `tmux -CC`。
+1. **视觉与默认配色**：采用 **Nekox Crisp Light / Dark**（纯白/碳黑零发黄）+ 12 套热门精选预设 + `GhosttyTheme` 485 套扩展（`T` 实时预览）。
+2. **默认显示全部终端**：普通 tmux 终端与 Coding Agent 同台展示（`s` 一键切回仅 Agent），`⌘T` 原生本地终端支持 `⌘D`/`⌘⇧D` 分屏。
+3. **底层切换架构**：正式将 **`tmux -CC`（Control Mode）** 纳入 **M4** 独立里程碑，达成全窗口 0ms 瞬切 + 单 pane 独立视图 + 实时事件推送，并保留 grouped `_nx_` PTY 作为优雅降级。
