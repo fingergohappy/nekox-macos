@@ -13,17 +13,25 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .appearance: "外观与主题"
-        case .general: "通用与通知"
+        case .appearance: "外观"
+        case .general: "通用"
         case .hosts: "主机与同步"
         }
     }
 
     public var symbolName: String {
         switch self {
-        case .appearance: "paintpalette"
-        case .general: "slider.horizontal.3"
+        case .appearance: "paintbrush.fill"
+        case .general: "gearshape.fill"
         case .hosts: "server.rack"
+        }
+    }
+
+    public var badgeColor: Color {
+        switch self {
+        case .appearance: .indigo
+        case .general: .gray
+        case .hosts: .blue
         }
     }
 }
@@ -32,6 +40,8 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 @Observable
 public final class SettingsViewModel {
     public var selectedTab: SettingsTab
+    public var config: NekoxConfig
+    public var activeSelection: ThemeSelection
     public var themeSearchQuery: String = ""
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
     public var siligodURL: String
@@ -44,13 +54,21 @@ public final class SettingsViewModel {
     public init(
         initialTab: SettingsTab = .appearance,
         config: NekoxConfig,
+        activeSelection: ThemeSelection = .auto,
         communityThemes: [GhosttyThemeDefinition] = GhosttyThemeCatalog.allThemes
     ) {
         self.selectedTab = initialTab
+        self.config = config
+        self.activeSelection = activeSelection
         self.allCommunityThemes = communityThemes
         self.filteredCommunityThemes = communityThemes
         self.siligodURL = config.siligodURL
         self.siligodToken = config.siligodToken
+    }
+
+    public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
+        self.config = config
+        self.activeSelection = activeSelection
     }
 
     public func updateThemeSearchQuery(_ query: String) {
@@ -66,719 +84,733 @@ public final class SettingsViewModel {
     }
 }
 
+private struct SidebarVisualEffectView: NSViewRepresentable {
+    func makeNSView(context _: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context _: Context) {
+        nsView.material = .sidebar
+        nsView.blendingMode = .behindWindow
+        nsView.state = .followsWindowActiveState
+    }
+}
+
+private struct SettingsWindowDragArea: NSViewRepresentable {
+    func makeNSView(context _: Context) -> NSView {
+        let view = DraggableView()
+        return view
+    }
+
+    func updateNSView(_: NSView, context _: Context) {}
+
+    private final class DraggableView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+}
+
 public struct SettingsView: View {
     @Bindable public var model: SettingsViewModel
-    public let config: NekoxConfig
-    public let activeSelection: ThemeSelection
-    public let palette: NekoxThemePalette
     public let onSelectTheme: (ThemeSelection) -> Void
     public let onUpdateConfig: (@escaping (inout NekoxConfig) -> Void) -> Void
     public let onOpenConfigFile: () -> Void
-    public let onDismiss: () -> Void
+    public let onRevealConfigFile: () -> Void
 
-    private static let debounceChoices: [Int] = [150, 300, 450, 800]
-    private static let pollChoices: [Int] = [1000, 1500, 2500, 5000]
+    private static let debounceChoices: [(ms: Int, label: String)] = [
+        (150, "150 ms"),
+        (300, "300 ms"),
+        (450, "450 ms"),
+        (800, "800 ms"),
+    ]
+    private static let pollChoices: [(ms: Int, label: String)] = [
+        (1000, "1.0 秒"),
+        (1500, "1.5 秒"),
+        (2500, "2.5 秒"),
+        (5000, "5.0 秒"),
+    ]
 
     public init(
         model: SettingsViewModel,
-        config: NekoxConfig,
-        activeSelection: ThemeSelection,
-        palette: NekoxThemePalette,
         onSelectTheme: @escaping (ThemeSelection) -> Void,
         onUpdateConfig: @escaping (@escaping (inout NekoxConfig) -> Void) -> Void,
         onOpenConfigFile: @escaping () -> Void,
-        onDismiss: @escaping () -> Void
+        onRevealConfigFile: @escaping () -> Void = {}
     ) {
         self.model = model
-        self.config = config
-        self.activeSelection = activeSelection
-        self.palette = palette
         self.onSelectTheme = onSelectTheme
         self.onUpdateConfig = onUpdateConfig
         self.onOpenConfigFile = onOpenConfigFile
-        self.onDismiss = onDismiss
+        self.onRevealConfigFile = onRevealConfigFile
     }
 
     public var body: some View {
-        OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
-                VStack(spacing: 0) {
-                    header
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
-                    tabStrip
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
-                    contentArea
-                    if model.statusMessage != nil || model.errorMessage != nil {
-                        Divider().overlay(palette.borderSubtle.swiftUIColor)
-                        statusBar
-                    }
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 196)
+                .background(SidebarVisualEffectView())
+
+            Divider()
+
+            VStack(spacing: 0) {
+                detailHeader
+                detailForm
+                if model.statusMessage != nil || model.errorMessage != nil {
+                    Divider()
+                    statusBanner
                 }
             }
-            .frame(maxWidth: 720, maxHeight: 540)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(minWidth: 640, minHeight: 460)
     }
 
-    // MARK: - Header & Tabs
+    // MARK: - Sidebar
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "gearshape.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-            Text("Nekox 设置")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
-            Spacer()
-            OverlayKeycap("⌘,", palette: palette)
-            OverlayKeycap("Esc", palette: palette)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.bgElevated.swiftUIColor)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("关闭设置 (Esc)")
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-    }
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SettingsWindowDragArea()
+                .frame(height: 38)
 
-    private var tabStrip: some View {
-        HStack(spacing: 6) {
             ForEach(SettingsTab.allCases) { tab in
-                let isActive = model.selectedTab == tab
+                let isSelected = model.selectedTab == tab
                 Button {
                     model.selectedTab = tab
                     model.statusMessage = nil
                     model.errorMessage = nil
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: tab.symbolName)
-                            .font(.system(size: 11, weight: .semibold))
+                    HStack(spacing: 9) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(tab.badgeColor)
+                            Image(systemName: tab.symbolName)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 22, height: 22)
+
                         Text(tab.title)
-                            .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                            .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+
+                        Spacer(minLength: 0)
                     }
-                    .foregroundStyle(
-                        isActive
-                            ? palette.borderFocusSidebar.swiftUIColor
-                            : palette.textSecondary.swiftUIColor
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5.5)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(
-                                isActive
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10)
-                                    : Color.clear
-                            )
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .fill(isSelected ? Color.accentColor : Color.clear)
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(
-                                isActive
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(0.35)
-                                    : Color.clear,
-                                lineWidth: 1
-                            )
-                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
-            Spacer()
+
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 8)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.45))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 12)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: - Detail Pane
+
+    private var detailHeader: some View {
+        ZStack(alignment: .leading) {
+            SettingsWindowDragArea()
+            Text(model.selectedTab.title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.leading, 20)
+        }
+        .frame(height: 38)
     }
 
     @ViewBuilder
-    private var contentArea: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 16) {
-                switch model.selectedTab {
-                case .appearance:
-                    appearanceContent
-                case .general:
-                    generalContent
-                case .hosts:
-                    hostsContent
-                }
+    private var detailForm: some View {
+        Form {
+            switch model.selectedTab {
+            case .appearance:
+                appearanceSections
+            case .general:
+                generalSections
+            case .hosts:
+                hostsSections
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
-    private var statusBar: some View {
-        HStack(spacing: 8) {
+    private var statusBanner: some View {
+        HStack(spacing: 7) {
             if let error = model.errorMessage {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(palette.stateDanger.swiftUIColor)
+                    .foregroundStyle(.red)
                 Text(error)
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.stateDanger.swiftUIColor)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.red)
             } else if let message = model.statusMessage {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(palette.stateDone.swiftUIColor)
+                    .foregroundStyle(.green)
                 Text(message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.5))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
     }
 
-    // MARK: - Appearance Tab
+    // MARK: - Appearance Sections
 
-    private var appearanceContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Auto theme toggle row
-            let isAuto = activeSelection == .auto
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("跟随系统浅深色（Auto）")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    Text("自动在 Crisp Light 与 Crisp Dark 之间切换")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                }
-                Spacer()
-                Button {
+    @ViewBuilder
+    private var appearanceSections: some View {
+        Section("外观模式") {
+            HStack(spacing: 14) {
+                appearanceModeCard(
+                    title: "自动",
+                    kind: .auto,
+                    isSelected: model.activeSelection == .auto
+                ) {
                     onSelectTheme(.auto)
-                    model.statusMessage = "已设为跟随系统浅深色（Auto）"
-                } label: {
-                    HStack(spacing: 5) {
-                        if isAuto {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        Text(isAuto ? "当前启用" : "启用 Auto")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    .foregroundStyle(
-                        isAuto
-                            ? palette.borderFocusSidebar.swiftUIColor
-                            : palette.textPrimary.swiftUIColor
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(
-                                isAuto
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11)
-                                    : palette.bgElevated.swiftUIColor
-                            )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(
-                                isAuto
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(0.45)
-                                    : palette.borderSubtle.swiftUIColor,
-                                lineWidth: 1
-                            )
-                    )
+                    model.statusMessage = "已设为跟随系统浅深色"
                 }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.bgElevated.swiftUIColor.opacity(0.55))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-            )
 
-            // 12 Curated Presets
-            sectionLabel("精选主题预设（12 套 · 点击立即生效并保存）")
+                appearanceModeCard(
+                    title: "浅色",
+                    kind: .light,
+                    isSelected: model.activeSelection == .preset(ThemePresets.crispLight.id)
+                ) {
+                    onSelectTheme(.preset(ThemePresets.crispLight.id))
+                    model.statusMessage = "已切换为 Crisp Light"
+                }
+
+                appearanceModeCard(
+                    title: "深色",
+                    kind: .dark,
+                    isSelected: model.activeSelection == .preset(ThemePresets.crispDark.id)
+                ) {
+                    onSelectTheme(.preset(ThemePresets.crispDark.id))
+                    model.statusMessage = "已切换为 Crisp Dark"
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 4)
+        }
+
+        Section("精选主题") {
             let columns = [
+                GridItem(.flexible(minimum: 0), spacing: 10),
                 GridItem(.flexible(minimum: 0), spacing: 10),
                 GridItem(.flexible(minimum: 0), spacing: 10),
             ]
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(ThemePresets.allPresets, id: \.id) { preset in
                     let isSelected: Bool = {
-                        if case let .preset(id) = activeSelection {
+                        if case let .preset(id) = model.activeSelection {
                             return id == preset.id
                         }
                         return false
                     }()
                     Button {
                         onSelectTheme(.preset(preset.id))
-                        model.statusMessage = "已切换并保存主题：\(preset.name)"
+                        model.statusMessage = "已应用主题：\(preset.name)"
                     } label: {
-                        presetCard(preset, isSelected: isSelected)
+                        miniThemePreviewCard(preset, isSelected: isSelected)
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .padding(.vertical, 4)
+        }
 
-            // 485 Ghostty Community Themes
-            sectionLabel("Ghostty 社区主题（\(model.filteredCommunityThemes.count) 套）")
-            HStack(spacing: 8) {
+        Section("Ghostty 社区主题 (\(model.filteredCommunityThemes.count))") {
+            HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle(.secondary)
                 TextField(
-                    "搜索社区主题（如 Catppuccin、Tokyo、Everforest、Kanagawa…）",
+                    "搜索主题（如 Catppuccin、Tokyo、Kanagawa…）",
                     text: Binding(
                         get: { model.themeSearchQuery },
                         set: { model.updateThemeSearchQuery($0) }
                     )
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
-
                 if !model.themeSearchQuery.isEmpty {
                     Button {
                         model.updateThemeSearchQuery("")
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5.5)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.bgElevated.swiftUIColor)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color(nsColor: .textBackgroundColor))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.75)
             )
 
-            VStack(spacing: 4) {
-                ForEach(model.filteredCommunityThemes.prefix(60), id: \.name) { theme in
-                    let isSelected: Bool = {
-                        if case let .ghostty(name) = activeSelection {
-                            return name == theme.name
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(model.filteredCommunityThemes.prefix(80).enumerated()), id: \.element.name) { idx, theme in
+                        let isSelected: Bool = {
+                            if case let .ghostty(name) = model.activeSelection {
+                                return name == theme.name
+                            }
+                            return false
+                        }()
+                        Button {
+                            onSelectTheme(.ghostty(theme.name))
+                            model.statusMessage = "已应用主题：\(theme.name)"
+                        } label: {
+                            communityThemeRow(theme, isSelected: isSelected)
                         }
-                        return false
-                    }()
-                    Button {
-                        onSelectTheme(.ghostty(theme.name))
-                        model.statusMessage = "已切换并保存主题：\(theme.name)"
-                    } label: {
-                        communityThemeRow(theme, isSelected: isSelected)
+                        .buttonStyle(.plain)
+
+                        if idx < min(80, model.filteredCommunityThemes.count) - 1 {
+                            Divider()
+                                .padding(.leading, 56)
+                        }
                     }
-                    .buttonStyle(.plain)
-                }
-                if model.filteredCommunityThemes.count > 60 {
-                    Text("还有 \(model.filteredCommunityThemes.count - 60) 套主题，请输入关键词进一步筛选")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .padding(.top, 4)
-                }
-                if model.filteredCommunityThemes.isEmpty {
-                    Text("没有匹配的社区主题")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .padding(.vertical, 12)
+
+                    if model.filteredCommunityThemes.count > 80 {
+                        Text("还有 \(model.filteredCommunityThemes.count - 80) 套主题，请输入关键词筛选")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 10)
+                    } else if model.filteredCommunityThemes.isEmpty {
+                        Text("没有匹配的社区主题")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 16)
+                    }
                 }
             }
+            .frame(maxHeight: 280)
         }
     }
 
-    private func presetCard(_ preset: NekoxThemePalette, isSelected: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text(preset.name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+    private enum AppearanceThumbKind {
+        case auto
+        case light
+        case dark
+    }
+
+    private func appearanceModeCard(
+        title: String,
+        kind: AppearanceThumbKind,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                ZStack {
+                    switch kind {
+                    case .light:
+                        miniSystemWindow(isDark: false)
+                    case .dark:
+                        miniSystemWindow(isDark: true)
+                    case .auto:
+                        HStack(spacing: 0) {
+                            miniSystemWindow(isDark: false)
+                                .frame(width: 44, alignment: .leading)
+                                .clipped()
+                            miniSystemWindow(isDark: true)
+                                .frame(width: 44, alignment: .trailing)
+                                .clipped()
+                        }
+                    }
+                }
+                .frame(width: 88, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? Color.accentColor : Color.primary.opacity(0.16),
+                            lineWidth: isSelected ? 2 : 0.75
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.08), radius: 2, x: 0, y: 1)
+
+                Text(title)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func miniSystemWindow(isDark: Bool) -> some View {
+        let sidebarColor = isDark ? Color(red: 0.14, green: 0.15, blue: 0.18) : Color(red: 0.93, green: 0.94, blue: 0.96)
+        let canvasColor = isDark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color.white
+        let lineColor = isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)
+        let accentLine = isDark ? Color.cyan.opacity(0.75) : Color.blue.opacity(0.65)
+
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 2.5) {
+                    Circle().fill(Color(red: 1.0, green: 0.37, blue: 0.34)).frame(width: 4, height: 4)
+                    Circle().fill(Color(red: 1.0, green: 0.74, blue: 0.18)).frame(width: 4, height: 4)
+                    Circle().fill(Color(red: 0.16, green: 0.79, blue: 0.25)).frame(width: 4, height: 4)
+                }
+                .padding(.top, 5)
+                RoundedRectangle(cornerRadius: 1).fill(lineColor).frame(width: 16, height: 2.5)
+                RoundedRectangle(cornerRadius: 1).fill(accentLine).frame(width: 18, height: 2.5)
+                RoundedRectangle(cornerRadius: 1).fill(lineColor.opacity(0.65)).frame(width: 13, height: 2.5)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 5)
+            .frame(width: 28)
+            .frame(maxHeight: .infinity)
+            .background(sidebarColor)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Spacer().frame(height: 8)
+                RoundedRectangle(cornerRadius: 1).fill(accentLine).frame(width: 28, height: 3)
+                RoundedRectangle(cornerRadius: 1).fill(lineColor).frame(width: 40, height: 2.5)
+                RoundedRectangle(cornerRadius: 1).fill(lineColor.opacity(0.7)).frame(width: 34, height: 2.5)
+                RoundedRectangle(cornerRadius: 1).fill(lineColor.opacity(0.45)).frame(width: 22, height: 2.5)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .frame(width: 60, alignment: .leading)
+            .frame(maxHeight: .infinity)
+            .background(canvasColor)
+        }
+        .frame(width: 88, height: 56)
+    }
+
+    private func miniThemePreviewCard(_ preset: NekoxThemePalette, isSelected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 3.5) {
+                HStack(spacing: 3) {
+                    Circle().fill(preset.stateDanger.swiftUIColor.opacity(0.85)).frame(width: 4.5, height: 4.5)
+                    Circle().fill(preset.stateWaiting.swiftUIColor.opacity(0.85)).frame(width: 4.5, height: 4.5)
+                    Circle().fill(preset.stateDone.swiftUIColor.opacity(0.85)).frame(width: 4.5, height: 4.5)
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 2)
+
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 1).fill(preset.stateDone.swiftUIColor).frame(width: 14, height: 2.5)
+                    RoundedRectangle(cornerRadius: 1).fill(preset.textPrimary.swiftUIColor.opacity(0.75)).frame(width: 38, height: 2.5)
+                }
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 1).fill(preset.borderFocusSidebar.swiftUIColor).frame(width: 22, height: 2.5)
+                    RoundedRectangle(cornerRadius: 1).fill(preset.stateWaiting.swiftUIColor).frame(width: 20, height: 2.5)
+                }
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 1).fill(preset.stateRunning.swiftUIColor).frame(width: 12, height: 2.5)
+                    RoundedRectangle(cornerRadius: 1).fill(preset.textMuted.swiftUIColor.opacity(0.7)).frame(width: 46, height: 2.5)
                 }
             }
+            .padding(7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(preset.bgTerminal.swiftUIColor)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor : Color.primary.opacity(0.12),
+                        lineWidth: isSelected ? 2 : 0.75
+                    )
+            )
 
-            Text(preset.subtitle)
-                .font(.system(size: 10))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .lineLimit(1)
-
-            HStack(spacing: 5) {
-                ForEach(Array(preset.swatches.enumerated()), id: \.offset) { _, hex in
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(hex.swiftUIColor)
-                        .frame(height: 12)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
-                        )
+            HStack(spacing: 4) {
+                Text(preset.name)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.accentColor)
                 }
             }
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(
-                    isSelected
-                        ? palette.bgSelected.swiftUIColor
-                        : palette.bgElevated.swiftUIColor.opacity(0.6)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : palette.borderSubtle.swiftUIColor,
-                    lineWidth: isSelected ? 1.5 : 1
-                )
-        )
     }
 
     private func communityThemeRow(_ theme: GhosttyThemeDefinition, isSelected: Bool) -> some View {
         let preview = NekoxThemePalette.fromGhosttyTheme(theme)
         return HStack(spacing: 10) {
-            HStack(spacing: 3) {
+            HStack(spacing: 2.5) {
                 ForEach(Array(preview.swatches.prefix(4).enumerated()), id: \.offset) { _, hex in
                     Circle()
                         .fill(hex.swiftUIColor)
                         .frame(width: 9, height: 9)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
                 }
             }
+            .frame(width: 44, alignment: .leading)
+
             Text(theme.name)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
+                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
-            Spacer()
+
+            Spacer(minLength: 8)
+
+            Text(preview.isDark ? "深色" : "浅色")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+
             if isSelected {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 14)
             } else {
-                Text(preview.isDark ? "Dark" : "Light")
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                Spacer().frame(width: 14)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 6)
         .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(
-                    isSelected
-                        ? palette.bgSelected.swiftUIColor
-                        : palette.bgElevated.swiftUIColor.opacity(0.35)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(
-                    isSelected ? palette.borderFocusSidebar.swiftUIColor.opacity(0.55) : Color.clear,
-                    lineWidth: 1
-                )
-        )
+        .contentShape(Rectangle())
     }
 
-    // MARK: - General Tab
+    // MARK: - General Sections
 
-    private var generalContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            settingsCard {
-                Toggle(
-                    isOn: Binding(
-                        get: { config.showBareShells },
-                        set: { newValue in
-                            onUpdateConfig { $0.showBareShells = newValue }
-                            model.statusMessage = newValue ? "已开启显示普通终端" : "已切换为仅显示 Agent"
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("显示普通终端")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary.swiftUIColor)
-                        Text("开启后侧边栏同时列出 zsh / nvim 等非 Agent tmux 窗格（快捷键 s）")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
+    @ViewBuilder
+    private var generalSections: some View {
+        Section("侧边栏") {
+            Toggle(
+                isOn: Binding(
+                    get: { model.config.showBareShells },
+                    set: { newValue in
+                        onUpdateConfig { $0.showBareShells = newValue }
+                        model.statusMessage = newValue ? "已开启显示普通终端" : "已切换为仅显示 Agent"
                     }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("显示普通终端")
+                    Text("在侧边栏中同时列出 zsh / nvim 等非 Agent 窗格（快捷键 s）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .toggleStyle(.switch)
             }
 
-            settingsCard {
-                Toggle(
-                    isOn: Binding(
-                        get: { !config.disableNotifications },
-                        set: { enabled in
-                            onUpdateConfig { $0.disableNotifications = !enabled }
-                            model.statusMessage = enabled ? "已启用桌面通知" : "已关闭桌面通知"
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("启用桌面通知")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary.swiftUIColor)
-                        Text("当 Agent 完成或进入 waiting 状态时发送 macOS 原生通知")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    }
-                }
-                .toggleStyle(.switch)
-            }
-
-            settingsCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("预览防抖延迟")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    Text("侧栏 j/k 移动时停顿多久再切换预览窗格（follow_debounce_ms）")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    choiceChips(
-                        values: Self.debounceChoices,
-                        selected: config.followDebounceMs,
-                        label: { "\($0)ms" }
-                    ) { value in
+            Picker(
+                "预览防抖延迟",
+                selection: Binding(
+                    get: { model.config.followDebounceMs },
+                    set: { value in
                         onUpdateConfig { $0.followDebounceMs = value }
-                        model.statusMessage = "预览防抖已设为 \(value)ms"
+                        model.statusMessage = "预览防抖已设为 \(value) ms"
                     }
+                )
+            ) {
+                ForEach(Self.debounceChoices, id: \.ms) { choice in
+                    Text(choice.label).tag(choice.ms)
                 }
             }
+            .pickerStyle(.menu)
 
-            settingsCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("轮询刷新间隔")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    Text("发现与同步主机 tmux 状态的间隔（poll_interval_ms，重启后生效）")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    choiceChips(
-                        values: Self.pollChoices,
-                        selected: config.pollIntervalMs,
-                        label: { "\($0)ms" }
-                    ) { value in
+            Picker(
+                selection: Binding(
+                    get: { model.config.pollIntervalMs },
+                    set: { value in
                         onUpdateConfig { $0.pollIntervalMs = value }
-                        model.statusMessage = "轮询间隔已设为 \(value)ms"
+                        model.statusMessage = "轮询刷新间隔已设为 \(value) ms（重启后生效）"
                     }
+                )
+            ) {
+                ForEach(Self.pollChoices, id: \.ms) { choice in
+                    Text(choice.label).tag(choice.ms)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("轮询刷新间隔")
+                    Text("重启后生效")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+
+        Section("通知") {
+            Toggle(
+                isOn: Binding(
+                    get: { !model.config.disableNotifications },
+                    set: { enabled in
+                        onUpdateConfig { $0.disableNotifications = !enabled }
+                        model.statusMessage = enabled ? "已启用桌面通知" : "已关闭桌面通知"
+                    }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("启用桌面通知")
+                    Text("当 Agent 完成任务或进入 waiting 状态时发送 macOS 通知")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
     }
 
-    // MARK: - Hosts & Sync Tab
+    // MARK: - Hosts & Sync Sections
 
-    private var hostsContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                sectionLabel("主机 tmux -C 流式模式（立即生效）")
-                Spacer()
-                Button(action: onOpenConfigFile) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 10.5))
-                        Text("编辑 config.toml")
-                            .font(.system(size: 11, weight: .semibold))
+    @ViewBuilder
+    private var hostsSections: some View {
+        Section("主机连接") {
+            ForEach(model.config.hosts) { host in
+                HStack(spacing: 10) {
+                    Image(systemName: host.local ? "desktopcomputer" : "network")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(host.effectiveLabel)
+                            .font(.system(size: 13, weight: .medium))
+                        Text(host.local ? "local" : (host.ssh.isEmpty ? host.effectiveTransport : "ssh: \(host.ssh)"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.14 : 0.09))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(0.32), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
 
-            VStack(spacing: 8) {
-                ForEach(config.hosts) { host in
-                    settingsCard {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(host.effectiveLabel)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(palette.textPrimary.swiftUIColor)
-                                    Text(host.local ? "local" : host.effectiveTransport)
-                                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                .fill(palette.bgHeader.swiftUIColor)
-                                        )
-                                }
-                                if !host.ssh.isEmpty {
-                                    Text("ssh: \(host.ssh)")
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                                }
-                            }
-                            Spacer()
-                            Toggle(
-                                "tmux -C",
-                                isOn: Binding(
-                                    get: { host.effectiveControlMode },
-                                    set: { newValue in
-                                        let hostID = host.id
-                                        onUpdateConfig { cfg in
-                                            if let idx = cfg.hosts.firstIndex(where: { $0.id == hostID }) {
-                                                cfg.hosts[idx].controlMode = newValue
-                                            }
-                                        }
-                                        model.statusMessage = "\(host.effectiveLabel) 的 tmux -C 已\(newValue ? "开启" : "关闭")（已立即重连）"
+                    Spacer(minLength: 8)
+
+                    Toggle(
+                        "tmux -C",
+                        isOn: Binding(
+                            get: { host.effectiveControlMode },
+                            set: { newValue in
+                                let hostID = host.id
+                                onUpdateConfig { cfg in
+                                    if let idx = cfg.hosts.firstIndex(where: { $0.id == hostID }) {
+                                        cfg.hosts[idx].controlMode = newValue
                                     }
-                                )
-                            )
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                            Text(host.effectiveControlMode ? "tmux -C 开" : "PTY 兼容")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                                .frame(width: 72, alignment: .trailing)
-                        }
-                    }
-                }
-            }
-
-            sectionLabel("SiliGo Hub 同步（可选，留空完全静默）")
-            settingsCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("siligod_url")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        TextField("http://127.0.0.1:8787（留空不启用）", text: $model.siligodURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("siligod_token")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        SecureField("可选（也可通过环境变量 SILIGOD_TOKEN 提供）", text: $model.siligodToken)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                    }
-                    HStack {
-                        Spacer()
-                        Button {
-                            let url = model.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let token = model.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                            onUpdateConfig { cfg in
-                                cfg.siligodURL = url
-                                cfg.siligodToken = token
+                                }
+                                model.statusMessage = "\(host.effectiveLabel) 的 tmux -C 已\(newValue ? "开启" : "关闭")（已重连）"
                             }
-                            model.statusMessage = url.isEmpty ? "已清空并关闭 SiliGo 同步" : "已保存 SiliGo 配置（重启后重新建链）"
-                        } label: {
-                            Text("保存 SiliGo 配置")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(palette.borderFocusSidebar.swiftUIColor)
-                                )
-                        }
-                        .buttonStyle(.plain)
+                        )
+                    )
+                    .toggleStyle(.switch)
+                }
+            }
+
+            LabeledContent("配置文件") {
+                HStack(spacing: 8) {
+                    Button("在访达中显示", action: onRevealConfigFile)
+                        .buttonStyle(.bordered)
+                    Button("编辑 config.toml…", action: onOpenConfigFile)
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+
+        Section("SiliGo Hub 同步") {
+            TextField(
+                "服务地址",
+                text: $model.siligodURL,
+                prompt: Text("http://127.0.0.1:8787（留空不启用）")
+            )
+            SecureField(
+                "访问令牌",
+                text: $model.siligodToken,
+                prompt: Text("可选，或通过 SILIGOD_TOKEN 提供")
+            )
+            HStack {
+                Spacer()
+                Button("保存") {
+                    let url = model.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let token = model.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    onUpdateConfig { cfg in
+                        cfg.siligodURL = url
+                        cfg.siligodToken = token
                     }
+                    model.statusMessage = url.isEmpty ? "已清空并关闭 SiliGo 同步" : "已保存 SiliGo 配置（重启后重新建链）"
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
             }
         }
     }
+}
 
-    // MARK: - Small UI Helpers
+// MARK: - Standalone Native macOS Settings Window Controller
 
-    private func sectionLabel(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(palette.textSecondary.swiftUIColor)
+@MainActor
+public final class SettingsWindowController: NSWindowController {
+    private var hasPositionedOnce = false
+
+    public init(
+        model: SettingsViewModel,
+        onSelectTheme: @escaping (ThemeSelection) -> Void,
+        onUpdateConfig: @escaping (@escaping (inout NekoxConfig) -> Void) -> Void,
+        onOpenConfigFile: @escaping () -> Void,
+        onRevealConfigFile: @escaping () -> Void
+    ) {
+        let initialSize = NSSize(width: 740, height: 540)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Nekox 设置"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 640, height: 460)
+        window.backgroundColor = .windowBackgroundColor
+        window.setContentSize(initialSize)
+
+        let rootView = SettingsView(
+            model: model,
+            onSelectTheme: onSelectTheme,
+            onUpdateConfig: onUpdateConfig,
+            onOpenConfigFile: onOpenConfigFile,
+            onRevealConfigFile: onRevealConfigFile
+        )
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.safeAreaRegions = []
+        window.contentView = hosting
+
+        super.init(window: window)
     }
 
-    private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.bgElevated.swiftUIColor.opacity(0.55))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 1)
-            )
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 
-    private func choiceChips(
-        values: [Int],
-        selected: Int,
-        label: @escaping (Int) -> String,
-        onSelect: @escaping (Int) -> Void
-    ) -> some View {
-        HStack(spacing: 6) {
-            ForEach(values, id: \.self) { value in
-                let isSelected = (value == selected)
-                Button {
-                    onSelect(value)
-                } label: {
-                    Text(label(value))
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium, design: .monospaced))
-                        .foregroundStyle(
-                            isSelected
-                                ? palette.borderFocusSidebar.swiftUIColor
-                                : palette.textSecondary.swiftUIColor
-                        )
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(
-                                    isSelected
-                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10)
-                                        : palette.bgHeader.swiftUIColor.opacity(0.6)
-                                )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(
-                                    isSelected
-                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.45)
-                                        : palette.borderSubtle.swiftUIColor,
-                                    lineWidth: 1
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
+    public func present(relativeTo parentWindow: NSWindow?, appearance: NSAppearance?) {
+        guard let window else { return }
+        window.appearance = appearance
+        if !hasPositionedOnce {
+            hasPositionedOnce = true
+            if let parentFrame = parentWindow?.frame {
+                let x = parentFrame.midX - window.frame.width * 0.5
+                let y = parentFrame.midY - window.frame.height * 0.5
+                window.setFrameOrigin(NSPoint(x: x, y: y))
+            } else {
+                window.center()
             }
-            Spacer()
         }
+        showWindow(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 }

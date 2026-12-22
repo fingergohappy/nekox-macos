@@ -83,7 +83,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case textPrompt(TextPromptModel)
         case hiddenManager(HiddenManagerModel)
         case themePicker(ThemePickerModel)
-        case settings(SettingsViewModel)
         case help
 
         @MainActor var kind: OverlayKind {
@@ -93,7 +92,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .textPrompt(model): model.overlayKind
             case .hiddenManager: .hiddenManager
             case let .themePicker(model): model.isSearching ? .themePickerSearch : .themePicker
-            case .settings: .settings
             case .help: .help
             }
         }
@@ -105,6 +103,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let stageSplitItem: NSSplitViewItem
 
     private var activeOverlay: ActiveOverlay?
+    private var settingsViewModel: SettingsViewModel?
+    private var settingsWindowController: SettingsWindowController?
     private var previousFocusZone: FocusZone = .sidebar
     private var killPreviewTask: Task<Void, Never>?
     private var siligoSyncTask: Task<Void, Never>?
@@ -503,6 +503,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stageViewController.applyTheme()
         renderActiveOverlay()
         refreshSidebar()
+        settingsViewModel?.sync(config: appState.config, activeSelection: themeRegistry.selection)
+        settingsWindowController?.window?.appearance = themeRegistry.preferredNSAppearance
         onAppearanceModeDidChange?(themeRegistry.mode)
     }
 
@@ -557,6 +559,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         siligoSyncTask = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
+        settingsWindowController?.close()
+        settingsWindowController = nil
+        settingsViewModel = nil
 
         appState.stopPollingLoop()
         appState.cancelPendingPreview()
@@ -604,12 +609,82 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func openSettings(initialTab: SettingsTab = .appearance) {
-        if case .settings = activeOverlay {
-            dismissOverlay()
-            return
+        if settingsWindowController == nil {
+            let model = SettingsViewModel(
+                initialTab: initialTab,
+                config: appState.config,
+                activeSelection: themeRegistry.selection
+            )
+            let controller = SettingsWindowController(
+                model: model,
+                onSelectTheme: { [weak self, weak model] selection in
+                    guard let self else { return }
+                    do {
+                        try ConfigStore.updateTheme(selection.configValue, config: &self.appState.config)
+                        model?.errorMessage = nil
+                    } catch {
+                        model?.errorMessage = error.localizedDescription
+                    }
+                    self.applyThemeSelection(selection, isPreview: false)
+                },
+                onUpdateConfig: { [weak self, weak model] mutate in
+                    guard let self else { return }
+                    let beforeModes = Dictionary(
+                        uniqueKeysWithValues: self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) }
+                    )
+                    mutate(&self.appState.config)
+                    self.appState.config.normalize()
+                    self.appState.showBareShells = self.appState.config.showBareShells
+                    if self.appState.notificationsMuted != self.appState.config.disableNotifications {
+                        self.appState.notificationsMuted = self.appState.config.disableNotifications
+                        self.notificationManager.setMuted(self.appState.notificationsMuted)
+                    }
+                    var reboundAny = false
+                    for host in self.appState.config.hosts where beforeModes[host.id] != host.effectiveControlMode {
+                        self.tabPool.rebindHost(hostID: host.id)
+                        reboundAny = true
+                    }
+                    do {
+                        try ConfigStore.save(self.appState.config)
+                        model?.errorMessage = nil
+                    } catch {
+                        model?.errorMessage = error.localizedDescription
+                    }
+                    model?.sync(config: self.appState.config, activeSelection: self.themeRegistry.selection)
+                    self.sidebarNav.sync(with: self.appState.projection)
+                    if reboundAny {
+                        self.stageViewController.refreshUI()
+                    }
+                    self.refreshAllChrome()
+                },
+                onOpenConfigFile: { [weak self] in
+                    guard let self else { return }
+                    let url = ConfigStore.defaultConfigPath()
+                    if !FileManager.default.fileExists(atPath: url.path) {
+                        try? ConfigStore.save(self.appState.config, to: url)
+                    }
+                    NSWorkspace.shared.open(url)
+                },
+                onRevealConfigFile: { [weak self] in
+                    guard let self else { return }
+                    let url = ConfigStore.defaultConfigPath()
+                    if !FileManager.default.fileExists(atPath: url.path) {
+                        try? ConfigStore.save(self.appState.config, to: url)
+                    }
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            )
+            self.settingsViewModel = model
+            self.settingsWindowController = controller
         }
-        let model = SettingsViewModel(initialTab: initialTab, config: appState.config)
-        presentOverlay(.settings(model))
+
+        if let model = settingsViewModel {
+            model.sync(config: appState.config, activeSelection: themeRegistry.selection)
+            model.selectedTab = initialTab
+            model.statusMessage = nil
+            model.errorMessage = nil
+        }
+        settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
     }
 
     public func dismissOverlay() {
@@ -695,7 +770,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             )
         case let .hiddenManager(model):
             model.sync(from: appState.hiddenStore)
-        case .killConfirm, .textPrompt, .themePicker, .settings, .help:
+        case .killConfirm, .textPrompt, .themePicker, .help:
             break
         }
     }
@@ -794,66 +869,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         self?.applyThemePicker(model)
                     },
                     onCancel: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
-        case let .settings(model):
-            stageViewController.setOverlayView(AnyView(
-                SettingsView(
-                    model: model,
-                    config: appState.config,
-                    activeSelection: themeRegistry.selection,
-                    palette: palette,
-                    onSelectTheme: { [weak self] selection in
-                        guard let self else { return }
-                        do {
-                            try ConfigStore.updateTheme(selection.configValue, config: &self.appState.config)
-                            model.errorMessage = nil
-                        } catch {
-                            model.errorMessage = error.localizedDescription
-                        }
-                        self.applyThemeSelection(selection, isPreview: false)
-                    },
-                    onUpdateConfig: { [weak self] mutate in
-                        guard let self else { return }
-                        let beforeModes = Dictionary(
-                            uniqueKeysWithValues: self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) }
-                        )
-                        mutate(&self.appState.config)
-                        self.appState.config.normalize()
-                        self.appState.showBareShells = self.appState.config.showBareShells
-                        if self.appState.notificationsMuted != self.appState.config.disableNotifications {
-                            self.appState.notificationsMuted = self.appState.config.disableNotifications
-                            self.notificationManager.setMuted(self.appState.notificationsMuted)
-                        }
-                        var reboundAny = false
-                        for host in self.appState.config.hosts where beforeModes[host.id] != host.effectiveControlMode {
-                            self.tabPool.rebindHost(hostID: host.id)
-                            reboundAny = true
-                        }
-                        do {
-                            try ConfigStore.save(self.appState.config)
-                            model.errorMessage = nil
-                        } catch {
-                            model.errorMessage = error.localizedDescription
-                        }
-                        self.sidebarNav.sync(with: self.appState.projection)
-                        if reboundAny {
-                            self.stageViewController.refreshUI()
-                        }
-                        self.refreshAllChrome()
-                        self.renderActiveOverlay()
-                    },
-                    onOpenConfigFile: { [weak self] in
-                        guard let self else { return }
-                        let url = ConfigStore.defaultConfigPath()
-                        if !FileManager.default.fileExists(atPath: url.path) {
-                            try? ConfigStore.save(self.appState.config, to: url)
-                        }
-                        NSWorkspace.shared.open(url)
-                    },
-                    onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
                 )
@@ -1368,7 +1383,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 executeTextPrompt(model)
             case let .themePicker(model):
                 applyThemePicker(model)
-            case .hiddenManager, .settings, .help:
+            case .hiddenManager, .help:
                 break
             }
         case .overlayMoveUp:
@@ -1380,7 +1395,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .themePicker(model):
                 model.moveUp()
-            case .killConfirm, .textPrompt, .settings, .help:
+            case .killConfirm, .textPrompt, .help:
                 break
             }
         case .overlayMoveDown:
@@ -1392,7 +1407,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .themePicker(model):
                 model.moveDown()
-            case .killConfirm, .textPrompt, .settings, .help:
+            case .killConfirm, .textPrompt, .help:
                 break
             }
         case .overlayMoveLeft:

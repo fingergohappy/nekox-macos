@@ -63,6 +63,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func closePaneOrTabAction(_: Any?) {
+        if let keyWindow = NSApp.keyWindow, keyWindow !== mainWindowController?.window {
+            keyWindow.performClose(nil)
+            return
+        }
         mainWindowController?.stageViewController.closeFocusedPaneOrTab()
     }
 
