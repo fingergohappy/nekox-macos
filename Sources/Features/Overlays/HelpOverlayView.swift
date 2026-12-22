@@ -1,0 +1,139 @@
+import SwiftUI
+
+public struct HelpOverlayView: View {
+    public let palette: NekoxThemePalette
+    public let onDismiss: () -> Void
+
+    public init(palette: NekoxThemePalette, onDismiss: @escaping () -> Void) {
+        self.palette = palette
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
+        OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
+            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+                VStack(spacing: 0) {
+                    header
+                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    columns
+                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    footer
+                }
+            }
+            .frame(maxWidth: 640)
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Nekox 快捷键速查")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
+            Spacer()
+            OverlayKeycap("?", palette: palette)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private var columns: some View {
+        HStack(alignment: .top, spacing: 22) {
+            VStack(alignment: .leading, spacing: 14) {
+                section("全局热键（任意焦点生效）", rows: [
+                    ("⌘K / ⌘P", "快速模糊跳转面板"),
+                    ("⌥H / ⌃⇧H", "聚焦左侧边栏"),
+                    ("⌥L / ⌃⇧L", "聚焦右侧终端"),
+                    ("⌘T", "新建本机原生终端 Tab"),
+                    ("⌘W", "关闭 Tab（不杀远端进程）"),
+                    ("⌘⇧[ / ⌘⇧]", "切换上 / 下一个 Tab"),
+                    ("⌘1..9", "直达顶部第 1..9 个 Tab"),
+                    ("⌘D / ⌘⇧D", "本机终端水平 / 垂直分屏"),
+                    ("⌘B / ⌥\\", "Zen 禅模式（收起/展开侧栏）"),
+                    ("⌥[ / ⌥] / ⌥=", "调整 / 重置侧栏宽度"),
+                    ("⌘Q", "干净退出 Nekox"),
+                ])
+
+                section("浮层键位", rows: [
+                    ("搜索 /", "↑/↓/⌃J/⌃K 选择 · Tab 待办"),
+                    ("杀进程 K", "y / ↵ 确认 · Esc / n 取消"),
+                    ("规则管理 v", "j/k 移 · d/↵ 删 · 1-4 加 · C 清"),
+                    ("速查 ?", "? / q / Esc 关闭"),
+                ])
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 14) {
+                section("侧栏 Vim 导航（IME 免疫）", rows: [
+                    ("j / k · ↑ / ↓", "移动光标并防抖预览"),
+                    ("g / G", "跳到顶部 / 底部"),
+                    ("↵ / l / →", "固化独立 Tab 并聚焦终端"),
+                    ("t", "后台打开独立 Tab"),
+                    ("Space / z / ←", "折叠 / 展开节点"),
+                    ("Z", "全部折叠 / 展开会话"),
+                    ("Tab", "跳下一个待办 Agent"),
+                    ("1..9", "直达第 1..9 个可见项"),
+                    ("p", "置顶 / 取消置顶"),
+                    ("a / s / b / w / i", "全部 / 仅Agent / 等 / 运 / 闲"),
+                    ("f / o", "切换主机过滤 / 分组模式"),
+                ])
+
+                section("运维与隐藏", rows: [
+                    ("/", "打开快速模糊搜索"),
+                    ("h / u", "隐藏（偷看下取消）/ 撤销"),
+                    ("H / v", "偷看隐藏项 / 隐藏规则管理"),
+                    ("r / R", "重命名显示名 / tmux window"),
+                    ("n / N", "新建 window / session"),
+                    ("x", "向选中 pane 发送 Esc"),
+                    ("K", "确认并清理整个进程树"),
+                    ("M / ⌃R", "静音通知 / 强制刷新"),
+                ])
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
+    private func section(_ title: String, rows: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.4)
+                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                .padding(.bottom, 1)
+
+            ForEach(rows, id: \.0) { pair in
+                HStack(spacing: 8) {
+                    OverlayKeycap(pair.0, palette: palette)
+                        .frame(minWidth: 82, alignment: .leading)
+                    Text(pair.1)
+                        .font(.system(size: 11.2))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Text("侧栏单键与非文本浮层采用物理 keyCode 匹配，中文输入法激活时照样秒响应")
+                .font(.system(size: 10.5))
+                .foregroundStyle(palette.textMuted.swiftUIColor)
+            Spacer()
+            HStack(spacing: 4) {
+                OverlayKeycap("?", palette: palette)
+                OverlayKeycap("q", palette: palette)
+                OverlayKeycap("Esc", palette: palette)
+                Text("关闭")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+    }
+}

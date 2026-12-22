@@ -151,13 +151,20 @@ public struct AgentRowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 
-            Text(tag)
-                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-                .lineLimit(1)
-                .fixedSize()
-                .layoutPriority(1)
+            if projected.isHidden {
+                HiddenBadgeView(palette: palette)
+                    .fixedSize()
+                    .layoutPriority(1)
+            } else {
+                Text(tag)
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
+            }
         }
+        .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
         .padding(.leading, indented ? 28 : 8)
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 4.5)
@@ -203,7 +210,15 @@ public struct AgentRowView: View {
 
     @ViewBuilder
     private var rowBorder: some View {
-        if isSelected {
+        if projected.isHidden {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? palette.stateWaiting.swiftUIColor.opacity(0.60)
+                        : palette.borderSubtle.swiftUIColor,
+                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
+                )
+        } else if isSelected {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
                     isSidebarFocused
@@ -214,5 +229,32 @@ public struct AgentRowView: View {
         } else {
             EmptyView()
         }
+    }
+}
+
+public struct HiddenBadgeView: View {
+    public let palette: NekoxThemePalette
+
+    public init(palette: NekoxThemePalette) {
+        self.palette = palette
+    }
+
+    public var body: some View {
+        Text("hidden")
+            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+            .foregroundStyle(palette.stateWaiting.swiftUIColor)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.14 : 0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(
+                        palette.stateWaiting.swiftUIColor.opacity(0.55),
+                        style: StrokeStyle(lineWidth: 0.9, dash: [2.5, 2.0])
+                    )
+            )
     }
 }

@@ -46,6 +46,7 @@ public struct TabBarView: View {
     public let onNewTab: () -> Void
     public let onFocusSidebar: () -> Void
     public let onFocusTerminal: () -> Void
+    public let onOpenSearch: () -> Void
     public let onCycleAppearance: () -> Void
 
     public init(
@@ -60,6 +61,7 @@ public struct TabBarView: View {
         onNewTab: @escaping () -> Void,
         onFocusSidebar: @escaping () -> Void = {},
         onFocusTerminal: @escaping () -> Void = {},
+        onOpenSearch: @escaping () -> Void = {},
         onCycleAppearance: @escaping () -> Void
     ) {
         self.tabs = tabs
@@ -73,6 +75,7 @@ public struct TabBarView: View {
         self.onNewTab = onNewTab
         self.onFocusSidebar = onFocusSidebar
         self.onFocusTerminal = onFocusTerminal
+        self.onOpenSearch = onOpenSearch
         self.onCycleAppearance = onCycleAppearance
     }
 
@@ -166,6 +169,7 @@ public struct TabBarView: View {
                     }
                     hintButton(key: "⌥H", label: "展开侧栏", action: onFocusSidebar)
                 } else {
+                    hintButton(key: "⌘K", label: "跳转", action: onOpenSearch)
                     if isTerminalFocused {
                         pillBadge(
                             text: "TERMINAL",

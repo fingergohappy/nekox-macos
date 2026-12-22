@@ -239,6 +239,7 @@ public final class StageViewController: NSViewController {
 
     public var onFocusSidebar: (() -> Void)?
     public var onFocusTerminal: (() -> Void)?
+    public var onOpenSearch: (() -> Void)?
     public var onCycleAppearance: (() -> Void)?
 
     private let headerContainer = WindowDragHeaderContainer()
@@ -247,6 +248,8 @@ public final class StageViewController: NSViewController {
     private let loadingOverlay = LoadingOverlayView()
     private let reconnectingPill = ReconnectingPillView()
     private let emptyPlaceholder = EmptyStagePlaceholderView()
+    private let overlayHostView = NSView()
+    private var overlayHostingView: NSHostingView<AnyView>?
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
     private var mountedSlotID: UUID?
@@ -363,6 +366,37 @@ public final class StageViewController: NSViewController {
         renderActiveTab(focusTerminal: focusZone == .terminal)
     }
 
+    public func closeTabs(matchingItemKey key: String) {
+        pool.closeTabs(matchingItemKey: key)
+        renderActiveTab(focusTerminal: focusZone == .terminal)
+        refreshTabBar()
+    }
+
+    public func setOverlayView(_ overlay: AnyView?) {
+        guard isViewLoaded else { return }
+        guard let overlay else {
+            overlayHostView.isHidden = true
+            overlayHostingView?.removeFromSuperview()
+            overlayHostingView = nil
+            return
+        }
+        overlayHostView.isHidden = false
+        if let hosting = overlayHostingView {
+            hosting.rootView = overlay
+        } else {
+            let hosting = NSHostingView(rootView: overlay)
+            hosting.translatesAutoresizingMaskIntoConstraints = false
+            overlayHostView.addSubview(hosting)
+            NSLayoutConstraint.activate([
+                hosting.topAnchor.constraint(equalTo: overlayHostView.topAnchor),
+                hosting.leadingAnchor.constraint(equalTo: overlayHostView.leadingAnchor),
+                hosting.trailingAnchor.constraint(equalTo: overlayHostView.trailingAnchor),
+                hosting.bottomAnchor.constraint(equalTo: overlayHostView.bottomAnchor),
+            ])
+            overlayHostingView = hosting
+        }
+    }
+
     public func focusActiveTerminal() {
         guard let tab = pool.activeTab, let slot = pool.activeSlot(for: tab) else { return }
         slot.focus(in: view.window)
@@ -441,6 +475,9 @@ public final class StageViewController: NSViewController {
             onFocusTerminal: { [weak self] in
                 self?.onFocusTerminal?()
             },
+            onOpenSearch: { [weak self] in
+                self?.onOpenSearch?()
+            },
             onCycleAppearance: { [weak self] in
                 self?.onCycleAppearance?()
             }
@@ -475,12 +512,16 @@ public final class StageViewController: NSViewController {
         reconnectingPill.isHidden = true
         emptyPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         emptyPlaceholder.isHidden = true
+        overlayHostView.wantsLayer = true
+        overlayHostView.translatesAutoresizingMaskIntoConstraints = false
+        overlayHostView.isHidden = true
 
         view.addSubview(headerContainer)
         view.addSubview(stageHost)
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
         view.addSubview(reconnectingPill)
+        view.addSubview(overlayHostView)
 
         NSLayoutConstraint.activate([
             headerContainer.topAnchor.constraint(equalTo: view.topAnchor),
@@ -505,6 +546,11 @@ public final class StageViewController: NSViewController {
 
             reconnectingPill.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 10),
             reconnectingPill.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor, constant: -12),
+
+            overlayHostView.topAnchor.constraint(equalTo: stageHost.topAnchor),
+            overlayHostView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+            overlayHostView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+            overlayHostView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
         ])
     }
 
@@ -686,6 +732,11 @@ public final class StageViewController: NSViewController {
                   let window = self.view.window,
                   event.window === window
             else { return event }
+
+            // Never steal focus from an active overlay when clicking inside the stage scrim/card.
+            if case .overlay = self.focusZone {
+                return event
+            }
 
             let location = event.locationInWindow
             let pointInStage = self.stageHost.convert(location, from: nil)

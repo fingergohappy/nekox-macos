@@ -77,6 +77,7 @@ public struct SidebarProjection: Sendable, Equatable {
     public let hostGroups: [HostGroup]
     public let statusGroups: [StatusGroup]
     public let hasWaitingUnread: Bool
+    public let hiddenItemCount: Int
 
     public var attentionCount: Int {
         unreadItems.count
@@ -97,6 +98,7 @@ public final class AppState {
     public var showBareShells: Bool
     public var searchQuery: String = ""
     public var peekHidden: Bool = false
+    public var notificationsMuted: Bool
 
     public var activeKey: String = ""
     public var selectedKey: String = ""
@@ -123,6 +125,7 @@ public final class AppState {
         self.config = config
         self.hiddenStore = hiddenStore
         self.showBareShells = config.showBareShells
+        self.notificationsMuted = config.disableNotifications
         self.discoveryEngine = discoveryEngine ?? DiscoveryEngine(controlDir: config.sshControlDir)
     }
 
@@ -148,6 +151,7 @@ public final class AppState {
 
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         decorated.reserveCapacity(allItems.count)
+        var hiddenItemCount = 0
 
         for item in allItems {
             if !showBareShells && !item.provider.isAgent {
@@ -157,6 +161,9 @@ public final class AppState {
                 continue
             }
             let (isHidden, reason) = hiddenStore.isItemHidden(item)
+            if isHidden {
+                hiddenItemCount += 1
+            }
             if isHidden && !peekHidden {
                 continue
             }
@@ -241,7 +248,8 @@ public final class AppState {
                 unreadItems: [],
                 hostGroups: [],
                 statusGroups: groups,
-                hasWaitingUnread: false
+                hasWaitingUnread: false,
+                hiddenItemCount: hiddenItemCount
             )
         }
 
@@ -396,7 +404,8 @@ public final class AppState {
             unreadItems: unreadItems,
             hostGroups: hostGroups,
             statusGroups: [],
-            hasWaitingUnread: hasWaitingUnread
+            hasWaitingUnread: hasWaitingUnread,
+            hiddenItemCount: hiddenItemCount
         )
     }
 
@@ -516,6 +525,26 @@ public final class AppState {
             try hiddenStore.save()
         }
         return restored
+    }
+
+    @discardableResult
+    public func removeHiddenRule(_ rule: HiddenRule, persist: Bool = true) throws -> Bool {
+        let removed = hiddenStore.removeRule(rule.kind, value: rule.value)
+        if removed && persist {
+            try hiddenStore.save()
+        }
+        return removed
+    }
+
+    public func clearAllHiddenRules(persist: Bool = true) throws {
+        hiddenStore.clearAll()
+        if persist {
+            try hiddenStore.save()
+        }
+    }
+
+    public func toggleNotificationsMuted() {
+        notificationsMuted.toggle()
     }
 
     @discardableResult

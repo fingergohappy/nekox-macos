@@ -16,6 +16,9 @@ public struct SidebarView: View {
     public let onFilterChange: (SidebarFilter) -> Void
     public let onToggleBareShells: () -> Void
     public let onCycleHostFilter: () -> Void
+    public let onTogglePeekHidden: () -> Void
+    public let onToggleMute: () -> Void
+    public let onOpenHelp: () -> Void
 
     private var isSidebarFocused: Bool {
         focusZone == .sidebar
@@ -34,7 +37,10 @@ public struct SidebarView: View {
         onFocusSidebar: @escaping () -> Void,
         onFilterChange: @escaping (SidebarFilter) -> Void,
         onToggleBareShells: @escaping () -> Void,
-        onCycleHostFilter: @escaping () -> Void
+        onCycleHostFilter: @escaping () -> Void,
+        onTogglePeekHidden: @escaping () -> Void = {},
+        onToggleMute: @escaping () -> Void = {},
+        onOpenHelp: @escaping () -> Void = {}
     ) {
         self.appState = appState
         self.navModel = navModel
@@ -49,15 +55,19 @@ public struct SidebarView: View {
         self.onFilterChange = onFilterChange
         self.onToggleBareShells = onToggleBareShells
         self.onCycleHostFilter = onCycleHostFilter
+        self.onTogglePeekHidden = onTogglePeekHidden
+        self.onToggleMute = onToggleMute
+        self.onOpenHelp = onOpenHelp
     }
 
     public var body: some View {
         let projection = appState.projection
         let waitCount = projection.allItems.filter { $0.state == .waiting && (appState.showBareShells || $0.provider.isAgent) }.count
         let runCount = projection.allItems.filter { $0.state == .running && (appState.showBareShells || $0.provider.isAgent) }.count
+        let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
 
         VStack(spacing: 0) {
-            header(attentionCount: projection.attentionCount)
+            header(attentionCount: projection.attentionCount, hiddenCount: hiddenBadgeCount)
             filterStrip(waitCount: waitCount, runCount: runCount)
             treeScrollView(projection: projection)
             footer
@@ -84,19 +94,41 @@ public struct SidebarView: View {
 
     // MARK: - Header (44pt)
 
-    private func header(attentionCount: Int) -> some View {
+    private func header(attentionCount: Int, hiddenCount: Int) -> some View {
         HStack(spacing: 0) {
             // Traffic-light safe area (when sidebar is visible, macOS traffic lights sit here).
             Color.clear
                 .frame(width: 78, height: 44)
 
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Text("Nekox")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
                     .fixedSize()
 
-                if isSidebarFocused {
+                if appState.peekHidden {
+                    Button(action: onTogglePeekHidden) {
+                        Text("PEEK HIDDEN")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .tracking(0.45)
+                            .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(
+                                        palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.45 : 0.35),
+                                        lineWidth: 1
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                } else if isSidebarFocused {
                     HStack(spacing: 4) {
                         Circle()
                             .fill(palette.borderFocusSidebar.swiftUIColor)
@@ -143,17 +175,45 @@ public struct SidebarView: View {
 
             Spacer(minLength: 4)
 
-            if attentionCount > 0 {
-                Text("\(attentionCount) 待办")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
-                    )
-                    .fixedSize()
+            HStack(spacing: 5) {
+                if appState.notificationsMuted {
+                    Button(action: onToggleMute) {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.textMuted.swiftUIColor)
+                            .padding(4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(palette.bgElevated.swiftUIColor)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("通知已静音（按 M 恢复）")
+                }
+
+                if appState.peekHidden {
+                    Text("\(hiddenCount) 隐藏")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                        )
+                        .fixedSize()
+                } else if attentionCount > 0 {
+                    Text("\(attentionCount) 待办")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                        )
+                        .fixedSize()
+                }
             }
         }
         .padding(.trailing, 10)
@@ -193,6 +253,27 @@ public struct SidebarView: View {
                     active: appState.filter == .running
                 ) {
                     onFilterChange(.running)
+                }
+                if appState.peekHidden {
+                    Button(action: onTogglePeekHidden) {
+                        HStack(spacing: 3.5) {
+                            Text("H 偷看")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                        }
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.stateWaiting.swiftUIColor.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
                 }
                 if !appState.hostFilter.isEmpty {
                     let hostLabel = appState.config.hosts.first(where: { $0.id == appState.hostFilter })?.effectiveLabel
@@ -330,7 +411,9 @@ public struct SidebarView: View {
 
                         sectionHeader(
                             title: appState.showBareShells ? "HOSTS · ALL TERMINALS" : "HOSTS · AGENTS ONLY",
-                            meta: appState.showBareShells ? "s 切Agent" : "s 含终端",
+                            meta: appState.peekHidden
+                                ? "已展开隐藏组"
+                                : (appState.showBareShells ? "s 切Agent" : "s 含终端"),
                             color: palette.textMuted.swiftUIColor
                         )
 
@@ -447,7 +530,10 @@ public struct SidebarView: View {
 
             Spacer(minLength: 4)
 
-            if host.totalItemCount > 0 {
+            if host.isHidden {
+                HiddenBadgeView(palette: palette)
+                    .fixedSize()
+            } else if host.totalItemCount > 0 {
                 Text("\(host.totalItemCount)")
                     .font(.system(size: 10, weight: .regular, design: .monospaced))
                     .foregroundStyle(palette.textMuted.swiftUIColor)
@@ -463,7 +549,7 @@ public struct SidebarView: View {
         .padding(.vertical, 4)
         .frame(minHeight: 25)
         .background(nodeRowBackground(isSelected: isSelected))
-        .overlay(nodeRowBorder(isSelected: isSelected))
+        .overlay(nodeRowBorder(isSelected: isSelected, isHidden: host.isHidden))
         .overlay(alignment: .leading) {
             nodeSelectionBar(isSelected: isSelected)
         }
@@ -489,17 +575,22 @@ public struct SidebarView: View {
 
             Spacer(minLength: 4)
 
-            Text("\(session.items.count)")
-                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-                .fixedSize()
+            if session.isHidden {
+                HiddenBadgeView(palette: palette)
+                    .fixedSize()
+            } else {
+                Text("\(session.items.count)")
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .fixedSize()
+            }
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .padding(.vertical, 3)
         .frame(minHeight: 24)
         .background(nodeRowBackground(isSelected: isSelected))
-        .overlay(nodeRowBorder(isSelected: isSelected))
+        .overlay(nodeRowBorder(isSelected: isSelected, isHidden: session.isHidden))
         .overlay(alignment: .leading) {
             nodeSelectionBar(isSelected: isSelected)
         }
@@ -525,8 +616,16 @@ public struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func nodeRowBorder(isSelected: Bool) -> some View {
-        if isSelected {
+    private func nodeRowBorder(isSelected: Bool, isHidden: Bool = false) -> some View {
+        if isHidden {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? palette.stateWaiting.swiftUIColor.opacity(0.6)
+                        : palette.borderSubtle.swiftUIColor,
+                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
+                )
+        } else if isSelected {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(
                     isSidebarFocused
@@ -575,11 +674,18 @@ public struct SidebarView: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
-            if isSidebarFocused {
+            if appState.peekHidden {
+                keyHint("h", "取消隐藏")
+                keyHint("H", "退出偷看")
+                keyHint("v", "规则")
+            } else if isSidebarFocused {
                 keyHint("j/k", "移")
                 keyHint("↵", "固Tab")
-                keyHint("t", "后台Tab")
-                keyHint("s", appState.showBareShells ? "仅Agent" : "含终端")
+                keyHint("/", "搜")
+                Button(action: onOpenHelp) {
+                    keyHint("?", "帮助")
+                }
+                .buttonStyle(.plain)
             } else {
                 keyHint("⌥H", "回列表")
                 keyHint("⌘T", "新终端")
@@ -587,6 +693,15 @@ public struct SidebarView: View {
                 keyHint("⌘B", "禅模式")
             }
             Spacer(minLength: 0)
+            if appState.notificationsMuted {
+                Button(action: onToggleMute) {
+                    Image(systemName: "bell.slash")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                }
+                .buttonStyle(.plain)
+                .help("已静音 (M 恢复)")
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 36)

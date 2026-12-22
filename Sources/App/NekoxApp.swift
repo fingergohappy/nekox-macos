@@ -86,6 +86,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.focusTerminal()
     }
 
+    @objc private func openSearchPaletteAction(_: Any?) {
+        mainWindowController?.openSearchPalette()
+    }
+
     @objc private func setAppearanceModeAction(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = ThemeAppearanceMode(rawValue: raw)
@@ -177,6 +181,14 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
         focusTerminal.keyEquivalentModifierMask = [.option]
         focusTerminal.target = self
+        viewMenu.addItem(.separator())
+        let quickJump = viewMenu.addItem(
+            withTitle: "Quick Jump",
+            action: #selector(openSearchPaletteAction(_:)),
+            keyEquivalent: "k"
+        )
+        quickJump.keyEquivalentModifierMask = [.command]
+        quickJump.target = self
 
         // Appearance menu (Auto / Crisp Light / Crisp Dark)
         let appearanceMenu = NSMenu(title: "Appearance")

@@ -454,6 +454,15 @@ public final class TabSurfacePool {
         onChange?()
     }
 
+    public func closeTabs(matchingItemKey key: String) {
+        let matchingIDs = tabs
+            .filter { $0.itemKey == key }
+            .map(\.id)
+        for id in matchingIDs {
+            closeTab(id: id)
+        }
+    }
+
     // MARK: - Slot Lookup & Sync
 
     public func activeSlot(for tab: ManagedTab) -> (any SurfaceSlotHandle)? {

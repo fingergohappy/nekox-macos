@@ -16,6 +16,7 @@ public enum DiscoveryScriptError: Error, LocalizedError, Sendable, Equatable {
 
 public enum DiscoveryScripts: Sendable {
     public static let markerPanes = "===NX_PANES==="
+    public static let markerPaneInfo = "===NX_PANE_INFO==="
     public static let markerPS = "===NX_PS==="
     public static let paneFieldSep = "<|NX|>"
 
@@ -104,6 +105,26 @@ public enum DiscoveryScripts: Sendable {
         \(ShellRunner.remotePathExport)TMUX_BIN=\(tb)
         printf '%s\\n' '\(markerPanes)'
         "$TMUX_BIN" -u list-panes -a -F \(fmtQ) 2>/dev/null || true
+        printf '%s\\n' '\(markerPS)'
+        ps -eo pid=,ppid=,stat=,tty=,args= 2>/dev/null | awk '$4 != "?" && $4 != "??" { print substr($0, 1, 512) }' || true
+        """
+    }
+
+    /// Reads live PID/TTY metadata and process list for a pane so `K` can preview the process tree.
+    public static func buildPaneProcessPreviewScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        paneID: String
+    ) throws -> String {
+        guard isValidPaneID(paneID) else {
+            throw DiscoveryScriptError.invalidPaneID(paneID)
+        }
+        let tb = ShellRunner.shellQuote(tmuxBin)
+        let paneQ = ShellRunner.shellQuote(paneID)
+        let fmtQ = ShellRunner.shellQuote("#{pane_pid}\(paneFieldSep)#{pane_tty}")
+        return """
+        \(ShellRunner.remotePathExport)TMUX_BIN=\(tb)
+        printf '%s\\n' '\(markerPaneInfo)'
+        "$TMUX_BIN" display-message -p -t \(paneQ) \(fmtQ) 2>/dev/null || true
         printf '%s\\n' '\(markerPS)'
         ps -eo pid=,ppid=,stat=,tty=,args= 2>/dev/null | awk '$4 != "?" && $4 != "??" { print substr($0, 1, 512) }' || true
         """

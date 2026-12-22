@@ -420,6 +420,131 @@ public final class SidebarNavigationModel {
         return .stateChanged
     }
 
+    // MARK: - Hide / Undo / Peek Hidden
+
+    @discardableResult
+    public func handleHideOrUnhide(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        guard let row = selectedRow else { return .none }
+        if appState.peekHidden {
+            switch row {
+            case let .pinnedItem(p),
+                 let .unreadItem(p),
+                 let .treeItem(p, _, _),
+                 let .statusItem(p):
+                guard let rule = appState.hiddenStore.matchingRule(for: p.item) else {
+                    return .none
+                }
+                _ = try? appState.removeHiddenRule(rule, persist: persist)
+            case let .session(session):
+                if appState.hiddenStore.isSessionHidden(session.id) {
+                    _ = try? appState.removeHiddenRule(HiddenRule(kind: .session, value: session.id), persist: persist)
+                } else if appState.hiddenStore.isHostHidden(session.hostID) {
+                    _ = try? appState.removeHiddenRule(HiddenRule(kind: .host, value: session.hostID), persist: persist)
+                } else {
+                    return .none
+                }
+            case let .host(host):
+                guard appState.hiddenStore.isHostHidden(host.id) else {
+                    return .none
+                }
+                _ = try? appState.removeHiddenRule(HiddenRule(kind: .host, value: host.id), persist: persist)
+            }
+            sync(with: appState.projection)
+            return .stateChanged
+        } else {
+            switch row {
+            case let .pinnedItem(p),
+                 let .unreadItem(p),
+                 let .treeItem(p, _, _),
+                 let .statusItem(p):
+                _ = try? appState.hidePane(key: p.item.key, persist: persist)
+            case let .session(session):
+                _ = try? appState.hideSession(hostSession: session.id, persist: persist)
+            case let .host(host):
+                _ = try? appState.hideHost(hostID: host.id, persist: persist)
+            }
+            sync(with: appState.projection)
+            return .stateChanged
+        }
+    }
+
+    @discardableResult
+    public func handleUndoHide(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        guard let restored = try? appState.undoHide(persist: persist) else {
+            return .none
+        }
+        sync(with: appState.projection)
+        switch restored.kind {
+        case .pane:
+            if let match = rows.first(where: { $0.agentItem?.key == restored.value }) {
+                selectedRowID = match.id
+            }
+        case .session:
+            if let match = rows.first(where: { $0.id == "session:\(restored.value)" }) {
+                selectedRowID = match.id
+            }
+        case .host:
+            if let match = rows.first(where: { $0.id == "host:\(restored.value)" }) {
+                selectedRowID = match.id
+            }
+        case .provider:
+            break
+        }
+        return .stateChanged
+    }
+
+    @discardableResult
+    public func handleTogglePeekHidden(appState: AppState) -> SidebarNavigationCommand {
+        appState.peekHidden.toggle()
+        sync(with: appState.projection)
+        if appState.peekHidden {
+            if let firstHiddenItem = rows.first(where: { $0.projectedItem?.isHidden == true }),
+               let item = firstHiddenItem.agentItem
+            {
+                selectedRowID = firstHiddenItem.id
+                return .preview(item)
+            }
+            if let firstHiddenGroup = rows.first(where: { row in
+                switch row {
+                case let .session(s): return s.isHidden
+                case let .host(h): return h.isHidden
+                default: return false
+                }
+            }) {
+                selectedRowID = firstHiddenGroup.id
+                return .stateChanged
+            }
+        }
+        return .stateChanged
+    }
+
+    /// Selects an item by key (auto-expanding any collapsed host/session parent if needed).
+    @discardableResult
+    public func selectItem(key: String, appState: AppState, persist: Bool = false) -> AgentItem? {
+        guard let found = appState.projection.allItems.first(where: { $0.key == key }) else {
+            return nil
+        }
+        let hostID = found.pane.hostID
+        let hostSession = "\(hostID):\(found.pane.session)"
+        var expanded = false
+        if appState.hiddenStore.isHostCollapsed(hostID) {
+            appState.hiddenStore.setHostCollapsed(hostID, collapsed: false)
+            expanded = true
+        }
+        if appState.hiddenStore.isSessionCollapsed(hostSession) {
+            appState.hiddenStore.setSessionCollapsed(hostSession, collapsed: false)
+            expanded = true
+        }
+        if expanded && persist {
+            try? appState.hiddenStore.save()
+        }
+        sync(with: appState.projection)
+        if let row = rows.first(where: { $0.agentItem?.key == key }) {
+            selectedRowID = row.id
+        }
+        return found
+    }
+
     // MARK: - Filters & Grouping
 
     @discardableResult

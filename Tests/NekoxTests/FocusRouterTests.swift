@@ -8,13 +8,15 @@ final class FocusRouterTests: XCTestCase {
         _ keyCode: Int,
         mods: NSEvent.ModifierFlags = [],
         charsIgnoringMods: String? = nil,
-        chars: String? = nil
+        chars: String? = nil,
+        hasMarkedText: Bool = false
     ) -> KeyEventSnapshot {
         KeyEventSnapshot(
             keyCode: UInt16(keyCode),
             modifierFlags: mods,
             charactersIgnoringModifiers: charsIgnoringMods,
-            characters: chars
+            characters: chars,
+            hasMarkedText: hasMarkedText
         )
     }
 
@@ -35,6 +37,8 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_RightBracket, mods: [.command, .shift], charsIgnoringMods: "}"), .nextTab),
             (snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), .splitHorizontal),
             (snap(kVK_ANSI_D, mods: [.command, .shift], charsIgnoringMods: "D"), .splitVertical),
+            (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),
+            (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .openSearchPalette),
             (snap(kVK_ANSI_Q, mods: [.command], charsIgnoringMods: "q"), .quitApp),
         ]
 
@@ -42,6 +46,16 @@ final class FocusRouterTests: XCTestCase {
             XCTAssertEqual(FocusRouter.route(event, zone: .sidebar), expected)
             XCTAssertEqual(FocusRouter.route(event, zone: .terminal), expected)
         }
+
+        // Cmd+K and Cmd+P also work inside any overlay.
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), zone: .overlay(.help)),
+            .openSearchPalette
+        )
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), zone: .overlay(.killConfirm)),
+            .openSearchPalette
+        )
 
         let numberKeys: [(Int, String, Int)] = [
             (kVK_ANSI_1, "1", 0),
@@ -99,6 +113,19 @@ final class FocusRouterTests: XCTestCase {
             (kVK_ANSI_I, [], .sidebarFilterIdle),
             (kVK_ANSI_F, [], .sidebarCycleHostFilter),
             (kVK_ANSI_O, [], .sidebarToggleGrouping),
+            (kVK_ANSI_Slash, [], .sidebarOpenSearch),
+            (kVK_ANSI_H, [], .sidebarHideOrUnhide),
+            (kVK_ANSI_U, [], .sidebarUndoHide),
+            (kVK_ANSI_H, [.shift], .sidebarTogglePeekHidden),
+            (kVK_ANSI_V, [], .sidebarOpenHiddenManager),
+            (kVK_ANSI_R, [], .sidebarRenameDisplayName),
+            (kVK_ANSI_R, [.shift], .sidebarRenameWindow),
+            (kVK_ANSI_N, [], .sidebarNewWindow),
+            (kVK_ANSI_N, [.shift], .sidebarNewSession),
+            (kVK_ANSI_X, [], .sidebarSendEscape),
+            (kVK_ANSI_K, [.shift], .sidebarKillPane),
+            (kVK_ANSI_M, [.shift], .sidebarToggleMute),
+            (kVK_ANSI_Slash, [.shift], .sidebarToggleHelp),
             (kVK_ANSI_LeftBracket, [], .sidebarShrinkWidth),
             (kVK_ANSI_RightBracket, [], .sidebarWidenWidth),
             (kVK_ANSI_Equal, [], .sidebarResetWidth),
@@ -157,11 +184,73 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_D, mods: [.command, .option], charsIgnoringMods: "d"), zone: .terminal))
     }
 
-    func testOverlayZoneOnlyAllowsGlobalHotkeys() {
-        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, mods: [], charsIgnoringMods: "j"), zone: .overlay(.search)))
-        XCTAssertEqual(
-            FocusRouter.route(snap(kVK_ANSI_H, mods: [.option], charsIgnoringMods: "h"), zone: .overlay(.search)),
-            .focusSidebar
-        )
+    func testTextInputOverlayPassesTypingAndIMERespectsMarkedText() {
+        let textOverlays: [OverlayKind] = [.search, .renameAgent, .renameWindow, .newSession, .newWindow]
+        for kind in textOverlays {
+            // Ordinary typing & Chinese IME characters pass through 100%.
+            XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, mods: [], charsIgnoringMods: "j", chars: "j"), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_H, mods: [], charsIgnoringMods: "h", chars: "我"), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_K, mods: [.shift], charsIgnoringMods: "K", chars: "K"), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_Space, mods: [], charsIgnoringMods: " ", chars: " "), zone: .overlay(kind)))
+
+            // Esc / Enter work when IME is not actively composing.
+            XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(kind)), .overlayDismiss)
+            XCTAssertEqual(FocusRouter.route(snap(kVK_Return), zone: .overlay(kind)), .overlayConfirm)
+            XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_KeypadEnter), zone: .overlay(kind)), .overlayConfirm)
+
+            // When IME has marked text, even Esc / Enter / arrows pass straight through.
+            XCTAssertNil(FocusRouter.route(snap(kVK_Escape, hasMarkedText: true), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_UpArrow, hasMarkedText: true), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_DownArrow, hasMarkedText: true), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_Tab, hasMarkedText: true), zone: .overlay(kind)))
+
+            // Global hotkeys still win.
+            XCTAssertEqual(
+                FocusRouter.route(snap(kVK_ANSI_H, mods: [.option], charsIgnoringMods: "h"), zone: .overlay(kind)),
+                .focusSidebar
+            )
+        }
+
+        // Search overlay specifically handles navigation keys.
+        XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.search)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.search)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control], charsIgnoringMods: "k"), zone: .overlay(.search)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control], charsIgnoringMods: "j"), zone: .overlay(.search)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.search)), .overlaySearchNextAttention)
+
+        // Non-search text prompts leave arrows/Tab/Ctrl+J/Ctrl+K untouched for editing.
+        for kind in [OverlayKind.renameAgent, .renameWindow, .newSession, .newWindow] {
+            XCTAssertNil(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_Tab), zone: .overlay(kind)))
+            XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control]), zone: .overlay(kind)))
+        }
+    }
+
+    func testNonTextOverlaysUseIMEImmuneRouting() {
+        // killConfirm
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, chars: "我"), zone: .overlay(.killConfirm)), .overlayConfirm)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Return, chars: "\r"), zone: .overlay(.killConfirm)), .overlayConfirm)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.killConfirm)), .overlayDismiss)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_N, chars: "我"), zone: .overlay(.killConfirm)), .overlayDismiss)
+        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, chars: "我"), zone: .overlay(.killConfirm)))
+
+        // hiddenManager
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, chars: "我"), zone: .overlay(.hiddenManager)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, chars: "我"), zone: .overlay(.hiddenManager)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_D, chars: "我"), zone: .overlay(.hiddenManager)), .overlayHiddenDelete)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Return), zone: .overlay(.hiddenManager)), .overlayHiddenDelete)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_1, chars: "我"), zone: .overlay(.hiddenManager)), .overlayHiddenAddRule(.pane))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_2, chars: "我"), zone: .overlay(.hiddenManager)), .overlayHiddenAddRule(.session))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_3, chars: "我"), zone: .overlay(.hiddenManager)), .overlayHiddenAddRule(.host))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_4, chars: "我"), zone: .overlay(.hiddenManager)), .overlayHiddenAddRule(.provider))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_C, mods: [.shift], chars: "我"), zone: .overlay(.hiddenManager)), .overlayHiddenClearAll)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.hiddenManager)), .overlayDismiss)
+
+        // help
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Slash, mods: [.shift], chars: "？"), zone: .overlay(.help)), .overlayDismiss)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Q, chars: "我"), zone: .overlay(.help)), .overlayDismiss)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.help)), .overlayDismiss)
     }
 }

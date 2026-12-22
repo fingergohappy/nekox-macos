@@ -1,0 +1,437 @@
+import AppKit
+import Foundation
+@testable import Nekox
+import XCTest
+
+@MainActor
+private final class OpsMockSlot: TmuxSlotHandle {
+    let id = UUID()
+    let kind: TerminalBackendKind
+    let deckID: String
+    private(set) var target: AgentItem
+    private(set) var title: String
+    private(set) var workingDirectory: String?
+    private(set) var isRunning = false
+    private(set) var isLoading = false
+    let nsView: NSView? = nil
+
+    var onTitleChange: ((String) -> Void)?
+    var onWorkingDirectoryChange: ((String) -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
+    var onExit: ((Int32) -> Void)?
+    var onLoadingChange: ((Bool) -> Void)?
+
+    private(set) var terminateCount = 0
+
+    init(kind: TerminalBackendKind, target: AgentItem, deckID: String = "") {
+        self.kind = kind
+        self.target = target
+        self.title = target.displayName
+        self.workingDirectory = target.pane.cwd
+        self.deckID = deckID
+    }
+
+    func start() throws { isRunning = true }
+    func setVisible(_: Bool) {}
+    func fitToSize() {}
+    func focus(in _: NSWindow?) {}
+    func sendInput(_: Data) {}
+    func terminate() {
+        terminateCount += 1
+        isRunning = false
+    }
+    func switchTarget(to item: AgentItem) async {
+        target = item
+        title = item.displayName
+    }
+    func updateMetadata(from item: AgentItem) {
+        target = item
+        title = item.displayName
+    }
+}
+
+@MainActor
+private final class OpsMockSlotFactory: TabSurfaceSlotFactory {
+    var createdTmuxSlots: [OpsMockSlot] = []
+
+    func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle {
+        let placeholder = AgentItem(
+            key: "local:%0",
+            pane: PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%0", session: "local"),
+            provider: .shell,
+            state: .idle,
+            displayName: initialTitle
+        )
+        return OpsMockSlot(kind: .localNative, target: placeholder)
+    }
+
+    func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+        let slot = OpsMockSlot(kind: .remoteTmux, target: item, deckID: deckID)
+        createdTmuxSlots.append(slot)
+        return slot
+    }
+}
+
+@MainActor
+final class OverlayAndOpsTests: XCTestCase {
+    private func makeFixtureState(hiddenStore: HiddenStore = HiddenStore()) -> AppState {
+        let localHost = HostConfig(id: "local", label: "mac", local: true)
+        let remoteHost = HostConfig(id: "linux", label: "linux", ssh: "linux")
+        let cfg = NekoxConfig(hosts: [localHost, remoteHost], showBareShells: true)
+        let state = AppState(config: cfg, hiddenStore: hiddenStore)
+
+        state.snapshots = [
+            HostSnapshot(host: localHost, online: true, items: [
+                AgentItem(
+                    key: "local:%1",
+                    pane: PaneInfo(
+                        hostID: "local", hostLabel: "mac", local: true,
+                        paneID: "%1", session: "api", windowIndex: 0, windowName: "claude",
+                        paneIndex: 0, fgCommand: "claude", cwd: "/tmp/api"
+                    ),
+                    provider: .claude,
+                    state: .waiting,
+                    displayName: "鉴权链路",
+                    dirName: "api",
+                    summary: "等待确认迁表 SQL"
+                ),
+                AgentItem(
+                    key: "local:%2",
+                    pane: PaneInfo(
+                        hostID: "local", hostLabel: "mac", local: true,
+                        paneID: "%2", session: "api", windowIndex: 1, windowName: "zsh",
+                        paneIndex: 0, fgCommand: "zsh", cwd: "/tmp/api"
+                    ),
+                    provider: .shell,
+                    state: .idle,
+                    displayName: "zsh · 支付旧日志",
+                    dirName: "api"
+                ),
+            ]),
+            HostSnapshot(host: remoteHost, online: true, items: [
+                AgentItem(
+                    key: "linux:%14",
+                    pane: PaneInfo(
+                        hostID: "linux", hostLabel: "linux", ssh: "linux",
+                        paneID: "%14", session: "work", windowIndex: 2, windowName: "codex",
+                        paneIndex: 0, fgCommand: "codex", cwd: "/tmp/work"
+                    ),
+                    provider: .codex,
+                    state: .running,
+                    displayName: "支付重构 · 鉴权",
+                    dirName: "work",
+                    summary: "正在跑单测 14/18"
+                ),
+                AgentItem(
+                    key: "linux:%19",
+                    pane: PaneInfo(
+                        hostID: "linux", hostLabel: "linux", ssh: "linux",
+                        paneID: "%19", session: "sandbox", windowIndex: 0, windowName: "opencode",
+                        paneIndex: 0, fgCommand: "opencode", cwd: "/tmp/sandbox"
+                    ),
+                    provider: .opencode,
+                    state: .idle,
+                    displayName: "临时压测环境",
+                    dirName: "sandbox"
+                ),
+            ]),
+        ]
+        return state
+    }
+
+    // MARK: - SearchPalette
+
+    func testSearchMatcherChineseEnglishMultiTokenAndHiddenInclusion() {
+        let state = makeFixtureState()
+        let items = state.projection.allItems
+        let candidates = items.map { item in
+            ProjectedItem(
+                item: item,
+                hiddenReason: item.key == "local:%2" ? .pane : nil,
+                isPinned: item.key == "linux:%14"
+            )
+        }
+
+        // Chinese match excludes hidden item when includeHidden == false.
+        let zhVisible = SearchMatcher.filter(items: candidates, query: "支付", includeHidden: false)
+        XCTAssertEqual(zhVisible.map(\.id), ["linux:%14"])
+        let firstTitle = zhVisible[0].projected.item.displayName
+        XCTAssertEqual(zhVisible[0].titleMatchRanges.map { String(firstTitle[$0]) }, ["支付"])
+
+        // Hidden item is returned when includeHidden == true.
+        let zhWithHidden = SearchMatcher.filter(items: candidates, query: "支付", includeHidden: true)
+        XCTAssertEqual(zhWithHidden.map(\.id), ["linux:%14", "local:%2"])
+
+        // Host + pane ID + multi-token match.
+        let paneMatch = SearchMatcher.filter(items: candidates, query: "%19", includeHidden: false)
+        XCTAssertEqual(paneMatch.map(\.id), ["linux:%19"])
+
+        let multiToken = SearchMatcher.filter(items: candidates, query: "linux 鉴权", includeHidden: false)
+        XCTAssertEqual(multiToken.map(\.id), ["linux:%14"])
+
+        let fuzzyEnglish = SearchMatcher.filter(items: candidates, query: "codex", includeHidden: false)
+        XCTAssertEqual(fuzzyEnglish.map(\.id), ["linux:%14"])
+
+        // SearchPaletteModel jumpNextAttention cycles to waiting/done entries.
+        let model = SearchPaletteModel(items: candidates, includeHidden: false, showBareShells: true)
+        XCTAssertEqual(model.selectedItem()?.key, "local:%1")
+        model.moveDown()
+        XCTAssertNotEqual(model.selectedItem()?.key, "local:%1")
+        model.jumpNextAttention()
+        XCTAssertEqual(model.selectedItem()?.key, "local:%1")
+    }
+
+    // MARK: - Sidebar Hide / Undo / Peek Hidden
+
+    func testSidebarHideUndoPeekAndUnhide() {
+        let state = makeFixtureState()
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+
+        // Collapse linux host so auto-expand can be verified during peek.
+        state.hiddenStore.setHostCollapsed("linux", collapsed: true)
+        nav.sync(with: state.projection)
+
+        // Hide pane local:%2 via `h`.
+        _ = nav.selectRow(id: "item:local:%2")
+        let hideCmd = nav.handleHideOrUnhide(appState: state, persist: false)
+        XCTAssertEqual(hideCmd, .stateChanged)
+        XCTAssertTrue(state.hiddenStore.isItemHidden(state.snapshots[0].items[1]).hidden)
+        XCTAssertFalse(nav.rows.contains(where: { $0.agentItem?.key == "local:%2" }))
+
+        // Undo via `u` restores visibility and selects the restored item.
+        let undoCmd = nav.handleUndoHide(appState: state, persist: false)
+        XCTAssertEqual(undoCmd, .stateChanged)
+        XCTAssertEqual(nav.selectedItem?.key, "local:%2")
+
+        // Hide a pane inside collapsed linux:sandbox session, then toggle `H`.
+        _ = state.hiddenStore.addRule(.pane, value: "linux:%19")
+        nav.sync(with: state.projection)
+        XCTAssertFalse(nav.rows.contains(where: { $0.agentItem?.key == "linux:%19" }))
+
+        let peekCmd = nav.handleTogglePeekHidden(appState: state)
+        XCTAssertTrue(state.peekHidden)
+        if case let .preview(item) = peekCmd {
+            XCTAssertEqual(item.key, "linux:%19")
+        } else {
+            XCTFail("Expected peekHidden to jump and preview first hidden item, got \(peekCmd)")
+        }
+        XCTAssertEqual(nav.selectedItem?.key, "linux:%19")
+
+        // In peekHidden mode, `h` unhides the selected hidden item.
+        _ = nav.handleHideOrUnhide(appState: state, persist: false)
+        XCTAssertFalse(state.hiddenStore.isItemHidden(state.snapshots[1].items[1]).hidden)
+
+        // Toggle `H` off restores normal mode.
+        _ = nav.handleTogglePeekHidden(appState: state)
+        XCTAssertFalse(state.peekHidden)
+    }
+
+    // MARK: - HiddenManagerModel
+
+    func testHiddenManagerQuickAddDeleteClearAndPersistence() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-m5-hidden-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let hiddenURL = tempDir.appendingPathComponent("hidden.json")
+        let state = makeFixtureState(hiddenStore: HiddenStore(fileURL: hiddenURL))
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+
+        _ = nav.selectRow(id: "item:local:%2")
+        let ctx = HiddenQuickAddContext.from(row: nav.selectedRow)
+        let manager = HiddenManagerModel(store: state.hiddenStore, quickAddContext: ctx)
+
+        XCTAssertTrue(manager.quickAdd(.pane, in: state, persist: true))
+        XCTAssertTrue(manager.quickAdd(.session, in: state, persist: true))
+        XCTAssertTrue(manager.quickAdd(.host, in: state, persist: true))
+        XCTAssertTrue(manager.quickAdd(.provider, in: state, persist: true))
+        XCTAssertEqual(manager.rules.count, 4)
+        // `quickAdd` selects the newly added rule (provider is last -> index 3).
+        XCTAssertEqual(manager.selectedIndex, 3)
+
+        manager.moveUp()
+        XCTAssertEqual(manager.selectedIndex, 2)
+        manager.moveDown()
+        XCTAssertEqual(manager.selectedIndex, 3)
+
+        XCTAssertTrue(manager.deleteSelected(in: state, persist: true))
+        XCTAssertEqual(manager.rules.count, 3)
+
+        let reloaded = try HiddenStore.load(from: hiddenURL)
+        XCTAssertEqual(reloaded.count, 3)
+
+        manager.clearAll(in: state, persist: true)
+        XCTAssertEqual(manager.rules.count, 0)
+        let reloadedAfterClear = try HiddenStore.load(from: hiddenURL)
+        XCTAssertEqual(reloadedAfterClear.count, 0)
+    }
+
+    // MARK: - ProcessTreePreview & TabSurfacePool.closeTabs
+
+    func testProcessTreePreviewBuildsDescendantsAndOrphans() {
+        let nodes = [
+            ProcNode(pid: 100, ppid: 1, stat: "Ss+", tty: "ttys004", comm: "zsh", args: "-zsh"),
+            ProcNode(pid: 120, ppid: 100, stat: "S+", tty: "ttys004", comm: "node", args: "node scripts/watch.mjs"),
+            ProcNode(pid: 135, ppid: 120, stat: "S+", tty: "ttys004", comm: "vitest", args: "vitest --watch"),
+            ProcNode(pid: 190, ppid: 1, stat: "S", tty: "/dev/ttys004", comm: "tail", args: "tail -f app.log"),
+            ProcNode(pid: 999, ppid: 1, stat: "S+", tty: "ttys099", comm: "other", args: "other"),
+        ]
+
+        let preview = ProcessTreePreview.build(panePID: 100, paneTTY: "/dev/ttys004", nodes: nodes)
+        XCTAssertEqual(preview.totalCount, 4)
+        XCTAssertEqual(preview.entries.map(\.pid), [100, 120, 135, 190])
+        XCTAssertEqual(preview.entries.map(\.depth), [0, 1, 2, 1])
+        XCTAssertFalse(preview.entries[0].isOrphan)
+        XCTAssertTrue(preview.entries[3].isOrphan)
+
+        let fallback = ProcessTreePreview.build(panePID: 555, paneTTY: "pts/2", nodes: [], fallbackCommand: "codex")
+        XCTAssertEqual(fallback.totalCount, 1)
+        XCTAssertEqual(fallback.entries.first?.comm, "codex")
+    }
+
+    func testCloseTabsMatchingItemKeyClosesCommittedAndPreview() {
+        let factory = OpsMockSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+        let state = makeFixtureState()
+        let itemA = state.snapshots[0].items[0]
+        let itemB = state.snapshots[1].items[0]
+
+        _ = pool.commit(item: itemA, activate: true)
+        _ = pool.preview(item: itemB)
+        XCTAssertEqual(pool.tabs.count, 2)
+
+        pool.closeTabs(matchingItemKey: itemA.key)
+        XCTAssertEqual(pool.tabs.count, 1)
+        XCTAssertEqual(pool.tabs.first?.itemKey, itemB.key)
+
+        pool.closeTabs(matchingItemKey: itemB.key)
+        XCTAssertTrue(pool.tabs.isEmpty)
+    }
+
+    // MARK: - NotificationEvaluator & Runtime Guard
+
+    func testNotificationEvaluatorEdgeTriggerMuteAndActiveSuppression() {
+        let basePane = PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%14", session: "work")
+        let otherPane = PaneInfo(hostID: "local", hostLabel: "mac", local: true, paneID: "%1", session: "api")
+
+        func makeAgent(key: String, pane: PaneInfo, state: AgentState, unreadDone: Bool = false) -> AgentItem {
+            AgentItem(
+                key: key,
+                pane: pane,
+                provider: .claude,
+                state: state,
+                unreadDone: unreadDone,
+                displayName: "task",
+                summary: "summary"
+            )
+        }
+
+        var evaluator = NotificationEvaluator()
+        evaluator.prime(items: [
+            makeAgent(key: "linux:%14", pane: basePane, state: .running),
+            makeAgent(key: "local:%1", pane: otherPane, state: .idle),
+        ])
+
+        // Transition to waiting -> emits exactly one event.
+        let e1 = evaluator.evaluate(
+            items: [
+                makeAgent(key: "linux:%14", pane: basePane, state: .waiting),
+                makeAgent(key: "local:%1", pane: otherPane, state: .idle),
+            ],
+            isMuted: false,
+            activeKey: "local:%1",
+            isAppActive: true
+        )
+        XCTAssertEqual(e1.count, 1)
+        XCTAssertEqual(e1[0].itemKey, "linux:%14")
+        XCTAssertEqual(e1[0].reason, .waiting)
+
+        // Steady-state repeated poll -> zero duplicate notifications.
+        let e2 = evaluator.evaluate(
+            items: [
+                makeAgent(key: "linux:%14", pane: basePane, state: .waiting),
+                makeAgent(key: "local:%1", pane: otherPane, state: .idle),
+            ],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(e2.isEmpty)
+
+        // Transition to unreadDone on foreground active pane -> suppressed while app is active.
+        let e3 = evaluator.evaluate(
+            items: [
+                makeAgent(key: "linux:%14", pane: basePane, state: .running),
+                makeAgent(key: "local:%1", pane: otherPane, state: .done, unreadDone: true),
+            ],
+            isMuted: false,
+            activeKey: "local:%1",
+            isAppActive: true
+        )
+        XCTAssertTrue(e3.isEmpty)
+
+        // Transition to unreadDone on background pane while muted -> suppressed, AND unmuting does not replay.
+        let e4 = evaluator.evaluate(
+            items: [
+                makeAgent(key: "linux:%14", pane: basePane, state: .done, unreadDone: true),
+                makeAgent(key: "local:%1", pane: otherPane, state: .idle),
+            ],
+            isMuted: true,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(e4.isEmpty)
+
+        let e5 = evaluator.evaluate(
+            items: [
+                makeAgent(key: "linux:%14", pane: basePane, state: .done, unreadDone: true),
+                makeAgent(key: "local:%1", pane: otherPane, state: .idle),
+            ],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(e5.isEmpty)
+
+        // Reset to running then back to waiting -> triggers again!
+        _ = evaluator.evaluate(
+            items: [makeAgent(key: "linux:%14", pane: basePane, state: .running)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        let e6 = evaluator.evaluate(
+            items: [makeAgent(key: "linux:%14", pane: basePane, state: .waiting)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertEqual(e6.count, 1)
+        XCTAssertEqual(e6[0].reason, .waiting)
+
+        // Guard rejects XCTest and non-.app bundles.
+        XCTAssertFalse(NotificationManager.canUseSystemNotificationCenter(
+            environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"],
+            bundleIdentifier: "com.nekox.app",
+            bundleURL: URL(fileURLWithPath: "/Applications/Nekox.app")
+        ))
+        XCTAssertFalse(NotificationManager.canUseSystemNotificationCenter(
+            environment: [:],
+            bundleIdentifier: nil,
+            bundleURL: URL(fileURLWithPath: "/Applications/Nekox.app")
+        ))
+        XCTAssertFalse(NotificationManager.canUseSystemNotificationCenter(
+            environment: [:],
+            bundleIdentifier: "com.nekox.cli",
+            bundleURL: URL(fileURLWithPath: "/usr/local/bin/nekox")
+        ))
+        XCTAssertTrue(NotificationManager.canUseSystemNotificationCenter(
+            environment: [:],
+            bundleIdentifier: "com.nekox.app",
+            bundleURL: URL(fileURLWithPath: "/Applications/Nekox.app")
+        ))
+    }
+}

@@ -69,17 +69,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let tabPool: TabSurfacePool
     public let stageViewController: StageViewController
     public let focusRouter: FocusRouter
+    public let notificationManager = NotificationManager()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
 
     public private(set) var focusZone: FocusZone = .sidebar
     public private(set) var sidebarWidth: CGFloat
     public private(set) var isZenMode: Bool = false
 
+    private enum ActiveOverlay {
+        case search(SearchPaletteModel)
+        case killConfirm(KillConfirmModel)
+        case textPrompt(TextPromptModel)
+        case hiddenManager(HiddenManagerModel)
+        case help
+
+        @MainActor var kind: OverlayKind {
+            switch self {
+            case .search: .search
+            case .killConfirm: .killConfirm
+            case let .textPrompt(model): model.overlayKind
+            case .hiddenManager: .hiddenManager
+            case .help: .help
+            }
+        }
+    }
+
     private let splitViewController = NekoxSplitViewController()
     private let sidebarVC = SidebarContainerViewController()
     private let sidebarSplitItem: NSSplitViewItem
     private let stageSplitItem: NSSplitViewItem
 
+    private var activeOverlay: ActiveOverlay?
+    private var previousFocusZone: FocusZone = .sidebar
+    private var killPreviewTask: Task<Void, Never>?
     private var appearanceObservation: NSKeyValueObservation?
     private var didShutdown = false
     private var isProgrammaticResize = false
@@ -188,6 +210,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stage.onFocusTerminal = { [weak self] in
             self?.focusTerminal()
         }
+        stage.onOpenSearch = { [weak self] in
+            self?.openSearchPalette()
+        }
+
+        notificationManager.onSelectItemKey = { [weak self] key in
+            self?.activateItemFromNotification(key: key)
+        }
 
         appState.onPreviewDebounced = { [weak self] item in
             guard let self else { return }
@@ -202,6 +231,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
             self.sidebarNav.sync(with: self.appState.projection)
+            self.syncActiveOverlayData()
+            let activeNotificationKey: String? = (self.focusZone == .terminal && NSApp.isActive)
+                ? (self.tabPool.activeTab?.itemKey ?? self.appState.activeKey)
+                : nil
+            _ = self.notificationManager.processSnapshots(
+                snapshots,
+                hiddenStore: self.appState.hiddenStore,
+                isMuted: self.appState.notificationsMuted,
+                activeKey: activeNotificationKey,
+                isAppActive: NSApp.isActive
+            )
             self.refreshAllChrome()
         }
 
@@ -238,6 +278,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         focusSidebar()
         activeFocusRouter?.start()
+        notificationManager.start()
         if startPolling {
             appState.startPollingLoop()
         }
@@ -246,6 +287,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Focus & Zen Mode
 
     public func focusSidebar() {
+        clearOverlayState()
         if isZenMode {
             setZenMode(false)
         }
@@ -257,6 +299,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func focusTerminal() {
+        clearOverlayState()
         focusZone = .terminal
         activeFocusRouter?.zone = .terminal
         stageViewController.focusZone = .terminal
@@ -265,6 +308,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func toggleZenMode() {
+        clearOverlayState()
         setZenMode(!isZenMode)
     }
 
@@ -319,6 +363,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
+        renderActiveOverlay()
         refreshSidebar()
         onAppearanceModeDidChange?(mode)
     }
@@ -344,6 +389,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         activeFocusRouter?.stop()
         focusRouter.stop()
+        killPreviewTask?.cancel()
+        killPreviewTask = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
 
@@ -355,6 +402,453 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             await ccManager.shutdown()
         }
         try? appState.hiddenStore.save()
+    }
+
+    // MARK: - Overlays
+
+    public func openSearchPalette() {
+        if case let .search(model) = activeOverlay {
+            model.focusTrigger &+= 1
+            return
+        }
+        let model = SearchPaletteModel(
+            items: makeSearchCandidates(),
+            includeHidden: appState.peekHidden,
+            showBareShells: appState.showBareShells
+        )
+        presentOverlay(.search(model))
+    }
+
+    public func dismissOverlay() {
+        guard activeOverlay != nil else { return }
+        let restoreZone = previousFocusZone
+        clearOverlayState()
+        switch restoreZone {
+        case .terminal:
+            focusTerminal()
+        case .sidebar, .overlay:
+            focusSidebar()
+        }
+    }
+
+    private func presentOverlay(_ overlay: ActiveOverlay) {
+        if activeOverlay == nil {
+            previousFocusZone = (focusZone == .terminal) ? .terminal : .sidebar
+        }
+        killPreviewTask?.cancel()
+        killPreviewTask = nil
+        activeOverlay = overlay
+
+        let zone: FocusZone = .overlay(overlay.kind)
+        focusZone = zone
+        activeFocusRouter?.zone = zone
+        stageViewController.focusZone = zone
+        renderActiveOverlay()
+        refreshSidebar()
+    }
+
+    private func clearOverlayState() {
+        killPreviewTask?.cancel()
+        killPreviewTask = nil
+        activeOverlay = nil
+        stageViewController.setOverlayView(nil)
+    }
+
+    private func makeSearchCandidates() -> [ProjectedItem] {
+        var out: [ProjectedItem] = []
+        let showBare = appState.showBareShells
+        let includeHidden = appState.peekHidden
+        for snap in appState.snapshots {
+            for var item in snap.items {
+                if !showBare && !item.provider.isAgent {
+                    continue
+                }
+                if let custom = appState.hiddenStore.customName(for: item.key) {
+                    item.displayName = custom
+                }
+                let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
+                if isHidden && !includeHidden {
+                    continue
+                }
+                out.append(ProjectedItem(
+                    item: item,
+                    hiddenReason: reason,
+                    isPinned: appState.hiddenStore.isPinned(item.key),
+                    isUnread: item.unreadDone || item.state == .waiting || item.state == .done
+                ))
+            }
+        }
+        return out
+    }
+
+    private func syncActiveOverlayData() {
+        guard let activeOverlay else { return }
+        switch activeOverlay {
+        case let .search(model):
+            model.updateCandidates(
+                makeSearchCandidates(),
+                includeHidden: appState.peekHidden,
+                showBareShells: appState.showBareShells
+            )
+        case let .hiddenManager(model):
+            model.sync(from: appState.hiddenStore)
+        case .killConfirm, .textPrompt, .help:
+            break
+        }
+    }
+
+    private func renderActiveOverlay() {
+        guard let activeOverlay else {
+            stageViewController.setOverlayView(nil)
+            return
+        }
+        let palette = themeRegistry.activePalette
+        switch activeOverlay {
+        case let .search(model):
+            stageViewController.setOverlayView(AnyView(
+                SearchPaletteView(
+                    model: model,
+                    palette: palette,
+                    onSelectItem: { [weak self] item in
+                        self?.commitSearchItem(item)
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .killConfirm(model):
+            stageViewController.setOverlayView(AnyView(
+                KillConfirmView(
+                    model: model,
+                    palette: palette,
+                    onConfirm: { [weak self] in
+                        self?.executeKillConfirm(model)
+                    },
+                    onCancel: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .textPrompt(model):
+            stageViewController.setOverlayView(AnyView(
+                TextPromptOverlayView(
+                    model: model,
+                    palette: palette,
+                    onConfirm: { [weak self] in
+                        self?.executeTextPrompt(model)
+                    },
+                    onCancel: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .hiddenManager(model):
+            stageViewController.setOverlayView(AnyView(
+                HiddenManagerView(
+                    model: model,
+                    palette: palette,
+                    onQuickAdd: { [weak self] kind in
+                        guard let self else { return }
+                        if model.quickAdd(kind, in: self.appState, persist: true) {
+                            self.sidebarNav.sync(with: self.appState.projection)
+                            self.refreshAllChrome()
+                        }
+                    },
+                    onDeleteRule: { [weak self] rule in
+                        guard let self else { return }
+                        if model.delete(rule: rule, in: self.appState, persist: true) {
+                            self.sidebarNav.sync(with: self.appState.projection)
+                            self.refreshAllChrome()
+                        }
+                    },
+                    onClearAll: { [weak self] in
+                        guard let self else { return }
+                        model.clearAll(in: self.appState, persist: true)
+                        self.sidebarNav.sync(with: self.appState.projection)
+                        self.refreshAllChrome()
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case .help:
+            stageViewController.setOverlayView(AnyView(
+                HelpOverlayView(
+                    palette: palette,
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        }
+    }
+
+    private func commitSearchItem(_ item: AgentItem) {
+        clearOverlayState()
+        _ = sidebarNav.selectItem(key: item.key, appState: appState, persist: true)
+        handleSidebarCommand(.commitAndFocus(item))
+    }
+
+    private func openKillConfirmForSelection() {
+        guard let item = targetItemForOps() else { return }
+        let host = resolveHostConfig(for: item)
+        let model = KillConfirmModel(item: item, host: host)
+        presentOverlay(.killConfirm(model))
+
+        killPreviewTask = Task { @MainActor [weak self, weak model] in
+            guard let self, let model else { return }
+            do {
+                let snap = try await self.appState.discoveryEngine.fetchPaneProcessSnapshot(
+                    host: host,
+                    paneID: item.pane.paneID
+                )
+                guard !Task.isCancelled else { return }
+                let resolvedPID = snap.panePID > 0 ? snap.panePID : item.pane.panePID
+                let resolvedTTY = snap.paneTTY.isEmpty ? item.pane.paneTTY : snap.paneTTY
+                model.preview = ProcessTreePreview.build(
+                    panePID: resolvedPID,
+                    paneTTY: resolvedTTY,
+                    nodes: snap.processTree,
+                    fallbackCommand: item.pane.fgCommand
+                )
+            } catch {
+                guard !Task.isCancelled else { return }
+                if item.pane.panePID > 0 {
+                    model.preview = ProcessTreePreview.build(
+                        panePID: item.pane.panePID,
+                        paneTTY: item.pane.paneTTY,
+                        nodes: [],
+                        fallbackCommand: item.pane.fgCommand
+                    )
+                }
+            }
+            model.isLoadingPreview = false
+        }
+    }
+
+    private func executeKillConfirm(_ model: KillConfirmModel) {
+        guard !model.isExecuting else { return }
+        model.isExecuting = true
+        model.errorMessage = nil
+        let targetKey = model.item.key
+        let paneID = model.item.pane.paneID
+        let host = model.host
+
+        Task { @MainActor [weak self, weak model] in
+            guard let self else { return }
+            do {
+                try await self.appState.discoveryEngine.killPane(host: host, paneID: paneID)
+                self.stageViewController.closeTabs(matchingItemKey: targetKey)
+                self.clearOverlayState()
+                self.focusSidebar()
+                await self.appState.refreshNow()
+            } catch {
+                model?.isExecuting = false
+                model?.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func openRenameDisplayNamePrompt() {
+        guard let row = sidebarNav.selectedRow else { return }
+        switch row {
+        case let .pinnedItem(p),
+             let .unreadItem(p),
+             let .treeItem(p, _, _),
+             let .statusItem(p):
+            presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: p.item))))
+        case let .session(session):
+            guard let host = appState.config.hosts.first(where: { $0.id == session.hostID }) else { return }
+            presentOverlay(.textPrompt(TextPromptModel(kind: .renameSession(host: host, oldName: session.name))))
+        case .host:
+            break
+        }
+    }
+
+    private func openRenameWindowPrompt() {
+        guard let item = targetItemForOps() else { return }
+        let host = resolveHostConfig(for: item)
+        presentOverlay(.textPrompt(TextPromptModel(kind: .renameWindow(item: item, host: host))))
+    }
+
+    private func openNewWindowPrompt() {
+        guard let row = sidebarNav.selectedRow else {
+            if let host = appState.config.hosts.first {
+                presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: host))))
+            }
+            return
+        }
+        switch row {
+        case let .host(hostGroup):
+            presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: hostGroup.host))))
+        case let .session(session):
+            if let host = appState.config.hosts.first(where: { $0.id == session.hostID }) {
+                presentOverlay(.textPrompt(TextPromptModel(kind: .newWindow(host: host, sessionName: session.name, cwd: "~"))))
+            }
+        case let .pinnedItem(p),
+             let .unreadItem(p),
+             let .treeItem(p, _, _),
+             let .statusItem(p):
+            let host = resolveHostConfig(for: p.item)
+            presentOverlay(.textPrompt(TextPromptModel(
+                kind: .newWindow(host: host, sessionName: p.item.pane.session, cwd: p.item.pane.cwd)
+            )))
+        }
+    }
+
+    private func openNewSessionPrompt() {
+        let host: HostConfig? = {
+            if let row = sidebarNav.selectedRow {
+                switch row {
+                case let .host(h): return h.host
+                case let .session(s): return appState.config.hosts.first(where: { $0.id == s.hostID })
+                case let .pinnedItem(p),
+                     let .unreadItem(p),
+                     let .treeItem(p, _, _),
+                     let .statusItem(p):
+                    return resolveHostConfig(for: p.item)
+                }
+            }
+            return appState.config.hosts.first
+        }()
+        guard let host else { return }
+        presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: host))))
+    }
+
+    private func executeTextPrompt(_ model: TextPromptModel) {
+        guard !model.isSubmitting else { return }
+        let trimmed = model.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.errorMessage = nil
+
+        switch model.kind {
+        case let .renameAgent(item):
+            do {
+                try appState.setCustomName(trimmed.isEmpty ? nil : trimmed, for: item.key, persist: true)
+                sidebarNav.sync(with: appState.projection)
+                tabPool.syncSnapshots(appState.snapshots, hiddenStore: appState.hiddenStore)
+                dismissOverlay()
+                refreshAllChrome()
+            } catch {
+                model.errorMessage = error.localizedDescription
+            }
+
+        case let .renameSession(host, oldName):
+            guard !trimmed.isEmpty else {
+                model.errorMessage = "名称不能为空"
+                return
+            }
+            model.isSubmitting = true
+            Task { @MainActor [weak self, weak model] in
+                guard let self else { return }
+                do {
+                    try await self.appState.discoveryEngine.renameSession(
+                        host: host,
+                        oldName: oldName,
+                        newName: trimmed
+                    )
+                    self.dismissOverlay()
+                    await self.appState.refreshNow()
+                } catch {
+                    model?.isSubmitting = false
+                    model?.errorMessage = error.localizedDescription
+                }
+            }
+
+        case let .renameWindow(item, host):
+            guard !trimmed.isEmpty else {
+                model.errorMessage = "名称不能为空"
+                return
+            }
+            model.isSubmitting = true
+            Task { @MainActor [weak self, weak model] in
+                guard let self else { return }
+                do {
+                    try await self.appState.discoveryEngine.renameWindow(
+                        host: host,
+                        paneID: item.pane.paneID,
+                        newName: trimmed
+                    )
+                    self.dismissOverlay()
+                    await self.appState.refreshNow()
+                } catch {
+                    model?.isSubmitting = false
+                    model?.errorMessage = error.localizedDescription
+                }
+            }
+
+        case let .newWindow(host, sessionName, cwd):
+            let finalWindow = trimmed.isEmpty ? "shell" : trimmed
+            model.isSubmitting = true
+            Task { @MainActor [weak self, weak model] in
+                guard let self else { return }
+                do {
+                    let createdPane = try await self.appState.discoveryEngine.createWindow(
+                        host: host,
+                        sessionName: sessionName,
+                        windowName: finalWindow,
+                        cwd: cwd
+                    )
+                    let createdKey = "\(host.id):\(createdPane.paneID)"
+                    self.clearOverlayState()
+                    await self.appState.refreshNow()
+                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
+                        self.handleSidebarCommand(.commitAndFocus(createdItem))
+                    } else {
+                        self.focusSidebar()
+                    }
+                } catch {
+                    model?.isSubmitting = false
+                    model?.errorMessage = error.localizedDescription
+                }
+            }
+
+        case let .newSession(host):
+            let finalSession = trimmed.isEmpty ? "work" : trimmed
+            model.isSubmitting = true
+            Task { @MainActor [weak self, weak model] in
+                guard let self else { return }
+                do {
+                    let createdPane = try await self.appState.discoveryEngine.createSession(
+                        host: host,
+                        sessionName: finalSession,
+                        windowName: "shell"
+                    )
+                    let createdKey = "\(host.id):\(createdPane.paneID)"
+                    self.clearOverlayState()
+                    await self.appState.refreshNow()
+                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
+                        self.handleSidebarCommand(.commitAndFocus(createdItem))
+                    } else {
+                        self.focusSidebar()
+                    }
+                } catch {
+                    model?.isSubmitting = false
+                    model?.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func activateItemFromNotification(key: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        clearOverlayState()
+        if let item = sidebarNav.selectItem(key: key, appState: appState, persist: true) {
+            handleSidebarCommand(.commitAndFocus(item))
+        }
+    }
+
+    private func targetItemForOps() -> AgentItem? {
+        if let selected = sidebarNav.selectedItem {
+            return selected
+        }
+        return tabPool.activeTab?.item
+    }
+
+    private func resolveHostConfig(for item: AgentItem) -> HostConfig {
+        appState.config.hosts.first(where: { $0.id == item.pane.hostID }) ?? item.pane.hostConfig
     }
 
     // MARK: - Action Dispatch
@@ -375,24 +869,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .resetSidebarWidth:
             resetSidebarWidth()
         case .newLocalTab:
+            clearOverlayState()
             stageViewController.newLocalTab()
             focusTerminal()
         case .closeCurrentPaneOrTab:
+            clearOverlayState()
             stageViewController.closeFocusedPaneOrTab()
             refreshAllChrome()
         case .previousTab:
+            clearOverlayState()
             stageViewController.selectPreviousTab()
             refreshAllChrome()
         case .nextTab:
+            clearOverlayState()
             stageViewController.selectNextTab()
             refreshAllChrome()
         case let .selectTab(index):
+            clearOverlayState()
             stageViewController.selectTab(at: index, focusTerminal: true)
             focusTerminal()
         case .splitHorizontal:
             stageViewController.splitFocused(axis: .horizontal)
         case .splitVertical:
             stageViewController.splitFocused(axis: .vertical)
+        case .openSearchPalette:
+            openSearchPalette()
         case .quitApp:
             NSApp.terminate(nil)
 
@@ -443,6 +944,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.cycleHostFilter(appState: appState))
         case .sidebarToggleGrouping:
             handleSidebarCommand(sidebarNav.toggleGrouping(appState: appState))
+        case .sidebarOpenSearch:
+            openSearchPalette()
+        case .sidebarHideOrUnhide:
+            handleSidebarCommand(sidebarNav.handleHideOrUnhide(appState: appState))
+        case .sidebarUndoHide:
+            handleSidebarCommand(sidebarNav.handleUndoHide(appState: appState))
+        case .sidebarTogglePeekHidden:
+            handleSidebarCommand(sidebarNav.handleTogglePeekHidden(appState: appState))
+        case .sidebarOpenHiddenManager:
+            let ctx = HiddenQuickAddContext.from(row: sidebarNav.selectedRow)
+            presentOverlay(.hiddenManager(HiddenManagerModel(store: appState.hiddenStore, quickAddContext: ctx)))
+        case .sidebarRenameDisplayName:
+            openRenameDisplayNamePrompt()
+        case .sidebarRenameWindow:
+            openRenameWindowPrompt()
+        case .sidebarNewWindow:
+            openNewWindowPrompt()
+        case .sidebarNewSession:
+            openNewSessionPrompt()
+        case .sidebarSendEscape:
+            if let item = targetItemForOps() {
+                let host = resolveHostConfig(for: item)
+                let paneID = item.pane.paneID
+                Task { @MainActor [weak self] in
+                    try? await self?.appState.discoveryEngine.sendEscape(host: host, paneID: paneID)
+                }
+            }
+        case .sidebarKillPane:
+            openKillConfirmForSelection()
+        case .sidebarToggleMute:
+            appState.toggleNotificationsMuted()
+            notificationManager.setMuted(appState.notificationsMuted)
+            refreshSidebar()
+        case .sidebarToggleHelp:
+            if case .help = activeOverlay {
+                dismissOverlay()
+            } else {
+                presentOverlay(.help)
+            }
         case .sidebarShrinkWidth:
             adjustSidebarWidth(by: -Self.sidebarWidthStep)
         case .sidebarWidenWidth:
@@ -453,6 +993,68 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             setZenMode(true)
         case .sidebarQuit:
             NSApp.terminate(nil)
+
+        // Overlay actions
+        case .overlayDismiss:
+            dismissOverlay()
+        case .overlayConfirm:
+            guard let activeOverlay else { break }
+            switch activeOverlay {
+            case let .search(model):
+                if let item = model.selectedItem() {
+                    commitSearchItem(item)
+                }
+            case let .killConfirm(model):
+                executeKillConfirm(model)
+            case let .textPrompt(model):
+                executeTextPrompt(model)
+            case .hiddenManager, .help:
+                break
+            }
+        case .overlayMoveUp:
+            guard let activeOverlay else { break }
+            switch activeOverlay {
+            case let .search(model):
+                model.moveUp()
+            case let .hiddenManager(model):
+                model.moveUp()
+            case .killConfirm, .textPrompt, .help:
+                break
+            }
+        case .overlayMoveDown:
+            guard let activeOverlay else { break }
+            switch activeOverlay {
+            case let .search(model):
+                model.moveDown()
+            case let .hiddenManager(model):
+                model.moveDown()
+            case .killConfirm, .textPrompt, .help:
+                break
+            }
+        case .overlaySearchNextAttention:
+            if case let .search(model) = activeOverlay {
+                model.jumpNextAttention()
+            }
+        case .overlayHiddenDelete:
+            if case let .hiddenManager(model) = activeOverlay {
+                if model.deleteSelected(in: appState, persist: true) {
+                    sidebarNav.sync(with: appState.projection)
+                    refreshAllChrome()
+                }
+            }
+        case let .overlayHiddenAddRule(kind):
+            if case let .hiddenManager(model) = activeOverlay {
+                if model.quickAdd(kind, in: appState, persist: true) {
+                    sidebarNav.sync(with: appState.projection)
+                    refreshAllChrome()
+                }
+            }
+        case .overlayHiddenClearAll:
+            if case let .hiddenManager(model) = activeOverlay {
+                model.clearAll(in: appState, persist: true)
+                sidebarNav.sync(with: appState.projection)
+                refreshAllChrome()
+            }
         }
     }
 
@@ -530,6 +1132,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             onCycleHostFilter: { [weak self] in
                 guard let self else { return }
                 self.handleSidebarCommand(self.sidebarNav.cycleHostFilter(appState: self.appState))
+            },
+            onTogglePeekHidden: { [weak self] in
+                guard let self else { return }
+                self.handleSidebarCommand(self.sidebarNav.handleTogglePeekHidden(appState: self.appState))
+            },
+            onToggleMute: { [weak self] in
+                guard let self else { return }
+                self.appState.toggleNotificationsMuted()
+                self.notificationManager.setMuted(self.appState.notificationsMuted)
+                self.refreshSidebar()
+            },
+            onOpenHelp: { [weak self] in
+                guard let self else { return }
+                self.presentOverlay(.help)
             }
         )
         sidebarVC.update(sidebarView: view)

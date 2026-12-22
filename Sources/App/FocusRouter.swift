@@ -10,7 +10,17 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case hiddenManager
     case help
     case newSession
+    case newWindow
     case themePicker
+
+    public var isTextInput: Bool {
+        switch self {
+        case .search, .renameAgent, .renameWindow, .newSession, .newWindow:
+            true
+        case .killConfirm, .hiddenManager, .help, .themePicker:
+            false
+        }
+    }
 }
 
 public enum FocusZone: Sendable, Equatable {
@@ -34,6 +44,7 @@ public enum FocusAction: Equatable, Sendable {
     case selectTab(Int) // 0-based (Cmd+1 -> 0 .. Cmd+9 -> 8)
     case splitHorizontal
     case splitVertical
+    case openSearchPalette
     case quitApp
 
     // Sidebar-only actions (IME-immune: matched by physical keyCode / charactersIgnoringModifiers)
@@ -59,11 +70,34 @@ public enum FocusAction: Equatable, Sendable {
     case sidebarFilterIdle
     case sidebarCycleHostFilter
     case sidebarToggleGrouping
+    case sidebarOpenSearch
+    case sidebarHideOrUnhide
+    case sidebarUndoHide
+    case sidebarTogglePeekHidden
+    case sidebarOpenHiddenManager
+    case sidebarRenameDisplayName
+    case sidebarRenameWindow
+    case sidebarNewWindow
+    case sidebarNewSession
+    case sidebarSendEscape
+    case sidebarKillPane
+    case sidebarToggleMute
+    case sidebarToggleHelp
     case sidebarShrinkWidth
     case sidebarWidenWidth
     case sidebarResetWidth
     case sidebarCollapseZen
     case sidebarQuit
+
+    // Overlay actions
+    case overlayDismiss
+    case overlayConfirm
+    case overlayMoveUp
+    case overlayMoveDown
+    case overlaySearchNextAttention
+    case overlayHiddenDelete
+    case overlayHiddenAddRule(HiddenRuleKind)
+    case overlayHiddenClearAll
 }
 
 public struct KeyEventSnapshot: Sendable, Equatable {
@@ -72,24 +106,29 @@ public struct KeyEventSnapshot: Sendable, Equatable {
     public let charactersIgnoringModifiers: String?
     /// Stored for diagnostics/compatibility only; NEVER consulted when matching shortcuts.
     public let characters: String?
+    public let hasMarkedText: Bool
 
     public init(
         keyCode: UInt16,
         modifierFlags: NSEvent.ModifierFlags,
         charactersIgnoringModifiers: String? = nil,
-        characters: String? = nil
+        characters: String? = nil,
+        hasMarkedText: Bool = false
     ) {
         self.keyCode = keyCode
         self.modifierFlags = modifierFlags
         self.charactersIgnoringModifiers = charactersIgnoringModifiers
         self.characters = characters
+        self.hasMarkedText = hasMarkedText
     }
 
+    @MainActor
     public init(event: NSEvent) {
         self.keyCode = event.keyCode
         self.modifierFlags = event.modifierFlags
         self.charactersIgnoringModifiers = event.charactersIgnoringModifiers
         self.characters = event.characters
+        self.hasMarkedText = (event.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
     }
 }
 
@@ -131,14 +170,22 @@ public final class FocusRouter {
                 self.onAction(action)
                 return nil
             }
-            if case .sidebar = self.zone {
+            switch self.zone {
+            case .sidebar:
                 // Suppress AppKit beep on unbound plain keys while letting Cmd+M/Cmd+H work.
                 let relevant = snapshot.modifierFlags.intersection([.command, .control, .option])
                 if !relevant.contains(.command) {
                     return nil
                 }
+            case let .overlay(kind) where !kind.isTextInput:
+                let relevant = snapshot.modifierFlags.intersection([.command, .control, .option])
+                if !relevant.contains(.command) {
+                    return nil
+                }
+            default:
+                break
             }
-            // In `.terminal` (and `.overlay`), return event 100% untouched.
+            // In `.terminal` and text-input overlays, return event 100% untouched.
             return event
         }
     }
@@ -150,18 +197,23 @@ public final class FocusRouter {
         }
     }
 
-    /// Pure dual-zone key router:
+    /// Pure multi-zone key router:
     /// 1. Global hotkeys always win regardless of focus zone.
-    /// 2. `.terminal` and `.overlay` pass all non-global keys straight through.
-    /// 3. `.sidebar` matches single keys via physical `keyCode` (IME-immune).
+    /// 2. `.overlay(kind)` delegates to text-input-safe or IME-immune overlay routing.
+    /// 3. `.terminal` passes all non-global keys straight through.
+    /// 4. `.sidebar` matches single keys via physical `keyCode` (IME-immune).
     public nonisolated static func route(_ snapshot: KeyEventSnapshot, zone: FocusZone) -> FocusAction? {
         if let global = matchGlobalShortcut(snapshot) {
             return global
         }
-        guard case .sidebar = zone else {
+        switch zone {
+        case let .overlay(kind):
+            return matchOverlayAction(snapshot, kind: kind)
+        case .terminal:
             return nil
+        case .sidebar:
+            return matchSidebarAction(snapshot)
         }
-        return matchSidebarAction(snapshot)
     }
 
     public nonisolated static func matchGlobalShortcut(_ snapshot: KeyEventSnapshot) -> FocusAction? {
@@ -208,6 +260,8 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .newLocalTab }
             if keyCode == kVK_ANSI_W || lowerChar == "w" { return .closeCurrentPaneOrTab }
             if keyCode == kVK_ANSI_D || lowerChar == "d" { return .splitHorizontal }
+            if keyCode == kVK_ANSI_K || lowerChar == "k" { return .openSearchPalette }
+            if keyCode == kVK_ANSI_P || lowerChar == "p" { return .openSearchPalette }
             if keyCode == kVK_ANSI_Q || lowerChar == "q" { return .quitApp }
             if let digitIndex = digitIndex(keyCode: keyCode, lowerChar: lowerChar) {
                 return .selectTab(digitIndex)
@@ -216,6 +270,121 @@ public final class FocusRouter {
         }
 
         return nil
+    }
+
+    public nonisolated static func matchOverlayAction(_ snapshot: KeyEventSnapshot, kind: OverlayKind) -> FocusAction? {
+        let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        let mods = snapshot.modifierFlags.intersection(relevant)
+        let keyCode = Int(snapshot.keyCode)
+        let lowerChar = snapshot.charactersIgnoringModifiers?.lowercased()
+
+        if kind.isTextInput {
+            // Never steal keys while Chinese/Japanese/Korean IME has active marked text.
+            if snapshot.hasMarkedText {
+                return nil
+            }
+            if mods.isEmpty {
+                switch keyCode {
+                case kVK_Escape:
+                    return .overlayDismiss
+                case kVK_Return, kVK_ANSI_KeypadEnter:
+                    return .overlayConfirm
+                case kVK_UpArrow where kind == .search:
+                    return .overlayMoveUp
+                case kVK_DownArrow where kind == .search:
+                    return .overlayMoveDown
+                case kVK_Tab where kind == .search:
+                    return .overlaySearchNextAttention
+                default:
+                    if kind == .search && lowerChar == "\t" {
+                        return .overlaySearchNextAttention
+                    }
+                    return nil
+                }
+            }
+            if kind == .search && mods == [.control] {
+                if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
+                if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
+            }
+            return nil
+        }
+
+        // Non-text overlays use IME-immune physical keyCode routing.
+        switch kind {
+        case .killConfirm:
+            guard mods.isEmpty else { return nil }
+            switch keyCode {
+            case kVK_ANSI_Y, kVK_Return, kVK_ANSI_KeypadEnter:
+                return .overlayConfirm
+            case kVK_Escape, kVK_ANSI_N:
+                return .overlayDismiss
+            default:
+                if lowerChar == "y" { return .overlayConfirm }
+                if lowerChar == "n" { return .overlayDismiss }
+                return nil
+            }
+
+        case .hiddenManager:
+            if mods == [.shift] {
+                if keyCode == kVK_ANSI_C || lowerChar == "c" {
+                    return .overlayHiddenClearAll
+                }
+                return nil
+            }
+            guard mods.isEmpty else { return nil }
+            switch keyCode {
+            case kVK_ANSI_J, kVK_DownArrow:
+                return .overlayMoveDown
+            case kVK_ANSI_K, kVK_UpArrow:
+                return .overlayMoveUp
+            case kVK_ANSI_D, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Delete, kVK_ForwardDelete:
+                return .overlayHiddenDelete
+            case kVK_ANSI_1:
+                return .overlayHiddenAddRule(.pane)
+            case kVK_ANSI_2:
+                return .overlayHiddenAddRule(.session)
+            case kVK_ANSI_3:
+                return .overlayHiddenAddRule(.host)
+            case kVK_ANSI_4:
+                return .overlayHiddenAddRule(.provider)
+            case kVK_Escape:
+                return .overlayDismiss
+            default:
+                switch lowerChar {
+                case "j": return .overlayMoveDown
+                case "k": return .overlayMoveUp
+                case "d": return .overlayHiddenDelete
+                case "1": return .overlayHiddenAddRule(.pane)
+                case "2": return .overlayHiddenAddRule(.session)
+                case "3": return .overlayHiddenAddRule(.host)
+                case "4": return .overlayHiddenAddRule(.provider)
+                default: return nil
+                }
+            }
+
+        case .help:
+            if mods == [.shift] {
+                if keyCode == kVK_ANSI_Slash || lowerChar == "?" || lowerChar == "/" {
+                    return .overlayDismiss
+                }
+                return nil
+            }
+            guard mods.isEmpty else { return nil }
+            if keyCode == kVK_Escape || keyCode == kVK_ANSI_Q || lowerChar == "q" || lowerChar == "?" {
+                return .overlayDismiss
+            }
+            return nil
+
+        case .themePicker:
+            guard mods.isEmpty else { return nil }
+            if keyCode == kVK_Escape {
+                return .overlayDismiss
+            }
+            return nil
+
+        case .search, .renameAgent, .renameWindow, .newSession, .newWindow:
+            return nil
+        }
     }
 
     public nonisolated static func matchSidebarAction(_ snapshot: KeyEventSnapshot) -> FocusAction? {
@@ -232,14 +401,16 @@ public final class FocusRouter {
             return nil
         }
 
-        // Shifted single keys (`G` and `Z`)
+        // Shifted single keys (`G`, `Z`, `H`, `R`, `N`, `K`, `M`, `?`)
         if mods == [.shift] {
-            if keyCode == kVK_ANSI_G || lowerChar == "g" {
-                return .sidebarJumpBottom
-            }
-            if keyCode == kVK_ANSI_Z || lowerChar == "z" {
-                return .sidebarToggleCollapseAll
-            }
+            if keyCode == kVK_ANSI_G || lowerChar == "g" { return .sidebarJumpBottom }
+            if keyCode == kVK_ANSI_Z || lowerChar == "z" { return .sidebarToggleCollapseAll }
+            if keyCode == kVK_ANSI_H || lowerChar == "h" { return .sidebarTogglePeekHidden }
+            if keyCode == kVK_ANSI_R || lowerChar == "r" { return .sidebarRenameWindow }
+            if keyCode == kVK_ANSI_N || lowerChar == "n" { return .sidebarNewSession }
+            if keyCode == kVK_ANSI_K || lowerChar == "k" { return .sidebarKillPane }
+            if keyCode == kVK_ANSI_M || lowerChar == "m" { return .sidebarToggleMute }
+            if keyCode == kVK_ANSI_Slash || lowerChar == "?" || lowerChar == "/" { return .sidebarToggleHelp }
             return nil
         }
 
@@ -267,6 +438,13 @@ public final class FocusRouter {
         case kVK_ANSI_I: return .sidebarFilterIdle
         case kVK_ANSI_F: return .sidebarCycleHostFilter
         case kVK_ANSI_O: return .sidebarToggleGrouping
+        case kVK_ANSI_Slash: return .sidebarOpenSearch
+        case kVK_ANSI_H: return .sidebarHideOrUnhide
+        case kVK_ANSI_U: return .sidebarUndoHide
+        case kVK_ANSI_V: return .sidebarOpenHiddenManager
+        case kVK_ANSI_R: return .sidebarRenameDisplayName
+        case kVK_ANSI_N: return .sidebarNewWindow
+        case kVK_ANSI_X: return .sidebarSendEscape
         case kVK_ANSI_LeftBracket: return .sidebarShrinkWidth
         case kVK_ANSI_RightBracket: return .sidebarWidenWidth
         case kVK_ANSI_Equal: return .sidebarResetWidth
@@ -296,6 +474,14 @@ public final class FocusRouter {
             case "i": return .sidebarFilterIdle
             case "f": return .sidebarCycleHostFilter
             case "o": return .sidebarToggleGrouping
+            case "/": return .sidebarOpenSearch
+            case "h": return .sidebarHideOrUnhide
+            case "u": return .sidebarUndoHide
+            case "v": return .sidebarOpenHiddenManager
+            case "r": return .sidebarRenameDisplayName
+            case "n": return .sidebarNewWindow
+            case "x": return .sidebarSendEscape
+            case "?": return .sidebarToggleHelp
             case "[": return .sidebarShrinkWidth
             case "]": return .sidebarWidenWidth
             case "=": return .sidebarResetWidth

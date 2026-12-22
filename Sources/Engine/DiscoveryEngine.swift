@@ -473,6 +473,55 @@ public actor DiscoveryEngine {
 
     // MARK: - Control Actions
 
+    public func fetchPaneProcessSnapshot(
+        host: HostConfig,
+        paneID: String,
+        timeout: TimeInterval = 2.5
+    ) async throws -> (panePID: Int, paneTTY: String, processTree: [ProcNode]) {
+        let script = try DiscoveryScripts.buildPaneProcessPreviewScript(
+            tmuxBin: host.effectiveTmuxBin,
+            paneID: paneID
+        )
+        let result = try await runner.runScript(
+            host: host,
+            controlDir: controlDir,
+            script: script,
+            timeout: timeout
+        )
+
+        var section = ""
+        var infoLines: [String] = []
+        var psLines: [String] = []
+        for rawLine in result.stdout.components(separatedBy: "\n") {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+            if line == DiscoveryScripts.markerPaneInfo {
+                section = "info"
+                continue
+            }
+            if line == DiscoveryScripts.markerPS {
+                section = "ps"
+                continue
+            }
+            if section == "info" {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { infoLines.append(trimmed) }
+            } else if section == "ps" {
+                psLines.append(line)
+            }
+        }
+
+        var panePID = 0
+        var paneTTY = ""
+        if let first = infoLines.first {
+            let parts = Self.splitMax(first, separator: DiscoveryScripts.paneFieldSep, maxParts: 2)
+            panePID = Int(parts[0].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            if parts.count >= 2 {
+                paneTTY = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return (panePID, paneTTY, Self.parseProcessTree(psLines.joined(separator: "\n")))
+    }
+
     public func killPane(host: HostConfig, paneID: String, timeout: TimeInterval = 5.0) async throws {
         let script = try DiscoveryScripts.buildKillPaneScript(tmuxBin: host.effectiveTmuxBin, paneID: paneID)
         _ = try await runner.runScript(host: host, controlDir: controlDir, script: script, timeout: timeout)
