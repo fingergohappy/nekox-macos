@@ -1,12 +1,48 @@
 import Foundation
 import SwiftUI
 
+private struct ChrysanthemumSpinnerView: View {
+    let color: Color
+    let size: CGFloat
+
+    private static let spokeCount = 8
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.10)) { context in
+            let rawStep = Int(floor(context.date.timeIntervalSinceReferenceDate * 10.0)) % Self.spokeCount
+            let step = (rawStep + Self.spokeCount) % Self.spokeCount
+
+            Canvas { graphics, canvasSize in
+                let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+                let spokeWidth = max(1.25, size * 0.145)
+                let spokeLength = max(2.6, size * 0.27)
+                let innerRadius = max(1.6, size * 0.5 - spokeLength)
+                let rect = CGRect(
+                    x: -spokeWidth * 0.5,
+                    y: -(innerRadius + spokeLength),
+                    width: spokeWidth,
+                    height: spokeLength
+                )
+                let capsule = Path(roundedRect: rect, cornerRadius: spokeWidth * 0.5)
+
+                for i in 0..<Self.spokeCount {
+                    let distance = (step - i + Self.spokeCount) % Self.spokeCount
+                    let opacity = 0.18 + 0.82 * Double(Self.spokeCount - 1 - distance) / Double(Self.spokeCount - 1)
+                    var ctx = graphics
+                    ctx.translateBy(x: center.x, y: center.y)
+                    ctx.rotate(by: .degrees(Double(i) * (360.0 / Double(Self.spokeCount))))
+                    ctx.fill(capsule, with: .color(color.opacity(opacity)))
+                }
+            }
+            .frame(width: size, height: size)
+        }
+    }
+}
+
 public struct AgentStatusGlyph: View {
     public let state: AgentState
     public let palette: NekoxThemePalette
     public var size: CGFloat = 13
-
-    @State private var spinAngle: Double = 0
 
     public init(state: AgentState, palette: NekoxThemePalette, size: CGFloat = 13) {
         self.state = state
@@ -25,22 +61,10 @@ public struct AgentStatusGlyph: View {
                     .fill(palette.stateWaiting.swiftUIColor)
                     .frame(width: max(5.5, size * 0.58), height: max(5.5, size * 0.58))
             case .running:
-                Circle()
-                    .stroke(palette.stateRunning.swiftUIColor.opacity(0.24), lineWidth: 1.7)
-                    .frame(width: max(8, size * 0.78), height: max(8, size * 0.78))
-                Circle()
-                    .trim(from: 0, to: 0.42)
-                    .stroke(
-                        palette.stateRunning.swiftUIColor,
-                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
-                    )
-                    .frame(width: max(8, size * 0.78), height: max(8, size * 0.78))
-                    .rotationEffect(.degrees(spinAngle))
-                    .onAppear {
-                        withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
-                            spinAngle = 360
-                        }
-                    }
+                ChrysanthemumSpinnerView(
+                    color: palette.stateRunning.swiftUIColor,
+                    size: size
+                )
             case .done:
                 RoundedRectangle(cornerRadius: 1.6, style: .continuous)
                     .fill(palette.stateDone.swiftUIColor)

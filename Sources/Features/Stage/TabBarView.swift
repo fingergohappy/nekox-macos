@@ -97,10 +97,10 @@ public struct TabBarView: View {
             // Traffic lights live in the tab bar only when sidebar is collapsed (Zen mode).
             if isZenMode {
                 Color.clear
-                    .frame(width: 78, height: 44)
+                    .frame(width: 78, height: 38)
             } else {
                 Color.clear
-                    .frame(width: 8, height: 44)
+                    .frame(width: 8, height: 38)
             }
 
             // Hybrid tab strip (committed tmux + local native + single italic preview)
@@ -126,7 +126,7 @@ public struct TabBarView: View {
                         }
                         .foregroundStyle(palette.textSecondary.swiftUIColor)
                         .padding(.horizontal, 8)
-                        .frame(height: 28)
+                        .frame(height: 26)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(palette.bgElevated.swiftUIColor.opacity(0.65))
@@ -140,7 +140,7 @@ public struct TabBarView: View {
                     .help("New Local Tab (⌘T)")
                     .padding(.leading, 2)
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
                 .padding(.trailing, 8)
             }
 
@@ -228,8 +228,9 @@ public struct TabBarView: View {
             }
             .padding(.trailing, 12)
         }
-        .frame(height: 44)
+        .frame(height: 38)
         .background(palette.bgHeader.swiftUIColor)
+        .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.borderSubtle.swiftUIColor)
@@ -350,7 +351,7 @@ private struct TabChipView: View {
         }
         .padding(.leading, 9)
         .padding(.trailing, 7)
-        .frame(height: 29)
+        .frame(height: 26)
         .background(backgroundShape)
         .overlay(borderShape)
         .overlay(alignment: .bottom) {

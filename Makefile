@@ -41,6 +41,10 @@ install: release
 	mkdir -p "$$HOME/.local/bin"; \
 	printf '#!/bin/sh\nopen -a /Applications/Nekox.app "$$@"\n' > "$$HOME/.local/bin/nekox-app"; \
 	chmod +x "$$HOME/.local/bin/nekox-app"; \
+	LSREG="/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister"; \
+	DEBUG_APP="$$(dirname "$$APP_PATH")/../Debug/Nekox.app"; \
+	[ -d "$$DEBUG_APP" ] && "$$LSREG" -u "$$DEBUG_APP" >/dev/null 2>&1 || true; \
+	"$$LSREG" -f /Applications/Nekox.app >/dev/null 2>&1 || true; \
 	echo "Installed /Applications/Nekox.app and $$HOME/.local/bin/nekox-app"
 
 test: generate

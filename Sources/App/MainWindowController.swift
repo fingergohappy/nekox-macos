@@ -16,6 +16,7 @@ private final class SidebarContainerViewController: NSViewController {
         guard hostingView == nil else { return }
         let host = NSHostingView(rootView: sidebarView())
         host.sizingOptions = []
+        host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host)
         NSLayoutConstraint.activate([

@@ -103,6 +103,7 @@ public struct SidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.bgSidebar.swiftUIColor)
+        .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(palette.borderSubtle.swiftUIColor)
@@ -111,13 +112,13 @@ public struct SidebarView: View {
         .opacity(focusZone == .terminal ? 0.88 : 1.0)
     }
 
-    // MARK: - Header (44pt)
+    // MARK: - Header (38pt)
 
     private func header(attentionCount: Int, hiddenCount: Int) -> some View {
         HStack(spacing: 0) {
             // Traffic-light safe area (when sidebar is visible, macOS traffic lights sit here).
             Color.clear
-                .frame(width: 78, height: 44)
+                .frame(width: 78, height: 38)
 
             HStack(spacing: 6) {
                 Text("Nekox")
@@ -271,7 +272,7 @@ public struct SidebarView: View {
             }
         }
         .padding(.trailing, 10)
-        .frame(height: 44)
+        .frame(height: 38)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.borderSubtle.swiftUIColor)

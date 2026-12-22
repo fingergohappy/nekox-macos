@@ -387,6 +387,7 @@ public final class StageViewController: NSViewController {
             hosting.rootView = overlay
         } else {
             let hosting = NSHostingView(rootView: overlay)
+            hosting.safeAreaRegions = []
             hosting.translatesAutoresizingMaskIntoConstraints = false
             overlayHostView.addSubview(hosting)
             NSLayoutConstraint.activate([
@@ -502,6 +503,7 @@ public final class StageViewController: NSViewController {
         } else {
             let host = NSHostingView(rootView: tabBar)
             host.sizingOptions = []
+            host.safeAreaRegions = []
             host.translatesAutoresizingMaskIntoConstraints = false
             headerContainer.addSubview(host)
             NSLayoutConstraint.activate([
@@ -542,7 +544,7 @@ public final class StageViewController: NSViewController {
             headerContainer.topAnchor.constraint(equalTo: view.topAnchor),
             headerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             headerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            headerContainer.heightAnchor.constraint(equalToConstant: 44),
+            headerContainer.heightAnchor.constraint(equalToConstant: 38),
 
             stageHost.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
             stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
