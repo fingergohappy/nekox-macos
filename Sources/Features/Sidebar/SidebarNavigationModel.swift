@@ -1,0 +1,465 @@
+import Foundation
+import Observation
+
+public enum SidebarRow: Identifiable, Equatable, Sendable {
+    case pinnedItem(ProjectedItem)
+    case unreadItem(ProjectedItem)
+    case host(HostGroup)
+    case session(SessionGroup)
+    case treeItem(ProjectedItem, hostID: String, sessionName: String)
+    case statusItem(ProjectedItem)
+
+    public var id: String {
+        switch self {
+        case let .pinnedItem(p):
+            "pin:\(p.id)"
+        case let .unreadItem(p):
+            "unread:\(p.id)"
+        case let .host(h):
+            "host:\(h.id)"
+        case let .session(s):
+            "session:\(s.id)"
+        case let .treeItem(p, _, _):
+            "item:\(p.id)"
+        case let .statusItem(p):
+            "sitem:\(p.id)"
+        }
+    }
+
+    public var projectedItem: ProjectedItem? {
+        switch self {
+        case let .pinnedItem(p),
+             let .unreadItem(p),
+             let .treeItem(p, _, _),
+             let .statusItem(p):
+            p
+        case .host, .session:
+            nil
+        }
+    }
+
+    public var agentItem: AgentItem? {
+        projectedItem?.item
+    }
+}
+
+public enum SidebarNavigationCommand: Equatable, Sendable {
+    case none
+    case preview(AgentItem)
+    case commitAndFocus(AgentItem)
+    case openInBackground(AgentItem)
+    case stateChanged
+}
+
+@MainActor
+@Observable
+public final class SidebarNavigationModel {
+    public private(set) var rows: [SidebarRow] = []
+    public private(set) var selectedRowID: String?
+
+    public init() {}
+
+    public var selectedIndex: Int? {
+        guard let selectedRowID else { return nil }
+        return rows.firstIndex(where: { $0.id == selectedRowID })
+    }
+
+    public var selectedRow: SidebarRow? {
+        guard let selectedIndex else { return nil }
+        return rows[selectedIndex]
+    }
+
+    public var selectedItem: AgentItem? {
+        selectedRow?.agentItem
+    }
+
+    public func sync(with projection: SidebarProjection) {
+        let previousIndex = selectedIndex
+        let nextRows = Self.flatten(projection: projection)
+        rows = nextRows
+
+        if let currentID = selectedRowID, nextRows.contains(where: { $0.id == currentID }) {
+            return
+        }
+        if nextRows.isEmpty {
+            selectedRowID = nil
+            return
+        }
+        if let prev = previousIndex {
+            let clamped = min(max(0, prev), nextRows.count - 1)
+            selectedRowID = nextRows[clamped].id
+        } else {
+            selectedRowID = nextRows.first?.id
+        }
+    }
+
+    public static func flatten(projection: SidebarProjection) -> [SidebarRow] {
+        var result: [SidebarRow] = []
+        for p in projection.pinnedItems {
+            result.append(.pinnedItem(p))
+        }
+        if !projection.statusGroups.isEmpty {
+            for group in projection.statusGroups {
+                for p in group.items {
+                    result.append(.statusItem(p))
+                }
+            }
+            return result
+        }
+        for p in projection.unreadItems {
+            result.append(.unreadItem(p))
+        }
+        for host in projection.hostGroups {
+            result.append(.host(host))
+            guard !host.isCollapsed else { continue }
+            for session in host.sessions {
+                result.append(.session(session))
+                guard !session.isCollapsed else { continue }
+                for p in session.items {
+                    result.append(.treeItem(p, hostID: host.id, sessionName: session.name))
+                }
+            }
+        }
+        return result
+    }
+
+    // MARK: - Cursor Movement
+
+    @discardableResult
+    public func selectRow(id: String) -> SidebarNavigationCommand {
+        guard let row = rows.first(where: { $0.id == id }) else { return .none }
+        selectedRowID = row.id
+        if let item = row.agentItem {
+            return .preview(item)
+        }
+        return .stateChanged
+    }
+
+    @discardableResult
+    public func moveDown() -> SidebarNavigationCommand {
+        guard !rows.isEmpty else { return .none }
+        let nextIdx = min((selectedIndex ?? -1) + 1, rows.count - 1)
+        return moveToIndex(nextIdx)
+    }
+
+    @discardableResult
+    public func moveUp() -> SidebarNavigationCommand {
+        guard !rows.isEmpty else { return .none }
+        let nextIdx = max((selectedIndex ?? 0) - 1, 0)
+        return moveToIndex(nextIdx)
+    }
+
+    @discardableResult
+    public func jumpTop() -> SidebarNavigationCommand {
+        guard !rows.isEmpty else { return .none }
+        return moveToIndex(0)
+    }
+
+    @discardableResult
+    public func jumpBottom() -> SidebarNavigationCommand {
+        guard !rows.isEmpty else { return .none }
+        return moveToIndex(rows.count - 1)
+    }
+
+    // MARK: - Open / Commit / Expand / Collapse
+
+    @discardableResult
+    public func handleEnter(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        guard let row = selectedRow else { return .none }
+        switch row {
+        case let .pinnedItem(p),
+             let .unreadItem(p),
+             let .treeItem(p, _, _),
+             let .statusItem(p):
+            return .commitAndFocus(p.item)
+        case let .host(host):
+            _ = try? appState.toggleHostCollapsed(hostID: host.id, persist: persist)
+            sync(with: appState.projection)
+            selectedRowID = row.id
+            return .stateChanged
+        case let .session(session):
+            _ = try? appState.toggleSessionCollapsed(hostSession: session.id, persist: persist)
+            sync(with: appState.projection)
+            selectedRowID = row.id
+            return .stateChanged
+        }
+    }
+
+    /// `l` commits and focuses items, and never folds/toggles host or session nodes.
+    @discardableResult
+    public func handleCommitL() -> SidebarNavigationCommand {
+        guard let item = selectedItem else { return .none }
+        return .commitAndFocus(item)
+    }
+
+    /// `t` opens the selected item in a background committed tab, leaving focus in the sidebar.
+    @discardableResult
+    public func handleOpenBackground() -> SidebarNavigationCommand {
+        guard let item = selectedItem else { return .none }
+        return .openInBackground(item)
+    }
+
+    @discardableResult
+    public func handleRightArrow(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        guard let row = selectedRow else { return .none }
+        switch row {
+        case let .pinnedItem(p),
+             let .unreadItem(p),
+             let .treeItem(p, _, _),
+             let .statusItem(p):
+            return .commitAndFocus(p.item)
+        case let .host(host):
+            if host.isCollapsed {
+                appState.hiddenStore.setHostCollapsed(host.id, collapsed: false)
+                if persist { try? appState.hiddenStore.save() }
+                sync(with: appState.projection)
+                selectedRowID = row.id
+                return .stateChanged
+            }
+            if let firstSession = host.sessions.first {
+                let targetID = "session:\(firstSession.id)"
+                return selectRow(id: targetID)
+            }
+            return .none
+        case let .session(session):
+            if session.isCollapsed {
+                appState.hiddenStore.setSessionCollapsed(session.id, collapsed: false)
+                if persist { try? appState.hiddenStore.save() }
+                sync(with: appState.projection)
+                selectedRowID = row.id
+                return .stateChanged
+            }
+            if let firstItem = session.items.first {
+                return selectRow(id: "item:\(firstItem.id)")
+            }
+            return .none
+        }
+    }
+
+    /// `Space` / `z`: folds parent session when on a tree item; toggles host/session directly.
+    @discardableResult
+    public func handleToggleCollapse(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        guard let row = selectedRow else { return .none }
+        switch row {
+        case let .treeItem(_, hostID, sessionName):
+            let hostSession = "\(hostID):\(sessionName)"
+            appState.hiddenStore.setSessionCollapsed(hostSession, collapsed: true)
+            if persist { try? appState.hiddenStore.save() }
+            sync(with: appState.projection)
+            selectedRowID = "session:\(hostSession)"
+            return .stateChanged
+        case let .host(host):
+            _ = try? appState.toggleHostCollapsed(hostID: host.id, persist: persist)
+            sync(with: appState.projection)
+            selectedRowID = row.id
+            return .stateChanged
+        case let .session(session):
+            _ = try? appState.toggleSessionCollapsed(hostSession: session.id, persist: persist)
+            sync(with: appState.projection)
+            selectedRowID = row.id
+            return .stateChanged
+        case .pinnedItem, .unreadItem, .statusItem:
+            return .none
+        }
+    }
+
+    /// `←`: on tree item folds parent session; on expanded session folds it;
+    /// on collapsed session jumps to parent host; on expanded host folds it.
+    @discardableResult
+    public func handleLeftArrow(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        guard let row = selectedRow else { return .none }
+        switch row {
+        case let .treeItem(_, hostID, sessionName):
+            let hostSession = "\(hostID):\(sessionName)"
+            appState.hiddenStore.setSessionCollapsed(hostSession, collapsed: true)
+            if persist { try? appState.hiddenStore.save() }
+            sync(with: appState.projection)
+            selectedRowID = "session:\(hostSession)"
+            return .stateChanged
+        case let .session(session):
+            if !session.isCollapsed {
+                appState.hiddenStore.setSessionCollapsed(session.id, collapsed: true)
+                if persist { try? appState.hiddenStore.save() }
+                sync(with: appState.projection)
+                selectedRowID = row.id
+                return .stateChanged
+            }
+            let hostRowID = "host:\(session.hostID)"
+            if rows.contains(where: { $0.id == hostRowID }) {
+                selectedRowID = hostRowID
+                return .stateChanged
+            }
+            return .none
+        case let .host(host):
+            if !host.isCollapsed {
+                appState.hiddenStore.setHostCollapsed(host.id, collapsed: true)
+                if persist { try? appState.hiddenStore.save() }
+                sync(with: appState.projection)
+                selectedRowID = row.id
+                return .stateChanged
+            }
+            return .none
+        case .pinnedItem, .unreadItem, .statusItem:
+            return .none
+        }
+    }
+
+    @discardableResult
+    public func handleToggleCollapseAll(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        let currentKey = selectedItem?.key
+        if appState.hiddenStore.hasAnyCollapsed {
+            appState.hiddenStore.expandAll()
+        } else {
+            let allHostSessions = appState.projection.hostGroups.flatMap { host in
+                host.sessions.map(\.id)
+            }
+            appState.hiddenStore.collapseAllSessions(allHostSessions)
+        }
+        if persist { try? appState.hiddenStore.save() }
+        sync(with: appState.projection)
+        if let currentKey, let matching = rows.first(where: { $0.agentItem?.key == currentKey }) {
+            selectedRowID = matching.id
+        }
+        return .stateChanged
+    }
+
+    // MARK: - Quick Jump & Mutations
+
+    /// `Tab`: jumps to the next `waiting` or `unread` item across pinned, unread, and collapsed groups.
+    @discardableResult
+    public func handleJumpNextAttention(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        let projection = appState.projection
+        var candidates: [(rowID: String, item: AgentItem, expandHostID: String?, expandSessionID: String?)] = []
+
+        for p in projection.pinnedItems where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
+            candidates.append(("pin:\(p.id)", p.item, nil, nil))
+        }
+        for p in projection.unreadItems {
+            candidates.append(("unread:\(p.id)", p.item, nil, nil))
+        }
+        if !projection.statusGroups.isEmpty {
+            for group in projection.statusGroups {
+                for p in group.items where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
+                    candidates.append(("sitem:\(p.id)", p.item, nil, nil))
+                }
+            }
+        } else {
+            for host in projection.hostGroups {
+                for session in host.sessions {
+                    for p in session.items where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
+                        candidates.append((
+                            "item:\(p.id)",
+                            p.item,
+                            host.isCollapsed ? host.id : nil,
+                            session.isCollapsed ? session.id : nil
+                        ))
+                    }
+                }
+            }
+        }
+
+        guard !candidates.isEmpty else { return .none }
+
+        let targetIdx: Int
+        if let currentID = selectedRowID,
+           let existingIdx = candidates.firstIndex(where: { $0.rowID == currentID })
+        {
+            targetIdx = (existingIdx + 1) % candidates.count
+        } else if let currentKey = selectedItem?.key,
+                  let existingIdx = candidates.firstIndex(where: { $0.item.key == currentKey })
+        {
+            targetIdx = (existingIdx + 1) % candidates.count
+        } else {
+            targetIdx = 0
+        }
+
+        let target = candidates[targetIdx]
+        var expanded = false
+        if let hostID = target.expandHostID {
+            appState.hiddenStore.setHostCollapsed(hostID, collapsed: false)
+            expanded = true
+        }
+        if let sessionID = target.expandSessionID {
+            appState.hiddenStore.setSessionCollapsed(sessionID, collapsed: false)
+            expanded = true
+        }
+        if expanded {
+            if persist { try? appState.hiddenStore.save() }
+            sync(with: appState.projection)
+        }
+        selectedRowID = target.rowID
+        return .preview(target.item)
+    }
+
+    /// `1..9`: directly selects the Nth visible item row (0-based index) and commits/focuses it.
+    @discardableResult
+    public func handleDirectSelect(index: Int) -> SidebarNavigationCommand {
+        guard index >= 0 else { return .none }
+        let itemRows = rows.filter { $0.agentItem != nil }
+        guard index < itemRows.count else { return .none }
+        let target = itemRows[index]
+        selectedRowID = target.id
+        guard let item = target.agentItem else { return .none }
+        return .commitAndFocus(item)
+    }
+
+    @discardableResult
+    public func handleTogglePin(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
+        guard let item = selectedItem else { return .none }
+        let key = item.key
+        _ = try? appState.togglePinned(key: key, persist: persist)
+        sync(with: appState.projection)
+        if let pinnedRow = rows.first(where: {
+            if case let .pinnedItem(p) = $0 { return p.item.key == key }
+            return false
+        }) {
+            selectedRowID = pinnedRow.id
+        } else if let anyRow = rows.first(where: { $0.agentItem?.key == key }) {
+            selectedRowID = anyRow.id
+        }
+        return .stateChanged
+    }
+
+    // MARK: - Filters & Grouping
+
+    @discardableResult
+    public func applyFilter(_ filter: SidebarFilter, appState: AppState) -> SidebarNavigationCommand {
+        appState.filter = filter
+        sync(with: appState.projection)
+        return .stateChanged
+    }
+
+    @discardableResult
+    public func toggleBareShells(appState: AppState) -> SidebarNavigationCommand {
+        appState.showBareShells.toggle()
+        sync(with: appState.projection)
+        return .stateChanged
+    }
+
+    @discardableResult
+    public func cycleHostFilter(appState: AppState) -> SidebarNavigationCommand {
+        appState.cycleHostFilter()
+        sync(with: appState.projection)
+        return .stateChanged
+    }
+
+    @discardableResult
+    public func toggleGrouping(appState: AppState) -> SidebarNavigationCommand {
+        appState.groupingMode = (appState.groupingMode == .byHost) ? .byStatus : .byHost
+        sync(with: appState.projection)
+        return .stateChanged
+    }
+
+    // MARK: - Private
+
+    private func moveToIndex(_ index: Int) -> SidebarNavigationCommand {
+        guard index >= 0, index < rows.count else { return .none }
+        let target = rows[index]
+        guard target.id != selectedRowID else { return .none }
+        selectedRowID = target.id
+        if let item = target.agentItem {
+            return .preview(item)
+        }
+        return .stateChanged
+    }
+}

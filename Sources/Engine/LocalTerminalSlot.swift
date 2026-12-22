@@ -3,17 +3,20 @@ import Foundation
 import GhosttyTerminal
 
 @MainActor
-public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol {
+public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, SurfaceSlotHandle {
     public let id: UUID
     public let kind: TerminalBackendKind = .localNative
     public private(set) var title: String
     public private(set) var workingDirectory: String?
     public let terminalView: TerminalView
+    public var nsView: NSView? { terminalView }
+    public var isLoading: Bool { false }
 
     public var onTitleChange: ((String) -> Void)?
     public var onWorkingDirectoryChange: ((String) -> Void)?
     public var onFocusChange: ((Bool) -> Void)?
     public var onExit: ((Int32) -> Void)?
+    public var onLoadingChange: ((Bool) -> Void)?
 
     private let controller: TerminalController
     private let launchConfig: PTYProcess.LaunchConfig

@@ -16,12 +16,15 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_: Notification) {
-        // Avoid spawning interactive windows/shells when hosted by XCTest.
+        // Avoid spawning interactive windows, polling, or shells when hosted by XCTest.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             return
         }
 
-        let controller = MainWindowController()
+        let config = (try? ConfigStore.load()) ?? .defaults()
+        let hiddenStore = (try? HiddenStore.load()) ?? HiddenStore(fileURL: HiddenStore.defaultHiddenPath())
+
+        let controller = MainWindowController(config: config, hiddenStore: hiddenStore)
         controller.onAppearanceModeDidChange = { [weak self] mode in
             self?.updateAppearanceMenuCheckmarks(activeMode: mode)
         }
@@ -29,7 +32,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.mainMenu = makeMainMenu()
         updateAppearanceMenuCheckmarks(activeMode: controller.themeRegistry.mode)
-        controller.showMainWindow()
+        controller.showMainWindow(startPolling: true)
     }
 
     func applicationWillTerminate(_: Notification) {
@@ -48,6 +51,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func newTabAction(_: Any?) {
         mainWindowController?.stageViewController.newLocalTab()
+        mainWindowController?.focusTerminal()
     }
 
     @objc private func splitHorizontalAction(_: Any?) {
@@ -68,6 +72,18 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func nextTabAction(_: Any?) {
         mainWindowController?.stageViewController.selectNextTab()
+    }
+
+    @objc private func toggleSidebarAction(_: Any?) {
+        mainWindowController?.toggleZenMode()
+    }
+
+    @objc private func focusSidebarAction(_: Any?) {
+        mainWindowController?.focusSidebar()
+    }
+
+    @objc private func focusTerminalAction(_: Any?) {
+        mainWindowController?.focusTerminal()
     }
 
     @objc private func setAppearanceModeAction(_ sender: NSMenuItem) {
@@ -138,6 +154,30 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
         closeItem.target = self
 
+        // View menu (Sidebar / Zen / Focus)
+        let viewMenu = NSMenu(title: "View")
+        let toggleSidebar = viewMenu.addItem(
+            withTitle: "Toggle Sidebar (Zen Mode)",
+            action: #selector(toggleSidebarAction(_:)),
+            keyEquivalent: "b"
+        )
+        toggleSidebar.target = self
+        viewMenu.addItem(.separator())
+        let focusSidebar = viewMenu.addItem(
+            withTitle: "Focus Sidebar",
+            action: #selector(focusSidebarAction(_:)),
+            keyEquivalent: "h"
+        )
+        focusSidebar.keyEquivalentModifierMask = [.option]
+        focusSidebar.target = self
+        let focusTerminal = viewMenu.addItem(
+            withTitle: "Focus Terminal",
+            action: #selector(focusTerminalAction(_:)),
+            keyEquivalent: "l"
+        )
+        focusTerminal.keyEquivalentModifierMask = [.option]
+        focusTerminal.target = self
+
         // Appearance menu (Auto / Crisp Light / Crisp Dark)
         let appearanceMenu = NSMenu(title: "Appearance")
         appearanceMenuItems.removeAll()
@@ -181,7 +221,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         nextTab.target = self
 
         let mainMenu = NSMenu()
-        for menu in [appMenu, shellMenu, appearanceMenu, windowMenu] {
+        for menu in [appMenu, shellMenu, viewMenu, appearanceMenu, windowMenu] {
             let container = mainMenu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "")
             container.submenu = menu
         }

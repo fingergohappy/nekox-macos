@@ -1,0 +1,218 @@
+import Foundation
+import SwiftUI
+
+public struct AgentStatusGlyph: View {
+    public let state: AgentState
+    public let palette: NekoxThemePalette
+    public var size: CGFloat = 13
+
+    @State private var spinAngle: Double = 0
+
+    public init(state: AgentState, palette: NekoxThemePalette, size: CGFloat = 13) {
+        self.state = state
+        self.palette = palette
+        self.size = size
+    }
+
+    public var body: some View {
+        ZStack {
+            switch state {
+            case .waiting:
+                Circle()
+                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.14))
+                    .frame(width: size, height: size)
+                Circle()
+                    .fill(palette.stateWaiting.swiftUIColor)
+                    .frame(width: max(5.5, size * 0.58), height: max(5.5, size * 0.58))
+            case .running:
+                Circle()
+                    .stroke(palette.stateRunning.swiftUIColor.opacity(0.24), lineWidth: 1.7)
+                    .frame(width: max(8, size * 0.78), height: max(8, size * 0.78))
+                Circle()
+                    .trim(from: 0, to: 0.42)
+                    .stroke(
+                        palette.stateRunning.swiftUIColor,
+                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
+                    )
+                    .frame(width: max(8, size * 0.78), height: max(8, size * 0.78))
+                    .rotationEffect(.degrees(spinAngle))
+                    .onAppear {
+                        withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
+                            spinAngle = 360
+                        }
+                    }
+            case .done:
+                RoundedRectangle(cornerRadius: 1.6, style: .continuous)
+                    .fill(palette.stateDone.swiftUIColor)
+                    .frame(width: max(5, size * 0.5), height: max(5, size * 0.5))
+                    .rotationEffect(.degrees(45))
+            case .idle:
+                Circle()
+                    .stroke(palette.textMuted.swiftUIColor, lineWidth: 1.25)
+                    .frame(width: max(4.5, size * 0.42), height: max(4.5, size * 0.42))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+public struct AgentRowView: View {
+    public let projected: ProjectedItem
+    public let palette: NekoxThemePalette
+    public let isSelected: Bool
+    public let isSidebarFocused: Bool
+    public let sidebarWidth: CGFloat
+    public let includeHost: Bool
+    public let indented: Bool
+    public let showSubtitle: Bool
+    public let onSelect: () -> Void
+    public let onCommit: () -> Void
+
+    @State private var isHovered = false
+
+    public init(
+        projected: ProjectedItem,
+        palette: NekoxThemePalette,
+        isSelected: Bool,
+        isSidebarFocused: Bool,
+        sidebarWidth: CGFloat,
+        includeHost: Bool,
+        indented: Bool = false,
+        showSubtitle: Bool = true,
+        onSelect: @escaping () -> Void,
+        onCommit: @escaping () -> Void
+    ) {
+        self.projected = projected
+        self.palette = palette
+        self.isSelected = isSelected
+        self.isSidebarFocused = isSidebarFocused
+        self.sidebarWidth = sidebarWidth
+        self.includeHost = includeHost
+        self.indented = indented
+        self.showSubtitle = showSubtitle
+        self.onSelect = onSelect
+        self.onCommit = onCommit
+    }
+
+    /// 3-tier width-adaptive right tag ensuring `%paneID` stays legible alongside CJK titles.
+    public static func rightTag(
+        for item: AgentItem,
+        sidebarWidth: CGFloat,
+        includeHost: Bool
+    ) -> String {
+        let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
+        let paneID = item.pane.paneID
+        let winPane = "\(item.pane.windowIndex).\(item.pane.paneIndex)"
+
+        if sidebarWidth < 260 {
+            return includeHost ? "\(host)·\(paneID)" : paneID
+        }
+        if sidebarWidth < 320 {
+            return includeHost ? "\(host)·\(winPane) \(paneID)" : "\(winPane) \(paneID)"
+        }
+        return includeHost
+            ? "\(host)·\(item.pane.session):\(winPane) \(paneID)"
+            : "\(winPane) \(paneID)"
+    }
+
+    public var body: some View {
+        let item = projected.item
+        let iconKind = SidebarIconKind.resolve(for: item)
+        let isAgent = item.provider.isAgent
+        let subtitle = showSubtitle && isAgent ? item.summary.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let tag = Self.rightTag(for: item, sidebarWidth: sidebarWidth, includeHost: includeHost)
+
+        HStack(spacing: 7) {
+            AgentStatusGlyph(state: item.state, palette: palette)
+                .fixedSize()
+
+            ProviderIconView(kind: iconKind, palette: palette)
+                .fixedSize()
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.displayName.isEmpty ? item.pane.windowName : item.displayName)
+                    .font(.system(size: 12.2, weight: isAgent ? .medium : .regular))
+                    .foregroundStyle(isAgent ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(
+                            item.state == .waiting
+                                ? palette.stateWaiting.swiftUIColor
+                                : palette.textSecondary.swiftUIColor
+                        )
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(0)
+
+            Text(tag)
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(palette.textMuted.swiftUIColor)
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(1)
+        }
+        .padding(.leading, indented ? 28 : 8)
+        .padding(.trailing, 8)
+        .padding(.vertical, subtitle.isEmpty ? 5 : 4.5)
+        .frame(minHeight: 28)
+        .background(rowBackground)
+        .overlay(rowBorder)
+        .overlay(alignment: .leading) {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(
+                        isSidebarFocused
+                            ? palette.borderFocusSidebar.swiftUIColor
+                            : palette.textMuted.swiftUIColor
+                    )
+                    .frame(width: isSidebarFocused ? 3 : 2.5)
+                    .padding(.vertical, 5)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .onTapGesture(count: 2, perform: onCommit)
+        .onTapGesture(count: 1, perform: onSelect)
+    }
+
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isSelected {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(
+                    isSidebarFocused
+                        ? palette.bgSelected.swiftUIColor
+                        : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.055 : 0.05)
+                )
+        } else if isHovered {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.045 : 0.035))
+        } else {
+            Color.clear
+        }
+    }
+
+    @ViewBuilder
+    private var rowBorder: some View {
+        if isSelected {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    isSidebarFocused
+                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.32)
+                        : palette.borderSubtle.swiftUIColor,
+                    lineWidth: 1
+                )
+        } else {
+            EmptyView()
+        }
+    }
+}

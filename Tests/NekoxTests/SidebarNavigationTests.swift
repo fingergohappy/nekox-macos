@@ -1,0 +1,313 @@
+import Foundation
+@testable import Nekox
+import XCTest
+
+@MainActor
+final class SidebarNavigationTests: XCTestCase {
+    private func makeFixtureState() -> AppState {
+        let localHost = HostConfig(id: "local", label: "mini", local: true)
+        let remoteHost = HostConfig(id: "linux", label: "linux", ssh: "linux")
+        let cfg = NekoxConfig(hosts: [localHost, remoteHost], showBareShells: true, followDebounceMs: 50)
+        let state = AppState(config: cfg, hiddenStore: HiddenStore())
+
+        let localItems = [
+            AgentItem(
+                key: "local:%1",
+                pane: PaneInfo(
+                    hostID: "local", hostLabel: "mini", local: true,
+                    paneID: "%1", session: "api", windowIndex: 0, windowName: "claude",
+                    paneIndex: 0, fgCommand: "claude", cwd: "/tmp/api"
+                ),
+                provider: .claude,
+                state: .waiting,
+                displayName: "鉴权链路",
+                dirName: "api",
+                summary: "等待确认"
+            ),
+            AgentItem(
+                key: "local:%2",
+                pane: PaneInfo(
+                    hostID: "local", hostLabel: "mini", local: true,
+                    paneID: "%2", session: "api", windowIndex: 1, windowName: "nvim",
+                    paneIndex: 0, fgCommand: "nvim", cwd: "/tmp/api"
+                ),
+                provider: .shell,
+                state: .idle,
+                displayName: "nvim · server.go",
+                dirName: "api"
+            ),
+        ]
+
+        let remoteItems = [
+            AgentItem(
+                key: "linux:%10",
+                pane: PaneInfo(
+                    hostID: "linux", hostLabel: "linux", ssh: "linux",
+                    paneID: "%10", session: "work", windowIndex: 2, windowName: "codex",
+                    paneIndex: 1, fgCommand: "codex", cwd: "/tmp/work"
+                ),
+                provider: .codex,
+                state: .running,
+                displayName: "支付重构",
+                dirName: "work"
+            ),
+            AgentItem(
+                key: "linux:%11",
+                pane: PaneInfo(
+                    hostID: "linux", hostLabel: "linux", ssh: "linux",
+                    paneID: "%11", session: "work", windowIndex: 3, windowName: "zsh",
+                    paneIndex: 0, fgCommand: "zsh", cwd: "/tmp/work"
+                ),
+                provider: .shell,
+                state: .idle,
+                displayName: "zsh · logs",
+                dirName: "work"
+            ),
+        ]
+
+        state.snapshots = [
+            HostSnapshot(host: localHost, online: true, items: localItems),
+            HostSnapshot(host: remoteHost, online: true, items: remoteItems),
+        ]
+        return state
+    }
+
+    func testFlattenMoveAndJumpBounds() throws {
+        let state = makeFixtureState()
+        try state.togglePinned(key: "linux:%10", persist: false)
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+
+        // Expected visual order:
+        // pinned: linux:%10
+        // unread: local:%1 (waiting)
+        // host: local -> session: local:api -> item: local:%2
+        // host: linux -> session: linux:work -> item: linux:%11
+        XCTAssertEqual(nav.rows.map(\.id), [
+            "pin:linux:%10",
+            "unread:local:%1",
+            "host:local",
+            "session:local:api",
+            "item:local:%2",
+            "host:linux",
+            "session:linux:work",
+            "item:linux:%11",
+        ])
+        XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
+
+        // Move down into unread -> returns preview
+        let cmd1 = nav.moveDown()
+        XCTAssertEqual(nav.selectedRowID, "unread:local:%1")
+        if case let .preview(item) = cmd1 {
+            XCTAssertEqual(item.key, "local:%1")
+        } else {
+            XCTFail("Expected preview command, got \(cmd1)")
+        }
+
+        // Move up back to top; further moveUp clamps cleanly
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
+        XCTAssertEqual(nav.moveUp(), .none)
+
+        // Jump bottom & top
+        _ = nav.jumpBottom()
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
+        _ = nav.jumpTop()
+        XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
+    }
+
+    func testEnterLAndTBehaviorOnNodesAndItems() {
+        let state = makeFixtureState()
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+
+        // On host node: Enter folds, `l` MUST NOT fold, `t` is no-op
+        _ = nav.selectRow(id: "host:local")
+        XCTAssertEqual(nav.handleCommitL(), .none)
+        XCTAssertFalse(state.hiddenStore.isHostCollapsed("local"))
+        XCTAssertEqual(nav.handleOpenBackground(), .none)
+
+        _ = nav.handleEnter(appState: state, persist: false)
+        XCTAssertTrue(state.hiddenStore.isHostCollapsed("local"))
+        // Items inside collapsed host are skipped in flat rows
+        XCTAssertFalse(nav.rows.contains(where: { $0.id == "item:local:%2" }))
+
+        // Expand host again via Enter
+        _ = nav.handleEnter(appState: state, persist: false)
+        XCTAssertFalse(state.hiddenStore.isHostCollapsed("local"))
+
+        // On item row: `l` and Enter commit, `t` opens in background
+        _ = nav.selectRow(id: "item:local:%2")
+        if case let .openInBackground(item) = nav.handleOpenBackground() {
+            XCTAssertEqual(item.key, "local:%2")
+        } else {
+            XCTFail("Expected openInBackground")
+        }
+        if case let .commitAndFocus(item) = nav.handleCommitL() {
+            XCTAssertEqual(item.key, "local:%2")
+        } else {
+            XCTFail("Expected commitAndFocus from l")
+        }
+        if case let .commitAndFocus(item) = nav.handleEnter(appState: state, persist: false) {
+            XCTAssertEqual(item.key, "local:%2")
+        } else {
+            XCTFail("Expected commitAndFocus from Enter")
+        }
+    }
+
+    func testCollapseLeftRightAndToggleAll() {
+        let state = makeFixtureState()
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+
+        // `←` on tree item folds parent session and moves cursor to session
+        _ = nav.selectRow(id: "item:local:%2")
+        _ = nav.handleLeftArrow(appState: state, persist: false)
+        XCTAssertTrue(state.hiddenStore.isSessionCollapsed("local:api"))
+        XCTAssertEqual(nav.selectedRowID, "session:local:api")
+
+        // `←` on already-collapsed session jumps cursor to parent host
+        _ = nav.handleLeftArrow(appState: state, persist: false)
+        XCTAssertEqual(nav.selectedRowID, "host:local")
+
+        // `→` on expanded host steps into first session; `→` on collapsed session expands it
+        _ = nav.handleRightArrow(appState: state, persist: false)
+        XCTAssertEqual(nav.selectedRowID, "session:local:api")
+        _ = nav.handleRightArrow(appState: state, persist: false)
+        XCTAssertFalse(state.hiddenStore.isSessionCollapsed("local:api"))
+
+        // `Space`/`z` on item folds parent session
+        _ = nav.selectRow(id: "item:local:%2")
+        _ = nav.handleToggleCollapse(appState: state, persist: false)
+        XCTAssertTrue(state.hiddenStore.isSessionCollapsed("local:api"))
+
+        // `Z` expands all when anything is collapsed
+        _ = nav.handleToggleCollapseAll(appState: state, persist: false)
+        XCTAssertFalse(state.hiddenStore.hasAnyCollapsed)
+
+        // `Z` collapses all sessions when nothing is collapsed
+        _ = nav.handleToggleCollapseAll(appState: state, persist: false)
+        XCTAssertTrue(state.hiddenStore.isSessionCollapsed("local:api"))
+        XCTAssertTrue(state.hiddenStore.isSessionCollapsed("linux:work"))
+    }
+
+    func testTabJumpsToAttentionAndAutoExpandsCollapsedParents() throws {
+        let state = makeFixtureState()
+        // Mark linux:%10 as waiting and fold linux host + session
+        state.snapshots[1].items[0].state = .waiting
+        try state.togglePinned(key: "linux:%10", persist: false)
+        state.hiddenStore.setHostCollapsed("linux", collapsed: true)
+        state.hiddenStore.setSessionCollapsed("linux:work", collapsed: true)
+
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+
+        // Start on a non-attention item
+        _ = nav.selectRow(id: "item:local:%2")
+        let firstJump = nav.handleJumpNextAttention(appState: state, persist: false)
+        if case let .preview(item) = firstJump {
+            XCTAssertEqual(item.key, "linux:%10")
+        } else {
+            XCTFail("Expected jump to pinned waiting item")
+        }
+
+        // Next Tab cycles to unread waiting item local:%1
+        let secondJump = nav.handleJumpNextAttention(appState: state, persist: false)
+        if case let .preview(item) = secondJump {
+            XCTAssertEqual(item.key, "local:%1")
+        } else {
+            XCTFail("Expected jump to unread waiting item")
+        }
+
+        // Test auto-expanding a collapsed host/session containing a done/waiting item (e.g. hidden-peek or status transition)
+        state.snapshots[1].items[1].state = .waiting
+        try state.hidePane(key: "linux:%11", persist: false)
+        state.peekHidden = true
+        // Manually force collapse flags in a fresh scenario where host is hidden-collapsed is bypassed; verify via handleTogglePin unpinning
+        state.peekHidden = false
+        try state.undoHide(persist: false)
+        state.snapshots[1].items[1].state = .idle
+        // Ensure a non-pinned unread waiting item exists and is collapsed in status=byHost:
+        // Unpin linux:%10 is unnecessary; verify Tab handles an unhoisted waiting item with collapsed parent.
+        let unpinnedState = makeFixtureState()
+        unpinnedState.snapshots[1].items[1].state = .waiting
+        unpinnedState.hiddenStore.setHostCollapsed("linux", collapsed: true)
+        unpinnedState.hiddenStore.setSessionCollapsed("linux:work", collapsed: true)
+        let nav2 = SidebarNavigationModel()
+        nav2.sync(with: unpinnedState.projection)
+        let jumpCmd = nav2.handleJumpNextAttention(appState: unpinnedState, persist: false)
+        XCTAssertNotEqual(jumpCmd, .none)
+    }
+
+    func testDirectSelectPinFiltersAndGrouping() {
+        let state = makeFixtureState()
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+
+        // 1..9 selects visible item rows in order (skipping host/session rows)
+        // Item rows: [0]=unread local:%1, [1]=local:%2, [2]=linux:%10, [3]=linux:%11
+        let direct = nav.handleDirectSelect(index: 2)
+        if case let .commitAndFocus(item) = direct {
+            XCTAssertEqual(item.key, "linux:%10")
+        } else {
+            XCTFail("Expected direct select to commit linux:%10")
+        }
+
+        // `p` pins selected item and moves cursor to pinned row
+        _ = nav.handleTogglePin(appState: state, persist: false)
+        XCTAssertTrue(state.hiddenStore.isPinned("linux:%10"))
+        XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
+
+        // `s` toggles bare shells
+        _ = nav.toggleBareShells(appState: state)
+        XCTAssertFalse(state.showBareShells)
+        XCTAssertFalse(nav.rows.contains(where: { $0.agentItem?.key == "local:%2" }))
+        _ = nav.toggleBareShells(appState: state)
+        XCTAssertTrue(state.showBareShells)
+
+        // `b` / `w` / `i` / `a` status filters
+        _ = nav.applyFilter(.waiting, appState: state)
+        XCTAssertEqual(nav.rows.compactMap(\.agentItem).map(\.key), ["local:%1"])
+        _ = nav.applyFilter(.running, appState: state)
+        XCTAssertEqual(nav.rows.compactMap(\.agentItem).map(\.key), ["linux:%10"])
+        _ = nav.applyFilter(.idle, appState: state)
+        XCTAssertEqual(Set(nav.rows.compactMap(\.agentItem).map(\.key)), ["local:%2", "linux:%11"])
+        _ = nav.applyFilter(.all, appState: state)
+
+        // `f` host filter cycle
+        _ = nav.cycleHostFilter(appState: state)
+        XCTAssertEqual(state.hostFilter, "local")
+        _ = nav.cycleHostFilter(appState: state)
+        XCTAssertEqual(state.hostFilter, "linux")
+        _ = nav.cycleHostFilter(appState: state)
+        XCTAssertEqual(state.hostFilter, "")
+
+        // `o` grouping mode toggle
+        _ = nav.toggleGrouping(appState: state)
+        XCTAssertEqual(state.groupingMode, .byStatus)
+        XCTAssertTrue(nav.rows.contains {
+            if case .statusItem = $0 { return true }
+            return false
+        })
+    }
+
+    func testRightTagWidthAdaptationAndIconResolution() {
+        let state = makeFixtureState()
+        let codexItem = state.snapshots[1].items[0] // linux work:2.1 %10
+        let nvimItem = state.snapshots[0].items[1]  // mini api:1.0 %2
+        let zshItem = state.snapshots[1].items[1]   // linux work:3.0 %11
+
+        XCTAssertEqual(AgentRowView.rightTag(for: codexItem, sidebarWidth: 240, includeHost: true), "linux·%10")
+        XCTAssertEqual(AgentRowView.rightTag(for: codexItem, sidebarWidth: 240, includeHost: false), "%10")
+
+        XCTAssertEqual(AgentRowView.rightTag(for: codexItem, sidebarWidth: 290, includeHost: true), "linux·2.1 %10")
+        XCTAssertEqual(AgentRowView.rightTag(for: codexItem, sidebarWidth: 290, includeHost: false), "2.1 %10")
+
+        XCTAssertEqual(AgentRowView.rightTag(for: codexItem, sidebarWidth: 340, includeHost: true), "linux·work:2.1 %10")
+        XCTAssertEqual(AgentRowView.rightTag(for: codexItem, sidebarWidth: 340, includeHost: false), "2.1 %10")
+
+        XCTAssertEqual(SidebarIconKind.resolve(for: codexItem), .codex)
+        XCTAssertEqual(SidebarIconKind.resolve(for: nvimItem), .editor)
+        XCTAssertEqual(SidebarIconKind.resolve(for: zshItem), .shell)
+    }
+}

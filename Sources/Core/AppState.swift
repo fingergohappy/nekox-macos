@@ -108,6 +108,9 @@ public final class AppState {
     public var onPreviewDebounced: (@MainActor (AgentItem) -> Void)?
 
     @ObservationIgnored
+    public var onSnapshotsUpdated: (@MainActor ([HostSnapshot]) -> Void)?
+
+    @ObservationIgnored
     private var previewTask: Task<Void, Never>?
     @ObservationIgnored
     private var pollLoopTask: Task<Void, Never>?
@@ -407,6 +410,7 @@ public final class AppState {
         let result = await discoveryEngine.pollAll(hosts: config.hosts, activeKey: activeKey)
         snapshots = result
         lastUpdatedAt = Date()
+        onSnapshotsUpdated?(result)
     }
 
     public func startPollingLoop() {
@@ -440,6 +444,7 @@ public final class AppState {
                 }
             }
         }
+        onSnapshotsUpdated?(snapshots)
     }
 
     // MARK: - Debounced Preview

@@ -1,0 +1,261 @@
+import AppKit
+import Foundation
+@testable import Nekox
+import XCTest
+
+@MainActor
+private final class MockSurfaceSlot: TmuxSlotHandle {
+    let id = UUID()
+    let kind: TerminalBackendKind
+    let deckID: String
+    private(set) var target: AgentItem
+    private(set) var title: String
+    private(set) var workingDirectory: String?
+    private(set) var isRunning = false
+    private(set) var isLoading = false
+    let nsView: NSView? = nil
+
+    var onTitleChange: ((String) -> Void)?
+    var onWorkingDirectoryChange: ((String) -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
+    var onExit: ((Int32) -> Void)?
+    var onLoadingChange: ((Bool) -> Void)?
+
+    private(set) var startCount = 0
+    private(set) var terminateCount = 0
+    private(set) var isVisible = false
+    private(set) var switchedTargets: [String] = []
+
+    init(kind: TerminalBackendKind, title: String, workingDirectory: String?, deckID: String = "", target: AgentItem) {
+        self.kind = kind
+        self.title = title
+        self.workingDirectory = workingDirectory
+        self.deckID = deckID
+        self.target = target
+    }
+
+    func start() throws {
+        startCount += 1
+        isRunning = true
+    }
+
+    func setVisible(_ visible: Bool) {
+        isVisible = visible
+    }
+
+    func fitToSize() {}
+    func focus(in _: NSWindow?) {}
+    func sendInput(_: Data) {}
+
+    func terminate() {
+        terminateCount += 1
+        isRunning = false
+        isVisible = false
+    }
+
+    func switchTarget(to item: AgentItem) async {
+        switchedTargets.append(item.key)
+        target = item
+        title = item.displayName
+    }
+
+    func updateMetadata(from item: AgentItem) {
+        target = item
+        title = item.displayName
+    }
+}
+
+@MainActor
+private final class MockTabSurfaceSlotFactory: TabSurfaceSlotFactory {
+    var createdLocalSlots: [MockSurfaceSlot] = []
+    var createdTmuxSlots: [MockSurfaceSlot] = []
+
+    private let placeholderItem = AgentItem(
+        key: "local:%0",
+        pane: PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%0", session: "local"),
+        provider: .shell,
+        state: .idle,
+        displayName: "zsh"
+    )
+
+    func makeLocalSlot(workingDirectory: String?, initialTitle: String) -> any SurfaceSlotHandle {
+        let slot = MockSurfaceSlot(
+            kind: .localNative,
+            title: initialTitle,
+            workingDirectory: workingDirectory,
+            target: placeholderItem
+        )
+        createdLocalSlots.append(slot)
+        return slot
+    }
+
+    func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+        let slot = MockSurfaceSlot(
+            kind: .remoteTmux,
+            title: item.displayName,
+            workingDirectory: item.pane.cwd,
+            deckID: deckID,
+            target: item
+        )
+        createdTmuxSlots.append(slot)
+        return slot
+    }
+}
+
+@MainActor
+final class TabSurfacePoolTests: XCTestCase {
+    private func makeItem(hostID: String, paneID: String, session: String = "work", title: String? = nil) -> AgentItem {
+        AgentItem(
+            key: "\(hostID):\(paneID)",
+            pane: PaneInfo(
+                hostID: hostID,
+                hostLabel: hostID,
+                local: hostID == "local",
+                ssh: hostID == "local" ? "" : hostID,
+                paneID: paneID,
+                session: session,
+                windowIndex: 0,
+                windowName: title ?? "win-\(paneID)"
+            ),
+            provider: .claude,
+            state: .running,
+            displayName: title ?? "item-\(paneID)"
+        )
+    }
+
+    private func assertOnlyActiveTabVisible(in pool: TabSurfacePool, factory: MockTabSurfaceSlotFactory) {
+        let activeIDs = Set(pool.activeSurfaceSlots().map(\.id))
+        for slot in factory.createdLocalSlots {
+            XCTAssertEqual(slot.isVisible, activeIDs.contains(slot.id), "Local slot visibility mismatch")
+        }
+        for slot in factory.createdTmuxSlots {
+            XCTAssertEqual(slot.isVisible, activeIDs.contains(slot.id), "Tmux slot visibility mismatch")
+        }
+    }
+
+    func testPreviewReusesSingleTabAndWarmPerHostSlot() async {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+
+        let h1p1 = makeItem(hostID: "linux", paneID: "%1")
+        let h1p2 = makeItem(hostID: "linux", paneID: "%2")
+        let h2p1 = makeItem(hostID: "mini", paneID: "%10")
+
+        pool.preview(item: h1p1)
+        XCTAssertEqual(pool.tabs.filter { $0.kind == .preview }.count, 1)
+        XCTAssertEqual(pool.previewSlotsByHost.count, 1)
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+
+        // Switching to another pane on the SAME host reuses the warm slot via switchTarget.
+        pool.preview(item: h1p2)
+        await Task.yield()
+        XCTAssertEqual(pool.tabs.filter { $0.kind == .preview }.count, 1)
+        XCTAssertEqual(pool.previewSlotsByHost.count, 1)
+        let linuxSlot = try? XCTUnwrap(pool.previewSlotsByHost["linux"] as? MockSurfaceSlot)
+        XCTAssertEqual(linuxSlot?.switchedTargets, ["linux:%2"])
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+
+        // Switching to another host creates a second warm slot, still only 1 preview tab!
+        pool.preview(item: h2p1)
+        XCTAssertEqual(pool.tabs.filter { $0.kind == .preview }.count, 1)
+        XCTAssertEqual(pool.previewSlotsByHost.count, 2)
+        XCTAssertEqual(pool.activeTab?.itemKey, "mini:%10")
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+    }
+
+    func testCommitDeduplicatesAndPromotesPreview() {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+
+        let itemA = makeItem(hostID: "linux", paneID: "%1")
+        let itemB = makeItem(hostID: "linux", paneID: "%2")
+
+        pool.preview(item: itemA)
+        let committedA = pool.commit(item: itemA, activate: true)
+        XCTAssertEqual(committedA.kind, .committedTmux)
+        XCTAssertEqual(pool.tabs.filter { $0.kind == .preview }.count, 0)
+        XCTAssertEqual(pool.tabs.count, 1)
+        XCTAssertEqual(pool.activeTabID, committedA.id)
+
+        // Committing the same item again must deduplicate.
+        let committedAgain = pool.commit(item: itemA, activate: true)
+        XCTAssertEqual(committedAgain.id, committedA.id)
+        XCTAssertEqual(pool.tabs.count, 1)
+
+        // Background commit keeps active tab on itemA.
+        let committedB = pool.commit(item: itemB, activate: false)
+        XCTAssertEqual(pool.tabs.count, 2)
+        XCTAssertEqual(pool.activeTabID, committedA.id)
+        XCTAssertNotEqual(committedB.id, committedA.id)
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+    }
+
+    func testCloseFallbackFocusAndLocalSplitClosing() {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+
+        let local = pool.newLocalTab(activate: true)
+        let secondPane = pool.splitFocusedLocal(axis: .horizontal)
+        XCTAssertNotNil(secondPane)
+        XCTAssertEqual(local.paneCount, 2)
+
+        // First Cmd+W closes only the focused split pane, leaving the tab alive.
+        pool.closeFocusedPaneOrTab()
+        XCTAssertEqual(pool.tabs.count, 1)
+        XCTAssertEqual(local.paneCount, 1)
+
+        let t1 = pool.commit(item: makeItem(hostID: "linux", paneID: "%1"), activate: true)
+        let t2 = pool.commit(item: makeItem(hostID: "linux", paneID: "%2"), activate: true)
+        let t1Slot = t1.tmuxSlot as? MockSurfaceSlot
+
+        // Closing active t2 focuses t1 cleanly.
+        pool.closeTab(id: t2.id)
+        XCTAssertEqual(pool.activeTabID, t1.id)
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+
+        // Closing t1 terminates its local viewer slot (detach) and falls back to local tab.
+        pool.closeTab(id: t1.id)
+        XCTAssertEqual(t1Slot?.terminateCount, 1)
+        XCTAssertEqual(pool.activeTabID, local.id)
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+    }
+
+    func testLRUEvictionCapsCommittedTmuxAt12WithoutEvictingActiveOrLocal() throws {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory, maxCommittedTmuxSurfaces: 12)
+
+        let local1 = pool.newLocalTab(activate: true)
+        let local2 = pool.newLocalTab(activate: true)
+
+        var committedTabs: [ManagedTab] = []
+        for i in 1...14 {
+            let tab = pool.commit(item: makeItem(hostID: "linux", paneID: "%\(i)"), activate: true)
+            committedTabs.append(tab)
+            XCTAssertLessThanOrEqual(pool.liveCommittedTmuxSurfaceCount, 12)
+        }
+
+        XCTAssertEqual(pool.liveCommittedTmuxSurfaceCount, 12)
+        XCTAssertEqual(committedTabs.count, 14)
+
+        // Oldest two committed tabs (%1, %2) must be evicted (metadata preserved, slot terminated).
+        XCTAssertNil(committedTabs[0].tmuxSlot)
+        XCTAssertNil(committedTabs[1].tmuxSlot)
+        XCTAssertEqual(committedTabs[0].itemKey, "linux:%1")
+        XCTAssertEqual(committedTabs[1].itemKey, "linux:%2")
+
+        // Active tab (%14) and both local native tabs MUST remain live.
+        XCTAssertNotNil(committedTabs[13].tmuxSlot)
+        XCTAssertEqual(pool.activeTabID, committedTabs[13].id)
+        XCTAssertEqual(local1.localSlots.count, 1)
+        XCTAssertEqual(local2.localSlots.count, 1)
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+
+        // Activating evicted %1 transparently hydrates it and evicts %3 (next LRU).
+        pool.activateTab(id: committedTabs[0].id)
+        XCTAssertNotNil(committedTabs[0].tmuxSlot)
+        XCTAssertNil(committedTabs[2].tmuxSlot)
+        XCTAssertEqual(pool.liveCommittedTmuxSurfaceCount, 12)
+        XCTAssertEqual(pool.activeTabID, committedTabs[0].id)
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+    }
+}
