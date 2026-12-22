@@ -371,8 +371,10 @@ private final class ProcessSession: @unchecked Sendable {
         let errRead = stderrPipe.fileHandleForReading
 
         proc.terminationHandler = { [weak self] terminated in
-            self?.ioQueue.async {
-                self?.handleProcessExit(status: terminated.terminationStatus)
+            guard let runner = self else { return }
+            let status = terminated.terminationStatus
+            runner.ioQueue.async {
+                runner.handleProcessExit(status: status)
             }
         }
 

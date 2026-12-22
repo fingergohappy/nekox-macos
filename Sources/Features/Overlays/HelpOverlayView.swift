@@ -56,6 +56,7 @@ public struct HelpOverlayView: View {
 
                 section("浮层键位", rows: [
                     ("搜索 /", "↑/↓/⌃J/⌃K 选择 · Tab 待办"),
+                    ("主题 T", "h/j/k/l 预览 · / 搜扩展 · ↵ 应用"),
                     ("杀进程 K", "y / ↵ 确认 · Esc / n 取消"),
                     ("规则管理 v", "j/k 移 · d/↵ 删 · 1-4 加 · C 清"),
                     ("速查 ?", "? / q / Esc 关闭"),
@@ -84,6 +85,7 @@ public struct HelpOverlayView: View {
                     ("H / v", "偷看隐藏项 / 隐藏规则管理"),
                     ("r / R", "重命名显示名 / tmux window"),
                     ("n / N", "新建 window / session"),
+                    ("T", "切换配色主题（12 预设 + 485 扩展）"),
                     ("x", "向选中 pane 发送 Esc"),
                     ("K", "确认并清理整个进程树"),
                     ("M / ⌃R", "静音通知 / 强制刷新"),

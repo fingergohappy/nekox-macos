@@ -241,6 +241,7 @@ public final class StageViewController: NSViewController {
     public var onFocusTerminal: (() -> Void)?
     public var onOpenSearch: (() -> Void)?
     public var onCycleAppearance: (() -> Void)?
+    public var onOpenThemePicker: (() -> Void)?
 
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
@@ -453,6 +454,8 @@ public final class StageViewController: NSViewController {
             tabs: models,
             palette: palette,
             appearanceMode: themeRegistry.mode,
+            themeBadgeText: themeRegistry.badgeLabel,
+            isThemePreviewing: themeRegistry.isPreviewing,
             focusZone: focusZone,
             isZenMode: isZenMode,
             attentionCount: attentionCount,
@@ -480,6 +483,9 @@ public final class StageViewController: NSViewController {
             },
             onCycleAppearance: { [weak self] in
                 self?.onCycleAppearance?()
+            },
+            onOpenThemePicker: { [weak self] in
+                self?.onOpenThemePicker?()
             }
         )
 

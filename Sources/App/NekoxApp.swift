@@ -25,13 +25,13 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         let hiddenStore = (try? HiddenStore.load()) ?? HiddenStore(fileURL: HiddenStore.defaultHiddenPath())
 
         let controller = MainWindowController(config: config, hiddenStore: hiddenStore)
-        controller.onAppearanceModeDidChange = { [weak self] mode in
-            self?.updateAppearanceMenuCheckmarks(activeMode: mode)
+        controller.onAppearanceModeDidChange = { [weak self] _ in
+            self?.updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
         }
         self.mainWindowController = controller
 
         NSApp.mainMenu = makeMainMenu()
-        updateAppearanceMenuCheckmarks(activeMode: controller.themeRegistry.mode)
+        updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
         controller.showMainWindow(startPolling: true)
     }
 
@@ -88,6 +88,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSearchPaletteAction(_: Any?) {
         mainWindowController?.openSearchPalette()
+    }
+
+    @objc private func openThemePickerAction(_: Any?) {
+        mainWindowController?.openThemePicker()
     }
 
     @objc private func setAppearanceModeAction(_ sender: NSMenuItem) {
@@ -190,8 +194,15 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         quickJump.keyEquivalentModifierMask = [.command]
         quickJump.target = self
 
-        // Appearance menu (Auto / Crisp Light / Crisp Dark)
+        // Appearance menu (Choose Theme… + Auto / Crisp Light / Crisp Dark)
         let appearanceMenu = NSMenu(title: "Appearance")
+        let chooseTheme = appearanceMenu.addItem(
+            withTitle: "Choose Theme…",
+            action: #selector(openThemePickerAction(_:)),
+            keyEquivalent: ""
+        )
+        chooseTheme.target = self
+        appearanceMenu.addItem(.separator())
         appearanceMenuItems.removeAll()
         for mode in ThemeAppearanceMode.allCases {
             let item = appearanceMenu.addItem(
@@ -241,7 +252,13 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         return mainMenu
     }
 
-    private func updateAppearanceMenuCheckmarks(activeMode: ThemeAppearanceMode) {
+    private func updateAppearanceMenuCheckmarks(selection: ThemeSelection) {
+        let activeMode: ThemeAppearanceMode? = switch selection {
+        case .auto: .auto
+        case let .preset(id) where id == ThemePresets.crispLight.id: .crispLight
+        case let .preset(id) where id == ThemePresets.crispDark.id: .crispDark
+        default: nil
+        }
         for (mode, item) in appearanceMenuItems {
             item.state = (mode == activeMode) ? .on : .off
         }

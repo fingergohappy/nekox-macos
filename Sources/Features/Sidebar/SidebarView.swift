@@ -24,6 +24,10 @@ public struct SidebarView: View {
         focusZone == .sidebar
     }
 
+    private var isThemePickerOpen: Bool {
+        focusZone == .overlay(.themePicker) || focusZone == .overlay(.themePickerSearch)
+    }
+
     public init(
         appState: AppState,
         navModel: SidebarNavigationModel,
@@ -106,7 +110,31 @@ public struct SidebarView: View {
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
                     .fixedSize()
 
-                if appState.peekHidden {
+                if isThemePickerOpen {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(palette.borderFocusSidebar.swiftUIColor)
+                            .frame(width: 5, height: 5)
+                        Text("THEME")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .tracking(0.5)
+                    }
+                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(
+                                palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.38 : 0.28),
+                                lineWidth: 1
+                            )
+                    )
+                    .fixedSize()
+                } else if appState.peekHidden {
                     Button(action: onTogglePeekHidden) {
                         Text("PEEK HIDDEN")
                             .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -191,7 +219,18 @@ public struct SidebarView: View {
                     .help("通知已静音（按 M 恢复）")
                 }
 
-                if appState.peekHidden {
+                if isThemePickerOpen {
+                    Text("\(ThemePresets.allPresets.count) 预设")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                        )
+                        .fixedSize()
+                } else if appState.peekHidden {
                     Text("\(hiddenCount) 隐藏")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
@@ -674,7 +713,13 @@ public struct SidebarView: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
-            if appState.peekHidden {
+            if isThemePickerOpen {
+                keyHint("T", "换主题")
+                keyHint("j/k", "预览")
+                keyHint("↵", "应用")
+                Spacer(minLength: 4)
+                keyHint("Esc", "还原")
+            } else if appState.peekHidden {
                 keyHint("h", "取消隐藏")
                 keyHint("H", "退出偷看")
                 keyHint("v", "规则")

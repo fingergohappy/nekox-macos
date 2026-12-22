@@ -69,6 +69,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let tabPool: TabSurfacePool
     public let stageViewController: StageViewController
     public let focusRouter: FocusRouter
+    public let siligoClient: SiliGoClient
     public let notificationManager = NotificationManager()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
 
@@ -81,6 +82,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case killConfirm(KillConfirmModel)
         case textPrompt(TextPromptModel)
         case hiddenManager(HiddenManagerModel)
+        case themePicker(ThemePickerModel)
         case help
 
         @MainActor var kind: OverlayKind {
@@ -89,6 +91,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .killConfirm: .killConfirm
             case let .textPrompt(model): model.overlayKind
             case .hiddenManager: .hiddenManager
+            case let .themePicker(model): model.isSearching ? .themePickerSearch : .themePicker
             case .help: .help
             }
         }
@@ -102,6 +105,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var activeOverlay: ActiveOverlay?
     private var previousFocusZone: FocusZone = .sidebar
     private var killPreviewTask: Task<Void, Never>?
+    private var siligoSyncTask: Task<Void, Never>?
+    private var lastSiliGoSyncAt: Date?
     private var appearanceObservation: NSKeyValueObservation?
     private var didShutdown = false
     private var isProgrammaticResize = false
@@ -115,8 +120,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         let state = AppState(config: config, hiddenStore: hiddenStore)
         let nav = SidebarNavigationModel()
-        let initialMode = Self.resolveThemeMode(from: config.theme)
-        let registry = ThemeRegistry(mode: initialMode)
+        let registry = ThemeRegistry(themeName: config.theme, customOverrides: config.themeCustom)
+        let siligo = SiliGoClient.fromConfig(config)
 
         let controller = TerminalController(
             configuration: ThemePresets.baseGhosttyConfiguration,
@@ -179,6 +184,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         self.sidebarWidth = initialWidth
         self.sidebarSplitItem = sidebarItem
         self.stageSplitItem = stageItem
+        self.siligoClient = siligo
         self.focusRouter = FocusRouter(initialZone: .sidebar, targetWindow: window) { _ in }
 
         super.init(window: window)
@@ -203,6 +209,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         stage.onCycleAppearance = { [weak self] in
             self?.cycleAppearanceMode()
+        }
+        stage.onOpenThemePicker = { [weak self] in
+            self?.openThemePicker()
         }
         stage.onFocusSidebar = { [weak self] in
             self?.focusSidebar()
@@ -243,9 +252,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 isAppActive: NSApp.isActive
             )
             self.refreshAllChrome()
+            self.syncSiliGoIfNeeded()
         }
 
-        Task {
+        Task { [weak state] in
             await ccManager.setOnStructureEvent { [weak state] in
                 Task { @MainActor [weak state] in
                     await state?.refreshNow()
@@ -255,7 +265,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         sidebarNav.sync(with: appState.projection)
         observeEffectiveAppearance(on: window)
-        applyAppearanceMode(registry.mode)
+        applyThemeSelection(registry.selection, isPreview: false)
         refreshAllChrome()
     }
 
@@ -358,6 +368,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public func applyAppearanceMode(_ mode: ThemeAppearanceMode) {
         themeRegistry.setMode(mode, applyingTo: terminalController)
+        syncWindowAndChromeTheme()
+    }
+
+    public func applyThemeSelection(_ selection: ThemeSelection, isPreview: Bool) {
+        themeRegistry.setSelection(selection, isPreview: isPreview, applyingTo: terminalController)
+        syncWindowAndChromeTheme()
+    }
+
+    private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
         window?.backgroundColor = themeRegistry.activePalette.bgTerminal.nsColor
         terminalController.setTheme(themeRegistry.terminalTheme)
@@ -365,7 +384,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stageViewController.applyTheme()
         renderActiveOverlay()
         refreshSidebar()
-        onAppearanceModeDidChange?(mode)
+        onAppearanceModeDidChange?(themeRegistry.mode)
     }
 
     public func cycleAppearanceMode() {
@@ -375,6 +394,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         applyAppearanceMode(modes[(idx + 1) % modes.count])
+    }
+
+    // MARK: - SiliGo Hub Sync (silent no-op when siligod_url is empty)
+
+    private func syncSiliGoIfNeeded() {
+        guard siligoClient.isConfigured, siligoSyncTask == nil else { return }
+        if let last = lastSiliGoSyncAt, Date().timeIntervalSince(last) < 5.0 {
+            return
+        }
+        lastSiliGoSyncAt = Date()
+        let client = siligoClient
+        let hosts = appState.config.hosts
+        let items = appState.snapshots.flatMap(\.items)
+
+        siligoSyncTask = Task { @MainActor [weak self] in
+            defer { self?.siligoSyncTask = nil }
+            guard let bootstrap = try? await client.fetchBootstrap() else { return }
+            guard let self else { return }
+            let matches = SiliGoClient.resolveMatches(hosts: hosts, items: items, bootstrap: bootstrap)
+            self.appState.updateSiliGoMatches(matches)
+            self.sidebarNav.sync(with: self.appState.projection)
+            self.syncActiveOverlayData()
+            self.refreshAllChrome()
+        }
     }
 
     // MARK: - Lifecycle
@@ -391,6 +434,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusRouter.stop()
         killPreviewTask?.cancel()
         killPreviewTask = nil
+        siligoSyncTask?.cancel()
+        siligoSyncTask = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
 
@@ -419,8 +464,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentOverlay(.search(model))
     }
 
+    public func openThemePicker() {
+        if case let .themePicker(model) = activeOverlay {
+            if model.isSearching {
+                model.exitSearchMode()
+                syncOverlayFocusZone()
+                renderActiveOverlay()
+                refreshSidebar()
+            }
+            return
+        }
+        let model = ThemePickerModel(
+            originalSelection: themeRegistry.selection,
+            systemIsDark: themeRegistry.systemIsDark
+        )
+        model.onPreviewSelection = { [weak self] selection in
+            self?.applyThemeSelection(selection, isPreview: true)
+        }
+        presentOverlay(.themePicker(model))
+    }
+
     public func dismissOverlay() {
-        guard activeOverlay != nil else { return }
+        guard let current = activeOverlay else { return }
+        if case let .themePicker(model) = current {
+            model.cancel(restoring: themeRegistry, controller: terminalController)
+            syncWindowAndChromeTheme()
+        }
         let restoreZone = previousFocusZone
         clearOverlayState()
         switch restoreZone {
@@ -429,6 +498,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .sidebar, .overlay:
             focusSidebar()
         }
+    }
+
+    private func syncOverlayFocusZone() {
+        guard let activeOverlay else { return }
+        let zone: FocusZone = .overlay(activeOverlay.kind)
+        focusZone = zone
+        activeFocusRouter?.zone = zone
+        stageViewController.focusZone = zone
     }
 
     private func presentOverlay(_ overlay: ActiveOverlay) {
@@ -463,9 +540,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if !showBare && !item.provider.isAgent {
                     continue
                 }
-                if let custom = appState.hiddenStore.customName(for: item.key) {
-                    item.displayName = custom
-                }
+                item.displayName = appState.resolvedDisplayName(for: item)
                 let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
                 if isHidden && !includeHidden {
                     continue
@@ -492,7 +567,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             )
         case let .hiddenManager(model):
             model.sync(from: appState.hiddenStore)
-        case .killConfirm, .textPrompt, .help:
+        case .killConfirm, .textPrompt, .themePicker, .help:
             break
         }
     }
@@ -573,6 +648,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     }
                 )
             ))
+        case let .themePicker(model):
+            stageViewController.setOverlayView(AnyView(
+                ThemePickerView(
+                    model: model,
+                    palette: palette,
+                    onSelectPreset: { index in
+                        model.selectPreset(at: index)
+                    },
+                    onSelectCommunity: { index in
+                        model.selectCommunity(at: index)
+                    },
+                    onToggleSearch: { [weak self] in
+                        self?.toggleThemePickerSearch(model)
+                    },
+                    onApply: { [weak self] in
+                        self?.applyThemePicker(model)
+                    },
+                    onCancel: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
         case .help:
             stageViewController.setOverlayView(AnyView(
                 HelpOverlayView(
@@ -582,6 +679,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     }
                 )
             ))
+        }
+    }
+
+    private func toggleThemePickerSearch(_ model: ThemePickerModel) {
+        if model.isSearching {
+            model.exitSearchMode()
+        } else {
+            model.enterSearchMode()
+        }
+        syncOverlayFocusZone()
+        renderActiveOverlay()
+        refreshSidebar()
+    }
+
+    private func applyThemePicker(_ model: ThemePickerModel) {
+        do {
+            _ = try model.apply(
+                to: themeRegistry,
+                config: &appState.config,
+                controller: terminalController,
+                persist: true
+            )
+            let restoreZone = previousFocusZone
+            clearOverlayState()
+            syncWindowAndChromeTheme()
+            switch restoreZone {
+            case .terminal:
+                focusTerminal()
+            case .sidebar, .overlay:
+                focusSidebar()
+            }
+        } catch {
+            model.errorMessage = error.localizedDescription
+            renderActiveOverlay()
         }
     }
 
@@ -728,6 +859,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 try appState.setCustomName(trimmed.isEmpty ? nil : trimmed, for: item.key, persist: true)
                 sidebarNav.sync(with: appState.projection)
                 tabPool.syncSnapshots(appState.snapshots, hiddenStore: appState.hiddenStore)
+                if siligoClient.isConfigured, !trimmed.isEmpty, let match = appState.siligoMatches[item.key] {
+                    var updatedMatch = match
+                    updatedMatch.shortTitle = trimmed
+                    var matches = appState.siligoMatches
+                    matches[item.key] = updatedMatch
+                    appState.updateSiliGoMatches(matches)
+                    let client = siligoClient
+                    let sessionID = match.sessionID
+                    Task.detached(priority: .utility) {
+                        try? await client.renameSession(sessionID: sessionID, newName: trimmed)
+                    }
+                }
                 dismissOverlay()
                 refreshAllChrome()
             } catch {
@@ -983,6 +1126,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             } else {
                 presentOverlay(.help)
             }
+        case .sidebarOpenThemePicker:
+            openThemePicker()
         case .sidebarShrinkWidth:
             adjustSidebarWidth(by: -Self.sidebarWidthStep)
         case .sidebarWidenWidth:
@@ -1008,6 +1153,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 executeKillConfirm(model)
             case let .textPrompt(model):
                 executeTextPrompt(model)
+            case let .themePicker(model):
+                applyThemePicker(model)
             case .hiddenManager, .help:
                 break
             }
@@ -1017,6 +1164,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .search(model):
                 model.moveUp()
             case let .hiddenManager(model):
+                model.moveUp()
+            case let .themePicker(model):
                 model.moveUp()
             case .killConfirm, .textPrompt, .help:
                 break
@@ -1028,8 +1177,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .hiddenManager(model):
                 model.moveDown()
+            case let .themePicker(model):
+                model.moveDown()
             case .killConfirm, .textPrompt, .help:
                 break
+            }
+        case .overlayMoveLeft:
+            if case let .themePicker(model) = activeOverlay {
+                model.moveLeft()
+            }
+        case .overlayMoveRight:
+            if case let .themePicker(model) = activeOverlay {
+                model.moveRight()
+            }
+        case .overlayThemeSearch:
+            if case let .themePicker(model) = activeOverlay {
+                model.enterSearchMode()
+                syncOverlayFocusZone()
+                renderActiveOverlay()
+                refreshSidebar()
+            }
+        case .overlayThemeToggleSearch:
+            if case let .themePicker(model) = activeOverlay {
+                toggleThemePickerSearch(model)
             }
         case .overlaySearchNextAttention:
             if case let .search(model) = activeOverlay {
@@ -1157,21 +1327,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         min(max(width, minSidebarWidth), maxSidebarWidth)
     }
 
-    private static func resolveThemeMode(from themeName: String) -> ThemeAppearanceMode {
-        switch themeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "crisp-light", "light":
-            .crispLight
-        case "crisp-dark", "dark":
-            .crispDark
-        default:
-            .auto
-        }
-    }
-
     private func observeEffectiveAppearance(on window: NSWindow) {
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self, weak window] _, _ in
             Task { @MainActor [weak self, weak window] in
-                guard let self, self.themeRegistry.mode == .auto else { return }
+                guard let self, self.themeRegistry.selection == .auto else { return }
                 let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)

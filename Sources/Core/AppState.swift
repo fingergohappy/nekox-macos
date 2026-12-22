@@ -99,6 +99,7 @@ public final class AppState {
     public var searchQuery: String = ""
     public var peekHidden: Bool = false
     public var notificationsMuted: Bool
+    public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
 
     public var activeKey: String = ""
     public var selectedKey: String = ""
@@ -129,15 +130,27 @@ public final class AppState {
         self.discoveryEngine = discoveryEngine ?? DiscoveryEngine(controlDir: config.sshControlDir)
     }
 
+    public func updateSiliGoMatches(_ matches: [String: SiliGoMatchedSession]) {
+        siligoMatches = matches
+    }
+
+    public func resolvedDisplayName(for item: AgentItem) -> String {
+        if let custom = hiddenStore.customName(for: item.key) {
+            return custom
+        }
+        if let match = siligoMatches[item.key], SiliGoClient.shouldUseSyncedName(match, for: item) {
+            return match.shortTitle
+        }
+        return item.displayName
+    }
+
     // MARK: - Projection
 
     public var projection: SidebarProjection {
         var allItems: [AgentItem] = []
         for snapshot in snapshots {
             for var item in snapshot.items {
-                if let custom = hiddenStore.customName(for: item.key) {
-                    item.displayName = custom
-                }
+                item.displayName = resolvedDisplayName(for: item)
                 allItems.append(item)
             }
         }

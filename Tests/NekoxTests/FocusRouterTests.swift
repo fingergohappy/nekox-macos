@@ -125,6 +125,7 @@ final class FocusRouterTests: XCTestCase {
             (kVK_ANSI_X, [], .sidebarSendEscape),
             (kVK_ANSI_K, [.shift], .sidebarKillPane),
             (kVK_ANSI_M, [.shift], .sidebarToggleMute),
+            (kVK_ANSI_T, [.shift], .sidebarOpenThemePicker),
             (kVK_ANSI_Slash, [.shift], .sidebarToggleHelp),
             (kVK_ANSI_LeftBracket, [], .sidebarShrinkWidth),
             (kVK_ANSI_RightBracket, [], .sidebarWidenWidth),
@@ -252,5 +253,34 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Slash, mods: [.shift], chars: "？"), zone: .overlay(.help)), .overlayDismiss)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Q, chars: "我"), zone: .overlay(.help)), .overlayDismiss)
         XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.help)), .overlayDismiss)
+
+        // themePicker (IME-immune grid navigation)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_H, chars: "我"), zone: .overlay(.themePicker)), .overlayMoveLeft)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_LeftArrow), zone: .overlay(.themePicker)), .overlayMoveLeft)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_L, chars: "我"), zone: .overlay(.themePicker)), .overlayMoveRight)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_RightArrow), zone: .overlay(.themePicker)), .overlayMoveRight)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, chars: "我"), zone: .overlay(.themePicker)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.themePicker)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, chars: "我"), zone: .overlay(.themePicker)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.themePicker)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Slash, chars: "、"), zone: .overlay(.themePicker)), .overlayThemeSearch)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Return), zone: .overlay(.themePicker)), .overlayConfirm)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_KeypadEnter), zone: .overlay(.themePicker)), .overlayConfirm)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.themePicker)), .overlayDismiss)
+        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_X, chars: "我"), zone: .overlay(.themePicker)))
+
+        // themePickerSearch (text-input safe with IME marked-text guard)
+        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, chars: "j"), zone: .overlay(.themePickerSearch)))
+        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_H, chars: "我"), zone: .overlay(.themePickerSearch)))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.themePickerSearch)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.themePickerSearch)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control], charsIgnoringMods: "k"), zone: .overlay(.themePickerSearch)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control], charsIgnoringMods: "j"), zone: .overlay(.themePickerSearch)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.themePickerSearch)), .overlayThemeToggleSearch)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Return), zone: .overlay(.themePickerSearch)), .overlayConfirm)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.themePickerSearch)), .overlayDismiss)
+        XCTAssertNil(FocusRouter.route(snap(kVK_Escape, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
+        XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
+        XCTAssertNil(FocusRouter.route(snap(kVK_Tab, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
     }
 }

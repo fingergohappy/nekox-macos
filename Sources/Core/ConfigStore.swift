@@ -235,6 +235,141 @@ public struct ConfigStore: Sendable {
         try data.write(to: targetURL, options: .atomic)
     }
 
+    /// Atomically updates only the `theme` setting in `config.toml`, preserving comments,
+    /// `[[hosts]]`, `[theme.custom]` / `[theme_custom]`, and all other user keys.
+    public static func updateTheme(
+        _ themeName: String,
+        in url: URL? = nil,
+        config: inout NekoxConfig,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        hostname: String? = nil
+    ) throws {
+        let trimmed = themeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTheme = trimmed.isEmpty ? NekoxConfig.defaultTheme : trimmed
+        config.theme = resolvedTheme
+
+        let targetURL = url ?? defaultConfigPath(environment: environment)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: targetURL.path) else {
+            try save(config, to: targetURL, environment: environment, hostname: hostname)
+            return
+        }
+
+        let original = try String(contentsOf: targetURL, encoding: .utf8)
+        let updated = rewriteThemeValue(in: original, newTheme: resolvedTheme)
+
+        let finalContent: String
+        if (try? parse(tomlString: updated, hostname: hostname)) != nil {
+            finalContent = updated
+        } else {
+            finalContent = serialize(config, hostname: hostname)
+        }
+
+        let dir = targetURL.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(finalContent.utf8).write(to: targetURL, options: .atomic)
+    }
+
+    private static func rewriteThemeValue(in toml: String, newTheme: String) -> String {
+        let hadTrailingNewline = toml.hasSuffix("\n")
+        var lines = toml.components(separatedBy: "\n")
+        if hadTrailingNewline && lines.last == "" {
+            lines.removeLast()
+        }
+
+        let quoted = tomlQuote(newTheme)
+        var currentSection: String?
+        var firstTableIndex: Int?
+        var themeTableHeaderIndex: Int?
+        var replaced = false
+
+        for idx in lines.indices {
+            let trimmed = lines[idx].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") {
+                if firstTableIndex == nil {
+                    firstTableIndex = idx
+                }
+                if trimmed.hasPrefix("[["), trimmed.hasSuffix("]]") {
+                    currentSection = String(trimmed.dropFirst(2).dropLast(2))
+                        .trimmingCharacters(in: .whitespaces)
+                } else if trimmed.hasSuffix("]") {
+                    currentSection = String(trimmed.dropFirst().dropLast())
+                        .trimmingCharacters(in: .whitespaces)
+                    if currentSection == "theme" {
+                        themeTableHeaderIndex = idx
+                    }
+                }
+                continue
+            }
+
+            if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                continue
+            }
+
+            guard let eqIdx = lines[idx].firstIndex(of: "=") else { continue }
+            let rawKey = String(lines[idx][..<eqIdx]).trimmingCharacters(in: .whitespaces)
+            let rhs = String(lines[idx][lines[idx].index(after: eqIdx)...])
+            let commentSuffix = inlineCommentSuffix(in: rhs)
+
+            if currentSection == nil && rawKey == "theme" {
+                lines[idx] = "theme = \(quoted)\(commentSuffix)"
+                replaced = true
+                break
+            }
+            if currentSection == "theme" && (rawKey == "preset" || rawKey == "name") {
+                lines[idx] = "\(rawKey) = \(quoted)\(commentSuffix)"
+                replaced = true
+                break
+            }
+        }
+
+        if !replaced {
+            if let themeIdx = themeTableHeaderIndex {
+                lines.insert("preset = \(quoted)", at: themeIdx + 1)
+            } else if let tableIdx = firstTableIndex {
+                lines.insert("theme = \(quoted)", at: tableIdx)
+            } else {
+                lines.append("theme = \(quoted)")
+            }
+        }
+
+        return lines.joined(separator: "\n") + (hadTrailingNewline || !lines.isEmpty ? "\n" : "")
+    }
+
+    private static func inlineCommentSuffix(in rhs: String) -> String {
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        for idx in rhs.indices {
+            let ch = rhs[idx]
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inDouble {
+                escaped = true
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+            } else if ch == "'" && !inDouble {
+                inSingle.toggle()
+            } else if ch == "#" && !inSingle && !inDouble {
+                var start = idx
+                while start > rhs.startIndex {
+                    let prev = rhs.index(before: start)
+                    if rhs[prev] == " " || rhs[prev] == "\t" {
+                        start = prev
+                    } else {
+                        break
+                    }
+                }
+                return String(rhs[start...])
+            }
+        }
+        return ""
+    }
+
     public static func defaultTOML(hostname: String? = nil) -> String {
         serialize(NekoxConfig.defaults(hostname: hostname), hostname: hostname)
     }

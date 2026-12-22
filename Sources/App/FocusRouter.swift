@@ -12,10 +12,11 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case newSession
     case newWindow
     case themePicker
+    case themePickerSearch
 
     public var isTextInput: Bool {
         switch self {
-        case .search, .renameAgent, .renameWindow, .newSession, .newWindow:
+        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch:
             true
         case .killConfirm, .hiddenManager, .help, .themePicker:
             false
@@ -83,6 +84,7 @@ public enum FocusAction: Equatable, Sendable {
     case sidebarKillPane
     case sidebarToggleMute
     case sidebarToggleHelp
+    case sidebarOpenThemePicker
     case sidebarShrinkWidth
     case sidebarWidenWidth
     case sidebarResetWidth
@@ -94,6 +96,10 @@ public enum FocusAction: Equatable, Sendable {
     case overlayConfirm
     case overlayMoveUp
     case overlayMoveDown
+    case overlayMoveLeft
+    case overlayMoveRight
+    case overlayThemeSearch
+    case overlayThemeToggleSearch
     case overlaySearchNextAttention
     case overlayHiddenDelete
     case overlayHiddenAddRule(HiddenRuleKind)
@@ -295,14 +301,23 @@ public final class FocusRouter {
                     return .overlayMoveDown
                 case kVK_Tab where kind == .search:
                     return .overlaySearchNextAttention
+                case kVK_Tab where kind == .themePickerSearch:
+                    return .overlayThemeToggleSearch
+                case kVK_UpArrow where kind == .themePickerSearch:
+                    return .overlayMoveUp
+                case kVK_DownArrow where kind == .themePickerSearch:
+                    return .overlayMoveDown
                 default:
                     if kind == .search && lowerChar == "\t" {
                         return .overlaySearchNextAttention
                     }
+                    if kind == .themePickerSearch && lowerChar == "\t" {
+                        return .overlayThemeToggleSearch
+                    }
                     return nil
                 }
             }
-            if kind == .search && mods == [.control] {
+            if (kind == .search || kind == .themePickerSearch) && mods == [.control] {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
@@ -377,12 +392,33 @@ public final class FocusRouter {
 
         case .themePicker:
             guard mods.isEmpty else { return nil }
-            if keyCode == kVK_Escape {
+            switch keyCode {
+            case kVK_ANSI_H, kVK_LeftArrow:
+                return .overlayMoveLeft
+            case kVK_ANSI_L, kVK_RightArrow:
+                return .overlayMoveRight
+            case kVK_ANSI_J, kVK_DownArrow:
+                return .overlayMoveDown
+            case kVK_ANSI_K, kVK_UpArrow:
+                return .overlayMoveUp
+            case kVK_ANSI_Slash:
+                return .overlayThemeSearch
+            case kVK_Return, kVK_ANSI_KeypadEnter:
+                return .overlayConfirm
+            case kVK_Escape:
                 return .overlayDismiss
+            default:
+                switch lowerChar {
+                case "h": return .overlayMoveLeft
+                case "l": return .overlayMoveRight
+                case "j": return .overlayMoveDown
+                case "k": return .overlayMoveUp
+                case "/": return .overlayThemeSearch
+                default: return nil
+                }
             }
-            return nil
 
-        case .search, .renameAgent, .renameWindow, .newSession, .newWindow:
+        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch:
             return nil
         }
     }
@@ -401,7 +437,7 @@ public final class FocusRouter {
             return nil
         }
 
-        // Shifted single keys (`G`, `Z`, `H`, `R`, `N`, `K`, `M`, `?`)
+        // Shifted single keys (`G`, `Z`, `H`, `R`, `N`, `K`, `M`, `T`, `?`)
         if mods == [.shift] {
             if keyCode == kVK_ANSI_G || lowerChar == "g" { return .sidebarJumpBottom }
             if keyCode == kVK_ANSI_Z || lowerChar == "z" { return .sidebarToggleCollapseAll }
@@ -410,6 +446,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_N || lowerChar == "n" { return .sidebarNewSession }
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .sidebarKillPane }
             if keyCode == kVK_ANSI_M || lowerChar == "m" { return .sidebarToggleMute }
+            if keyCode == kVK_ANSI_T || lowerChar == "t" { return .sidebarOpenThemePicker }
             if keyCode == kVK_ANSI_Slash || lowerChar == "?" || lowerChar == "/" { return .sidebarToggleHelp }
             return nil
         }

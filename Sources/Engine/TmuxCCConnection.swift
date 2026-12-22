@@ -111,8 +111,10 @@ private final class CCProcessTransport: @unchecked Sendable {
         let errRead = stderrPipe.fileHandleForReading
 
         proc.terminationHandler = { [weak self] terminated in
-            self?.ioQueue.async {
-                self?.handleProcessExit(status: terminated.terminationStatus)
+            guard let transport = self else { return }
+            let status = terminated.terminationStatus
+            transport.ioQueue.async {
+                transport.handleProcessExit(status: status)
             }
         }
 

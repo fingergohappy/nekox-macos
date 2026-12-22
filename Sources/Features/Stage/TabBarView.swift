@@ -38,6 +38,8 @@ public struct TabBarView: View {
     public let tabs: [TabBarItemModel]
     public let palette: NekoxThemePalette
     public let appearanceMode: ThemeAppearanceMode
+    public let themeBadgeText: String?
+    public let isThemePreviewing: Bool
     public let focusZone: FocusZone
     public let isZenMode: Bool
     public let attentionCount: Int
@@ -48,11 +50,14 @@ public struct TabBarView: View {
     public let onFocusTerminal: () -> Void
     public let onOpenSearch: () -> Void
     public let onCycleAppearance: () -> Void
+    public let onOpenThemePicker: (() -> Void)?
 
     public init(
         tabs: [TabBarItemModel],
         palette: NekoxThemePalette,
         appearanceMode: ThemeAppearanceMode,
+        themeBadgeText: String? = nil,
+        isThemePreviewing: Bool = false,
         focusZone: FocusZone = .terminal,
         isZenMode: Bool = false,
         attentionCount: Int = 0,
@@ -62,11 +67,14 @@ public struct TabBarView: View {
         onFocusSidebar: @escaping () -> Void = {},
         onFocusTerminal: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void = {},
-        onCycleAppearance: @escaping () -> Void
+        onCycleAppearance: @escaping () -> Void,
+        onOpenThemePicker: (() -> Void)? = nil
     ) {
         self.tabs = tabs
         self.palette = palette
         self.appearanceMode = appearanceMode
+        self.themeBadgeText = themeBadgeText
+        self.isThemePreviewing = isThemePreviewing
         self.focusZone = focusZone
         self.isZenMode = isZenMode
         self.attentionCount = attentionCount
@@ -77,6 +85,7 @@ public struct TabBarView: View {
         self.onFocusTerminal = onFocusTerminal
         self.onOpenSearch = onOpenSearch
         self.onCycleAppearance = onCycleAppearance
+        self.onOpenThemePicker = onOpenThemePicker
     }
 
     private var isTerminalFocused: Bool {
@@ -139,7 +148,22 @@ public struct TabBarView: View {
 
             // Trailing status badges
             HStack(spacing: 6) {
-                if isZenMode {
+                if isThemePreviewing {
+                    Text("预览中: \(palette.name.uppercased())")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(0.38), lineWidth: 1)
+                        )
+                        .fixedSize()
+                } else if isZenMode {
                     pillBadge(
                         text: "ZEN · 100%",
                         dotColor: palette.stateDone.swiftUIColor,
@@ -183,8 +207,8 @@ public struct TabBarView: View {
                         hintButton(key: "⌥L", label: "进终端", action: onFocusTerminal)
                     }
 
-                    Button(action: onCycleAppearance) {
-                        Text(appearanceMode.shortBadge)
+                    Button(action: { (onOpenThemePicker ?? onCycleAppearance)() }) {
+                        Text(themeBadgeText ?? appearanceMode.shortBadge)
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(palette.textMuted.swiftUIColor)
                             .padding(.horizontal, 6)
@@ -199,7 +223,7 @@ public struct TabBarView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help("Switch Appearance (Auto / Crisp Light / Crisp Dark)")
+                    .help("Choose Theme (T in sidebar)")
                 }
             }
             .padding(.trailing, 12)
