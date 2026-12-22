@@ -461,9 +461,17 @@ public actor TmuxCCConnection {
     private var subscribers: [UUID: PaneSubscriber] = [:]
     private var layoutObservers: [UUID: (windowID: String, handler: @Sendable (TmuxWindowLayoutUpdate) -> Void)] = [:]
     private var pausedPanes = Set<String>()
+    private struct SplitResizeSpec: Equatable {
+        let columns: Int
+        let rows: Int
+        let paneCommands: [String]
+    }
+
     private var paneToWindowID: [String: String] = [:]
     private var lastWindowSizes: [String: (columns: Int, rows: Int)] = [:]
     private var lastSentWindowSizes: [String: (columns: Int, rows: Int)] = [:]
+    private var lastSplitSpecs: [String: SplitResizeSpec] = [:]
+    private var lastSentSplitSpecs: [String: SplitResizeSpec] = [:]
     private var lastResizeSentAt: [String: ContinuousClock.Instant] = [:]
     private var pendingResizeTasks: [String: Task<Void, Never>] = [:]
     private var isManualDisconnect = false
@@ -545,6 +553,7 @@ public actor TmuxCCConnection {
         parser.reset()
         pausedPanes.removeAll()
         lastSentWindowSizes.removeAll()
+        lastSentSplitSpecs.removeAll()
         setState(.disconnected)
     }
 
@@ -613,10 +622,38 @@ public actor TmuxCCConnection {
             onPauseChange?(true)
         }
 
+        if hydrate {
+            await hydrateSubscriber(tokenID: token.id, paneID: paneID)
+        } else if state == .connected {
+            if let metaRaw = try? await sendCommand(
+                "display-message -p -t \(paneID) \"#{window_id}\"",
+                timeout: 2.0
+            ) {
+                let winID = metaRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if DiscoveryScripts.isValidWindowID(winID) {
+                    paneToWindowID[paneID] = winID
+                }
+            }
+        }
+
+        return token
+    }
+
+    public func rehydrate(token: PaneSubscriptionToken) async {
+        guard state == .connected, var sub = subscribers[token.id] else { return }
+        sub.isHydrating = true
+        sub.bufferedChunks.removeAll(keepingCapacity: false)
+        subscribers[token.id] = sub
+        await hydrateSubscriber(tokenID: token.id, paneID: token.paneID)
+    }
+
+    private func hydrateSubscriber(tokenID: UUID, paneID: String) async {
         var cursorMeta: (x: Int, y: Int, height: Int, visible: Bool)?
+        var alternateOn = false
+
         if state == .connected {
             if let metaRaw = try? await sendCommand(
-                "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag}\"",
+                "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag} #{alternate_on}\"",
                 timeout: 2.0
             ) {
                 let parts = metaRaw
@@ -636,35 +673,50 @@ public actor TmuxCCConnection {
                 {
                     cursorMeta = (cx, cy, ph, cf != 0)
                 }
+                if parts.count >= 6 {
+                    alternateOn = (parts[5] == "1")
+                }
             }
         }
 
-        if hydrate {
-            do {
+        do {
+            let hydratedData: Data
+            if alternateOn, let meta = cursorMeta {
+                let rawSnapshot = try await sendCommand(
+                    "capture-pane -e -p -t \(paneID)",
+                    timeout: handshakeTimeout
+                )
+                hydratedData = TmuxCCParser.formatAlternateScreenHydrationOutput(
+                    rawSnapshot,
+                    cursorX: meta.x,
+                    cursorY: meta.y,
+                    paneHeight: meta.height,
+                    cursorVisible: meta.visible
+                )
+            } else {
                 let rawSnapshot = try await sendCommand(
                     "capture-pane -e -p -J -S -2000 -t \(paneID)",
                     timeout: handshakeTimeout
                 )
-                let hydratedData: Data
+                var buffer = Data("\u{1B}[?1049l\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8)
                 if let meta = cursorMeta {
-                    hydratedData = TmuxCCParser.formatHydrationOutput(
+                    buffer.append(TmuxCCParser.formatHydrationOutput(
                         rawSnapshot,
                         cursorX: meta.x,
                         cursorY: meta.y,
                         paneHeight: meta.height,
                         cursorVisible: meta.visible
-                    )
+                    ))
                 } else {
-                    hydratedData = TmuxCCParser.formatHydrationOutput(rawSnapshot)
+                    buffer.append(TmuxCCParser.formatHydrationOutput(rawSnapshot))
                 }
-                flushHydration(tokenID: token.id, snapshot: hydratedData)
-            } catch {
-                // Still transition to live streaming so `%output` keeps flowing if capture-pane fails.
-                flushHydration(tokenID: token.id, snapshot: Data())
+                hydratedData = buffer
             }
+            flushHydration(tokenID: tokenID, snapshot: hydratedData)
+        } catch {
+            // Still transition to live streaming so `%output` keeps flowing if capture-pane fails.
+            flushHydration(tokenID: tokenID, snapshot: Data())
         }
-
-        return token
     }
 
     @discardableResult
@@ -787,6 +839,55 @@ public actor TmuxCCConnection {
         sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: key)
     }
 
+    public func setSplitWindowLayoutSize(
+        windowID: String,
+        columns: Int,
+        rows: Int,
+        paneResizeCommands: [String]
+    ) {
+        guard DiscoveryScripts.isValidWindowID(windowID) else { return }
+        let cols = max(2, columns)
+        let rws = max(2, rows)
+        let spec = SplitResizeSpec(columns: cols, rows: rws, paneCommands: paneResizeCommands)
+        lastWindowSizes[windowID] = (cols, rws)
+        lastSplitSpecs[windowID] = spec
+
+        guard transport != nil, state == .connected else { return }
+
+        if pendingResizeTasks[windowID] == nil,
+           lastSentSplitSpecs[windowID] == spec
+        {
+            return
+        }
+
+        if resizeThrottleMs <= 0 {
+            sendSplitResizeCommand(windowID: windowID, spec: spec)
+            return
+        }
+
+        let now = ContinuousClock.now
+        let minInterval = Duration.milliseconds(resizeThrottleMs)
+        if let lastSent = lastResizeSentAt[windowID] {
+            let elapsed = lastSent.duration(to: now)
+            if elapsed < minInterval {
+                if pendingResizeTasks[windowID] == nil {
+                    let remaining = minInterval - elapsed
+                    pendingResizeTasks[windowID] = Task { [weak self] in
+                        do {
+                            try await Task.sleep(for: remaining)
+                        } catch {
+                            return
+                        }
+                        await self?.flushPendingResize(key: windowID, windowID: windowID)
+                    }
+                }
+                return
+            }
+        }
+
+        sendSplitResizeCommand(windowID: windowID, spec: spec)
+    }
+
     // MARK: - Internal Connection Logic
 
     private func establishConnection() async throws {
@@ -803,6 +904,7 @@ public actor TmuxCCConnection {
         parser.reset()
         stderrRecent = ""
         lastSentWindowSizes.removeAll()
+        lastSentSplitSpecs.removeAll()
 
         let invocation = ShellRunner.buildControlModeInvocation(
             host: host,
@@ -899,8 +1001,12 @@ public actor TmuxCCConnection {
 
     private func replayLastWindowSizes() {
         for (key, size) in lastWindowSizes {
-            let winID = key == "__client__" ? nil : key
-            sendResizeCommand(windowID: winID, columns: size.columns, rows: size.rows, key: key)
+            if let spec = lastSplitSpecs[key] {
+                sendSplitResizeCommand(windowID: key, spec: spec)
+            } else {
+                let winID = key == "__client__" ? nil : key
+                sendResizeCommand(windowID: winID, columns: size.columns, rows: size.rows, key: key)
+            }
         }
     }
 
@@ -912,7 +1018,13 @@ public actor TmuxCCConnection {
 
     private func flushPendingResize(key: String, windowID: String?) {
         pendingResizeTasks.removeValue(forKey: key)
-        guard transport != nil, state == .connected, let size = lastWindowSizes[key] else { return }
+        guard transport != nil, state == .connected else { return }
+        if let spec = lastSplitSpecs[key], let validWinID = windowID {
+            if lastSentSplitSpecs[key] == spec { return }
+            sendSplitResizeCommand(windowID: validWinID, spec: spec)
+            return
+        }
+        guard let size = lastWindowSizes[key] else { return }
         if let sent = lastSentWindowSizes[key], sent.columns == size.columns && sent.rows == size.rows {
             return
         }
@@ -923,10 +1035,22 @@ public actor TmuxCCConnection {
         guard transport != nil else { return }
         lastResizeSentAt[key] = .now
         lastSentWindowSizes[key] = (columns, rows)
+        lastSentSplitSpecs.removeValue(forKey: key)
         if let windowID, DiscoveryScripts.isValidWindowID(windowID) {
             enqueueFireAndForget("refresh-client -C \(windowID):\(columns)x\(rows)")
         } else {
             enqueueFireAndForget("refresh-client -C \(columns)x\(rows)")
+        }
+    }
+
+    private func sendSplitResizeCommand(windowID: String, spec: SplitResizeSpec) {
+        guard transport != nil, DiscoveryScripts.isValidWindowID(windowID) else { return }
+        lastResizeSentAt[windowID] = .now
+        lastSentWindowSizes[windowID] = (spec.columns, spec.rows)
+        lastSentSplitSpecs[windowID] = spec
+        enqueueFireAndForget("refresh-client -C \(windowID):\(spec.columns)x\(spec.rows)")
+        for cmd in spec.paneCommands {
+            enqueueFireAndForget(cmd)
         }
     }
 
@@ -1121,6 +1245,7 @@ public actor TmuxCCConnection {
         parser.reset()
         pausedPanes.removeAll()
         lastSentWindowSizes.removeAll()
+        lastSentSplitSpecs.removeAll()
 
         // If disconnected manually or nobody is subscribed, stay disconnected cleanly.
         guard !isManualDisconnect, !subscribers.isEmpty else {

@@ -221,7 +221,7 @@ private final class EmptyStagePlaceholderView: NSView {
 }
 
 @MainActor
-public final class StageViewController: NSViewController {
+public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public let pool: TabSurfacePool
     public let themeRegistry: ThemeRegistry
 
@@ -269,6 +269,7 @@ public final class StageViewController: NSViewController {
     private var mountedLocalRoot: SplitNode<UUID>?
     private var mountedTmuxRoot: SplitNode<String>?
     private var wasLoadingOverlayVisible = false
+    private var isHandlingSplitResize = false
     private nonisolated(unsafe) var clickMonitor: Any?
 
     public init(pool: TabSurfacePool, themeRegistry: ThemeRegistry) {
@@ -774,6 +775,7 @@ public final class StageViewController: NSViewController {
                 return buildSplitView(from: first, in: tab) ?? buildSplitView(from: second, in: tab)
             }
             let splitView = ProportionalSplitView()
+            splitView.delegate = self
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
             splitView.targetRatio = CGFloat(ratio)
@@ -819,6 +821,7 @@ public final class StageViewController: NSViewController {
                 return buildTmuxSplitView(from: first, in: tab) ?? buildTmuxSplitView(from: second, in: tab)
             }
             let splitView = ProportionalSplitView()
+            splitView.delegate = self
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
             splitView.targetRatio = CGFloat(ratio)
@@ -829,6 +832,13 @@ public final class StageViewController: NSViewController {
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
             return splitView
         }
+    }
+
+    public func splitViewDidResizeSubviews(_: Notification) {
+        guard !isHandlingSplitResize else { return }
+        isHandlingSplitResize = true
+        defer { isHandlingSplitResize = false }
+        pool.activeSurfaceSlots().forEach { $0.fitToSize() }
     }
 
     private func applySplitDividerPositions(in view: NSView) {

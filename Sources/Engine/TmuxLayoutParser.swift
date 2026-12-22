@@ -143,6 +143,41 @@ public enum TmuxLayoutParser: Sendable {
         }
     }
 
+    /// Computes tmux `resize-pane` commands so every split divider matches Ghostty's exact pane sizes.
+    public static func paneResizeCommands(
+        root: SplitNode<String>,
+        leafSizes: [String: (columns: Int, rows: Int)]
+    ) -> [String] {
+        guard aggregateWindowSize(root: root, leafSizes: leafSizes) != nil else {
+            return []
+        }
+        var commands: [String] = []
+        collectPaneResizeCommands(node: root, leafSizes: leafSizes, into: &commands)
+        return commands
+    }
+
+    private static func collectPaneResizeCommands(
+        node: SplitNode<String>,
+        leafSizes: [String: (columns: Int, rows: Int)],
+        into commands: inout [String]
+    ) {
+        guard case let .split(axis, _, first, second) = node else { return }
+        if let firstSize = aggregateWindowSize(root: first, leafSizes: leafSizes),
+           aggregateWindowSize(root: second, leafSizes: leafSizes) != nil,
+           let firstPane = first.paneIDs.first,
+           DiscoveryScripts.isValidPaneID(firstPane)
+        {
+            switch axis {
+            case .horizontal:
+                commands.append("resize-pane -t \(firstPane) -x \(firstSize.columns)")
+            case .vertical:
+                commands.append("resize-pane -t \(firstPane) -y \(firstSize.rows)")
+            }
+        }
+        collectPaneResizeCommands(node: first, leafSizes: leafSizes, into: &commands)
+        collectPaneResizeCommands(node: second, leafSizes: leafSizes, into: &commands)
+    }
+
     // MARK: - JSON v2 Layout
 
     private struct JSONv2Envelope: Decodable {

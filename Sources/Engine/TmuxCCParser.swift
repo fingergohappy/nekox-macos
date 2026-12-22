@@ -237,6 +237,39 @@ public struct TmuxCCParser: Sendable {
         return Data(output.utf8)
     }
 
+    /// Formats a visible-screen `capture-pane -e -p -t %pane` snapshot for `alternate_on = 1`
+    /// fullscreen TUIs (Neovim, Claude Code, less, etc.) inside the alternate screen buffer
+    /// without scrolling row 1 off the top.
+    public static func formatAlternateScreenHydrationOutput(
+        _ raw: String,
+        cursorX: Int,
+        cursorY: Int,
+        paneHeight: Int,
+        cursorVisible: Bool = true
+    ) -> Data {
+        let normalizedLines = raw.components(separatedBy: "\n").map { line -> String in
+            line.hasSuffix("\r") ? String(line.dropLast()) : line
+        }
+        let visibleLines: ArraySlice<String>
+        if paneHeight > 0, normalizedLines.count > paneHeight {
+            visibleLines = normalizedLines.prefix(paneHeight)
+        } else {
+            visibleLines = normalizedLines[...]
+        }
+
+        var output = "\u{1B}[?1049h\u{1B}[0m\u{1B}[2J\u{1B}[H"
+        output += visibleLines.joined(separator: "\r\n")
+        output += "\u{1B}[0m"
+
+        let maxRow = max(0, paneHeight - 1)
+        let clampedY = paneHeight > 0 ? max(0, min(maxRow, cursorY)) : max(0, cursorY)
+        let clampedX = max(0, cursorX)
+        output += "\u{1B}[\(clampedY + 1);\(clampedX + 1)H"
+        output += cursorVisible ? "\u{1B}[?25h" : "\u{1B}[?25l"
+
+        return Data(output.utf8)
+    }
+
     // MARK: - Line State Machine
 
     private mutating func processLine(_ rawSlice: ArraySlice<UInt8>) -> TmuxCCEvent? {

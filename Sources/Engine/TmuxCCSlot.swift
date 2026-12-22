@@ -223,7 +223,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let oldToken = activeToken
 
         // Reset canvas in-place without destroying the Metal surface.
-        memorySession?.receive(Data("\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8))
+        memorySession?.receive(Data("\u{1B}[?1049l\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8))
 
         if let conn = activeConnection, oldKey == targetKey {
             // Same session: unsubscribe old pane and subscribe new pane on the same `-C` pipe.
@@ -276,6 +276,14 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 await self?.resumeIfPaused()
             }
         }
+    }
+
+    public func rehydrate() async {
+        guard !didTerminate, fallbackSlot == nil,
+              let conn = activeConnection,
+              let token = activeToken
+        else { return }
+        await conn.rehydrate(token: token)
     }
 
     public func fitToSize() {

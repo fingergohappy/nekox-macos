@@ -131,6 +131,7 @@ public final class ManagedTab: Identifiable {
     public var tmuxSplitTree: SplitTree<String>?
     public var tmuxPaneSlots: [String: TmuxCCSlot] = [:]
     public var previousFocusedTmuxPaneID: String?
+    public var needsPostSplitRehydrate: Bool = false
 
     public init(
         id: UUID = UUID(),
@@ -875,6 +876,10 @@ public final class TabSurfacePool {
         guard let tab = tabs.first(where: { $0.id == tabID }), tab.kind != .localNative else { return }
         let leaves = update.layout.paneIDs
         let primarySlot = primaryControlModeSlot(for: tab)
+        let previousRoot = tab.tmuxSplitTree?.root
+        let previousFocus = tab.tmuxSplitTree?.focusedPaneID
+        let previousPaneIDs = Set(tab.tmuxPaneSlots.keys)
+
         tab.tmuxWindowID = update.windowID
         tab.tmuxLayout = update.layout
 
@@ -886,6 +891,7 @@ public final class TabSurfacePool {
             }
             tab.tmuxPaneSlots.removeAll()
             tab.tmuxSplitTree = nil
+            tab.needsPostSplitRehydrate = false
             primarySlot?.managesWindowSize = true
             primarySlot?.onViewportSizeChange = nil
             syncVisibility()
@@ -894,6 +900,11 @@ public final class TabSurfacePool {
         }
 
         let leafSet = Set(leaves)
+        let enteredOrChangedSplit = !(previousRoot?.hasSameStructure(as: update.layout.root) ?? false) || previousPaneIDs != leafSet
+        if enteredOrChangedSplit {
+            tab.needsPostSplitRehydrate = true
+        }
+
         var nextSlots: [String: TmuxCCSlot] = [:]
         let primaryPaneID: String? = (tab.kind == .preview)
             ? (primarySlot?.target.pane.paneID ?? tab.item?.pane.paneID)
@@ -903,6 +914,42 @@ public final class TabSurfacePool {
         for (existingPaneID, existingSlot) in tab.tmuxPaneSlots where !leafSet.contains(existingPaneID) {
             if existingSlot.id != primarySlot?.id {
                 existingSlot.terminate()
+            }
+        }
+
+        let syncSplitSizesIfReady: @MainActor () -> Void = { [weak self, weak tab] in
+            guard let self, let tab, let layout = tab.tmuxLayout, let winID = tab.tmuxWindowID else { return }
+            let _ = self
+            var leafSizes: [String: (columns: Int, rows: Int)] = [:]
+            for (pid, paneSlot) in tab.tmuxPaneSlots {
+                let vp = paneSlot.lastViewportSize
+                if vp.columns > 1 && vp.rows > 1 {
+                    leafSizes[pid] = vp
+                }
+            }
+            guard let agg = TmuxLayoutParser.aggregateWindowSize(root: layout.root, leafSizes: leafSizes) else {
+                return
+            }
+            let paneCommands = TmuxLayoutParser.paneResizeCommands(root: layout.root, leafSizes: leafSizes)
+            let shouldRehydrate = tab.needsPostSplitRehydrate
+            if shouldRehydrate {
+                tab.needsPostSplitRehydrate = false
+            }
+            let slotsToRehydrate = shouldRehydrate ? Array(tab.tmuxPaneSlots.values) : []
+            Task { @MainActor [weak tab] in
+                await connection.setSplitWindowLayoutSize(
+                    windowID: winID,
+                    columns: agg.columns,
+                    rows: agg.rows,
+                    paneResizeCommands: paneCommands
+                )
+                guard !slotsToRehydrate.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(180))
+                guard let tab else { return }
+                let liveIDs = Set(tab.tmuxPaneSlots.values.map(\.id))
+                for paneSlot in slotsToRehydrate where liveIDs.contains(paneSlot.id) {
+                    await paneSlot.rehydrate()
+                }
             }
         }
 
@@ -936,29 +983,11 @@ public final class TabSurfacePool {
             }
 
             slot.managesWindowSize = false
-            slot.onViewportSizeChange = { [weak self, weak tab] _, _, _ in
-                guard let self, let tab, let layout = tab.tmuxLayout, let winID = tab.tmuxWindowID else { return }
-                var leafSizes: [String: (columns: Int, rows: Int)] = [:]
-                for (pid, paneSlot) in tab.tmuxPaneSlots {
-                    let vp = paneSlot.lastViewportSize
-                    if vp.columns > 1 && vp.rows > 1 {
-                        leafSizes[pid] = vp
-                    }
-                }
-                guard let agg = TmuxLayoutParser.aggregateWindowSize(root: layout.root, leafSizes: leafSizes) else {
-                    return
-                }
-                let _ = self
-                Task {
-                    await connection.setWindowSize(windowID: winID, columns: agg.columns, rows: agg.rows)
-                }
+            slot.onViewportSizeChange = { _, _, _ in
+                syncSplitSizesIfReady()
             }
             nextSlots[paneID] = slot
         }
-
-        let previousRoot = tab.tmuxSplitTree?.root
-        let previousFocus = tab.tmuxSplitTree?.focusedPaneID
-        let previousPaneIDs = Set(tab.tmuxPaneSlots.keys)
 
         let currentFocused = previousFocus
         let chosenFocus: String
@@ -999,6 +1028,7 @@ public final class TabSurfacePool {
         tab.tmuxLayout = nil
         tab.tmuxWindowID = nil
         tab.previousFocusedTmuxPaneID = nil
+        tab.needsPostSplitRehydrate = false
     }
 
     private func teardownTmuxSlots(in tab: ManagedTab) {
@@ -1012,6 +1042,7 @@ public final class TabSurfacePool {
         tab.tmuxLayout = nil
         tab.tmuxWindowID = nil
         tab.previousFocusedTmuxPaneID = nil
+        tab.needsPostSplitRehydrate = false
         tab.tmuxSlot?.terminate()
         tab.tmuxSlot = nil
     }

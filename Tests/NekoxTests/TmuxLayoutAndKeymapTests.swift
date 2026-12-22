@@ -143,4 +143,34 @@ final class TmuxLayoutAndKeymapTests: XCTestCase {
         XCTAssertFalse(base.hasSameStructure(as: threePanes))
         XCTAssertTrue(base.hasMateriallyDifferentRatios(from: threePanes, tolerance: 0.03))
     }
+
+    func testPaneResizeCommandsMatchSplitGeometry() {
+        let twoPane = SplitNode<String>.split(axis: .horizontal, ratio: 0.5, first: .leaf("%1"), second: .leaf("%370"))
+        XCTAssertEqual(
+            TmuxLayoutParser.paneResizeCommands(root: twoPane, leafSizes: ["%1": (58, 46), "%370": (57, 46)]),
+            ["resize-pane -t %1 -x 58"]
+        )
+        // Partial leaf sizes must emit no resize commands.
+        XCTAssertEqual(
+            TmuxLayoutParser.paneResizeCommands(root: twoPane, leafSizes: ["%1": (58, 46)]),
+            []
+        )
+
+        let threePane = SplitNode<String>.split(
+            axis: .horizontal,
+            ratio: 0.5,
+            first: .leaf("%1"),
+            second: .split(axis: .vertical, ratio: 0.5, first: .leaf("%2"), second: .leaf("%3"))
+        )
+        XCTAssertEqual(
+            TmuxLayoutParser.paneResizeCommands(
+                root: threePane,
+                leafSizes: ["%1": (60, 40), "%2": (50, 20), "%3": (50, 19)]
+            ),
+            [
+                "resize-pane -t %1 -x 60",
+                "resize-pane -t %2 -y 20",
+            ]
+        )
+    }
 }

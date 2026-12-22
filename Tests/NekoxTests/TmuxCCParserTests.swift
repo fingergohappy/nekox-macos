@@ -233,4 +233,31 @@ final class TmuxCCParserTests: XCTestCase {
             normalANSI + otherDCS
         )
     }
+
+    func testFormatAlternateScreenHydrationOutput() {
+        let raw = "row1\nrow2\nrow3\nrow4\nextra_should_drop\n"
+        let out = TmuxCCParser.formatAlternateScreenHydrationOutput(
+            raw,
+            cursorX: 7,
+            cursorY: 2,
+            paneHeight: 4,
+            cursorVisible: true
+        )
+        XCTAssertEqual(
+            String(decoding: out, as: UTF8.self),
+            "\u{1B}[?1049h\u{1B}[0m\u{1B}[2J\u{1B}[Hrow1\r\nrow2\r\nrow3\r\nrow4\u{1B}[0m\u{1B}[3;8H\u{1B}[?25h"
+        )
+
+        let clamped = TmuxCCParser.formatAlternateScreenHydrationOutput(
+            "a\nb\n",
+            cursorX: 1,
+            cursorY: 99,
+            paneHeight: 2,
+            cursorVisible: false
+        )
+        XCTAssertEqual(
+            String(decoding: clamped, as: UTF8.self),
+            "\u{1B}[?1049h\u{1B}[0m\u{1B}[2J\u{1B}[Ha\r\nb\u{1B}[0m\u{1B}[2;2H\u{1B}[?25l"
+        )
+    }
 }
