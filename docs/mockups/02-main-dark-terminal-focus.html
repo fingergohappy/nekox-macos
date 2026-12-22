@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Nekox — 02 Crisp Dark · Native Local Terminal Tab Focus</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body class="theme-dark">
+  <div class="desktop">
+    <div class="window">
+      <!-- Sidebar (Dimmed while native local terminal is focused) -->
+      <aside class="sidebar dimmed">
+        <div class="sidebar-top">
+          <div style="display:flex;align-items:center;">
+            <div class="traffic-lights">
+              <span class="tl red"></span>
+              <span class="tl yellow"></span>
+              <span class="tl green"></span>
+            </div>
+            <div class="brand-group">
+              <span class="brand-name">Nekox</span>
+              <span class="focus-badge muted">⌥H 聚焦</span>
+            </div>
+          </div>
+          <span class="sidebar-count-pill">2 待办</span>
+        </div>
+
+        <div class="filter-strip">
+          <span class="filter-chip active">全部 <span class="k">a</span></span>
+          <span class="filter-chip">Agent <span class="k">s</span></span>
+          <span class="filter-chip wait">等待 <span class="cnt">2</span> <span class="k">b</span></span>
+          <span class="filter-chip run">运行 <span class="cnt">3</span> <span class="k">w</span></span>
+        </div>
+
+        <div class="sidebar-body">
+          <div class="section-label pinned">
+            <span>★ PINNED</span>
+            <span class="meta">2</span>
+          </div>
+          <div class="row">
+            <span class="status"><span class="status-spin"></span></span>
+            <span class="provider-icon claude">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 1.5v13M2.4 4.7l11.2 6.6M13.6 4.7L2.4 11.3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </span>
+            <div class="agent-text">
+              <span class="agent-title">支付重构 · 鉴权链路</span>
+              <span class="agent-sub">go test -race 运行中</span>
+            </div>
+            <span class="right-tag">linux·%14</span>
+          </div>
+          <div class="row">
+            <span class="status"><span class="status-done"></span></span>
+            <span class="provider-icon codex">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4M9 2.5L7 13.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text">
+              <span class="agent-title">API 限流中间件</span>
+              <span class="agent-sub">已完成 · 2m 前</span>
+            </div>
+            <span class="right-tag">mini·%3</span>
+          </div>
+
+          <div class="row-divider"></div>
+
+          <div class="section-label unread">
+            <span>◆ UNREAD</span>
+            <span class="meta">1</span>
+          </div>
+          <div class="row">
+            <span class="status"><span class="status-wait"></span></span>
+            <span class="provider-icon agy">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 2l5.2 11.5H2.8L8 2z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text">
+              <span class="agent-title">网关重试策略评审</span>
+              <span class="agent-sub wait">等待确认修改超时阈值</span>
+            </div>
+            <span class="right-tag">linux·%19</span>
+          </div>
+
+          <div class="row-divider"></div>
+
+          <div class="section-label">
+            <span>HOSTS · ALL TERMINALS</span>
+            <span class="meta">3 在线</span>
+          </div>
+          <div class="row host">
+            <span class="chev">▾</span>
+            <span class="host-dot online"></span>
+            <span class="host-name">mini</span>
+            <span class="host-tag">local</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">3</span>
+          </div>
+          <div class="row session">
+            <span class="chev">▾</span>
+            <span class="session-name">api</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">3</span>
+          </div>
+          <div class="row agent-indent">
+            <span class="status"><span class="status-done"></span></span>
+            <span class="provider-icon codex">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4M9 2.5L7 13.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text"><span class="agent-title">API 限流中间件</span></div>
+            <span class="right-tag">1.0 %3</span>
+          </div>
+          <div class="row agent-indent">
+            <span class="status"><span class="status-idle"></span></span>
+            <span class="provider-icon editor">
+              <svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none"><path d="M3.5 3h9v10h-9zM6 6h4M6 9h2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text"><span class="agent-title regular">nvim · server.go</span></div>
+            <span class="right-tag">1.1 %5</span>
+          </div>
+          <div class="row agent-indent">
+            <span class="status"><span class="status-idle"></span></span>
+            <span class="provider-icon shell">
+              <svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 11.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text"><span class="agent-title regular">zsh · docker logs</span></div>
+            <span class="right-tag">1.2 %6</span>
+          </div>
+
+          <div class="row host">
+            <span class="chev">▾</span>
+            <span class="host-dot online"></span>
+            <span class="host-name">linux</span>
+            <span class="host-tag">ssh 8ms</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">4</span>
+          </div>
+          <div class="row session">
+            <span class="chev">▸</span>
+            <span class="session-name">work</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">4</span>
+          </div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="footer-group">
+            <span class="keyhint"><span class="keycap">⌥H</span> 回列表</span>
+            <span class="keyhint"><span class="keycap">⌘T</span> 新终端</span>
+          </div>
+          <span class="keyhint"><span class="keycap">⌘B</span> 禅模式</span>
+        </div>
+      </aside>
+
+      <!-- Stage (Focused: Native Local ⌘T Terminal Tab) -->
+      <main class="stage focused">
+        <div class="tabbar">
+          <div class="tab-strip">
+            <div class="tab">
+              <span class="status" style="width:10px;height:10px;flex:0 0 10px;"><span class="status-spin" style="width:8px;height:8px;"></span></span>
+              <span>支付重构</span>
+              <span class="tab-host">linux</span>
+            </div>
+            <div class="tab">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" style="color:var(--text-secondary);"><path d="M3.5 3h9v10h-9zM6 6h4M6 9h2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>nvim · server.go</span>
+              <span class="tab-host">mini</span>
+            </div>
+            <div class="tab active terminal-focus">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" style="color:var(--accent-teal);"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 11.5h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>zsh · ~/code/nekox</span>
+              <span class="tab-host">local</span>
+              <span class="tab-x">×</span>
+            </div>
+            <span class="tab-new subtle">+ <span class="keycap" style="font-size:8.5px;">⌘T</span></span>
+          </div>
+          <div class="stage-right-meta">
+            <span class="focus-badge teal"><span class="live-dot"></span>NATIVE</span>
+            <span class="stage-hint"><span class="keycap">⌥H</span> 列表</span>
+          </div>
+        </div>
+
+        <section class="terminal" style="gap:10px;">
+          <div class="term-banner">
+            <div class="term-banner-left">
+              <span class="t-teal t-bold">&gt;_ 本机原生终端（不依赖 tmux）</span>
+              <span class="term-banner-title">/bin/zsh -l · ~/code/nekox</span>
+            </div>
+            <span class="term-banner-meta">⌘D 分屏 · ⌘W 关闭 · 可直接替代 Kitty</span>
+          </div>
+
+          <div style="display:flex;gap:14px;flex:1;min-height:0;">
+            <!-- Left Native Split -->
+            <div style="flex:1.15;border:1px solid var(--border-subtle);border-radius:9px;padding:14px 16px;background:var(--term-card-bg);display:flex;flex-direction:column;gap:8px;position:relative;">
+              <div style="font-size:10.5px;color:var(--text-muted);display:flex;justify-content:space-between;border-bottom:1px solid var(--border-subtle);padding-bottom:6px;">
+                <span class="t-teal">● split 1 · zsh (focused)</span>
+                <span>120Hz · Metal</span>
+              </div>
+              <div><span class="t-teal t-bold">~/code/nekox</span> <span class="t-purple">main</span> <span class="t-dim">❯</span> git status -sb</div>
+              <div class="t-dim">## main...origin/main</div>
+              <div><span class="t-amber"> M</span> internal/stage/stage.go</div>
+              <div><span class="t-green">??</span> docs/DESIGN.md</div>
+              <div style="margin-top:6px;"><span class="t-teal t-bold">~/code/nekox</span> <span class="t-purple">main</span> <span class="t-dim">❯</span> go test ./...</div>
+              <div class="t-green">ok  &nbsp;nekox/internal/config &nbsp;&nbsp;0.012s</div>
+              <div class="t-green">ok  &nbsp;nekox/internal/discover 0.041s</div>
+              <div class="t-green">ok  &nbsp;nekox/internal/stage &nbsp;&nbsp;&nbsp;0.682s</div>
+              <div class="t-green">ok  &nbsp;nekox/internal/ui &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;0.029s</div>
+              <div style="margin-top:6px;"><span class="t-teal t-bold">~/code/nekox</span> <span class="t-purple">main</span> <span class="t-dim">❯</span> <span class="term-cursor"></span></div>
+            </div>
+
+            <!-- Right Native Split -->
+            <div style="flex:0.85;border:1px solid var(--border-subtle);border-radius:9px;padding:14px 16px;background:rgba(16,15,15,0.4);display:flex;flex-direction:column;gap:7px;opacity:0.88;">
+              <div style="font-size:10.5px;color:var(--text-muted);display:flex;justify-content:space-between;border-bottom:1px solid var(--border-subtle);padding-bottom:6px;">
+                <span>split 2 · dev server</span>
+                <span>⌘D 拆分</span>
+              </div>
+              <div><span class="t-dim">❯</span> tail -f /tmp/app.log</div>
+              <div class="t-dim">00:58:12 <span class="t-green">INFO</span> listening :8080</div>
+              <div class="t-dim">00:58:19 <span class="t-green">INFO</span> GET /health 200 0.4ms</div>
+              <div class="t-dim">00:58:24 <span class="t-green">INFO</span> POST /api/orders 201 11ms</div>
+              <div class="t-dim">00:58:31 <span class="t-amber">WARN</span> slow query 48ms (idx?)</div>
+              <div class="t-dim">00:58:40 <span class="t-green">INFO</span> GET /metrics 200 1.2ms</div>
+              <div class="t-dim">00:58:45 <span class="t-green">INFO</span> WS client connected</div>
+            </div>
+          </div>
+
+          <div class="term-statusline">
+            <span>原生 ⌘T Tab 与远端 tmux Tab 同台切换 · 隐藏 Tab 暂停 Metal 绘制</span>
+            <span>Crisp Dark · libghostty · 键位 100% 直通</span>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="desktop-caption">
+      <span>02 · Crisp Dark（冷感碳黑）· ⌘T 本机原生终端聚焦（含 ⌘D 原生分屏）</span>
+      <span class="dot"></span>
+      <span>不依赖 tmux 也能当主力终端</span>
+      <span class="dot"></span>
+      <span>左树静默盯住所有主机 Agent 与普通终端</span>
+    </div>
+  </div>
+</body>
+</html>

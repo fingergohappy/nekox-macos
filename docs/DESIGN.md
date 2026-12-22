@@ -1,0 +1,335 @@
+# Nekox macOS 原生客户端设计文档
+
+> **定位**：**Rex 级 macOS 原生多主机终端工作台 + `libghostty` Metal 画布 + NekoX 全键盘盯盘灵魂**。  
+> 不只是 Agent 监控器——**普通终端（本机原生 zsh、远端 tmux shell / nvim / 日志）与 Coding Agent 无缝同台共存**，可以直接替代 Kitty 成为主力日常终端。  
+> **目录**：`~/code/mycode/macos/Nekox`  
+> **状态**：设计草案 v2（含混合顶部 Tab 栏 + 普通终端全支持，待老大确认静态图后派单实施）
+
+---
+
+## 1. 产品愿景与核心原则
+
+NekoX（Go + Bubble Tea + Kitty）验证了“多主机树状盯盘 + 全键盘秒切”的工作流，但受限于单右侧 PTY 复用、Kitty 多层键位竞争和 TUI 字符网格渲染天花板。  
+新版 **Nekox.app** 将外壳升级为纯 Swift 6 原生 macOS 应用 + `libghostty`（`GhosttyKit.xcframework`），同时坚持以下 **6 条设计铁律**：
+
+1. **既是主力终端，也是 Agent 控制台**：既能像 Ghostty 一样按 **`⌘T`** 随时开干净的本机原生终端 Tab（不依赖 tmux，支持 `⌘D`/`⌘⇧D` 原生分屏），也能在左侧树里统管本机与多台远端主机上的 **所有 tmux 普通终端**（`zsh` / `nvim` / `docker logs` / `htop`）与 **Coding Agent**（`claude` / `codex` / `agy` / `pi` / `opencode`）。
+2. **全键盘第一公民**：鼠标可用，但**所有高频操作必须 100% 纯键盘闭环**；中文 IME 激活时侧边栏单键导航（`j`/`k`/`h`/`l` 等）照样秒响应；焦点在右侧终端时除全局热键外 100% 键位无损直通 `libghostty`。
+3. **零迁移兼容现有生态**：直接对接现有 `tmux` 会话、共享 `~/.config/nekox/config.toml` 与 `~/.config/nekox/hidden.json`，沿用零抓屏 Hook 变量（`@nx_state`、`@nx_state_ts`、`@nx_state_msg`）。
+4. **多 Tab 常驻 Surface，同机/跨机 0ms 瞬切**：右侧采用 **VS Code / Zed 式混合顶部 Tab 栏**——`j/k` 扫盘复用单一斜体**预览 Tab**，按 `Enter`/`l`/`t` 固化为独立 Tab，按 `⌘T` 新开本机原生 Tab。每个 Tab 各自持有独立 `AppTerminalView`（隐藏 Tab 设 `isSurfaceVisible = false` 停 GPU 渲染保缓冲），**同机不同窗口与跨主机切换全部 0ms 瞬切、零闪烁**。
+5. **零抓屏状态驱动**：绝不调用 `tmux capture-pane` 或屏幕正则猜状态，完全由生命周期 Hook 写入 tmux pane 变量驱动 `waiting` / `running` / `done` / `idle`。普通终端保持克制素雅，Agent 带品牌徽标与实时状态动效，层次分明。
+6. **清冷原生视觉 + 热门主题预设**：摒弃发黄纸色，默认采用苹果风 **Nekox Crisp Light / Dark**（浅色纯白 `#FFFFFF` + 冷灰侧栏 `#F5F6F8`；深色碳黑 `#111214` + 石墨侧栏 `#181A1E`；钴蓝/青色焦点指示条），并内置 **12 套热门主题预设** + `GhosttyTheme` 485 套扩展，按 `T` 即可全键盘实时预览并热切换 UI 与所有 `libghostty` 画布。
+
+---
+
+## 2. 静态 UI 预览图
+
+| 场景 | 预览图 | 重点看点 |
+| :--- | :--- | :--- |
+| 主界面 · 浅色 · **侧栏聚焦 + 混合 Tab 栏** | ![主界面浅色侧栏聚焦](./mockups/01-main-light-sidebar-focus.png) | **Crisp Light 纯白零发黄**、Agent 彩色 + 普通终端素雅、右侧混合顶 Tab |
+| 主界面 · 深色 · **`⌘T` 原生本地终端聚焦** | ![主界面深色原生终端聚焦](./mockups/02-main-dark-terminal-focus.png) | **Crisp Dark 冷感碳黑**、右侧激活原生 `local · zsh`（含 `⌘D` 分屏） |
+| **搜索跳转 (`/`) & 偷看隐藏 (`H`)** | ![搜索跳转与偷看隐藏](./mockups/03-search-and-peek-hidden.png) | 侧栏虚线 `[hidden]` 清晰可读，右侧悬浮毛玻璃搜索面板同时匹配 Agent 与普通终端 |
+| **Zen 收起模式 & `K` 杀进程树确认** | ![Zen模式与杀进程树确认](./mockups/04-zen-mode-and-kill-confirm.png) | `⌘B` 隐藏侧栏后变身极简多 Tab 原生 Ghostty 终端 + `K` 进程树清理确认 + macOS 通知 |
+| **主题预设选择器 (`T` · Tokyo Night 预览)** | ![主题预设选择器](./mockups/05-theme-presets-picker.png) | 12 套热门精选预设（带 5 色色卡）+ 485 套 `GhosttyTheme` 扩展，UI 与终端实时同步预览 |
+
+---
+
+## 3. 架构总览与技术选型
+
+### 3.1 技术栈
+
+| 层 | 选型 | 说明 |
+| :--- | :--- | :--- |
+| 语言 & 运行时 | **Swift 6.4+**, macOS **14.0+** (arm64) | 严格并发隔离（`@MainActor` / `actor`），匹配本机 Xcode 27.2 |
+| 工程生成 | **XcodeGen** (`project.yml`) + SwiftPM | 无手工 `.xcodeproj` 合并冲突，一行 `xcodegen generate` 还原 |
+| 终端引擎 | **[`Lakr233/libghostty-spm`](https://github.com/Lakr233/libghostty-spm)** (`>= 2.2.2026121401`) | 预编译 `GhosttyKit.xcframework`（**无需本机装 Zig**），提供 `GhosttyTerminal` 与 `GhosttyTheme` |
+| UI 框架 | **AppKit (`NSWindow` / `NSSplitViewController`) + SwiftUI** | 顶层窗口、焦点路由、终端容器用 AppKit 确保键盘零延迟；侧栏、Tab 栏、弹窗用 SwiftUI 精细排版 |
+| 配置解析 | **`TOMLKit`** | 无损读写现有 `~/.config/nekox/config.toml` |
+| 持久化 | JSON atomic write (`Data.write(.atomic)`) | 兼容 `~/.config/nekox/hidden.json` |
+| 系统通知 | `UserNotifications` (`UNUserNotificationCenter`) | 支持点击通知直达对应 Host/Session/Pane |
+
+### 3.2 模块架构
+
+```mermaid
+flowchart LR
+    subgraph UI["AppShell (AppKit + SwiftUI)"]
+        FR["FocusRouter<br/>(NSEvent local monitor)"]
+        SB["SidebarView<br/>(SwiftUI Tree & Overlays)"]
+        TB["TabBarView<br/>(Hybrid Tabs: Preview / Pinned / Local)"]
+        STG["StageContainer<br/>(Metal Surface Stack & Splits)"]
+    end
+
+    subgraph Core["核心引擎 (Swift Concurrency)"]
+        ST["StateStore<br/>(config.toml / hidden.json / tabs / unread)"]
+        DE["DiscoveryEngine<br/>(actor, 双通道 SSH 轮询)"]
+        SP["TabSurfacePool<br/>(preview + committed tmux + local PTY)"]
+        NT["NotificationManager<br/>(UNUserNotificationCenter)"]
+        SG["SiliGoSync<br/>(可选双向会话名同步)"]
+    end
+
+    subgraph Remote["本机 / 远端"]
+        LC["本机原生 Login Shell<br/>(⌘T, 无 tmux 依赖)"]
+        TM["tmux >= 3.2<br/>(Agent + 普通终端 + @nx_state*)"]
+        SH["SSH ControlMaster<br/>nekox-ctl-%C / nekox-tty-%C"]
+    end
+
+    FR -->|sidebar / overlay 键位| SB
+    FR -->|tab 热键| TB
+    FR -->|terminal 键位直通| SP
+    SB <--> ST
+    TB <--> ST
+    SB -->|select / promote / rename / kill / new| DE
+    SB -->|preview / activateTab| SP
+    DE -->|状态快照 + unread 迁移| ST
+    ST -->|waiting / done 通知| NT
+    ST <-->|可选| SG
+    DE --> SH
+    SP -->|local native PTY| LC
+    SP -->|InMemoryTerminalSession + PTY| SH
+    SH --> TM
+```
+
+### 3.3 `TabSurfacePool` 三类终端 Surface
+
+采用 **`InMemoryTerminalSession` + 自管 POSIX PTY**（`openpty` + `posix_spawn` + `DispatchSourceRead` + `ioctl(TIOCSWINSZ)`），同时支持三类标签页：
+
+| Tab 类型 | 触发方式 | 底层后端 | 生命周期与切换 |
+| :--- | :--- | :--- | :--- |
+| **预览 Tab**（斜体标题，全局最多 1 个） | 侧栏 `j/k` 上下移动防抖触发 | 按 Host 复用常驻预览 Surface（grouped `_nx_` session） | 跨主机 **0ms 瞬切**；同主机 `switch-client` + `select-pane`（~60–120ms）；绝不把顶栏塞满临时 Tab |
+| **固化 tmux Tab**（正体标题 + host 标签） | 侧栏按 `Enter` / `l` / `t` 固化 | 独立 `AppTerminalView` + 专属 SSH/tmux viewer PTY | **同机不同窗口 + 跨主机全部 0ms 瞬切**；`⌘W` 仅关闭本地查看器并 detach，不杀远端进程（杀进程树仍用 `K`） |
+| **本机原生终端 Tab**（`⌘T`，无 tmux） | `⌘T` 或点顶栏 `+` | 直连本机 login shell（如 `/bin/zsh -l`），支持 `⌘D` / `⌘⇧D` 原生分屏树 | 满血 Ghostty 体验；`⌘W` 干净结束本地 shell 进程 |
+
+- **资源上限与 GPU 省电**：所有非前台 Tab 立即设 `isSurfaceVisible = false`（仅暂停 Metal 绘制，保留滚动缓冲与连接）。固化 tmux Tab 软上限 `12` 个，超限时按 LRU 回收最久未访问的非本地/非活跃 Surface（Tab 元数据保留，下次切回透明重连）。
+- **V2 演进预留**：统一通过 `TerminalBackendProtocol` 抽象，后续可无缝接入 **`tmux -CC`（Control Mode）**，把单条 SSH 连接复用到所有 pane，实现更低开销和单 pane 独立渲染。
+
+---
+
+## 4. 全键盘流交互与焦点状态机
+
+### 4.1 焦点区域（`FocusZone`）
+
+```swift
+enum FocusZone: Equatable {
+    case sidebar
+    case terminal
+    case overlay(OverlayKind) // .search, .renameAgent, .renameWindow, .killConfirm, .hiddenManager, .help, .newSession
+}
+```
+
+### 4.2 顶层按键分发优先级（`FocusRouter`）
+
+通过 `NSEvent.addLocalMonitorForEvents(matching: .keyDown)` 在窗口最顶层统一拦截，严格按以下顺序路由：
+
+| 优先级 | 规则 | 行为 |
+| :---: | :--- | :--- |
+| **1** | **全局热键**（任意焦点生效） | 见下表 4.3；消费事件（返回 `nil`） |
+| **2** | **`.overlay(kind)`** | 由当前浮层专属处理器接收（`Esc` 永远关闭并回到上一个焦点区） |
+| **3** | **`.terminal`** | **100% 原样返回 `event` 直通 `AppTerminalView`**（`F8`、`⌃⌥H/J/K/L`、CSI-u、中文 IME 全部无损） |
+| **4** | **`.sidebar`** | 走单键 Vim 导航表（见 4.4）；**匹配 `keyCode` / `charactersIgnoringModifiers`，无视中文输入法状态** |
+
+> **IME 防坑铁律**：在 `.sidebar` 模式下，**禁止**依赖 `event.characters` 匹配 `j`/`k`/`h`/`l`/`p`/`r`/`t` 等单键；必须使用物理 `event.keyCode` 或 `event.charactersIgnoringModifiers?.lowercased()`，且侧边栏本身不是 `NSTextInputClient`。只有进入 `/` 搜索或 `r`/`R` 行内重命名时，才把 First Responder 切到 `NSTextField` 开启中文输入。
+
+### 4.3 全局热键（任意焦点生效）
+
+| 快捷键 | 功能 | 说明 |
+| :--- | :--- | :--- |
+| `⌥H` / `⌃⇧H` | 聚焦左侧边栏 | 若侧栏已收起则自动展开，并把焦点切至 `.sidebar` |
+| `⌥L` / `⌃⇧L` | 聚焦右侧终端 | 立即把 First Responder 交给当前 Tab 前台 `AppTerminalView` |
+| `⌘T` | **新建本机原生终端 Tab** | 直接在右侧打开干净的本机 `libghostty` zsh（不依赖 tmux） |
+| `⌘W` | **关闭当前 Tab** | 本地原生 Tab 结束 shell；tmux Tab 仅 detach 不杀远端进程（杀进程树请用 `K`） |
+| `⌘⇧[` / `⌘⇧]` | 切换上一个 / 下一个顶栏 Tab | 0ms 瞬切（含本机原生 Tab 与固化 tmux Tab） |
+| `⌘1`..`⌘9` | 直达顶部第 1..9 个 Tab | 无视焦点位置，直达并保持/切换至终端 |
+| `⌘D` / `⌘⇧D` | 原生水平 / 垂直分屏 | 针对当前 `⌘T` 本机原生终端 Tab 执行原生分屏 |
+| `⌘B` / `⌥\` | 收起 / 展开侧边栏 | 收起时进入 Zen 禅模式：极简多 Tab 原生 Ghostty 终端占满 100% 宽度 |
+| `⌥[` / `⌥]` / `⌥=` | 缩小 / 加宽 / 重置侧栏宽度 | 步进 20pt，范围 `[220, 480]` pt，默认 `318pt`（持久化） |
+| `⌘K` / `⌘P` | 打开全局快速跳转面板 | 任意位置瞬间呼出 `/` 模糊搜索（同时搜 Agent 与普通终端） |
+| `⌘Q` | 干净退出 Nekox | 关闭本地 PTY、并行 detach 远端 `_nx_`（Mosh 立即退场），保存 `hidden.json` |
+
+> **避让用户 tmux 键位**：绝不注册 `⌃⌥H/J/K/L`、`⌃⌥V/S`、`F8`、`⌃⌥,` 等用户 tmux 常用绑定。
+
+### 4.4 侧边栏键盘操作表（`.sidebar` 焦点）
+
+| 按键 | 功能 |
+| :--- | :--- |
+| `j` / `k`、`↓` / `↑` | 树中上下移动；停顿超过 `follow_debounce_ms`（默认 450ms）自动更新斜体**预览 Tab** |
+| `g` / `G` | 跳至列表顶部 / 底部 |
+| `Enter` / `l` | 在终端/Agent 上：**固化为顶部独立 Tab 并聚焦终端**（Host/Session 行上 `Enter` 为折叠/展开，`l` 不折叠） |
+| `t` | 将当前选中项**在后台打开为独立 Tab**（焦点仍留在侧栏，方便连续挑多个） |
+| `→` | 终端/Agent：固化并聚焦 · Host/Session：展开或步入子节点 |
+| `Space` / `z` / `←` | 折叠/展开节点（在子节点上折父 Session；在已折 Session 按 `←` 跳到 Host） |
+| `Z` | 全部折叠会话 / 全部展开 |
+| `p` | 置顶 / 取消置顶至顶部 `★ PINNED`（持久化，始终显示 `%paneID`） |
+| `r` | 行内重命名 Agent / 终端显示名（启用 SiliGo 时双向同步）或 Session |
+| `R` | 直接重命名底层 tmux window 名 |
+| `⌃R` | 立即强制刷新所有主机 |
+| `M` | 静音 / 恢复 macOS 系统通知 |
+| `1`..`9` | 直达侧边栏第 1..9 个可见项并聚焦右侧 |
+| `Tab` | 跳至下一个 `waiting` / `unread` Agent（自动展开父节点） |
+| `a` / `s` / `b` / `w` / `i` | 过滤：`全部` / **切换仅 Agent vs 含普通终端** / `等待` / `运行` / `完成+空闲` |
+| `f` | 循环切换主机过滤 |
+| `/` | 打开毛玻璃快速模糊搜索（同时匹配 Agent 与普通终端，支持中文 IME） |
+| `o` | 切换视图模式：折叠树（`Host → Session → Item`）↔ 状态平铺 |
+| `h` | 按当前节点隐藏 Pane / Session / Host（`H` 偷看模式时用于**取消隐藏**） |
+| `u` | 撤销上一条隐藏规则 |
+| `H` | 开启 / 关闭行内偷看已隐藏项（自动展开含隐藏项的分组并标 `[hidden]`） |
+| `v` | 打开隐藏规则管理器（`1–4` 新增、`Enter`/`d` 删除、`C` 清空） |
+| `x` | 向选中 pane 发送 `Esc` |
+| `K` | 弹出进程树清理确认框（`y`/`Enter` 执行，`Esc`/`n` 取消） |
+| `n` | 在 tmux 中新建 window（光标在 Host 行时新建 session） |
+| `N` | 在 tmux 中新建 session |
+| `[` / `]` / `=` | 缩小 / 加宽 / 重置侧栏宽度 |
+| `\` | 收起侧栏（Zen 模式） |
+| `T` | 打开**主题选择器**（`h/j/k/l` 实时热预览 UI + 终端，`Enter` 写入 `config.toml`，`Esc` 还原） |
+| `?` | 打开 / 关闭快捷键速查浮层 |
+| `q` | 干净退出 |
+
+---
+
+## 5. 视觉设计与 Design System
+
+### 5.1 布局骨架（`1440×900` 基准）
+
+- **窗口形态**：圆角 `14pt`，融合透明标题栏（高 `44pt`），交通灯垂直居中嵌入左上角（侧栏收起进入 Zen 模式时自动移至顶栏最左侧）。
+- **左侧边栏**：默认宽 `318pt`（可调 `220–480pt`，可收起至 `0pt`），包含：
+  1. **顶栏 (`44pt`)**：红黄绿交通灯 + `Nekox` + 当前焦点/模式徽标（`SIDEBAR` / `PEEK` / `⌥H 聚焦`）+ 待办计数胶囊；
+  2. **过滤条**：`全部 a` · `Agent s` · `等待 b` · `运行 w`；
+  3. **主体滚动区**：`★ PINNED` → `◆ UNREAD` → `HOSTS` 折叠树；
+     - **视觉层级**：Coding Agent 保留彩色品牌徽标 + 动态状态点/转圈；普通 tmux 终端（`zsh` / `nvim` / `htop` / `docker`）采用**低饱和单色小图标 + 极简标题**，信息齐全但不抢 Agent 注意力。
+  4. **底部键帽栏 (`36pt`)**：随焦点与模式动态切换的简洁键帽提示。
+- **右侧混合 Tab 栏 (`44pt`)**：
+  - 固化 tmux Tab：正体标题 + 轻量主机小标（如 `linux` / `mini`）+ 状态点；
+  - 本机原生终端 Tab：单色 `>_` 终端图标 + `local · zsh`（支持 `⌘D` 分屏角标）；
+  - 预览 Tab：**斜体标题 + 虚线淡描边**，提醒用户它会被下一次 `j/k` 替换，按 `Enter`/`t` 可固化；
+  - 右侧常驻：`+ ⌘T` 新建按钮 + 焦点提示胶囊（`⌥L 进入终端` / `TERMINAL · ⌥H 回列表`）+ Zen 模式下显示 `◆ N 待处理`。
+- **终端画布**：`AppTerminalView` 铺满剩余区域，内边距 `18pt × 22pt`，背景色与主题无缝融合。
+
+### 5.2 默认主题：Nekox Crisp Light / Dark（纯白/碳黑，零发黄）
+
+| Token | Crisp Light（默认浅色） | Crisp Dark（默认深色） | 用途 |
+| :--- | :--- | :--- | :--- |
+| `bg.terminal` | `#FFFFFF` | `#111214` | 右侧 `libghostty` 终端画布 |
+| `bg.sidebar` | `#F5F6F8` | `#181A1E` | 左侧边栏底色 |
+| `bg.header` | `#FAFAFB` | `#14161A` | 顶栏 Tab 条与侧栏底栏 |
+| `bg.elevated` | `#ECEEF2` | `#23262D` | 键帽底色、搜索输入框、悬浮卡片 |
+| `bg.selected` | `#EAF2FF` | `#1C273A` | 当前键盘选中行背景胶囊 |
+| `border.subtle` | `#E5E7EB` | `#272A32` | 分割线、Tab 描边 |
+| `border.focus.sidebar` | `#2563EB` (Cobalt) | `#3B82F6` | 侧栏聚焦顶条 / 选中行左缘 |
+| `border.focus.terminal` | `#0891B2` (Cyan) | `#22D3EE` | 终端聚焦顶条 / 激活 Tab 底线 |
+| `text.primary` | `#111827` | `#E6EAF0` | 主标题、终端前景 |
+| `text.secondary` | `#64748B` | `#8B93A3` | 副标题、session 名、普通终端图标 |
+| `text.muted` | `#94A3B8` | `#5C6474` | `%paneID`、快捷键说明 |
+| `state.waiting` | `#EA580C` | `#FB923C` | 等待人工确认 / 阻塞（Orange） |
+| `state.running` | `#0891B2` | `#22D3EE` | 运行中转圈（Cyan） |
+| `state.done` | `#16A34A` | `#34D399` | 完成未读 / 就绪（Emerald） |
+| `state.danger` | `#DC2626` | `#F87171` | 错误 / `K` 杀进程树确认（Red） |
+| `brand.shell` | `#64748B` | `#8B93A3` | 普通终端 / 编辑器（克制中性灰） |
+
+### 5.3 内置 12 套热门精选主题预设（`T` 实时切换 + 自定义）
+
+按 `T`（或在 `⌘K` 中搜索 `Theme`）打开毛玻璃主题选择器，UI 壳子与所有 `libghostty` 终端画布同步热切换，同时支持在 `/` 中检索 `GhosttyTheme` 附带的 **485 套社区终端配色**并自动映射生成匹配的侧栏/顶栏色板：
+
+| 预设 ID | 名称 | 类型 | 终端底色 | 侧栏底色 | 主文字 | 强调蓝/紫 | 成功绿 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `crisp-light` | **Crisp Light**（默认浅色） | 浅 | `#FFFFFF` | `#F5F6F8` | `#111827` | `#2563EB` | `#16A34A` |
+| `crisp-dark` | **Crisp Dark**（默认深色） | 深 | `#111214` | `#181A1E` | `#E6EAF0` | `#3B82F6` | `#34D399` |
+| `tokyo-night` | **Tokyo Night** | 深 | `#1A1B26` | `#16161E` | `#C0CAF5` | `#7AA2F7` | `#9ECE6A` |
+| `catppuccin-mocha` | **Catppuccin Mocha** | 深 | `#1E1E2E` | `#181825` | `#CDD6F4` | `#CBA6F7` | `#A6E3A1` |
+| `catppuccin-latte` | **Catppuccin Latte** | 浅 | `#EFF1F5` | `#E6E9EF` | `#4C4F69` | `#1E66F5` | `#40A02B` |
+| `nord` | **Nord** | 深 | `#2E3440` | `#272C36` | `#D8DEE9` | `#88C0D0` | `#A3BE8C` |
+| `one-dark-pro` | **One Dark Pro** | 深 | `#282C34` | `#21252B` | `#ABB2BF` | `#61AFEF` | `#98C379` |
+| `rose-pine` | **Rosé Pine** | 深 | `#191724` | `#1F1D2E` | `#E0DEF4` | `#C4A7E7` | `#9CCFD8` |
+| `dracula` | **Dracula** | 深 | `#282A36` | `#21222C` | `#F8F8F2` | `#BD93F9` | `#50FA7B` |
+| `gruvbox-dark` | **Gruvbox Dark** | 深 | `#282828` | `#1D2021` | `#EBDBB2` | `#83A598` | `#B8BB26` |
+| `github-light` | **GitHub Light** | 浅 | `#FFFFFF` | `#F6F8FA` | `#1F2328` | `#0969DA` | `#1A7F37` |
+| `github-dark` | **GitHub Dark** | 深 | `#0D1117` | `#161B22` | `#E6EDF3` | `#58A6FF` | `#3FB950` |
+
+> 配置项支持 `theme = "auto"`（跟随系统浅深色自动切 `crisp-light` / `crisp-dark`）、指定任意预设 ID，或 `[theme.custom]` 覆写单个色值。
+
+### 5.4 CJK 排版与自适应右标签
+
+- 右侧 `%paneID` 标签设为 `layoutPriority(1)` + `fixedSize()`，左侧名称 `.truncationMode(.tail)`，确保中文标题绝不挤掉右侧标签。
+- **三档自适应右标签**：`< 260pt` → `host·%pane` / `%pane`；`260–319pt` → `host·win.pane %pane` / `win.pane %pane`；`>= 320pt` → `host·sess:win.pane %pane` / `win.pane %pane`。
+
+---
+
+## 6. 后端与兼容性契约
+
+- **`config.toml`**：沿用 `~/.config/nekox/config.toml` 全部字段，并新增可选 `theme`（`"auto"` 默认跟随系统 `crisp-light`/`crisp-dark`，或指定任意预设 ID / `[theme.custom]` 覆写色值）。原生版默认显示全部 tmux 终端（普通 shell + Agent），如用户显式设置 `show_bare_shells = false` 则仍尊重其偏好（运行时随时按 `s` 切换）。
+- **`hidden.json`**：100% 沿用 `panes` / `sessions` / `hosts` / `providers` / `collapsedHosts` / `collapsedSessions` / `pinned` / `customNames`。
+- **双通道 SSH ControlMaster**：`nekox-ctl-%C`（发现/脚本）与 `nekox-tty-%C`（交互 PTY）。
+- **零抓屏 Hook**：读取 `@nx_state`、`@nx_state_ts`、`@nx_state_msg`；普通终端无 Hook 时安静显示当前前台命令与窗口名。
+- **`K` 完整进程树回收**：快照 `#{pane_pid}`、`#{pane_tty}`、最深优先子孙 PID、同 TTY 孤儿及启动时间 → `tmux kill-pane` → `SIGTERM → 600ms → SIGKILL`（防 PID 复用）。
+
+---
+
+## 7. 工程目录结构
+
+```text
+~/code/mycode/macos/Nekox/
+├── project.yml                         # XcodeGen 工程描述 (macOS 14+, Swift 6)
+├── docs/
+│   ├── DESIGN.md                       # 本设计文档
+│   └── mockups/                        # 4 张高保真静态 UI 图与 HTML 源
+├── Sources/
+│   ├── App/
+│   │   ├── NekoxApp.swift              # 入口、主菜单、生命周期与干净退出
+│   │   ├── MainWindowController.swift  # 无边框融合标题栏 + 分栏宽度持久化
+│   │   └── FocusRouter.swift           # 顶层 NSEvent 监听与 IME 安全全键盘路由
+│   ├── Theme/
+│   │   ├── ThemeRegistry.swift         # 主题注册表、GhosttyTheme 485 套映射、自定义覆写
+│   │   └── ThemePresets.swift          # Crisp Light/Dark + 10 套热门精选预设色板
+│   ├── Core/
+│   │   ├── ConfigStore.swift           # config.toml 读取与默认值规范化
+│   │   ├── HiddenStore.swift           # hidden.json 原子读写、置顶/折叠/重命名
+│   │   ├── AppState.swift              # @MainActor 单一数据源、Tab 模型、过滤、unread
+│   │   └── Models.swift                # HostConfig / PaneInfo / AgentItem / TabItem
+│   ├── Engine/
+│   │   ├── ShellRunner.swift           # 本机 / SSH ControlMaster 执行封装
+│   │   ├── DiscoveryScripts.swift      # 发现、杀进程树、新建/重命名/切换脚本构建
+│   │   ├── DiscoveryEngine.swift       # actor 并发防重入轮询 + provider/state 判定
+│   │   ├── PTYProcess.swift            # openpty + posix_spawn + DispatchSourceRead + TIOCSWINSZ
+│   │   ├── TerminalBackend.swift       # 后端协议 (Local / SSH PTY / V2 预留 tmux -CC)
+│   │   └── TabSurfacePool.swift        # 预览 / 固化 tmux / 本机原生 Tab Surface 池与 LRU
+│   ├── Features/
+│   │   ├── Sidebar/
+│   │   │   ├── SidebarView.swift       # PINNED / UNREAD / HOSTS 树（Agent + 普通终端）
+│   │   │   ├── AgentRowView.swift      # Agent 徽标、普通终端简洁行、CJK 自适应右标签
+│   │   │   └── ProviderIcons.swift     # Claude / Codex / Agy / Pi / OpenCode / Shell / Editor 图标
+│   │   ├── Stage/
+│   │   │   ├── StageViewController.swift # 混合顶栏 + 多 Surface / 分屏容器 + 冷连 spinner
+│   │   │   └── TabBarView.swift        # 固化/预览/原生本地 Tab 条 + + ⌘T + 焦点徽标
+│   │   ├── Overlays/
+│   │   │   ├── SearchPaletteView.swift # / / ⌘K 毛玻璃模糊搜索（Agent + 普通终端）
+│   │   │   ├── KillConfirmView.swift   # K 进程树清理确认浮层
+│   │   │   ├── RenameInlineField.swift # r / R 行内重命名输入（支持中文 IME）
+│   │   │   ├── HiddenManagerView.swift # v 隐藏规则管理
+│   │   │   ├── ThemePickerView.swift   # T 主题选择器（实时预览 UI + libghostty）
+│   │   │   └── HelpOverlayView.swift   # ? 快捷键速查
+│   │   ├── Notifications/
+│   │   │   └── NotificationManager.swift # UNUserNotificationCenter + 点击直达
+│   │   └── SiliGo/
+│   │       └── SiliGoClient.swift      # 可选会话名双向同步
+│   └── Tests/
+│       └── NekoxTests/                 # 配置、状态机、Tab 固化/LRU、FocusRouter 单测
+└── Makefile                            # generate / build / test / install
+```
+
+---
+
+## 8. 分阶段实施里程碑（M1–M5）
+
+| 里程碑 | 核心交付 | 验收标准（DoD） |
+| :---: | :--- | :--- |
+| **M1 · 骨架、`libghostty` & 原生 `⌘T` Tab** | `project.yml`、集成 `libghostty-spm`、`PTYProcess`、`TabBarView`、多本机原生 `⌘T`/`⌘W`/`⌘⇧[]` Tab + `⌘D` 分屏、`ThemePresets`（Crisp Light/Dark） | `xcodebuild` 零错误；可直接当作多 Tab 原生 Ghostty 终端使用，中文/IME/`F8`/`⌃⌥HJKL` 无损直通 |
+| **M2 · 发现引擎 & 配置兼容** | `ConfigStore`、`HiddenStore`、`DiscoveryEngine`（双通道 SSH ControlMaster）、Agent + 普通终端发现、Hook 状态与 unread 状态机 | 直接读取 `~/.config/nekox/` 配置，准确发现所有主机上的 Agent 与普通 tmux 终端，`swift test` 全绿 |
+| **M3 · 原生侧栏、混合 Tab 池 & 全键盘路由** | `FocusRouter`（IME 安全）、`SidebarView`（Agent + 普通终端分层展示）、`TabSurfacePool`（预览复用 + `Enter`/`l`/`t` 固化 0ms 瞬切） | 拔掉鼠标可完整完成：扫盘预览、固化多个同机/跨机 Tab 0ms 瞬切、`⌘T` 开本地 Tab、`⌥H/⌥L` 互切、`⌘B` Zen 模式 |
+| **M4 · 高级键盘浮层 & 运维能力** | `/` / `⌘K` 模糊搜索、`p` 置顶、`r`/`R` 重命名、`h/u/H/v` 隐藏与偷看、`n/N` 新建 tmux、`K` 杀进程树弹窗、macOS 通知直达、`⌘Q` 退出 | 隔离 tmux 集成测试验证 `K` 完整回收进程树；`H` 自动展开隐藏组；退出零残留 PTY / `_nx_` session |
+| **M5 · 精修与安装** | 动画打磨、宽窄自适应、`T` 主题选择器（12 预设 + 485 `GhosttyTheme`）、App 图标与打包 `/Applications/Nekox.app`、可选 SiliGo 同步 | 连续切换 3 台主机 + 本地 Tab 20 次无闪烁/泄漏（空闲 <2% CPU），多主题视觉对齐 `docs/mockups/*.png` |
+
+---
+
+## 9. 派单前待确认事项
+
+1. **视觉与 Tab 形态**：是否满意新版 4 张图里「左侧全量树（Agent 彩色高亮 + 普通终端素雅）+ 右侧混合顶 Tab（固化 / 原生本地 / 斜体预览）」的设计？
+2. **默认显示全部终端 vs 仅 Agent**：原生版默认显示全部终端（`s` 一键切回仅 Agent），是否符合预期？
+3. **本机原生终端分屏 (`⌘D`/`⌘⇧D`)**：V1 一并带上基础水平/垂直分屏，没问题吧？
+4. **演进节奏**：V1 先用 `TabSurfacePool`（预览 + 固化 + 原生本地 Tab）快速替代 Kitty；V2 再评估是否引入 `tmux -CC`。

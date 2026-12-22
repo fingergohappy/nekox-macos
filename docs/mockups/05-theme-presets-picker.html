@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Nekox — 05 Theme Presets Picker (Tokyo Night Live Preview)</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body class="theme-tokyonight">
+  <div class="desktop">
+    <div class="window">
+      <!-- Sidebar in Tokyo Night live preview -->
+      <aside class="sidebar focused">
+        <div class="sidebar-top">
+          <div style="display:flex;align-items:center;">
+            <div class="traffic-lights">
+              <span class="tl red"></span>
+              <span class="tl yellow"></span>
+              <span class="tl green"></span>
+            </div>
+            <div class="brand-group">
+              <span class="brand-name">Nekox</span>
+              <span class="focus-badge blue"><span class="live-dot"></span>THEME</span>
+            </div>
+          </div>
+          <span class="sidebar-count-pill">12 预设</span>
+        </div>
+
+        <div class="filter-strip">
+          <span class="filter-chip active">全部 <span class="k">a</span></span>
+          <span class="filter-chip">Agent <span class="k">s</span></span>
+          <span class="filter-chip wait">等待 <span class="cnt">2</span></span>
+          <span class="filter-chip run">运行 <span class="cnt">3</span></span>
+        </div>
+
+        <div class="sidebar-body">
+          <div class="section-label pinned">
+            <span>★ PINNED</span>
+            <span class="meta">1</span>
+          </div>
+          <div class="row selected">
+            <span class="status"><span class="status-spin" style="border-top-color:var(--accent-teal);border-right-color:var(--accent-teal);"></span></span>
+            <span class="provider-icon claude">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 1.5v13M2.4 4.7l11.2 6.6M13.6 4.7L2.4 11.3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </span>
+            <div class="agent-text">
+              <span class="agent-title">支付重构 · 鉴权链路</span>
+              <span class="agent-sub">正在跑单测 14/18…</span>
+            </div>
+            <span class="right-tag">linux·%14</span>
+          </div>
+
+          <div class="row-divider"></div>
+
+          <div class="section-label">
+            <span>HOSTS · ALL TERMINALS</span>
+            <span class="meta">3 在线</span>
+          </div>
+          <div class="row host">
+            <span class="chev">▾</span>
+            <span class="host-dot online"></span>
+            <span class="host-name">mini</span>
+            <span class="host-tag">local</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">3</span>
+          </div>
+          <div class="row session">
+            <span class="chev">▾</span>
+            <span class="session-name">api</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">3</span>
+          </div>
+          <div class="row agent-indent">
+            <span class="status"><span class="status-done"></span></span>
+            <span class="provider-icon codex">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4M9 2.5L7 13.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text"><span class="agent-title">API 限流中间件</span></div>
+            <span class="right-tag">1.0 %3</span>
+          </div>
+          <div class="row agent-indent">
+            <span class="status"><span class="status-idle"></span></span>
+            <span class="provider-icon editor">
+              <svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none"><path d="M3.5 3h9v10h-9zM6 6h4M6 9h2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text"><span class="agent-title regular">nvim · server.go</span></div>
+            <span class="right-tag">1.1 %5</span>
+          </div>
+          <div class="row host">
+            <span class="chev">▾</span>
+            <span class="host-dot online"></span>
+            <span class="host-name">linux</span>
+            <span class="host-tag">ssh 8ms</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">4</span>
+          </div>
+          <div class="row session">
+            <span class="chev">▾</span>
+            <span class="session-name">work</span>
+            <span class="row-spacer"></span>
+            <span class="right-tag">4</span>
+          </div>
+          <div class="row agent-indent">
+            <span class="status"><span class="status-wait"></span></span>
+            <span class="provider-icon agy">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 2l5.2 11.5H2.8L8 2z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text"><span class="agent-title">网关重试策略评审</span></div>
+            <span class="right-tag">2.1 %19</span>
+          </div>
+          <div class="row agent-indent">
+            <span class="status"><span class="status-idle"></span></span>
+            <span class="provider-icon shell">
+              <svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 11.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <div class="agent-text"><span class="agent-title regular">htop · 负载监控</span></div>
+            <span class="right-tag">2.2 %21</span>
+          </div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="footer-group">
+            <span class="keyhint"><span class="keycap">T</span> 换主题</span>
+            <span class="keyhint"><span class="keycap">j/k</span> 预览</span>
+            <span class="keyhint"><span class="keycap">↵</span> 应用</span>
+          </div>
+          <span class="keyhint"><span class="keycap">Esc</span> 还原</span>
+        </div>
+      </aside>
+
+      <!-- Stage showing live Tokyo Night behind Theme Picker -->
+      <main class="stage focused">
+        <div class="tabbar">
+          <div class="tab-strip">
+            <div class="tab active sidebar-focus">
+              <span class="status" style="width:10px;height:10px;flex:0 0 10px;"><span class="status-spin" style="width:8px;height:8px;border-top-color:var(--accent-teal);border-right-color:var(--accent-teal);"></span></span>
+              <span>支付重构</span>
+              <span class="tab-host">linux</span>
+            </div>
+            <div class="tab">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" style="color:var(--text-secondary);"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 11.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>zsh</span>
+              <span class="tab-host">local</span>
+            </div>
+            <span class="tab-new subtle">+ <span class="keycap" style="font-size:8.5px;">⌘T</span></span>
+          </div>
+          <div class="stage-right-meta">
+            <span class="focus-badge blue">预览中: Tokyo Night</span>
+          </div>
+        </div>
+
+        <section class="terminal" style="opacity:0.38;">
+          <div class="t-teal">~/code/nekox main ❯ swift test</div>
+          <div class="t-green">✔ Test suite 'ConfigStoreTests' passed (0.01s)</div>
+          <div class="t-green">✔ Test suite 'ThemeRegistryTests' passed (0.02s)</div>
+          <div class="t-purple">Applying preset: tokyo-night (UI + libghostty live sync)</div>
+        </section>
+
+        <!-- Frosted Glass Theme Picker Overlay -->
+        <div class="scrim stage-only" style="top:44px;padding-top:54px;">
+          <div class="palette" style="width:760px;display:block;">
+            <div class="palette-input-row">
+              <span class="palette-slash" style="color:var(--accent-focus);">T</span>
+              <div class="palette-query" style="font-size:14px;">切换配色主题 <span class="t-muted" style="font-weight:400;margin-left:6px;font-size:12px;">（含 12 个精选预设 + GhosttyTheme 485 套扩展）</span></div>
+              <span class="focus-badge blue">实时预览</span>
+            </div>
+
+            <div class="theme-grid">
+              <!-- Crisp Light -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Crisp Light</div>
+                  <div class="theme-card-sub">默认浅色 · 纯白苹果冷灰</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#FFFFFF"></span>
+                  <span class="swatch" style="background:#F5F6F8"></span>
+                  <span class="swatch" style="background:#111827"></span>
+                  <span class="swatch" style="background:#2563EB"></span>
+                  <span class="swatch" style="background:#16A34A"></span>
+                </div>
+              </div>
+
+              <!-- Crisp Dark -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Crisp Dark</div>
+                  <div class="theme-card-sub">默认深色 · 碳黑石墨蓝青</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#111214"></span>
+                  <span class="swatch" style="background:#181A1E"></span>
+                  <span class="swatch" style="background:#E6EAF0"></span>
+                  <span class="swatch" style="background:#3B82F6"></span>
+                  <span class="swatch" style="background:#34D399"></span>
+                </div>
+              </div>
+
+              <!-- Tokyo Night (ACTIVE) -->
+              <div class="theme-card active">
+                <div>
+                  <div class="theme-card-name">✓ Tokyo Night</div>
+                  <div class="theme-card-sub" style="color:var(--accent-focus);">当前预览 · 深靛蓝冷夜</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#1A1B26"></span>
+                  <span class="swatch" style="background:#16161E"></span>
+                  <span class="swatch" style="background:#C0CAF5"></span>
+                  <span class="swatch" style="background:#7AA2F7"></span>
+                  <span class="swatch" style="background:#9ECE6A"></span>
+                </div>
+              </div>
+
+              <!-- Catppuccin Mocha -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Catppuccin Mocha</div>
+                  <div class="theme-card-sub">柔和马卡龙暗色</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#1E1E2E"></span>
+                  <span class="swatch" style="background:#181825"></span>
+                  <span class="swatch" style="background:#CDD6F4"></span>
+                  <span class="swatch" style="background:#CBA6F7"></span>
+                  <span class="swatch" style="background:#A6E3A1"></span>
+                </div>
+              </div>
+
+              <!-- Catppuccin Latte -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Catppuccin Latte</div>
+                  <div class="theme-card-sub">清透冷白浅色</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#EFF1F5"></span>
+                  <span class="swatch" style="background:#E6E9EF"></span>
+                  <span class="swatch" style="background:#4C4F69"></span>
+                  <span class="swatch" style="background:#1E66F5"></span>
+                  <span class="swatch" style="background:#40A02B"></span>
+                </div>
+              </div>
+
+              <!-- Nord -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Nord</div>
+                  <div class="theme-card-sub">北欧冰川冷蓝灰</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#2E3440"></span>
+                  <span class="swatch" style="background:#272C36"></span>
+                  <span class="swatch" style="background:#D8DEE9"></span>
+                  <span class="swatch" style="background:#88C0D0"></span>
+                  <span class="swatch" style="background:#A3BE8C"></span>
+                </div>
+              </div>
+
+              <!-- One Dark Pro -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">One Dark Pro</div>
+                  <div class="theme-card-sub">经典 VS Code 暗色</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#282C34"></span>
+                  <span class="swatch" style="background:#21252B"></span>
+                  <span class="swatch" style="background:#ABB2BF"></span>
+                  <span class="swatch" style="background:#61AFEF"></span>
+                  <span class="swatch" style="background:#98C379"></span>
+                </div>
+              </div>
+
+              <!-- Rose Pine -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Rosé Pine</div>
+                  <div class="theme-card-sub">紫烟冷玫低对比</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#191724"></span>
+                  <span class="swatch" style="background:#1F1D2E"></span>
+                  <span class="swatch" style="background:#E0DEF4"></span>
+                  <span class="swatch" style="background:#C4A7E7"></span>
+                  <span class="swatch" style="background:#9CCFD8"></span>
+                </div>
+              </div>
+
+              <!-- Dracula -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Dracula</div>
+                  <div class="theme-card-sub">高对比紫粉荧光</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#282A36"></span>
+                  <span class="swatch" style="background:#21222C"></span>
+                  <span class="swatch" style="background:#F8F8F2"></span>
+                  <span class="swatch" style="background:#BD93F9"></span>
+                  <span class="swatch" style="background:#50FA7B"></span>
+                </div>
+              </div>
+
+              <!-- Gruvbox Dark -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">Gruvbox Dark</div>
+                  <div class="theme-card-sub">复古暖棕极客经典</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#282828"></span>
+                  <span class="swatch" style="background:#1D2021"></span>
+                  <span class="swatch" style="background:#EBDBB2"></span>
+                  <span class="swatch" style="background:#83A598"></span>
+                  <span class="swatch" style="background:#B8BB26"></span>
+                </div>
+              </div>
+
+              <!-- GitHub Light -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">GitHub Light</div>
+                  <div class="theme-card-sub">纯白高对比代码评审</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#FFFFFF"></span>
+                  <span class="swatch" style="background:#F6F8FA"></span>
+                  <span class="swatch" style="background:#1F2328"></span>
+                  <span class="swatch" style="background:#0969DA"></span>
+                  <span class="swatch" style="background:#1A7F37"></span>
+                </div>
+              </div>
+
+              <!-- GitHub Dark -->
+              <div class="theme-card">
+                <div>
+                  <div class="theme-card-name">GitHub Dark</div>
+                  <div class="theme-card-sub">深邃海军灰暗色</div>
+                </div>
+                <div class="theme-swatches">
+                  <span class="swatch" style="background:#0D1117"></span>
+                  <span class="swatch" style="background:#161B22"></span>
+                  <span class="swatch" style="background:#E6EDF3"></span>
+                  <span class="swatch" style="background:#58A6FF"></span>
+                  <span class="swatch" style="background:#3FB950"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="palette-footer">
+              <div class="footer-group">
+                <span class="keyhint"><span class="keycap">h/j/k/l</span> 实时预览</span>
+                <span class="keyhint"><span class="keycap">↵</span> 写入 config.toml</span>
+                <span class="keyhint"><span class="keycap">/</span> 搜 485 套 GhosttyTheme</span>
+              </div>
+              <span class="keyhint"><span class="keycap">Esc</span> 取消还原</span>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div class="desktop-caption">
+      <span>05 · 主题选择器（T）· 12 套热门精选预设 + 485 套 GhosttyTheme 扩展</span>
+      <span class="dot"></span>
+      <span>当前实时预览：Tokyo Night</span>
+      <span class="dot"></span>
+      <span>UI 与 libghostty 终端同步热切换</span>
+    </div>
+  </div>
+</body>
+</html>

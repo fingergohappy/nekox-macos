@@ -1,0 +1,8 @@
+*.xcodeproj
+*.xcworkspace
+build/
+.build/
+.swiftpm/
+DerivedData/
+.DS_Store
+docs/tmux-channel/
