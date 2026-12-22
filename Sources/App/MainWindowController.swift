@@ -12,21 +12,19 @@ private final class SidebarContainerViewController: NSViewController {
         self.view = root
     }
 
-    func update(sidebarView: SidebarView) {
-        if let hostingView {
-            hostingView.rootView = sidebarView
-        } else {
-            let host = NSHostingView(rootView: sidebarView)
-            host.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(host)
-            NSLayoutConstraint.activate([
-                host.topAnchor.constraint(equalTo: view.topAnchor),
-                host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
-            hostingView = host
-        }
+    func installIfNeeded(sidebarView: @autoclosure () -> SidebarView) {
+        guard hostingView == nil else { return }
+        let host = NSHostingView(rootView: sidebarView())
+        host.sizingOptions = []
+        host.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: view.topAnchor),
+            host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        hostingView = host
     }
 }
 
@@ -63,6 +61,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public let appState: AppState
     public let sidebarNav: SidebarNavigationModel
+    public let sidebarChromeState: SidebarChromeState
     public let terminalController: TerminalController
     public let themeRegistry: ThemeRegistry
     public let ccSessionManager: TmuxCCSessionManager
@@ -121,6 +120,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let state = AppState(config: config, hiddenStore: hiddenStore)
         let nav = SidebarNavigationModel()
         let registry = ThemeRegistry(themeName: config.theme, customOverrides: config.themeCustom)
+        let chromeState = SidebarChromeState(
+            palette: registry.activePalette,
+            focusZone: .sidebar,
+            sidebarWidth: initialWidth
+        )
         let siligo = SiliGoClient.fromConfig(config)
 
         let controller = TerminalController(
@@ -166,6 +170,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.title = "Nekox"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = false
         window.isOpaque = true
         window.backgroundColor = registry.activePalette.bgTerminal.nsColor
@@ -176,6 +181,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         self.appState = state
         self.sidebarNav = nav
+        self.sidebarChromeState = chromeState
         self.terminalController = controller
         self.themeRegistry = registry
         self.ccSessionManager = ccManager
@@ -264,6 +270,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         sidebarNav.sync(with: appState.projection)
+        sidebarVC.installIfNeeded(sidebarView: makeSidebarView())
         observeEffectiveAppearance(on: window)
         applyThemeSelection(registry.selection, isPreview: false)
         refreshAllChrome()
@@ -313,8 +320,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusZone = .terminal
         activeFocusRouter?.zone = .terminal
         stageViewController.focusZone = .terminal
-        stageViewController.focusActiveTerminal()
         refreshSidebar()
+        stageViewController.refreshTabBar()
+        stageViewController.focusActiveTerminal()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.focusZone == .terminal else { return }
+            self.stageViewController.focusActiveTerminal()
+        }
     }
 
     public func toggleZenMode() {
@@ -1242,9 +1254,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor [weak self] in
                 await self?.appState.markRead(key: item.key)
             }
-            stageViewController.commitTmuxItem(item, activate: true, focusTerminal: true)
+            stageViewController.commitTmuxItem(item, activate: true, focusTerminal: false)
+            stageViewController.attentionCount = appState.projection.attentionCount
             focusTerminal()
-            refreshAllChrome()
         case let .openInBackground(item):
             stageViewController.commitTmuxItem(item, activate: false, focusTerminal: false)
             refreshAllChrome()
@@ -1262,12 +1274,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func refreshSidebar() {
-        let view = SidebarView(
+        let nextPalette = themeRegistry.activePalette
+        if sidebarChromeState.palette != nextPalette {
+            sidebarChromeState.palette = nextPalette
+        }
+        if sidebarChromeState.focusZone != focusZone {
+            sidebarChromeState.focusZone = focusZone
+        }
+        if sidebarChromeState.sidebarWidth != sidebarWidth {
+            sidebarChromeState.sidebarWidth = sidebarWidth
+        }
+        sidebarVC.installIfNeeded(sidebarView: makeSidebarView())
+    }
+
+    private func makeSidebarView() -> SidebarView {
+        SidebarView(
             appState: appState,
             navModel: sidebarNav,
-            palette: themeRegistry.activePalette,
-            focusZone: focusZone,
-            sidebarWidth: sidebarWidth,
+            chromeState: sidebarChromeState,
             onSelectRow: { [weak self] rowID in
                 guard let self else { return }
                 let cmd = self.sidebarNav.selectRow(id: rowID)
@@ -1318,7 +1342,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.presentOverlay(.help)
             }
         )
-        sidebarVC.update(sidebarView: view)
     }
 
     // MARK: - Helpers

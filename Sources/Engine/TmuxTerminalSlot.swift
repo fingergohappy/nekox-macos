@@ -154,7 +154,11 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
     }
 
     public func focus(in window: NSWindow?) {
-        window?.makeFirstResponder(terminalView)
+        guard let window else { return }
+        terminalView.fitToSize()
+        if !terminalView.acquireProgrammaticFocus() {
+            window.makeFirstResponder(terminalView)
+        }
     }
 
     public func sendInput(_ data: Data) {

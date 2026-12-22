@@ -1,12 +1,29 @@
 import Foundation
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+public final class SidebarChromeState {
+    public var palette: NekoxThemePalette
+    public var focusZone: FocusZone
+    public var sidebarWidth: CGFloat
+
+    public init(
+        palette: NekoxThemePalette,
+        focusZone: FocusZone = .sidebar,
+        sidebarWidth: CGFloat = 318
+    ) {
+        self.palette = palette
+        self.focusZone = focusZone
+        self.sidebarWidth = sidebarWidth
+    }
+}
 
 public struct SidebarView: View {
     public let appState: AppState
     public let navModel: SidebarNavigationModel
-    public let palette: NekoxThemePalette
-    public let focusZone: FocusZone
-    public let sidebarWidth: CGFloat
+    public let chromeState: SidebarChromeState
 
     public let onSelectRow: (String) -> Void
     public let onCommitItem: (AgentItem) -> Void
@@ -20,6 +37,18 @@ public struct SidebarView: View {
     public let onToggleMute: () -> Void
     public let onOpenHelp: () -> Void
 
+    private var palette: NekoxThemePalette {
+        chromeState.palette
+    }
+
+    private var focusZone: FocusZone {
+        chromeState.focusZone
+    }
+
+    private var sidebarWidth: CGFloat {
+        chromeState.sidebarWidth
+    }
+
     private var isSidebarFocused: Bool {
         focusZone == .sidebar
     }
@@ -31,9 +60,7 @@ public struct SidebarView: View {
     public init(
         appState: AppState,
         navModel: SidebarNavigationModel,
-        palette: NekoxThemePalette,
-        focusZone: FocusZone,
-        sidebarWidth: CGFloat,
+        chromeState: SidebarChromeState,
         onSelectRow: @escaping (String) -> Void,
         onCommitItem: @escaping (AgentItem) -> Void,
         onToggleHost: @escaping (String) -> Void,
@@ -48,9 +75,7 @@ public struct SidebarView: View {
     ) {
         self.appState = appState
         self.navModel = navModel
-        self.palette = palette
-        self.focusZone = focusZone
-        self.sidebarWidth = sidebarWidth
+        self.chromeState = chromeState
         self.onSelectRow = onSelectRow
         self.onCommitItem = onCommitItem
         self.onToggleHost = onToggleHost
@@ -78,16 +103,6 @@ public struct SidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.bgSidebar.swiftUIColor)
-        .overlay(alignment: .top) {
-            if isSidebarFocused {
-                LinearGradient(
-                    colors: [palette.borderFocusSidebar.swiftUIColor, Color.clear],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(height: 2.5)
-            }
-        }
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(palette.borderSubtle.swiftUIColor)
@@ -325,6 +340,7 @@ public struct SidebarView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.borderSubtle.swiftUIColor.opacity(0.6))
@@ -370,7 +386,7 @@ public struct SidebarView: View {
     private func treeScrollView(projection: SidebarProjection) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2) {
                     if !projection.pinnedItems.isEmpty {
                         sectionHeader(
                             title: "★ PINNED",
@@ -500,7 +516,9 @@ public struct SidebarView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: navModel.selectedRowID) {
                 guard let newID = navModel.selectedRowID else { return }
                 withAnimation(.easeOut(duration: 0.12)) {

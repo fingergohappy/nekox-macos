@@ -1,5 +1,29 @@
+import AppKit
 import Foundation
 import SwiftUI
+
+@MainActor
+public enum ProviderIconAssets {
+    private static var cache: [SidebarIconKind: NSImage] = [:]
+    private static var missed = Set<SidebarIconKind>()
+
+    public static func image(for kind: SidebarIconKind) -> NSImage? {
+        guard let resourceName = kind.bundledAssetName else { return nil }
+        if let cached = cache[kind] { return cached }
+        if missed.contains(kind) { return nil }
+
+        let url =
+            Bundle.main.url(forResource: resourceName, withExtension: "png", subdirectory: "Providers")
+            ?? Bundle.main.url(forResource: resourceName, withExtension: "png")
+        guard let url, let img = NSImage(contentsOf: url) else {
+            missed.insert(kind)
+            return nil
+        }
+        img.isTemplate = false
+        cache[kind] = img
+        return img
+    }
+}
 
 public enum SidebarIconKind: String, Sendable, Equatable, CaseIterable {
     case claude
@@ -9,6 +33,16 @@ public enum SidebarIconKind: String, Sendable, Equatable, CaseIterable {
     case opencode
     case editor
     case shell
+
+    public var bundledAssetName: String? {
+        switch self {
+        case .agy: "agy"
+        case .claude: "claude"
+        case .codex: "codex"
+        case .pi: "pi"
+        case .opencode, .editor, .shell: nil
+        }
+    }
 
     private static let editorCommands: Set<String> = [
         "nvim", "vim", "vi", "hx", "helix",
@@ -54,8 +88,8 @@ public enum SidebarIconKind: String, Sendable, Equatable, CaseIterable {
             palette.borderFocusSidebar.swiftUIColor
         case .agy:
             palette.isDark
-                ? Color(.sRGB, red: 0.655, green: 0.545, blue: 0.980, opacity: 1) // #A78BFA
-                : Color(.sRGB, red: 0.486, green: 0.227, blue: 0.929, opacity: 1) // #7C3AED
+                ? Color(.sRGB, red: 0.376, green: 0.647, blue: 0.980, opacity: 1) // #60A5FA
+                : Color(.sRGB, red: 0.259, green: 0.522, blue: 0.957, opacity: 1) // #4285F4
         case .pi:
             palette.isDark
                 ? Color(.sRGB, red: 0.984, green: 0.749, blue: 0.141, opacity: 1) // #FBBF24
@@ -90,18 +124,31 @@ public struct ProviderIconView: View {
 
     public var body: some View {
         let fg = kind.foregroundColor(in: palette)
-        let glyphSize: CGFloat = compact ? 11 : 11
+        let brandImage = ProviderIconAssets.image(for: kind)
+        let glyphSize: CGFloat = brandImage != nil ? (compact ? 12 : 13) : 11
         if compact {
-            glyph(color: fg)
+            iconContent(brandImage: brandImage, fallbackColor: fg)
                 .frame(width: glyphSize, height: glyphSize)
         } else {
-            glyph(color: fg)
+            iconContent(brandImage: brandImage, fallbackColor: fg)
                 .frame(width: glyphSize, height: glyphSize)
                 .frame(width: 18, height: 18)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(kind.badgeBackgroundColor(in: palette))
                 )
+        }
+    }
+
+    @ViewBuilder
+    private func iconContent(brandImage: NSImage?, fallbackColor: Color) -> some View {
+        if let brandImage {
+            Image(nsImage: brandImage)
+                .interpolation(.high)
+                .resizable()
+                .scaledToFit()
+        } else {
+            glyph(color: fallbackColor)
         }
     }
 
@@ -170,10 +217,20 @@ private struct AgyGlyphShape: Shape {
         let w = rect.width
         let h = rect.height
         var path = Path()
-        path.move(to: CGPoint(x: w * 0.50, y: h * 0.12))
-        path.addLine(to: CGPoint(x: w * 0.86, y: h * 0.85))
-        path.addLine(to: CGPoint(x: w * 0.14, y: h * 0.85))
-        path.closeSubpath()
+        path.move(to: CGPoint(x: w * 0.14, y: h * 0.86))
+        path.addQuadCurve(
+            to: CGPoint(x: w * 0.50, y: h * 0.12),
+            control: CGPoint(x: w * 0.30, y: h * 0.14)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: w * 0.86, y: h * 0.86),
+            control: CGPoint(x: w * 0.70, y: h * 0.14)
+        )
+        path.move(to: CGPoint(x: w * 0.28, y: h * 0.74))
+        path.addQuadCurve(
+            to: CGPoint(x: w * 0.72, y: h * 0.74),
+            control: CGPoint(x: w * 0.50, y: h * 0.44)
+        )
         return path
     }
 }

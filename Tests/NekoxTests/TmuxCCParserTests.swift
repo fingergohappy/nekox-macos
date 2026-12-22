@@ -160,4 +160,49 @@ final class TmuxCCParserTests: XCTestCase {
         XCTAssertEqual(String(decoding: hydrated, as: UTF8.self), "prompt$ ls\r\nfile1\r\nfile2")
         XCTAssertEqual(TmuxCCParser.formatHydrationOutput("\n\n\n"), Data())
     }
+
+    func testFormatHydrationOutputRestoresCursorPositionAndVisibility() {
+        // 5-row pane: 4 content rows + 1 trailing empty row (dropped=1, lastRow=3).
+        // Cursor sits on row 2, column 4, visible -> move up 1 row, column 5, show cursor.
+        let rawAbove = "line0\nline1\n> hi\nline3\n"
+        let outAbove = TmuxCCParser.formatHydrationOutput(
+            rawAbove,
+            cursorX: 4,
+            cursorY: 2,
+            paneHeight: 5,
+            cursorVisible: true
+        )
+        XCTAssertEqual(
+            String(decoding: outAbove, as: UTF8.self),
+            "line0\r\nline1\r\n> hi\r\nline3\u{1B}[1A\u{1B}[5G\u{1B}[?25h"
+        )
+
+        // 5-row pane: 2 content rows + 3 trailing empty rows (dropped=3, lastRow=1).
+        // Cursor sits below last non-empty row on row 4, column 2, hidden -> 3 CRLFs, col 3, hide cursor.
+        let rawBelow = "top\nmid\n\n\n"
+        let outBelow = TmuxCCParser.formatHydrationOutput(
+            rawBelow,
+            cursorX: 2,
+            cursorY: 4,
+            paneHeight: 5,
+            cursorVisible: false
+        )
+        XCTAssertEqual(
+            String(decoding: outBelow, as: UTF8.self),
+            "top\r\nmid\r\n\r\n\r\n\u{1B}[3G\u{1B}[?25l"
+        )
+
+        // Cursor already on last non-empty row (lastRow=1, cursorY=1).
+        let outSame = TmuxCCParser.formatHydrationOutput(
+            "top\n> \n\n",
+            cursorX: 2,
+            cursorY: 1,
+            paneHeight: 4,
+            cursorVisible: true
+        )
+        XCTAssertEqual(
+            String(decoding: outSame, as: UTF8.self),
+            "top\r\n> \u{1B}[3G\u{1B}[?25h"
+        )
+    }
 }

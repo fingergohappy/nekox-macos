@@ -196,6 +196,47 @@ public struct TmuxCCParser: Sendable {
         return Data(lines.joined(separator: "\r\n").utf8)
     }
 
+    /// Converts LF-only `capture-pane` output to CRLF and restores the remote pane's cursor position
+    /// and visibility (`DECTCEM`), avoiding placing the caret on the wrong row after trailing blanks are trimmed.
+    public static func formatHydrationOutput(
+        _ raw: String,
+        cursorX: Int,
+        cursorY: Int,
+        paneHeight: Int,
+        cursorVisible: Bool = true
+    ) -> Data {
+        guard !raw.isEmpty else { return Data() }
+        let rawLines = raw.components(separatedBy: "\n").map { line -> String in
+            line.hasSuffix("\r") ? String(line.dropLast()) : line
+        }
+        var trimmedLines = rawLines
+        while let last = trimmedLines.last, last.isEmpty {
+            trimmedLines.removeLast()
+        }
+        let dropped = rawLines.count - trimmedLines.count
+        var output = trimmedLines.joined(separator: "\r\n")
+
+        if paneHeight > 0 && rawLines.count >= paneHeight && cursorY >= 0 && cursorY < paneHeight && cursorX >= 0 {
+            if trimmedLines.isEmpty {
+                output += String(repeating: "\r\n", count: cursorY)
+                output += "\u{1B}[\(cursorX + 1)G"
+            } else {
+                let lastRow = max(0, (paneHeight - 1) - dropped)
+                if cursorY < lastRow {
+                    output += "\u{1B}[\(lastRow - cursorY)A\u{1B}[\(cursorX + 1)G"
+                } else if cursorY > lastRow {
+                    output += String(repeating: "\r\n", count: cursorY - lastRow)
+                    output += "\u{1B}[\(cursorX + 1)G"
+                } else {
+                    output += "\u{1B}[\(cursorX + 1)G"
+                }
+            }
+            output += cursorVisible ? "\u{1B}[?25h" : "\u{1B}[?25l"
+        }
+
+        return Data(output.utf8)
+    }
+
     // MARK: - Line State Machine
 
     private mutating func processLine(_ rawSlice: ArraySlice<UInt8>) -> TmuxCCEvent? {

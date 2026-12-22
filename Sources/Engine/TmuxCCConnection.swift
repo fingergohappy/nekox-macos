@@ -594,29 +594,54 @@ public actor TmuxCCConnection {
             onPauseChange?(true)
         }
 
+        var cursorMeta: (x: Int, y: Int, height: Int, visible: Bool)?
+        if state == .connected {
+            if let metaRaw = try? await sendCommand(
+                "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag}\"",
+                timeout: 2.0
+            ) {
+                let parts = metaRaw
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if let first = parts.first {
+                    let winID = String(first)
+                    if DiscoveryScripts.isValidWindowID(winID) {
+                        paneToWindowID[paneID] = winID
+                    }
+                }
+                if parts.count >= 5,
+                   let cx = Int(parts[1]),
+                   let cy = Int(parts[2]),
+                   let ph = Int(parts[3]),
+                   let cf = Int(parts[4])
+                {
+                    cursorMeta = (cx, cy, ph, cf != 0)
+                }
+            }
+        }
+
         if hydrate {
             do {
                 let rawSnapshot = try await sendCommand(
                     "capture-pane -e -p -J -S -2000 -t \(paneID)",
                     timeout: handshakeTimeout
                 )
-                let hydratedData = TmuxCCParser.formatHydrationOutput(rawSnapshot)
+                let hydratedData: Data
+                if let meta = cursorMeta {
+                    hydratedData = TmuxCCParser.formatHydrationOutput(
+                        rawSnapshot,
+                        cursorX: meta.x,
+                        cursorY: meta.y,
+                        paneHeight: meta.height,
+                        cursorVisible: meta.visible
+                    )
+                } else {
+                    hydratedData = TmuxCCParser.formatHydrationOutput(rawSnapshot)
+                }
                 flushHydration(tokenID: token.id, snapshot: hydratedData)
             } catch {
                 // Still transition to live streaming so `%output` keeps flowing if capture-pane fails.
                 flushHydration(tokenID: token.id, snapshot: Data())
-            }
-        }
-
-        if paneToWindowID[paneID] == nil, state == .connected {
-            if let winRaw = try? await sendCommand(
-                "display-message -p -t \(paneID) \"#{window_id}\"",
-                timeout: 2.0
-            ) {
-                let winID = winRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if DiscoveryScripts.isValidWindowID(winID) {
-                    paneToWindowID[paneID] = winID
-                }
             }
         }
 

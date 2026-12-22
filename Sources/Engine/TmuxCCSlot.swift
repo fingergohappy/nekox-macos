@@ -3,11 +3,14 @@ import Foundation
 import GhosttyTerminal
 
 private final class CCSlotIOBridge: @unchecked Sendable {
+    private static let maxPendingInputBytes = 4096
+
     private let lock = NSLock()
     private var connection: TmuxCCConnection?
     private var paneID: String = ""
     private var lastColumns: Int = 0
     private var lastRows: Int = 0
+    private var pendingInput = Data()
 
     func update(connection: TmuxCCConnection?, paneID: String) {
         lock.withLock {
@@ -20,6 +23,33 @@ private final class CCSlotIOBridge: @unchecked Sendable {
         lock.withLock {
             self.lastColumns = columns
             self.lastRows = rows
+        }
+    }
+
+    func enqueueOrGetTarget(_ data: Data) -> (connection: TmuxCCConnection, paneID: String)? {
+        lock.withLock {
+            if let connection, !paneID.isEmpty {
+                return (connection, paneID)
+            }
+            if !data.isEmpty, pendingInput.count < Self.maxPendingInputBytes {
+                let remaining = Self.maxPendingInputBytes - pendingInput.count
+                pendingInput.append(data.prefix(remaining))
+            }
+            return nil
+        }
+    }
+
+    func drainPendingInput() -> (connection: TmuxCCConnection?, paneID: String, data: Data) {
+        lock.withLock {
+            let drained = pendingInput
+            pendingInput.removeAll(keepingCapacity: false)
+            return (connection, paneID, drained)
+        }
+    }
+
+    func clearPendingInput() {
+        lock.withLock {
+            pendingInput.removeAll(keepingCapacity: false)
         }
     }
 
@@ -243,7 +273,16 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     }
 
     public func focus(in window: NSWindow?) {
-        window?.makeFirstResponder(terminalView)
+        guard let window else { return }
+        terminalView.fitToSize()
+        if !terminalView.acquireProgrammaticFocus() {
+            window.makeFirstResponder(terminalView)
+        }
+        if fallbackSlot == nil, activeConnection != nil {
+            Task { @MainActor [weak self] in
+                await self?.resumeIfPaused()
+            }
+        }
     }
 
     public func sendInput(_ data: Data) {
@@ -251,10 +290,10 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             fallbackSlot.sendInput(data)
             return
         }
-        let snap = ioBridge.snapshot()
-        guard let conn = snap.connection, !snap.paneID.isEmpty, !data.isEmpty else { return }
+        guard !data.isEmpty else { return }
+        guard let target = ioBridge.enqueueOrGetTarget(data) else { return }
         Task {
-            try? await conn.sendInput(paneID: snap.paneID, data: data)
+            try? await target.connection.sendInput(paneID: target.paneID, data: data)
         }
     }
 
@@ -279,6 +318,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         activeConnection = nil
         memorySession = nil
         ioBridge.update(connection: nil, paneID: "")
+        ioBridge.clearPendingInput()
         setConnectionState(.disconnected)
 
         if let key, let token {
@@ -296,10 +336,10 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let bridge = ioBridge
         let session = InMemoryTerminalSession(
             write: { data in
-                let snap = bridge.snapshot()
-                guard let conn = snap.connection, !snap.paneID.isEmpty, !data.isEmpty else { return }
+                guard !data.isEmpty else { return }
+                guard let target = bridge.enqueueOrGetTarget(data) else { return }
                 Task {
-                    try? await conn.sendInput(paneID: snap.paneID, data: data)
+                    try? await target.connection.sendInput(paneID: target.paneID, data: data)
                 }
             },
             resize: { viewport in
@@ -367,6 +407,13 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             setConnectionState(await conn.state)
             setLoading(false)
 
+            let pending = ioBridge.drainPendingInput()
+            if let flushConn = pending.connection, !pending.paneID.isEmpty, !pending.data.isEmpty {
+                Task {
+                    try? await flushConn.sendInput(paneID: pending.paneID, data: pending.data)
+                }
+            }
+
             let snap = ioBridge.snapshot()
             if snap.columns > 1 && snap.rows > 1 {
                 await conn.setPaneViewportSize(paneID: paneID, columns: snap.columns, rows: snap.rows)
@@ -401,6 +448,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         activeConnection = nil
         memorySession = nil
         ioBridge.update(connection: nil, paneID: "")
+        ioBridge.clearPendingInput()
         setConnectionState(.disconnected)
 
         if let oldKey, let oldToken {
@@ -445,6 +493,10 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             try fallback.start()
             if isVisibleNow {
                 fallback.setVisible(true)
+            }
+            if let win = terminalView.window, win.firstResponder === terminalView {
+                win.makeFirstResponder(nil)
+                _ = terminalView.acquireProgrammaticFocus()
             }
         } catch {
             setLoading(false)

@@ -309,5 +309,21 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertEqual(SidebarIconKind.resolve(for: codexItem), .codex)
         XCTAssertEqual(SidebarIconKind.resolve(for: nvimItem), .editor)
         XCTAssertEqual(SidebarIconKind.resolve(for: zshItem), .shell)
+
+        let agyItem = AgentItem(
+            key: "local:%99",
+            pane: PaneInfo(hostID: "local", hostLabel: "mini", paneID: "%99", session: "dev", windowIndex: 0, windowName: "agy", paneIndex: 0, fgCommand: "agy"),
+            provider: .agy,
+            state: .idle,
+            displayName: "agy"
+        )
+        XCTAssertEqual(SidebarIconKind.resolve(for: agyItem), .agy)
+        for kind in [SidebarIconKind.agy, .claude, .codex, .pi] {
+            XCTAssertNotNil(kind.bundledAssetName)
+            XCTAssertNotNil(ProviderIconAssets.image(for: kind), "Expected bundled icon for \(kind.rawValue)")
+        }
+        XCTAssertNil(SidebarIconKind.opencode.bundledAssetName)
+        XCTAssertNil(SidebarIconKind.editor.bundledAssetName)
+        XCTAssertNil(SidebarIconKind.shell.bundledAssetName)
     }
 }

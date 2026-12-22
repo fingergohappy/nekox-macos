@@ -230,16 +230,6 @@ public struct TabBarView: View {
         }
         .frame(height: 44)
         .background(palette.bgHeader.swiftUIColor)
-        .overlay(alignment: .top) {
-            if isTerminalFocused {
-                LinearGradient(
-                    colors: [palette.borderFocusTerminal.swiftUIColor, palette.borderFocusTerminal.swiftUIColor.opacity(0.25)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(height: 2.5)
-            }
-        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.borderSubtle.swiftUIColor)

@@ -256,6 +256,7 @@ public final class StageViewController: NSViewController {
     private var mountedSlotID: UUID?
     private var mountedTabID: UUID?
     private var mountedLocalRoot: SplitNode<UUID>?
+    private var wasLoadingOverlayVisible = false
     private nonisolated(unsafe) var clickMonitor: Any?
 
     public init(pool: TabSurfacePool, themeRegistry: ThemeRegistry) {
@@ -400,8 +401,8 @@ public final class StageViewController: NSViewController {
 
     public func focusActiveTerminal() {
         guard let tab = pool.activeTab, let slot = pool.activeSlot(for: tab) else { return }
-        slot.focus(in: view.window)
         slot.fitToSize()
+        slot.focus(in: view.window)
     }
 
     public func terminateAll() {
@@ -426,7 +427,14 @@ public final class StageViewController: NSViewController {
 
     public func refreshUI() {
         guard isViewLoaded else { return }
-        renderActiveTab(focusTerminal: false)
+        let shouldRefocus: Bool = {
+            guard focusZone == .terminal,
+                  let tab = pool.activeTab,
+                  let activeView = pool.activeSlot(for: tab)?.nsView
+            else { return false }
+            return view.window?.firstResponder !== activeView
+        }()
+        renderActiveTab(focusTerminal: shouldRefocus)
         refreshTabBar()
         updateLoadingOverlay()
     }
@@ -493,6 +501,7 @@ public final class StageViewController: NSViewController {
             host.rootView = tabBar
         } else {
             let host = NSHostingView(rootView: tabBar)
+            host.sizingOptions = []
             host.translatesAutoresizingMaskIntoConstraints = false
             headerContainer.addSubview(host)
             NSLayoutConstraint.activate([
@@ -639,6 +648,7 @@ public final class StageViewController: NSViewController {
         guard isViewLoaded else { return }
         let palette = themeRegistry.activePalette
         guard let tab = pool.activeTab, tab.kind != .localNative else {
+            wasLoadingOverlayVisible = false
             loadingOverlay.isHidden = true
             reconnectingPill.configure(palette: palette, visible: false)
             return
@@ -646,6 +656,8 @@ public final class StageViewController: NSViewController {
         let slot = pool.activeSlot(for: tab)
         let isReconnecting = (slot as? any ConnectionStateReporting)?.connectionState == .reconnecting
         let isLoading = (slot?.isLoading ?? false) && !isReconnecting
+        let finishedLoading = wasLoadingOverlayVisible && !isLoading
+        wasLoadingOverlayVisible = isLoading
         let hostLabel = tab.hostLabel.isEmpty ? "tmux" : tab.hostLabel
         loadingOverlay.configure(
             text: "正在连接 \(hostLabel)…",
@@ -653,6 +665,9 @@ public final class StageViewController: NSViewController {
             visible: isLoading
         )
         reconnectingPill.configure(palette: palette, visible: isReconnecting)
+        if finishedLoading && focusZone == .terminal {
+            focusActiveTerminal()
+        }
     }
 
     private func buildSplitView(from node: SplitNode<UUID>, in tab: ManagedTab) -> NSView? {
