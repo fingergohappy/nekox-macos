@@ -32,6 +32,9 @@ final class TmuxLayoutAndKeymapTests: XCTestCase {
         )
         XCTAssertEqual(agg?.columns, 151)
         XCTAssertEqual(agg?.rows, 40)
+
+        // Partial leaf sizes must not produce a half-width window size.
+        XCTAssertNil(TmuxLayoutParser.aggregateWindowSize(root: parsed.root, leafSizes: ["%1": (60, 40)]))
     }
 
     func testParseNestedClassicCompactLayout() throws {

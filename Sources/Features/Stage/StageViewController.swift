@@ -57,6 +57,7 @@ private final class SplitPaneContainerView: NSView {
 }
 
 private final class ProportionalSplitView: NSSplitView {
+    var targetRatio: CGFloat = 0.5
     var dividerColorOverride: NSColor = .separatorColor {
         didSet { needsDisplay = true }
     }
@@ -608,6 +609,15 @@ public final class StageViewController: NSViewController {
                             rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
                         ])
                         stageHost.layoutSubtreeIfNeeded()
+                        if stageHost.bounds.width > 10 {
+                            applySplitDividerPositions(in: rootView)
+                        }
+                        DispatchQueue.main.async { [weak self, weak rootView] in
+                            guard let self, let rootView, rootView.superview === self.stageHost else { return }
+                            self.applySplitDividerPositions(in: rootView)
+                            self.pool.syncVisibility()
+                            self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                        }
                     }
                     mountedTabID = tab.id
                     mountedSlotID = nil
@@ -632,6 +642,15 @@ public final class StageViewController: NSViewController {
                             rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
                         ])
                         stageHost.layoutSubtreeIfNeeded()
+                        if stageHost.bounds.width > 10 {
+                            applySplitDividerPositions(in: rootView)
+                        }
+                        DispatchQueue.main.async { [weak self, weak rootView] in
+                            guard let self, let rootView, rootView.superview === self.stageHost else { return }
+                            self.applySplitDividerPositions(in: rootView)
+                            self.pool.syncVisibility()
+                            self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                        }
                     }
                     mountedTabID = tab.id
                     mountedSlotID = nil
@@ -651,6 +670,8 @@ public final class StageViewController: NSViewController {
                 }
                 if mountedTabID != tab.id || mountedSlotID != slot.id || mountedTmuxRoot != nil || contentView.superview !== stageHost {
                     stageHost.subviews.forEach { $0.removeFromSuperview() }
+                    let keyPrefix = "\(tab.id.uuidString):"
+                    tmuxPaneContainers = tmuxPaneContainers.filter { !$0.key.hasPrefix(keyPrefix) }
                     contentView.removeFromSuperview()
                     contentView.translatesAutoresizingMaskIntoConstraints = false
                     stageHost.addSubview(contentView)
@@ -707,7 +728,13 @@ public final class StageViewController: NSViewController {
         switch node {
         case let .leaf(paneID):
             guard let slot = tab.localSlots[paneID], let contentView = slot.nsView else { return nil }
-            let container = paneContainers[paneID] ?? {
+            let container: SplitPaneContainerView
+            if let existing = paneContainers[paneID],
+               existing.contentView === contentView,
+               existing.contentView.superview === existing
+            {
+                container = existing
+            } else {
                 let created = SplitPaneContainerView(paneID: paneID, contentView: contentView)
                 created.onMouseDown = { [weak self, weak tab] clickedPaneID in
                     guard let self, let tab else { return }
@@ -716,8 +743,8 @@ public final class StageViewController: NSViewController {
                     self.updateActivePaneStyles()
                 }
                 paneContainers[paneID] = created
-                return created
-            }()
+                container = created
+            }
             container.removeFromSuperview()
             container.translatesAutoresizingMaskIntoConstraints = true
             return container
@@ -731,18 +758,12 @@ public final class StageViewController: NSViewController {
             let splitView = ProportionalSplitView()
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
+            splitView.targetRatio = CGFloat(ratio)
             splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor
             splitView.addArrangedSubview(firstView)
             splitView.addArrangedSubview(secondView)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
-
-            DispatchQueue.main.async { [weak splitView] in
-                guard let splitView else { return }
-                let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
-                guard total > 10 else { return }
-                splitView.setPosition(total * CGFloat(ratio), ofDividerAt: 0)
-            }
             return splitView
         }
     }
@@ -752,7 +773,13 @@ public final class StageViewController: NSViewController {
         case let .leaf(paneID):
             guard let slot = tab.tmuxPaneSlots[paneID], let contentView = slot.nsView else { return nil }
             let containerKey = "\(tab.id.uuidString):\(paneID)"
-            let container = tmuxPaneContainers[containerKey] ?? {
+            let container: SplitPaneContainerView
+            if let existing = tmuxPaneContainers[containerKey],
+               existing.contentView === contentView,
+               existing.contentView.superview === existing
+            {
+                container = existing
+            } else {
                 let created = SplitPaneContainerView(paneID: slot.id, contentView: contentView)
                 created.onMouseDown = { [weak self, weak tab] _ in
                     guard let self, let tab else { return }
@@ -761,8 +788,8 @@ public final class StageViewController: NSViewController {
                     self.updateActivePaneStyles()
                 }
                 tmuxPaneContainers[containerKey] = created
-                return created
-            }()
+                container = created
+            }
             container.removeFromSuperview()
             container.translatesAutoresizingMaskIntoConstraints = true
             return container
@@ -776,19 +803,33 @@ public final class StageViewController: NSViewController {
             let splitView = ProportionalSplitView()
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
+            splitView.targetRatio = CGFloat(ratio)
             splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor
             splitView.addArrangedSubview(firstView)
             splitView.addArrangedSubview(secondView)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
-
-            DispatchQueue.main.async { [weak splitView] in
-                guard let splitView else { return }
-                let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
-                guard total > 10 else { return }
-                splitView.setPosition(total * CGFloat(ratio), ofDividerAt: 0)
-            }
             return splitView
+        }
+    }
+
+    private func applySplitDividerPositions(in view: NSView) {
+        if let splitView = view as? ProportionalSplitView {
+            splitView.adjustSubviews()
+            let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
+            if total > 10 {
+                let maxPos = max(1.0, total - splitView.dividerThickness - 1.0)
+                let clamped = min(max(total * splitView.targetRatio, 1.0), maxPos)
+                splitView.setPosition(clamped, ofDividerAt: 0)
+            }
+            splitView.layoutSubtreeIfNeeded()
+            for subview in splitView.arrangedSubviews {
+                applySplitDividerPositions(in: subview)
+            }
+            return
+        }
+        for subview in view.subviews {
+            applySplitDividerPositions(in: subview)
         }
     }
 

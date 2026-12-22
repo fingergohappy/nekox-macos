@@ -318,4 +318,74 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertTrue(otherTab.tmuxSlot === otherSlot)
         assertOnlyActiveTabVisible(in: pool, factory: factory)
     }
+
+    func testPreviewSplitLifecycleReusesSiblingsClearsOnSwitchAndTearsDownCleanly() async throws {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+
+        let p1 = makeItem(hostID: "linux", paneID: "%1", title: "lead")
+        let p2 = makeItem(hostID: "linux", paneID: "%2", title: "lead")
+        let p3 = makeItem(hostID: "linux", paneID: "%3", title: "solo")
+        let p4 = makeItem(hostID: "linux", paneID: "%4", title: "pair")
+        let p5 = makeItem(hostID: "linux", paneID: "%5", title: "other")
+
+        let previewTab = pool.preview(item: p1)
+        let warmSlot = try XCTUnwrap(pool.previewSlotsByHost["linux"] as? MockSurfaceSlot)
+
+        let splitNode = SplitNode<String>.split(axis: .horizontal, ratio: 0.5, first: .leaf("%1"), second: .leaf("%2"))
+        previewTab.tmuxWindowID = "@1"
+        previewTab.tmuxSplitTree = SplitTree(root: splitNode, focusedPaneID: "%1")
+        previewTab.tmuxLayout = TmuxParsedLayout(
+            root: splitNode,
+            paneRects: ["%1": TmuxLayoutRect(x: 0, y: 0, width: 60, height: 40), "%2": TmuxLayoutRect(x: 61, y: 0, width: 60, height: 40)],
+            activePaneID: "%1",
+            windowWidth: 121,
+            windowHeight: 40
+        )
+
+        // Switching preview to sibling pane %2 keeps the split tree and focuses %2 without switching the warm slot target.
+        let samePreview = pool.preview(item: p2)
+        XCTAssertTrue(samePreview === previewTab)
+        XCTAssertEqual(previewTab.tmuxSplitTree?.focusedPaneID, "%2")
+        XCTAssertEqual(previewTab.tmuxWindowID, "@1")
+        XCTAssertEqual(warmSlot.switchedTargets, [])
+
+        // Switching preview to a pane in another window clears split state while reusing the warm host slot.
+        let switchedPreview = pool.preview(item: p3)
+        await Task.yield()
+        XCTAssertTrue(switchedPreview === previewTab)
+        XCTAssertNil(previewTab.tmuxSplitTree)
+        XCTAssertNil(previewTab.tmuxWindowID)
+        XCTAssertNil(previewTab.tmuxLayout)
+        XCTAssertEqual(warmSlot.switchedTargets, ["linux:%3"])
+        XCTAssertEqual(warmSlot.terminateCount, 0)
+
+        // Re-attach a 2-pane split (%3 / %4) and commit sibling %4: removes duplicate preview tab without killing warm slot.
+        let splitNode2 = SplitNode<String>.split(axis: .horizontal, ratio: 0.5, first: .leaf("%3"), second: .leaf("%4"))
+        previewTab.tmuxWindowID = "@2"
+        previewTab.tmuxSplitTree = SplitTree(root: splitNode2, focusedPaneID: "%3")
+        let committed = pool.commit(item: p4, activate: true)
+        XCTAssertEqual(pool.tabs.filter { $0.kind == .preview }.count, 0)
+        XCTAssertEqual(pool.activeTabID, committed.id)
+        XCTAssertEqual(warmSlot.terminateCount, 0)
+        XCTAssertNotNil(pool.previewSlotsByHost["linux"])
+
+        // Attaching split state to committed tab deduplicates sibling preview & commit requests.
+        committed.tmuxWindowID = "@2"
+        committed.tmuxSplitTree = SplitTree(root: splitNode2, focusedPaneID: "%4")
+        let dedupedPreview = pool.preview(item: p3)
+        XCTAssertTrue(dedupedPreview === committed)
+        XCTAssertEqual(committed.tmuxSplitTree?.focusedPaneID, "%3")
+        XCTAssertEqual(pool.tabs.filter { $0.kind == .preview }.count, 0)
+
+        // Closing a split preview tab clears split state and terminates the warm host slot.
+        let closingPreview = pool.preview(item: p5)
+        let splitNode3 = SplitNode<String>.split(axis: .horizontal, ratio: 0.5, first: .leaf("%5"), second: .leaf("%6"))
+        closingPreview.tmuxWindowID = "@3"
+        closingPreview.tmuxSplitTree = SplitTree(root: splitNode3, focusedPaneID: "%5")
+        pool.closeTab(id: closingPreview.id)
+        XCTAssertNil(closingPreview.tmuxSplitTree)
+        XCTAssertNil(pool.previewSlotsByHost["linux"])
+        XCTAssertEqual(warmSlot.terminateCount, 1)
+    }
 }

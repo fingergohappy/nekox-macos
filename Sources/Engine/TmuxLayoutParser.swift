@@ -132,8 +132,7 @@ public enum TmuxLayoutParser: Sendable {
             guard let a = aggregateWindowSize(root: first, leafSizes: leafSizes),
                   let b = aggregateWindowSize(root: second, leafSizes: leafSizes)
             else {
-                return aggregateWindowSize(root: first, leafSizes: leafSizes)
-                    ?? aggregateWindowSize(root: second, leafSizes: leafSizes)
+                return nil
             }
             switch axis {
             case .horizontal:
