@@ -1,0 +1,443 @@
+import Foundation
+
+public struct HostConfig: Sendable, Equatable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var label: String
+    public var local: Bool
+    public var ssh: String
+    public var transport: String
+    public var tmuxBin: String
+    public var siligoMachineID: String
+
+    public init(
+        id: String = "",
+        label: String = "",
+        local: Bool = false,
+        ssh: String = "",
+        transport: String = "",
+        tmuxBin: String = "",
+        siligoMachineID: String = ""
+    ) {
+        self.id = id
+        self.label = label
+        self.local = local
+        self.ssh = ssh
+        self.transport = transport
+        self.tmuxBin = tmuxBin
+        self.siligoMachineID = siligoMachineID
+    }
+
+    public var effectiveTransport: String {
+        if transport.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == NekoxConfig.transportMosh {
+            return NekoxConfig.transportMosh
+        }
+        return NekoxConfig.defaultTransport
+    }
+
+    public var effectiveTmuxBin: String {
+        let trimmed = tmuxBin.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? NekoxConfig.defaultTmuxBin : trimmed
+    }
+
+    public var effectiveLabel: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? id : trimmed
+    }
+}
+
+public struct NekoxConfig: Sendable, Equatable, Codable {
+    public static let defaultPollIntervalMs = 1500
+    public static let minPollIntervalMs = 500
+    public static let defaultSidebarBias = 24
+    public static let minSidebarBias = 15
+    public static let maxSidebarBias = 45
+    public static let defaultFollowDebounceMs = 450
+    public static let minFollowDebounceMs = 50
+    public static let maxFollowDebounceMs = 3000
+    public static let defaultSSHControlDir = "/tmp"
+    public static let defaultTmuxBin = "tmux"
+    public static let defaultTransport = "ssh"
+    public static let transportMosh = "mosh"
+    public static let defaultTheme = "auto"
+
+    public var hosts: [HostConfig]
+    public var pollIntervalMs: Int
+    public var showBareShells: Bool
+    public var sidebarBias: Int
+    public var followDebounceMs: Int
+    public var sshControlDir: String
+    public var disableNotifications: Bool
+    public var siligodURL: String
+    public var siligodToken: String
+    public var theme: String
+    public var themeCustom: [String: String]
+
+    public init(
+        hosts: [HostConfig] = [],
+        pollIntervalMs: Int = defaultPollIntervalMs,
+        showBareShells: Bool = true,
+        sidebarBias: Int = defaultSidebarBias,
+        followDebounceMs: Int = defaultFollowDebounceMs,
+        sshControlDir: String = defaultSSHControlDir,
+        disableNotifications: Bool = false,
+        siligodURL: String = "",
+        siligodToken: String = "",
+        theme: String = defaultTheme,
+        themeCustom: [String: String] = [:]
+    ) {
+        self.hosts = hosts
+        self.pollIntervalMs = pollIntervalMs
+        self.showBareShells = showBareShells
+        self.sidebarBias = sidebarBias
+        self.followDebounceMs = followDebounceMs
+        self.sshControlDir = sshControlDir
+        self.disableNotifications = disableNotifications
+        self.siligodURL = siligodURL
+        self.siligodToken = siligodToken
+        self.theme = theme
+        self.themeCustom = themeCustom
+    }
+
+    public static func shortHostname(_ override: String? = nil) -> String {
+        let raw = (override ?? ProcessInfo.processInfo.hostName)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "local" }
+        if let dotIndex = raw.firstIndex(of: "."), dotIndex > raw.startIndex {
+            return String(raw[..<dotIndex])
+        }
+        return raw
+    }
+
+    public static func defaults(hostname: String? = nil) -> NekoxConfig {
+        NekoxConfig(
+            hosts: [
+                HostConfig(
+                    id: "local",
+                    label: shortHostname(hostname),
+                    local: true,
+                    tmuxBin: defaultTmuxBin
+                )
+            ],
+            pollIntervalMs: defaultPollIntervalMs,
+            // Native client shows bare shells + agents by default unless explicitly disabled.
+            showBareShells: true,
+            sidebarBias: defaultSidebarBias,
+            followDebounceMs: defaultFollowDebounceMs,
+            sshControlDir: defaultSSHControlDir,
+            disableNotifications: false,
+            siligodURL: "",
+            siligodToken: "",
+            theme: defaultTheme,
+            themeCustom: [:]
+        )
+    }
+
+    public mutating func normalize(hostname: String? = nil) {
+        if pollIntervalMs == 0 {
+            pollIntervalMs = Self.defaultPollIntervalMs
+        }
+        if pollIntervalMs < Self.minPollIntervalMs {
+            pollIntervalMs = Self.minPollIntervalMs
+        }
+
+        if sidebarBias == 0 {
+            sidebarBias = Self.defaultSidebarBias
+        }
+        if sidebarBias < Self.minSidebarBias {
+            sidebarBias = Self.minSidebarBias
+        }
+        if sidebarBias > Self.maxSidebarBias {
+            sidebarBias = Self.maxSidebarBias
+        }
+
+        if followDebounceMs <= 0 {
+            followDebounceMs = Self.defaultFollowDebounceMs
+        }
+        if followDebounceMs < Self.minFollowDebounceMs {
+            followDebounceMs = Self.minFollowDebounceMs
+        }
+        if followDebounceMs > Self.maxFollowDebounceMs {
+            followDebounceMs = Self.maxFollowDebounceMs
+        }
+
+        sshControlDir = sshControlDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sshControlDir.isEmpty {
+            sshControlDir = Self.defaultSSHControlDir
+        }
+
+        theme = theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        if theme.isEmpty {
+            theme = Self.defaultTheme
+        }
+
+        var normalizedCustom: [String: String] = [:]
+        for (key, value) in themeCustom {
+            let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty && !v.isEmpty {
+                normalizedCustom[k] = v
+            }
+        }
+        themeCustom = normalizedCustom
+
+        siligodURL = siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        siligodToken = siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if hosts.isEmpty {
+            hosts = Self.defaults(hostname: hostname).hosts
+        }
+
+        let fallbackHostLabel = Self.shortHostname(hostname)
+        for index in hosts.indices {
+            var host = hosts[index]
+            host.id = host.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            host.label = host.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            host.ssh = host.ssh.trimmingCharacters(in: .whitespacesAndNewlines)
+            host.transport = host.transport.trimmingCharacters(in: .whitespacesAndNewlines)
+            host.tmuxBin = host.tmuxBin.trimmingCharacters(in: .whitespacesAndNewlines)
+            host.siligoMachineID = host.siligoMachineID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if host.id.isEmpty {
+                if host.local {
+                    host.id = "local"
+                } else if !host.ssh.isEmpty {
+                    host.id = host.ssh
+                } else {
+                    host.id = "host-\(index + 1)"
+                }
+            }
+            if host.label.isEmpty {
+                host.label = host.local ? fallbackHostLabel : host.id
+            }
+            if host.tmuxBin.isEmpty {
+                host.tmuxBin = Self.defaultTmuxBin
+            }
+            hosts[index] = host
+        }
+    }
+}
+
+public enum AgentProvider: String, Sendable, Equatable, Hashable, CaseIterable, Codable {
+    case agy
+    case claude
+    case codex
+    case pi
+    case opencode
+    case shell
+
+    public var short: String {
+        switch self {
+        case .agy:
+            "agy"
+        case .claude:
+            "cld"
+        case .codex:
+            "cdx"
+        case .pi:
+            "pi"
+        case .opencode:
+            "oc"
+        case .shell:
+            "sh"
+        }
+    }
+
+    public var isAgent: Bool {
+        self != .shell
+    }
+}
+
+public enum AgentState: String, Sendable, Equatable, Hashable, CaseIterable, Codable {
+    case waiting
+    case running
+    case done
+    case idle
+
+    public var priority: Int {
+        switch self {
+        case .waiting:
+            0
+        case .running:
+            1
+        case .done:
+            2
+        case .idle:
+            3
+        }
+    }
+}
+
+public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
+    public var hostID: String
+    public var hostLabel: String
+    public var local: Bool
+    public var ssh: String
+    public var transport: String
+    public var tmuxBin: String
+    public var paneID: String
+    public var session: String
+    public var windowIndex: Int
+    public var windowName: String
+    public var paneIndex: Int
+    public var panePID: Int
+    public var paneTTY: String
+    public var fgCommand: String
+    public var cwd: String
+    public var title: String
+    public var hookState: String
+    public var hookStateTS: Int64
+    public var hookMsg: String
+
+    public init(
+        hostID: String = "",
+        hostLabel: String = "",
+        local: Bool = false,
+        ssh: String = "",
+        transport: String = NekoxConfig.defaultTransport,
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        paneID: String = "",
+        session: String = "",
+        windowIndex: Int = 0,
+        windowName: String = "",
+        paneIndex: Int = 0,
+        panePID: Int = 0,
+        paneTTY: String = "",
+        fgCommand: String = "",
+        cwd: String = "",
+        title: String = "",
+        hookState: String = "",
+        hookStateTS: Int64 = 0,
+        hookMsg: String = ""
+    ) {
+        self.hostID = hostID
+        self.hostLabel = hostLabel
+        self.local = local
+        self.ssh = ssh
+        self.transport = transport
+        self.tmuxBin = tmuxBin
+        self.paneID = paneID
+        self.session = session
+        self.windowIndex = windowIndex
+        self.windowName = windowName
+        self.paneIndex = paneIndex
+        self.panePID = panePID
+        self.paneTTY = paneTTY
+        self.fgCommand = fgCommand
+        self.cwd = cwd
+        self.title = title
+        self.hookState = hookState
+        self.hookStateTS = hookStateTS
+        self.hookMsg = hookMsg
+    }
+}
+
+public struct ProcNode: Sendable, Equatable, Hashable {
+    public var pid: Int
+    public var ppid: Int
+    public var stat: String
+    public var tty: String
+    public var comm: String
+    public var args: String
+
+    public init(
+        pid: Int,
+        ppid: Int,
+        stat: String,
+        tty: String,
+        comm: String,
+        args: String
+    ) {
+        self.pid = pid
+        self.ppid = ppid
+        self.stat = stat
+        self.tty = tty
+        self.comm = comm
+        self.args = args
+    }
+}
+
+public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { key }
+
+    public var key: String
+    public var pane: PaneInfo
+    public var provider: AgentProvider
+    public var state: AgentState
+    public var unreadDone: Bool
+    public var displayName: String
+    public var dirName: String
+    public var summary: String
+    public var ctxPct: Int
+    public var screenHash: String
+
+    public init(
+        key: String,
+        pane: PaneInfo,
+        provider: AgentProvider,
+        state: AgentState,
+        unreadDone: Bool = false,
+        displayName: String = "",
+        dirName: String = "",
+        summary: String = "",
+        ctxPct: Int = -1,
+        screenHash: String = ""
+    ) {
+        self.key = key
+        self.pane = pane
+        self.provider = provider
+        self.state = state
+        self.unreadDone = unreadDone
+        self.displayName = displayName
+        self.dirName = dirName
+        self.summary = summary
+        self.ctxPct = ctxPct
+        self.screenHash = screenHash
+    }
+}
+
+public struct HostSnapshot: Sendable, Equatable {
+    public var host: HostConfig
+    public var online: Bool
+    public var error: String
+    public var items: [AgentItem]
+    public var updatedAt: Date
+
+    public init(
+        host: HostConfig,
+        online: Bool,
+        error: String = "",
+        items: [AgentItem] = [],
+        updatedAt: Date = Date()
+    ) {
+        self.host = host
+        self.online = online
+        self.error = error
+        self.items = items
+        self.updatedAt = updatedAt
+    }
+}
+
+public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
+    case all
+    case waiting
+    case running
+    case idle
+
+    public func matches(_ state: AgentState) -> Bool {
+        switch self {
+        case .all:
+            true
+        case .waiting:
+            state == .waiting
+        case .running:
+            state == .running
+        case .idle:
+            state == .idle || state == .done
+        }
+    }
+}
+
+public enum GroupingMode: String, Sendable, Equatable, Hashable, CaseIterable {
+    case byHost = "host"
+    case byStatus = "status"
+}

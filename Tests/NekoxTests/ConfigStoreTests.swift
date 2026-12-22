@@ -1,0 +1,167 @@
+import Foundation
+@testable import Nekox
+import XCTest
+
+final class ConfigStoreTests: XCTestCase {
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-config-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    func testMissingConfigReturnsNativeDefaults() throws {
+        let tempDir = try makeTempDir()
+        let missingURL = tempDir.appendingPathComponent("missing.toml")
+        let cfg = try ConfigStore.load(from: missingURL, hostname: "studio.local")
+
+        XCTAssertEqual(cfg.hosts.count, 1)
+        XCTAssertEqual(cfg.hosts[0].id, "local")
+        XCTAssertEqual(cfg.hosts[0].label, "studio")
+        XCTAssertTrue(cfg.hosts[0].local)
+        XCTAssertEqual(cfg.pollIntervalMs, NekoxConfig.defaultPollIntervalMs)
+        XCTAssertEqual(cfg.sidebarBias, NekoxConfig.defaultSidebarBias)
+        XCTAssertEqual(cfg.followDebounceMs, NekoxConfig.defaultFollowDebounceMs)
+        XCTAssertEqual(cfg.sshControlDir, NekoxConfig.defaultSSHControlDir)
+        XCTAssertEqual(cfg.theme, NekoxConfig.defaultTheme)
+        // Native client defaults to showing bare shells alongside agents.
+        XCTAssertTrue(cfg.showBareShells)
+    }
+
+    func testExplicitShowBareShellsFalseIsRespected() throws {
+        let toml = """
+        poll_interval_ms = 1200
+        show_bare_shells = false
+        """
+        let cfg = try ConfigStore.parse(tomlString: toml, hostname: "mac")
+        XCTAssertFalse(cfg.showBareShells)
+        XCTAssertEqual(cfg.pollIntervalMs, 1200)
+    }
+
+    func testOmittedShowBareShellsDefaultsTrue() throws {
+        let toml = """
+        poll_interval_ms = 1200
+        sidebar_bias = 30
+        """
+        let cfg = try ConfigStore.parse(tomlString: toml, hostname: "mac")
+        XCTAssertTrue(cfg.showBareShells)
+        XCTAssertEqual(cfg.sidebarBias, 30)
+    }
+
+    func testClampBoundsAndMultiHostParsing() throws {
+        let toml = """
+        poll_interval_ms = 100
+        sidebar_bias = 90
+        follow_debounce_ms = 9999
+        ssh_control_dir = "/tmp/custom-ctl"
+        disable_notifications = true
+        siligod_url = "http://127.0.0.1:8787"
+        siligod_token = "tok_example"
+        theme = "tokyo-night"
+
+        [theme_custom]
+        "bg.terminal" = "#101218"
+        "state.waiting" = "#FF9900"
+
+        [[hosts]]
+        id = "local"
+        label = "mini"
+        local = true
+
+        [[hosts]]
+        id = "linux"
+        ssh = "linux-box"
+        transport = "mosh"
+        tmux_bin = "/usr/bin/tmux"
+        siligo_machine_id = "mach-1"
+
+        [[hosts]]
+        ssh = "dev-laptop"
+        """
+
+        let cfg = try ConfigStore.parse(tomlString: toml, hostname: "fallback")
+        XCTAssertEqual(cfg.pollIntervalMs, NekoxConfig.minPollIntervalMs)
+        XCTAssertEqual(cfg.sidebarBias, NekoxConfig.maxSidebarBias)
+        XCTAssertEqual(cfg.followDebounceMs, NekoxConfig.maxFollowDebounceMs)
+        XCTAssertEqual(cfg.sshControlDir, "/tmp/custom-ctl")
+        XCTAssertTrue(cfg.disableNotifications)
+        XCTAssertEqual(cfg.siligodURL, "http://127.0.0.1:8787")
+        XCTAssertEqual(cfg.siligodToken, "tok_example")
+        XCTAssertEqual(cfg.theme, "tokyo-night")
+        XCTAssertEqual(cfg.themeCustom["bg.terminal"], "#101218")
+        XCTAssertEqual(cfg.themeCustom["state.waiting"], "#FF9900")
+        XCTAssertTrue(cfg.showBareShells)
+
+        XCTAssertEqual(cfg.hosts.count, 3)
+        XCTAssertEqual(cfg.hosts[0].effectiveTransport, "ssh")
+        XCTAssertEqual(cfg.hosts[0].effectiveLabel, "mini")
+        XCTAssertEqual(cfg.hosts[0].effectiveTmuxBin, "tmux")
+
+        XCTAssertEqual(cfg.hosts[1].effectiveTransport, "mosh")
+        XCTAssertEqual(cfg.hosts[1].effectiveTmuxBin, "/usr/bin/tmux")
+        XCTAssertEqual(cfg.hosts[1].effectiveLabel, "linux")
+        XCTAssertEqual(cfg.hosts[1].siligoMachineID, "mach-1")
+
+        XCTAssertEqual(cfg.hosts[2].id, "dev-laptop")
+        XCTAssertEqual(cfg.hosts[2].effectiveLabel, "dev-laptop")
+    }
+
+    func testThemeTableSyntaxAndRoundTrip() throws {
+        let toml = """
+        show_bare_shells = false
+
+        [theme]
+        preset = "catppuccin-mocha"
+
+        [theme.custom]
+        "text.primary" = "#EEEEEE"
+
+        [[hosts]]
+        id = "local"
+        local = true
+        """
+        let parsed = try ConfigStore.parse(tomlString: toml, hostname: "host")
+        XCTAssertEqual(parsed.theme, "catppuccin-mocha")
+        XCTAssertEqual(parsed.themeCustom["text.primary"], "#EEEEEE")
+        XCTAssertFalse(parsed.showBareShells)
+
+        let tempDir = try makeTempDir()
+        let fileURL = tempDir.appendingPathComponent("nested/config.toml")
+        try ConfigStore.save(parsed, to: fileURL, hostname: "host")
+        let reloaded = try ConfigStore.load(from: fileURL, hostname: "host")
+        XCTAssertEqual(reloaded, parsed)
+    }
+
+    func testDefaultConfigPathRespectsXDGConfigHome() {
+        let env = ["XDG_CONFIG_HOME": "/tmp/custom-xdg"]
+        let url = ConfigStore.defaultConfigPath(environment: env)
+        XCTAssertEqual(url.path, "/tmp/custom-xdg/nekox/config.toml")
+    }
+
+    func testApplyHostsCSVAndLowerBounds() {
+        var cfg = NekoxConfig(
+            pollIntervalMs: 10,
+            sidebarBias: 2,
+            followDebounceMs: 5,
+            sshControlDir: "   ",
+            theme: ""
+        )
+        ConfigStore.applyHostsCSV("local, server-a , server-b", to: &cfg, hostname: "mac.local")
+        XCTAssertEqual(cfg.pollIntervalMs, NekoxConfig.minPollIntervalMs)
+        XCTAssertEqual(cfg.sidebarBias, NekoxConfig.minSidebarBias)
+        XCTAssertEqual(cfg.followDebounceMs, NekoxConfig.minFollowDebounceMs)
+        XCTAssertEqual(cfg.sshControlDir, NekoxConfig.defaultSSHControlDir)
+        XCTAssertEqual(cfg.theme, NekoxConfig.defaultTheme)
+        XCTAssertEqual(cfg.hosts.map(\.id), ["local", "server-a", "server-b"])
+        XCTAssertTrue(cfg.hosts[0].local)
+        XCTAssertEqual(cfg.hosts[0].label, "mac")
+        XCTAssertEqual(cfg.hosts[1].ssh, "server-a")
+    }
+
+    func testInvalidTOMLThrows() {
+        XCTAssertThrowsError(try ConfigStore.parse(tomlString: "poll_interval_ms = [unclosed"))
+    }
+}

@@ -1,0 +1,479 @@
+import Foundation
+
+public enum DiscoveryScriptError: Error, LocalizedError, Sendable, Equatable {
+    case invalidPaneID(String)
+    case emptyName
+
+    public var errorDescription: String? {
+        switch self {
+        case let .invalidPaneID(id):
+            return "invalid pane id: \"\(id)\""
+        case .emptyName:
+            return "name must not be empty"
+        }
+    }
+}
+
+public enum DiscoveryScripts: Sendable {
+    public static let markerPanes = "===NX_PANES==="
+    public static let markerPS = "===NX_PS==="
+    public static let paneFieldSep = "<|NX|>"
+
+    /// Validates tmux pane IDs (e.g. `%42`) to prevent injection into tmux target syntax.
+    public static func isValidPaneID(_ paneID: String) -> Bool {
+        let bytes = Array(paneID.utf8)
+        guard bytes.count >= 2, bytes[0] == UInt8(ascii: "%") else {
+            return false
+        }
+        for byte in bytes.dropFirst() where byte < UInt8(ascii: "0") || byte > UInt8(ascii: "9") {
+            return false
+        }
+        return true
+    }
+
+    public static func sanitizeSessionComponent(_ value: String) -> String {
+        var out = ""
+        var prevUnderscore = false
+        for scalar in value.unicodeScalars {
+            let isAllowed =
+                (scalar.value >= 48 && scalar.value <= 57) || // 0-9
+                (scalar.value >= 65 && scalar.value <= 90) || // A-Z
+                (scalar.value >= 97 && scalar.value <= 122) || // a-z
+                scalar == "_" || scalar == "-"
+            if isAllowed {
+                out.unicodeScalars.append(scalar)
+                prevUnderscore = false
+            } else if !prevUnderscore {
+                out.append("_")
+                prevUnderscore = true
+            }
+        }
+        while out.hasPrefix("_") { out.removeFirst() }
+        while out.hasSuffix("_") { out.removeLast() }
+        if out.isEmpty {
+            return "default"
+        }
+        if out.count > 32 {
+            out = String(out.prefix(32))
+        }
+        return out
+    }
+
+    public static func viewSessionName(deckID: String, targetSession: String) -> String {
+        "_nx_\(sanitizeSessionComponent(deckID))_\(sanitizeSessionComponent(targetSession))"
+    }
+
+    /// Single-round-trip zero-capture-pane discovery script using `<|NX|>` delimiters.
+    public static func buildCollectScript(tmuxBin: String = NekoxConfig.defaultTmuxBin) -> String {
+        let tb = ShellRunner.shellQuote(tmuxBin)
+        let paneFmt = [
+            "#{pane_id}",
+            "#{session_name}",
+            "#{window_index}",
+            "#{window_name}",
+            "#{pane_index}",
+            "#{pane_pid}",
+            "#{pane_tty}",
+            "#{pane_current_command}",
+            "#{pane_current_path}",
+            "#{pane_title}",
+            "#{@nx_state}",
+            "#{@nx_state_ts}",
+            "#{@nx_state_msg}",
+        ].joined(separator: paneFieldSep)
+        let fmtQ = ShellRunner.shellQuote(paneFmt)
+
+        return """
+        \(ShellRunner.remotePathExport)TMUX_BIN=\(tb)
+        printf '%s\\n' '\(markerPanes)'
+        "$TMUX_BIN" -u list-panes -a -F \(fmtQ) 2>/dev/null || true
+        printf '%s\\n' '\(markerPS)'
+        ps -eo pid=,ppid=,stat=,tty=,args= 2>/dev/null | awk '$4 != "?" && $4 != "??" { print substr($0, 1, 512) }' || true
+        """
+    }
+
+    /// Builds a portable POSIX shell script that snapshots all descendants (deepest first)
+    /// and same-TTY orphans with start-time verification, kills the tmux pane, then reaps
+    /// surviving victims (`SIGTERM` -> 600ms grace -> `SIGKILL`).
+    /// Helper functions stay at top level to avoid the macOS bash 3.2 `$(...)` `case...esac` bug.
+    public static func buildKillPaneScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        paneID: String
+    ) throws -> String {
+        guard isValidPaneID(paneID) else {
+            throw DiscoveryScriptError.invalidPaneID(paneID)
+        }
+        let tb = ShellRunner.shellQuote(tmuxBin)
+        let paneQ = ShellRunner.shellQuote(paneID)
+
+        return """
+        \(ShellRunner.remotePathExport)TMUX_BIN=\(tb)
+        PANE=\(paneQ)
+
+        PANE_PID=""
+        PANE_TTY=""
+        INFO=$("$TMUX_BIN" display-message -p -t "$PANE" '#{pane_pid} #{pane_tty}' 2>/dev/null || true)
+        if [ -n "$INFO" ]; then
+        \tset -- $INFO
+        \tPANE_PID="${1:-}"
+        \tPANE_TTY="${2:-}"
+        \tcase "$PANE_TTY" in
+        \t\t""|\\?|\\?\\?) PANE_TTY="" ;;
+        \t\t*) PANE_TTY="${PANE_TTY#/dev/}" ;;
+        \tesac
+        fi
+        case "$PANE_PID" in
+        \t""|*[!0-9]*) PANE_PID=0 ;;
+        esac
+
+        is_uint() {
+        \tcase "$1" in
+        \t\t""|*[!0-9]*) return 1 ;;
+        \t\t*) return 0 ;;
+        \tesac
+        }
+
+        read_start() {
+        \t_pid="$1"
+        \tif [ -r "/proc/$_pid/stat" ]; then
+        \t\tawk '{ s=$0; sub(/^.*\\)[[:space:]]+/, "", s); n=split(s, f, /[[:space:]]+/); if (n >= 20) print f[20] }' "/proc/$_pid/stat" 2>/dev/null || true
+        \telse
+        \t\tps -o lstart= -p "$_pid" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true
+        \tfi
+        }
+
+        snapshot_pairs() {
+        \tprintf '%s\\n' "$1" | while IFS= read -r _p || [ -n "$_p" ]; do
+        \t\tis_uint "$_p" || continue
+        \t\t_st=$(read_start "$_p")
+        \t\tprintf '%s|%s\\n' "$_p" "$_st"
+        \tdone
+        }
+
+        alive_pairs() {
+        \tprintf '%s\\n' "$1" | while IFS='|' read -r _p _orig || [ -n "$_p" ]; do
+        \t\tis_uint "$_p" || continue
+        \t\t[ "$_p" -gt 1 ] 2>/dev/null || continue
+        \t\tkill -0 "$_p" 2>/dev/null || continue
+        \t\tif [ -n "$_orig" ]; then
+        \t\t\t_cur=$(read_start "$_p")
+        \t\t\t[ -n "$_cur" ] && [ "$_cur" = "$_orig" ] || continue
+        \t\tfi
+        \t\tprintf '%s|%s\\n' "$_p" "$_orig"
+        \tdone
+        }
+
+        VICTIM_PIDS=$(ps -eo pid=,ppid=,tty= 2>/dev/null | awk -v root="$PANE_PID" -v target_tty="$PANE_TTY" -v self="$$" '
+        {
+        \tp = $1
+        \tpp = $2
+        \ttty = $3
+        \tsub(/^\\/dev\\//, "", tty)
+        \tif (tty == "?" || tty == "??") tty = ""
+        \tif (p == "" || p !~ /^[0-9]+$/) next
+        \tpids[++n_all] = p
+        \tppid_of[p] = pp
+        \ttty_of[p] = tty
+        \tkids[pp] = (pp in kids) ? kids[pp] " " p : p
+        }
+        END {
+        \tprot["0"] = 1
+        \tprot["1"] = 1
+        \tprot[self] = 1
+        \tcur = self
+        \tfor (i = 0; i < 64 && cur != "" && cur != "0" && cur != "1"; i++) {
+        \t\tanc = ppid_of[cur]
+        \t\tif (anc == "" || anc == "0" || anc == "1" || (anc in prot)) break
+        \t\tprot[anc] = 1
+        \t\tcur = anc
+        \t}
+        \tif (root + 0 > 1) {
+        \t\tq[0] = root
+        \t\thead = 0
+        \t\ttail = 1
+        \t\tvis[root] = 1
+        \t\twhile (head < tail && tail < 256) {
+        \t\t\tcur = q[head++]
+        \t\t\tif (cur in kids) {
+        \t\t\t\tnk = split(kids[cur], arr, " ")
+        \t\t\t\tfor (j = 1; j <= nk && tail < 256; j++) {
+        \t\t\t\t\tch = arr[j]
+        \t\t\t\t\tif (!(ch in vis)) {
+        \t\t\t\t\t\tvis[ch] = 1
+        \t\t\t\t\t\tq[tail++] = ch
+        \t\t\t\t\t}
+        \t\t\t\t}
+        \t\t\t}
+        \t\t}
+        \t\tfor (i = tail - 1; i >= 0; i--) {
+        \t\t\tp = q[i]
+        \t\t\tif (!(p in prot) && !(p in seen)) {
+        \t\t\t\tseen[p] = 1
+        \t\t\t\tprint p
+        \t\t\t}
+        \t\t}
+        \t}
+        \tif (target_tty != "") {
+        \t\tfor (i = 1; i <= n_all; i++) {
+        \t\t\tp = pids[i]
+        \t\t\tif (!(p in prot) && !(p in seen) && tty_of[p] == target_tty) {
+        \t\t\t\tseen[p] = 1
+        \t\t\t\tprint p
+        \t\t\t}
+        \t\t}
+        \t}
+        }' || true)
+
+        VICTIM_PAIRS=""
+        if [ -n "$VICTIM_PIDS" ]; then
+        \tVICTIM_PAIRS=$(snapshot_pairs "$VICTIM_PIDS")
+        fi
+
+        "$TMUX_BIN" kill-pane -t "$PANE" || exit $?
+
+        if [ -n "$VICTIM_PAIRS" ]; then
+        \tALIVE=$(alive_pairs "$VICTIM_PAIRS")
+        \tif [ -n "$ALIVE" ]; then
+        \t\tprintf '%s\\n' "$ALIVE" | while IFS='|' read -r _p _orig || [ -n "$_p" ]; do
+        \t\t\t[ -n "$_p" ] || continue
+        \t\t\tkill -TERM "$_p" 2>/dev/null || true
+        \t\tdone
+        \t\t_i=0
+        \t\twhile [ -n "$ALIVE" ] && [ "$_i" -lt 12 ]; do
+        \t\t\tsleep 0.05 2>/dev/null || sleep 1
+        \t\t\tALIVE=$(alive_pairs "$ALIVE")
+        \t\t\t_i=$((_i + 1))
+        \t\tdone
+        \t\tif [ -n "$ALIVE" ]; then
+        \t\t\tprintf '%s\\n' "$ALIVE" | while IFS='|' read -r _p _orig || [ -n "$_p" ]; do
+        \t\t\t\t[ -n "$_p" ] || continue
+        \t\t\t\tkill -KILL "$_p" 2>/dev/null || true
+        \t\t\tdone
+        \t\tfi
+        \tfi
+        fi
+        """
+    }
+
+    public static func buildRenameWindowScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        paneID: String,
+        newName: String
+    ) throws -> String {
+        guard isValidPaneID(paneID) else {
+            throw DiscoveryScriptError.invalidPaneID(paneID)
+        }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DiscoveryScriptError.emptyName
+        }
+        return "\(ShellRunner.remotePathExport)\(ShellRunner.shellQuote(tmuxBin)) rename-window -t \(ShellRunner.shellQuote(paneID)) \(ShellRunner.shellQuote(trimmed))\n"
+    }
+
+    public static func buildRenameSessionScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        oldName: String,
+        newName: String
+    ) throws -> String {
+        let trimmedOld = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNew = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOld.isEmpty, !trimmedNew.isEmpty else {
+            throw DiscoveryScriptError.emptyName
+        }
+        return "\(ShellRunner.remotePathExport)\(ShellRunner.shellQuote(tmuxBin)) rename-session -t \(ShellRunner.shellQuote(trimmedOld)) \(ShellRunner.shellQuote(trimmedNew))\n"
+    }
+
+    public static func buildSendKeysScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        paneID: String,
+        keys: [String]
+    ) throws -> String {
+        guard isValidPaneID(paneID) else {
+            throw DiscoveryScriptError.invalidPaneID(paneID)
+        }
+        guard !keys.isEmpty else {
+            return ""
+        }
+        let quotedKeys = keys.map(ShellRunner.shellQuote).joined(separator: " ")
+        return "\(ShellRunner.remotePathExport)\(ShellRunner.shellQuote(tmuxBin)) send-keys -t \(ShellRunner.shellQuote(paneID)) \(quotedKeys)\n"
+    }
+
+    public static func buildSendEscapeScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        paneID: String
+    ) throws -> String {
+        try buildSendKeysScript(tmuxBin: tmuxBin, paneID: paneID, keys: ["Escape"])
+    }
+
+    public static func buildNewSessionScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        sessionName: String,
+        windowName: String,
+        cwd: String = "~",
+        command: String = ""
+    ) -> String {
+        let trimmedSession = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalSession = trimmedSession.isEmpty ? "agents" : trimmedSession
+        let trimmedWindow = windowName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalWindow = trimmedWindow.isEmpty ? "agent" : trimmedWindow
+
+        return """
+        \(ShellRunner.remotePathExport)TMUX_BIN=\(ShellRunner.shellQuote(tmuxBin))
+        SESS=\(ShellRunner.shellQuote(finalSession))
+        WIN=\(ShellRunner.shellQuote(finalWindow))
+        CWD=\(shellCwdExpr(cwd))
+        FMT=\(ShellRunner.shellQuote(basicPaneFormat()))
+        if "$TMUX_BIN" -u has-session -t "=$SESS" 2>/dev/null; then
+          printf 'session already exists: %s\\n' "$SESS" >&2
+          exit 1
+        fi
+        OUT="$("$TMUX_BIN" -u new-session -d -P -F "$FMT" -s "$SESS" -n "$WIN" -c "$CWD")"
+        \(sendStartCommandSnippet(command))printf '%s\\n' "$OUT"
+        """
+    }
+
+    public static func buildNewWindowScript(
+        tmuxBin: String = NekoxConfig.defaultTmuxBin,
+        sessionName: String,
+        windowName: String,
+        cwd: String = "~",
+        command: String = ""
+    ) -> String {
+        let trimmedSession = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalSession = trimmedSession.isEmpty ? "agents" : trimmedSession
+        let trimmedWindow = windowName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalWindow = trimmedWindow.isEmpty ? "agent" : trimmedWindow
+
+        return """
+        \(ShellRunner.remotePathExport)TMUX_BIN=\(ShellRunner.shellQuote(tmuxBin))
+        SESS=\(ShellRunner.shellQuote(finalSession))
+        WIN=\(ShellRunner.shellQuote(finalWindow))
+        CWD=\(shellCwdExpr(cwd))
+        FMT=\(ShellRunner.shellQuote(basicPaneFormat()))
+        if "$TMUX_BIN" -u has-session -t "=$SESS" 2>/dev/null; then
+          OUT="$("$TMUX_BIN" -u new-window -d -P -F "$FMT" -t "$SESS:" -n "$WIN" -c "$CWD")"
+        else
+          OUT="$("$TMUX_BIN" -u new-session -d -P -F "$FMT" -s "$SESS" -n "$WIN" -c "$CWD")"
+        fi
+        \(sendStartCommandSnippet(command))printf '%s\\n' "$OUT"
+        """
+    }
+
+    public static func buildAttachCommand(deckID: String, target: PaneInfo) -> String {
+        let tb = ShellRunner.shellQuote(effectiveTmuxBin(for: target))
+        let viewRaw = viewSessionName(deckID: deckID, targetSession: target.session)
+        let viewSess = ShellRunner.shellQuote(viewRaw)
+        let targetSess = ShellRunner.shellQuote(target.session)
+        let winTarget = ShellRunner.shellQuote("\(viewRaw):\(target.windowIndex)")
+        let paneID = ShellRunner.shellQuote(target.paneID)
+
+        return "\(ShellRunner.remotePathExport)" +
+            "\(tb) has-session -t \(viewSess) 2>/dev/null || \(tb) new-session -d -t \(targetSess) -s \(viewSess); " +
+            "\(tb) set-option -t \(viewSess) status off >/dev/null 2>&1 || true; " +
+            "\(tb) set-hook -t \(viewSess) client-attached 'set-option destroy-unattached on' >/dev/null 2>&1 || true; " +
+            "\(tb) select-window -t \(winTarget) >/dev/null 2>&1 || true; " +
+            "\(tb) select-pane -t \(paneID) >/dev/null 2>&1 || true; " +
+            "exec \(tb) -u attach-session -t \(viewSess)"
+    }
+
+    public static func buildSameSessionSelectScript(deckID: String, target: PaneInfo) -> String {
+        let tb = ShellRunner.shellQuote(effectiveTmuxBin(for: target))
+        let viewRaw = viewSessionName(deckID: deckID, targetSession: target.session)
+        let viewSess = ShellRunner.shellQuote(viewRaw)
+        let winTarget = ShellRunner.shellQuote("\(viewRaw):\(target.windowIndex)")
+        let paneID = ShellRunner.shellQuote(target.paneID)
+
+        return """
+        \(ShellRunner.remotePathExport)client_tty=$(\(tb) list-clients -t \(viewSess) -F '#{client_tty}' | head -n1)
+        [ -n "$client_tty" ] || exit 42
+        \(tb) switch-client -c "$client_tty" -t \(winTarget)
+        \(tb) select-pane -t \(paneID)
+        """
+    }
+
+    public static func buildSwitchClientScript(
+        deckID: String,
+        oldTarget: PaneInfo,
+        newTarget: PaneInfo
+    ) -> String {
+        let tb = ShellRunner.shellQuote(effectiveTmuxBin(for: newTarget))
+        let oldView = ShellRunner.shellQuote(viewSessionName(deckID: deckID, targetSession: oldTarget.session))
+        let newViewRaw = viewSessionName(deckID: deckID, targetSession: newTarget.session)
+        let newView = ShellRunner.shellQuote(newViewRaw)
+        let targetSess = ShellRunner.shellQuote(newTarget.session)
+        let winTarget = ShellRunner.shellQuote("\(newViewRaw):\(newTarget.windowIndex)")
+        let paneID = ShellRunner.shellQuote(newTarget.paneID)
+
+        return """
+        \(ShellRunner.remotePathExport)client_tty=$(\(tb) list-clients -t \(oldView) -F '#{client_tty}' | head -n1)
+        [ -n "$client_tty" ] || exit 42
+        \(tb) has-session -t \(newView) 2>/dev/null || \(tb) new-session -d -t \(targetSess) -s \(newView)
+        \(tb) set-option -t \(newView) status off >/dev/null 2>&1 || true
+        \(tb) switch-client -c "$client_tty" -t \(winTarget)
+        \(tb) select-pane -t \(paneID) >/dev/null 2>&1 || true
+        \(tb) set-option -t \(newView) destroy-unattached on >/dev/null 2>&1 || true
+        """
+    }
+
+    public static func buildDetachViewScript(deckID: String, target: PaneInfo) -> String {
+        let tb = ShellRunner.shellQuote(effectiveTmuxBin(for: target))
+        let viewSess = ShellRunner.shellQuote(viewSessionName(deckID: deckID, targetSession: target.session))
+        return "\(ShellRunner.remotePathExport)\(tb) detach-client -s \(viewSess) 2>/dev/null || true\n"
+    }
+
+    public static func buildRefreshClientScript(deckID: String, target: PaneInfo) -> String {
+        let tb = ShellRunner.shellQuote(effectiveTmuxBin(for: target))
+        let viewSess = ShellRunner.shellQuote(viewSessionName(deckID: deckID, targetSession: target.session))
+        return """
+        \(ShellRunner.remotePathExport)client_tty=$(\(tb) list-clients -t \(viewSess) -F '#{client_tty}' | head -n1)
+        [ -n "$client_tty" ] || exit 42
+        \(tb) refresh-client -t "$client_tty"
+        """
+    }
+
+    // MARK: - Helpers
+
+    private static func effectiveTmuxBin(for target: PaneInfo) -> String {
+        let trimmed = target.tmuxBin.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? NekoxConfig.defaultTmuxBin : trimmed
+    }
+
+    private static func basicPaneFormat() -> String {
+        [
+            "#{pane_id}",
+            "#{session_name}",
+            "#{window_index}",
+            "#{window_name}",
+            "#{pane_index}",
+            "#{pane_pid}",
+            "#{pane_tty}",
+            "#{pane_current_command}",
+            "#{pane_current_path}",
+            "#{pane_title}",
+        ].joined(separator: paneFieldSep)
+    }
+
+    private static func shellCwdExpr(_ cwd: String) -> String {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = trimmed.isEmpty ? "~" : trimmed
+        if effective == "~" || effective.hasPrefix("~/") {
+            let rest = String(effective.dropFirst())
+            return "\"$HOME\"" + ShellRunner.shellQuote(rest)
+        }
+        return ShellRunner.shellQuote(effective)
+    }
+
+    private static func sendStartCommandSnippet(_ command: String) -> String {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return """
+        NEW_PANE="${OUT%%\(paneFieldSep)*}"
+        if [ -n "$NEW_PANE" ]; then
+          sleep 0.08
+          "$TMUX_BIN" -u send-keys -t "$NEW_PANE" -l \(ShellRunner.shellQuote(trimmed))
+          "$TMUX_BIN" -u send-keys -t "$NEW_PANE" C-m
+        fi
+
+        """
+    }
+}
