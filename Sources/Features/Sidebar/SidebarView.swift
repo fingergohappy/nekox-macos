@@ -148,7 +148,7 @@ public struct SidebarView: View {
             footer(projection: projection, runCount: runCount)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.bgSidebar.swiftUIColor)
+        .background(palette.bgSidebar.swiftUIColor.opacity(palette.isDark ? 0.56 : 0.44))
         .ignoresSafeArea(.container, edges: .top)
     }
 
@@ -224,11 +224,6 @@ public struct SidebarView: View {
         }
         .padding(.trailing, 12)
         .frame(height: 40)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor.opacity(0.70))
-                .frame(height: 0.5)
-        }
     }
 
     // MARK: - Segmented Filter Bar
@@ -240,7 +235,7 @@ public struct SidebarView: View {
         let isRunningActive = appState.filter == .running
 
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 segmentedFilterButton(label: "全部", active: isAllActive) {
                     if !appState.showBareShells {
                         onToggleBareShells()
@@ -272,11 +267,6 @@ public struct SidebarView: View {
                     onFilterChange(.running)
                 }
             }
-            .padding(2.5)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.065 : 0.05))
-            )
 
             if !appState.hostFilter.isEmpty || appState.peekHidden {
                 HStack(spacing: 5) {
@@ -323,12 +313,8 @@ public struct SidebarView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor.opacity(0.45))
-                .frame(height: 0.5)
-        }
+        .padding(.top, 2)
+        .padding(.bottom, 6)
     }
 
     private func segmentedFilterButton(
@@ -354,11 +340,15 @@ public struct SidebarView: View {
             .background(
                 Group {
                     if active {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.isDark ? palette.bgElevated.swiftUIColor : palette.bgTerminal.swiftUIColor)
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .fill(
+                                palette.isDark
+                                    ? Color.white.opacity(0.12)
+                                    : Color.white.opacity(0.92)
+                            )
                             .shadow(
-                                color: Color.black.opacity(palette.isDark ? 0.25 : 0.07),
-                                radius: 1.5,
+                                color: palette.isDark ? Color.clear : Color.black.opacity(0.06),
+                                radius: 2,
                                 x: 0,
                                 y: 0.5
                             )
@@ -367,7 +357,16 @@ public struct SidebarView: View {
                     }
                 }
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .strokeBorder(
+                        active
+                            ? (palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06))
+                            : Color.clear,
+                        lineWidth: 0.5
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -525,7 +524,7 @@ public struct SidebarView: View {
                                         Rectangle()
                                             .fill(palette.borderSubtle.swiftUIColor.opacity(0.42))
                                             .frame(width: 1)
-                                            .padding(.leading, 18)
+                                            .padding(.leading, 21)
                                             .padding(.vertical, 3)
                                     }
                                 }
@@ -563,7 +562,7 @@ public struct SidebarView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.top, 10)
+        .padding(.top, 12)
         .padding(.bottom, 4)
     }
 
@@ -589,13 +588,18 @@ public struct SidebarView: View {
                 .rotationEffect(.degrees(host.isCollapsed ? 0 : 90))
                 .frame(width: 10, height: 10)
 
+            Image(systemName: host.host.local ? "laptopcomputer" : "server.rack")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.85))
+                .frame(width: 14)
+
             Circle()
                 .fill(
                     host.online
                         ? palette.stateDone.swiftUIColor
                         : palette.textMuted.swiftUIColor.opacity(0.45)
                 )
-                .frame(width: 6, height: 6)
+                .frame(width: 5.5, height: 5.5)
 
             Text(host.host.effectiveLabel)
                 .font(.system(size: 12, weight: .semibold))
@@ -614,8 +618,14 @@ public struct SidebarView: View {
                     .fixedSize()
             } else if host.totalItemCount > 0 {
                 Text("\(host.totalItemCount)")
-                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.82))
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    )
                     .fixedSize()
             } else if host.seen && !host.online {
                 Text("offline")
@@ -776,10 +786,9 @@ public struct SidebarView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
-        .background(palette.bgSidebar.swiftUIColor)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor.opacity(0.65))
+                .fill(palette.borderSubtle.swiftUIColor.opacity(0.45))
                 .frame(height: 0.5)
         }
     }

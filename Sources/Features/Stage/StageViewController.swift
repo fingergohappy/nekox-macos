@@ -9,7 +9,6 @@ private final class WindowDragHeaderContainer: NSView {
 private final class SplitPaneContainerView: NSView {
     let paneID: UUID
     let contentView: NSView
-    private let topFocusBar = NSView()
     var onMouseDown: ((UUID) -> Void)?
 
     init(paneID: UUID, contentView: NSView) {
@@ -17,26 +16,18 @@ private final class SplitPaneContainerView: NSView {
         self.contentView = contentView
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.borderWidth = 0
-
-        topFocusBar.wantsLayer = true
-        topFocusBar.isHidden = true
-        topFocusBar.translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.75
 
         contentView.removeFromSuperview()
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
-        addSubview(topFocusBar)
         NSLayoutConstraint.activate([
             contentView.topAnchor.constraint(equalTo: topAnchor),
             contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
             contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            topFocusBar.topAnchor.constraint(equalTo: topAnchor),
-            topFocusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            topFocusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topFocusBar.heightAnchor.constraint(equalToConstant: 2),
         ])
     }
 
@@ -54,29 +45,73 @@ private final class SplitPaneContainerView: NSView {
         isFocused: Bool,
         showsSplitBorder: Bool,
         accentColor: NSColor,
-        subtleBorderColor _: NSColor,
+        subtleBorderColor: NSColor,
         backgroundColor: NSColor
     ) {
         layer?.backgroundColor = backgroundColor.cgColor
-        layer?.borderWidth = 0
-        topFocusBar.layer?.backgroundColor = accentColor.withAlphaComponent(0.85).cgColor
-        topFocusBar.isHidden = !(showsSplitBorder && isFocused)
-        contentView.alphaValue = (showsSplitBorder && !isFocused) ? 0.90 : 1.0
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        if showsSplitBorder && isFocused {
+            layer?.borderWidth = 1.0
+            layer?.borderColor = accentColor.withAlphaComponent(0.50).cgColor
+            contentView.alphaValue = 1.0
+        } else if showsSplitBorder {
+            layer?.borderWidth = 0.75
+            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.85).cgColor
+            contentView.alphaValue = 0.93
+        } else {
+            layer?.borderWidth = 0.75
+            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.85).cgColor
+            contentView.alphaValue = 1.0
+        }
+    }
+}
+
+private final class SinglePaneCardView: NSView {
+    let contentView: NSView
+
+    init(contentView: NSView) {
+        self.contentView = contentView
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.75
+
+        contentView.removeFromSuperview()
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentView)
+        NSLayoutConstraint.activate([
+            contentView.topAnchor.constraint(equalTo: topAnchor),
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func applyPalette(_ palette: NekoxThemePalette) {
+        layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.85).cgColor
     }
 }
 
 private final class ProportionalSplitView: NSSplitView {
     var targetRatio: CGFloat = 0.5
-    var dividerColorOverride: NSColor = .separatorColor {
+    var dividerColorOverride: NSColor = .clear {
         didSet { needsDisplay = true }
     }
 
     override var dividerColor: NSColor {
-        dividerColorOverride
+        .clear
     }
 
     override var dividerThickness: CGFloat {
-        1.0
+        6.0
     }
 }
 
@@ -431,11 +466,16 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     public func applyTheme() {
         let palette = themeRegistry.activePalette
-        view.layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        view.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
-        stageHost.layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        stageHost.layer?.backgroundColor = NSColor.clear.cgColor
         emptyPlaceholder.applyPalette(palette)
-        updateDividerColors(in: stageHost, color: palette.borderSubtle.nsColor.withAlphaComponent(0.75))
+        for subview in stageHost.subviews {
+            if let card = subview as? SinglePaneCardView {
+                card.applyPalette(palette)
+            }
+        }
+        updateDividerColors(in: stageHost, color: .clear)
         updateActivePaneStyles()
         updateLoadingOverlay()
         refreshTabBar()
@@ -539,10 +579,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         stageHost.wantsLayer = true
         stageHost.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
+        loadingOverlay.layer?.cornerRadius = 10
+        loadingOverlay.layer?.masksToBounds = true
         loadingOverlay.isHidden = true
         reconnectingPill.translatesAutoresizingMaskIntoConstraints = false
         reconnectingPill.isHidden = true
         emptyPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        emptyPlaceholder.layer?.cornerRadius = 10
+        emptyPlaceholder.layer?.masksToBounds = true
         emptyPlaceholder.isHidden = true
         overlayHostView.wantsLayer = true
         overlayHostView.translatesAutoresizingMaskIntoConstraints = false
@@ -562,9 +606,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             headerContainer.heightAnchor.constraint(equalToConstant: 40),
 
             stageHost.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
-            stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stageHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stageHost.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
+            stageHost.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
+            stageHost.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6),
 
             emptyPlaceholder.topAnchor.constraint(equalTo: stageHost.topAnchor),
             emptyPlaceholder.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
@@ -687,24 +731,32 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     updateLoadingOverlay()
                     return
                 }
-                if mountedTabID != tab.id || mountedSlotID != slot.id || mountedTmuxRoot != nil || contentView.superview !== stageHost {
+                let existingCard = stageHost.subviews.first as? SinglePaneCardView
+                let alreadyMounted = mountedTabID == tab.id
+                    && mountedSlotID == slot.id
+                    && mountedTmuxRoot == nil
+                    && existingCard?.contentView === contentView
+                if !alreadyMounted {
                     stageHost.subviews.forEach { $0.removeFromSuperview() }
                     let keyPrefix = "\(tab.id.uuidString):"
                     tmuxPaneContainers = tmuxPaneContainers.filter { !$0.key.hasPrefix(keyPrefix) }
-                    contentView.removeFromSuperview()
-                    contentView.translatesAutoresizingMaskIntoConstraints = false
-                    stageHost.addSubview(contentView)
+                    let card = SinglePaneCardView(contentView: contentView)
+                    card.applyPalette(themeRegistry.activePalette)
+                    card.translatesAutoresizingMaskIntoConstraints = false
+                    stageHost.addSubview(card)
                     NSLayoutConstraint.activate([
-                        contentView.topAnchor.constraint(equalTo: stageHost.topAnchor),
-                        contentView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-                        contentView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-                        contentView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+                        card.topAnchor.constraint(equalTo: stageHost.topAnchor),
+                        card.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+                        card.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+                        card.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
                     ])
                     stageHost.layoutSubtreeIfNeeded()
                     mountedTabID = tab.id
                     mountedSlotID = slot.id
                     mountedLocalRoot = nil
                     mountedTmuxRoot = nil
+                } else {
+                    existingCard?.applyPalette(themeRegistry.activePalette)
                 }
             }
         }

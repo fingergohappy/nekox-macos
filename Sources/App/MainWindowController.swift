@@ -4,11 +4,24 @@ import GhosttyTerminal
 import SwiftUI
 
 private final class SidebarContainerViewController: NSViewController {
+    private let vibrancyView = NSVisualEffectView()
     private var hostingView: NSHostingView<SidebarView>?
 
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: MainWindowController.defaultSidebarWidth, height: 822))
-        root.wantsLayer = true
+        root.wantsLayer = false
+
+        vibrancyView.material = .sidebar
+        vibrancyView.blendingMode = .behindWindow
+        vibrancyView.state = .followsWindowActiveState
+        vibrancyView.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(vibrancyView)
+        NSLayoutConstraint.activate([
+            vibrancyView.topAnchor.constraint(equalTo: root.topAnchor),
+            vibrancyView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            vibrancyView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            vibrancyView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
         self.view = root
     }
 
@@ -175,9 +188,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
+        let toolbar = NSToolbar(identifier: "NekoxUnifiedToolbar")
+        toolbar.showsBaselineSeparator = false
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unifiedCompact
         window.isMovableByWindowBackground = false
         window.isOpaque = true
-        window.backgroundColor = registry.activePalette.bgTerminal.nsColor
+        window.backgroundColor = registry.activePalette.bgHeader.nsColor
         window.contentMinSize = minSize
         window.contentViewController = splitViewController
         window.setContentSize(defaultSize)
@@ -502,7 +520,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
-        window?.backgroundColor = themeRegistry.activePalette.bgTerminal.nsColor
+        window?.backgroundColor = themeRegistry.activePalette.bgHeader.nsColor
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
@@ -1581,7 +1599,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
-                window?.backgroundColor = self.themeRegistry.activePalette.bgTerminal.nsColor
+                window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
                 self.stageViewController.applyTheme()
                 self.refreshSidebar()
             }

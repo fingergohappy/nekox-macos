@@ -495,6 +495,7 @@ public enum ThemePresets {
         builder.withWindowPaddingX(16)
         builder.withWindowPaddingY(14)
         builder.withCustom("window-padding-balance", "true")
+        builder.withCustom("adjust-cell-height", "12%")
         builder.withCustom("image-storage-limit", "320000000")
     }
 

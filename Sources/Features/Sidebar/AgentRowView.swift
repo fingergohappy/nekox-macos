@@ -189,7 +189,7 @@ public struct AgentRowView: View {
                 } else {
                     Text(tag)
                         .font(.system(size: 10, weight: .regular, design: .monospaced))
-                        .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.82))
                         .lineLimit(1)
                         .fixedSize()
                 }
@@ -200,10 +200,10 @@ public struct AgentRowView: View {
         .padding(.leading, indented ? 26 : 10)
         .padding(.trailing, 10)
         .padding(.vertical, subtitle.isEmpty ? 5.5 : 5)
-        .frame(minHeight: 30)
+        .frame(minHeight: 32)
         .background(rowBackground)
         .overlay(rowBorder)
-        .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onHover { hovering in
             isHovered = hovering
         }
@@ -214,15 +214,22 @@ public struct AgentRowView: View {
     @ViewBuilder
     private var rowBackground: some View {
         if isSelected {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                .fill(
-                    isSidebarFocused
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.11)
-                        : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06)
-                )
+            if palette.isDark {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(isSidebarFocused ? 0.12 : 0.075))
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.96))
+                    .shadow(
+                        color: Color.black.opacity(isSidebarFocused ? 0.08 : 0.05),
+                        radius: 3.5,
+                        x: 0,
+                        y: 1
+                    )
+            }
         } else if isHovered {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.045 : 0.038))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(palette.isDark ? 0.055 : 0.04))
         } else {
             Color.clear
         }
@@ -231,17 +238,19 @@ public struct AgentRowView: View {
     @ViewBuilder
     private var rowBorder: some View {
         if projected.isHidden {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
                     isSelected
                         ? palette.stateWaiting.swiftUIColor.opacity(0.55)
                         : palette.borderSubtle.swiftUIColor,
                     style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                 )
-        } else if isSelected && isSidebarFocused {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        } else if isSelected {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.30 : 0.22),
+                    palette.isDark
+                        ? (isSidebarFocused ? palette.borderFocusSidebar.swiftUIColor.opacity(0.45) : Color.white.opacity(0.11))
+                        : (isSidebarFocused ? palette.borderFocusSidebar.swiftUIColor.opacity(0.42) : Color.black.opacity(0.08)),
                     lineWidth: 0.5
                 )
         } else {

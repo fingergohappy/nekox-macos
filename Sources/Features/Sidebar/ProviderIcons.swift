@@ -125,22 +125,60 @@ public struct ProviderIconView: View {
     public var body: some View {
         let fg = kind.foregroundColor(in: palette)
         let brandImage = ProviderIconAssets.image(for: kind)
-        let boxSize: CGFloat = compact ? 13 : 15
+        if compact {
+            bareIcon(brandImage: brandImage, fallbackColor: fg, boxSize: 13, symbolSize: 11, glyphSize: 11)
+        } else {
+            bareIcon(brandImage: brandImage, fallbackColor: fg, boxSize: 13, symbolSize: 11.5, glyphSize: 12)
+                .frame(width: 20, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .fill(
+                            palette.isDark
+                                ? Color.white.opacity(0.07)
+                                : Color.white.opacity(0.92)
+                        )
+                        .shadow(
+                            color: palette.isDark ? Color.clear : Color.black.opacity(0.05),
+                            radius: 1,
+                            x: 0,
+                            y: 0.5
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .strokeBorder(
+                            palette.isDark
+                                ? Color.white.opacity(0.10)
+                                : Color.black.opacity(0.07),
+                            lineWidth: 0.5
+                        )
+                )
+        }
+    }
+
+    @ViewBuilder
+    private func bareIcon(
+        brandImage: NSImage?,
+        fallbackColor: Color,
+        boxSize: CGFloat,
+        symbolSize: CGFloat,
+        glyphSize: CGFloat
+    ) -> some View {
         if let brandImage {
             Image(nsImage: brandImage)
                 .interpolation(.high)
                 .resizable()
                 .scaledToFit()
                 .frame(width: boxSize, height: boxSize)
-                .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
         } else if kind == .shell || kind == .editor {
             Image(systemName: kind == .shell ? "terminal" : "doc.text")
-                .font(.system(size: compact ? 11 : 12, weight: .medium))
-                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.85))
+                .font(.system(size: symbolSize, weight: .medium))
+                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.88))
                 .frame(width: boxSize, height: boxSize)
         } else {
-            glyph(color: fg)
-                .frame(width: compact ? 11 : 13, height: compact ? 11 : 13)
+            glyph(color: fallbackColor)
+                .frame(width: glyphSize, height: glyphSize)
                 .frame(width: boxSize, height: boxSize)
         }
     }

@@ -100,7 +100,7 @@ public struct TabBarView: View {
                     .frame(width: 78, height: 40)
             } else {
                 Color.clear
-                    .frame(width: 10, height: 40)
+                    .frame(width: 6, height: 40)
             }
 
             // Hybrid tab strip (committed tmux + local native + single italic preview)
@@ -173,16 +173,11 @@ public struct TabBarView: View {
                     )
                 }
             }
-            .padding(.trailing, 10)
+            .padding(.trailing, 8)
         }
         .frame(height: 40)
         .background(palette.bgHeader.swiftUIColor)
         .ignoresSafeArea(.container, edges: .top)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor.opacity(0.70))
-                .frame(height: 0.5)
-        }
     }
 }
 
@@ -201,9 +196,9 @@ private struct HeaderIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: fontSize, weight: .medium))
                 .foregroundStyle(isHovered ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
-                .frame(width: 26, height: 26)
+                .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(
                             isHovered
                                 ? palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06)
@@ -219,7 +214,7 @@ private struct HeaderIconButton: View {
                             .padding(.trailing, 4.5)
                     }
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .help(helpText)
@@ -304,13 +299,13 @@ private struct TabChipView: View {
         .overlay(borderShape)
         .shadow(
             color: tab.isActive
-                ? Color.black.opacity(palette.isDark ? 0.28 : 0.06)
+                ? Color.black.opacity(palette.isDark ? 0.28 : 0.07)
                 : Color.clear,
-            radius: 2.5,
+            radius: 3,
             x: 0,
             y: 1
         )
-        .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { hovering in
             isHovered = hovering
@@ -362,14 +357,14 @@ private struct TabChipView: View {
     @ViewBuilder
     private var backgroundShape: some View {
         if tab.isActive {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(
                     tab.kind == .preview
-                        ? palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.72 : 0.78)
+                        ? palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.72 : 0.80)
                         : palette.bgTerminal.swiftUIColor
                 )
         } else if isHovered {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.05 : 0.04))
         } else {
             Color.clear
@@ -379,10 +374,10 @@ private struct TabChipView: View {
     @ViewBuilder
     private var borderShape: some View {
         if tab.isActive {
-            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
                     palette.isDark
-                        ? Color.white.opacity(tab.kind == .preview ? 0.07 : 0.10)
+                        ? Color.white.opacity(tab.kind == .preview ? 0.08 : 0.11)
                         : Color.black.opacity(tab.kind == .preview ? 0.06 : 0.08),
                     lineWidth: 0.5
                 )
