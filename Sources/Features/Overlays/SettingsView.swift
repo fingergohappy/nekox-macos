@@ -7,6 +7,7 @@ import SwiftUI
 public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case appearance
     case general
+    case shortcuts
     case hosts
 
     public var id: String { rawValue }
@@ -15,6 +16,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .appearance: "外观"
         case .general: "通用"
+        case .shortcuts: "快捷键"
         case .hosts: "主机与同步"
         }
     }
@@ -23,6 +25,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .appearance: "paintbrush.fill"
         case .general: "gearshape.fill"
+        case .shortcuts: "command"
         case .hosts: "server.rack"
         }
     }
@@ -31,6 +34,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .appearance: .indigo
         case .general: .gray
+        case .shortcuts: .orange
         case .hosts: .blue
         }
     }
@@ -46,6 +50,7 @@ public final class SettingsViewModel {
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
     public var siligodURL: String
     public var siligodToken: String
+    public var recordingAction: ShortcutActionID?
     public var statusMessage: String?
     public var errorMessage: String?
 
@@ -113,12 +118,52 @@ private struct SettingsWindowDragArea: NSViewRepresentable {
     }
 }
 
+@MainActor
+private final class ShortcutCaptureMonitor {
+    private nonisolated(unsafe) var monitor: Any?
+
+    func start(
+        onCapture: @escaping @MainActor (KeyShortcut) -> Void,
+        onCancel: @escaping @MainActor () -> Void,
+        onInvalid: @escaping @MainActor () -> Void
+    ) {
+        stop()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // kVK_Escape
+                onCancel()
+                return nil
+            }
+            if let shortcut = KeyShortcut.from(event: event) {
+                onCapture(shortcut)
+            } else {
+                onInvalid()
+            }
+            return nil
+        }
+    }
+
+    func stop() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+}
+
 public struct SettingsView: View {
     @Bindable public var model: SettingsViewModel
     public let onSelectTheme: (ThemeSelection) -> Void
     public let onUpdateConfig: (@escaping (inout NekoxConfig) -> Void) -> Void
     public let onOpenConfigFile: () -> Void
     public let onRevealConfigFile: () -> Void
+
+    @State private var captureMonitor = ShortcutCaptureMonitor()
 
     private static let debounceChoices: [(ms: Int, label: String)] = [
         (150, "150 ms"),
@@ -168,6 +213,61 @@ public struct SettingsView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 640, minHeight: 460)
+        .onChange(of: model.selectedTab) { _, _ in
+            stopRecording()
+        }
+        .onChange(of: model.recordingAction) { _, newValue in
+            if let action = newValue {
+                beginCapture(for: action)
+            } else {
+                captureMonitor.stop()
+            }
+        }
+        .onDisappear {
+            stopRecording()
+        }
+    }
+
+    private func stopRecording() {
+        captureMonitor.stop()
+        if model.recordingAction != nil {
+            model.recordingAction = nil
+        }
+    }
+
+    private func beginCapture(for action: ShortcutActionID) {
+        model.errorMessage = nil
+        model.statusMessage = "请按下「\(action.title)」的新快捷键（Esc 取消）"
+        captureMonitor.start(
+            onCapture: { shortcut in
+                let registry = ShortcutRegistry(configMap: model.config.shortcuts)
+                if let conflict = registry.conflictingAction(for: shortcut, excluding: action) {
+                    model.errorMessage = "快捷键 \(shortcut.displayString) 已被「\(conflict.title)」占用"
+                    model.statusMessage = nil
+                    stopRecording()
+                    return
+                }
+                onUpdateConfig { cfg in
+                    if shortcut == action.defaultBinding {
+                        cfg.shortcuts.removeValue(forKey: action.rawValue)
+                    } else {
+                        cfg.shortcuts[action.rawValue] = shortcut.configString
+                    }
+                }
+                model.errorMessage = nil
+                model.statusMessage = "已更新「\(action.title)」为 \(shortcut.displayString)"
+                stopRecording()
+            },
+            onCancel: {
+                model.statusMessage = nil
+                stopRecording()
+            },
+            onInvalid: {
+                model.errorMessage = "全局快捷键需包含 ⌘ / ⌥ / ⌃ 修饰键（或 F1–F12）"
+                model.statusMessage = nil
+                stopRecording()
+            }
+        )
     }
 
     // MARK: - Sidebar
@@ -239,6 +339,8 @@ public struct SettingsView: View {
                 appearanceSections
             case .general:
                 generalSections
+            case .shortcuts:
+                shortcutsSections
             case .hosts:
                 hostsSections
             }
@@ -667,6 +769,127 @@ public struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    // MARK: - Shortcuts Sections
+
+    @ViewBuilder
+    private var shortcutsSections: some View {
+        let registry = ShortcutRegistry(configMap: model.config.shortcuts)
+
+        ForEach(ShortcutCategory.allCases) { category in
+            let actions = ShortcutActionID.allCases.filter { $0.category == category }
+            Section(category.title) {
+                ForEach(actions) { action in
+                    shortcutRecorderRow(action: action, registry: registry)
+                }
+
+                if category == .app {
+                    HStack {
+                        Spacer()
+                        Button("恢复全部默认快捷键") {
+                            stopRecording()
+                            onUpdateConfig { cfg in
+                                cfg.shortcuts.removeAll()
+                            }
+                            model.errorMessage = nil
+                            model.statusMessage = "已恢复全部默认快捷键"
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(registry.overrides.isEmpty)
+                    }
+                }
+            }
+        }
+
+        Section("侧边栏与 tmux 快捷键参考") {
+            LabeledContent("上下移动") {
+                Text("j / k  ·  ↑ / ↓")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("打开 / 进入终端") {
+                Text("↵ / l")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("搜索 / 置顶 / 结束进程") {
+                Text("/  ·  p  ·  K")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("快捷键帮助") {
+                Text("?")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            Text("tmux 的分屏与关闭快捷键（如 F8 q、Ctrl+Option+Q）会直接从本机/远端 tmux 配置动态读取。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func shortcutRecorderRow(action: ShortcutActionID, registry: ShortcutRegistry) -> some View {
+        let isRecording = model.recordingAction == action
+        let isCustomized = registry.isCustomized(action)
+        let currentShortcut = registry.binding(for: action)
+
+        return HStack(spacing: 10) {
+            Text(action.title)
+                .font(.system(size: 13))
+                .foregroundStyle(.primary)
+
+            Spacer(minLength: 8)
+
+            if isCustomized && !isRecording {
+                Button {
+                    stopRecording()
+                    onUpdateConfig { cfg in
+                        cfg.shortcuts.removeValue(forKey: action.rawValue)
+                    }
+                    model.errorMessage = nil
+                    model.statusMessage = "已恢复「\(action.title)」为默认快捷键 \(action.defaultBinding.displayString)"
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("恢复默认（\(action.defaultBinding.displayString)）")
+            }
+
+            Button {
+                if isRecording {
+                    model.statusMessage = nil
+                    stopRecording()
+                } else {
+                    model.recordingAction = action
+                }
+            } label: {
+                Text(isRecording ? "按下快捷键…" : currentShortcut.displayString)
+                    .font(.system(size: 11.5, weight: .medium, design: isRecording ? .default : .monospaced))
+                    .foregroundStyle(isRecording ? Color.white : Color.primary)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 88, minHeight: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isRecording ? Color.accentColor : Color(nsColor: .controlBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(
+                                isRecording
+                                    ? Color.accentColor
+                                    : (isCustomized ? Color.accentColor.opacity(0.55) : Color(nsColor: .separatorColor)),
+                                lineWidth: isRecording ? 1.5 : 0.75
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(isRecording ? "按下组合键录制，Esc 取消" : "点击修改快捷键")
         }
     }
 

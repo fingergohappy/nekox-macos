@@ -81,6 +81,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var siligodToken: String
     public var theme: String
     public var themeCustom: [String: String]
+    public var shortcuts: [String: String]
 
     public init(
         hosts: [HostConfig] = [],
@@ -93,7 +94,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         siligodURL: String = "",
         siligodToken: String = "",
         theme: String = defaultTheme,
-        themeCustom: [String: String] = [:]
+        themeCustom: [String: String] = [:],
+        shortcuts: [String: String] = [:]
     ) {
         self.hosts = hosts
         self.pollIntervalMs = pollIntervalMs
@@ -106,6 +108,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.siligodToken = siligodToken
         self.theme = theme
         self.themeCustom = themeCustom
+        self.shortcuts = shortcuts
     }
 
     public static func shortHostname(_ override: String? = nil) -> String {
@@ -189,6 +192,16 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
             }
         }
         themeCustom = normalizedCustom
+
+        var normalizedShortcuts: [String: String] = [:]
+        for (key, value) in shortcuts {
+            let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty && !v.isEmpty {
+                normalizedShortcuts[k] = v
+            }
+        }
+        shortcuts = normalizedShortcuts
 
         siligodURL = siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
         siligodToken = siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)

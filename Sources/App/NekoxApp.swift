@@ -6,6 +6,7 @@ import Foundation
 final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindowController: MainWindowController?
     private var appearanceMenuItems: [ThemeAppearanceMode: NSMenuItem] = [:]
+    private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
 
     static func main() {
         let app = NSApplication.shared
@@ -28,10 +29,14 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         controller.onAppearanceModeDidChange = { [weak self] _ in
             self?.updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
         }
+        controller.onShortcutsDidChange = { [weak self] registry in
+            self?.updateMenuShortcuts(registry)
+        }
         self.mainWindowController = controller
 
         NSApp.mainMenu = makeMainMenu()
         updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
+        updateMenuShortcuts(ShortcutRegistry(configMap: config.shortcuts))
         controller.showMainWindow(startPolling: true)
     }
 
@@ -126,6 +131,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: ","
         )
         settingsItem.target = self
+        shortcutMenuItems[.openSettings] = settingsItem
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Hide \(appName)",
@@ -154,6 +160,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         let shellMenu = NSMenu(title: "Shell")
         let newTab = shellMenu.addItem(withTitle: "New Tab", action: #selector(newTabAction(_:)), keyEquivalent: "t")
         newTab.target = self
+        shortcutMenuItems[.newLocalTab] = newTab
         shellMenu.addItem(.separator())
         let splitH = shellMenu.addItem(
             withTitle: "Split Horizontally",
@@ -161,6 +168,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: "d"
         )
         splitH.target = self
+        shortcutMenuItems[.splitHorizontal] = splitH
         let splitV = shellMenu.addItem(
             withTitle: "Split Vertically",
             action: #selector(splitVerticalAction(_:)),
@@ -168,6 +176,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
         splitV.keyEquivalentModifierMask = [.command, .shift]
         splitV.target = self
+        shortcutMenuItems[.splitVertical] = splitV
         shellMenu.addItem(.separator())
         let closeItem = shellMenu.addItem(
             withTitle: "Close Pane or Tab",
@@ -175,6 +184,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: "w"
         )
         closeItem.target = self
+        shortcutMenuItems[.closeCurrentPaneOrTab] = closeItem
 
         // View menu (Sidebar / Zen / Focus)
         let viewMenu = NSMenu(title: "View")
@@ -184,6 +194,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: "b"
         )
         toggleSidebar.target = self
+        shortcutMenuItems[.toggleZenMode] = toggleSidebar
         viewMenu.addItem(.separator())
         let focusSidebar = viewMenu.addItem(
             withTitle: "Focus Sidebar",
@@ -192,6 +203,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
         focusSidebar.keyEquivalentModifierMask = [.option]
         focusSidebar.target = self
+        shortcutMenuItems[.focusSidebar] = focusSidebar
         let focusTerminal = viewMenu.addItem(
             withTitle: "Focus Terminal",
             action: #selector(focusTerminalAction(_:)),
@@ -199,6 +211,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
         focusTerminal.keyEquivalentModifierMask = [.option]
         focusTerminal.target = self
+        shortcutMenuItems[.focusTerminal] = focusTerminal
         viewMenu.addItem(.separator())
         let quickJump = viewMenu.addItem(
             withTitle: "Quick Jump",
@@ -207,6 +220,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
         quickJump.keyEquivalentModifierMask = [.command]
         quickJump.target = self
+        shortcutMenuItems[.openSearchPalette] = quickJump
 
         // Appearance menu (Choose Theme… + Auto / Crisp Light / Crisp Dark)
         let appearanceMenu = NSMenu(title: "Appearance")
@@ -264,6 +278,16 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.windowsMenu = windowMenu
         return mainMenu
+    }
+
+    private func updateMenuShortcuts(_ registry: ShortcutRegistry) {
+        for (actionID, menuItem) in shortcutMenuItems {
+            let binding = registry.binding(for: actionID)
+            if let eq = binding.menuKeyEquivalent {
+                menuItem.keyEquivalent = eq.key
+                menuItem.keyEquivalentModifierMask = eq.modifiers
+            }
+        }
     }
 
     private func updateAppearanceMenuCheckmarks(selection: ThemeSelection) {

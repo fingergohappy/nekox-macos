@@ -1,0 +1,109 @@
+import AppKit
+import Carbon.HIToolbox
+@testable import Nekox
+import XCTest
+
+final class ShortcutBindingsTests: XCTestCase {
+    private func snap(
+        _ keyCode: Int,
+        mods: NSEvent.ModifierFlags = [],
+        charsIgnoringMods: String? = nil
+    ) -> KeyEventSnapshot {
+        KeyEventSnapshot(
+            keyCode: UInt16(keyCode),
+            modifierFlags: mods,
+            charactersIgnoringModifiers: charsIgnoringMods
+        )
+    }
+
+    func testKeyShortcutParseSerializeAndDisplayRoundTrip() throws {
+        let cases: [(String, String, String)] = [
+            ("cmd+k", "cmd+k", "⌘K"),
+            ("cmd+shift+d", "shift+cmd+d", "⇧⌘D"),
+            ("opt+h", "opt+h", "⌥H"),
+            ("cmd+left", "cmd+left", "⌘←"),
+            ("cmd+comma", "cmd+comma", "⌘,"),
+            ("opt+[", "opt+[", "⌥["),
+            ("opt+\\", "opt+\\", "⌥\\"),
+            ("alt+r", "opt+r", "⌥R"),
+            ("ctrl+f5", "ctrl+f5", "⌃F5"),
+        ]
+
+        for (raw, canonical, display) in cases {
+            let parsed = try XCTUnwrap(KeyShortcut(parsing: raw), "Failed to parse \(raw)")
+            XCTAssertEqual(parsed.configString, canonical)
+            XCTAssertEqual(parsed.displayString, display)
+            XCTAssertEqual(KeyShortcut(parsing: parsed.configString), parsed)
+        }
+
+        // Bare printable keys without modifiers must be rejected.
+        XCTAssertNil(KeyShortcut(parsing: "k"))
+        XCTAssertNil(KeyShortcut(parsing: "shift+k"))
+        XCTAssertNil(KeyShortcut(parsing: "escape"))
+        XCTAssertNil(KeyShortcut(parsing: ""))
+    }
+
+    func testConfigStoreRoundTripsShortcutsTable() throws {
+        let toml = """
+        poll_interval_ms = 1500
+        show_bare_shells = true
+        theme = "crisp-light"
+
+        [shortcuts]
+        quick_jump = "cmd+j"
+        split_horizontal = "cmd+shift+e"
+
+        [[hosts]]
+        id = "local"
+        local = true
+        """
+
+        let parsed = try ConfigStore.parse(tomlString: toml, hostname: "mac")
+        XCTAssertEqual(parsed.shortcuts["quick_jump"], "cmd+j")
+        XCTAssertEqual(parsed.shortcuts["split_horizontal"], "cmd+shift+e")
+
+        let serialized = ConfigStore.serialize(parsed, hostname: "mac")
+        XCTAssertTrue(serialized.contains("[shortcuts]"))
+        XCTAssertTrue(serialized.contains("quick_jump = \"cmd+j\""))
+        XCTAssertTrue(serialized.contains("split_horizontal = \"cmd+shift+e\""))
+
+        let reparsed = try ConfigStore.parse(tomlString: serialized, hostname: "mac")
+        XCTAssertEqual(reparsed.shortcuts, parsed.shortcuts)
+    }
+
+    func testRegistryConflictDetectionAndFocusRouterOverride() throws {
+        let registry = ShortcutRegistry(configMap: [
+            "quick_jump": "cmd+j",
+            "new_tab": "cmd+t", // equals default -> dropped from overrides
+            "invalid_key": "bogus", // malformed -> ignored
+        ])
+
+        XCTAssertTrue(registry.isCustomized(.openSearchPalette))
+        XCTAssertFalse(registry.isCustomized(.newLocalTab))
+        XCTAssertEqual(registry.overrides.count, 1)
+
+        let cmdJ = try XCTUnwrap(KeyShortcut(parsing: "cmd+j"))
+        let cmdT = try XCTUnwrap(KeyShortcut(parsing: "cmd+t"))
+        XCTAssertNil(registry.conflictingAction(for: cmdJ, excluding: .openSearchPalette))
+        XCTAssertEqual(registry.conflictingAction(for: cmdJ, excluding: .newLocalTab), .openSearchPalette)
+        XCTAssertEqual(registry.conflictingAction(for: cmdT, excluding: .openSearchPalette), .newLocalTab)
+
+        // New custom binding ⌘J triggers .openSearchPalette.
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), zone: .terminal, shortcuts: registry),
+            .openSearchPalette
+        )
+        // Old default bindings ⌘K and ⌘P are suppressed once overridden.
+        XCTAssertNil(
+            FocusRouter.route(snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), zone: .terminal, shortcuts: registry)
+        )
+        XCTAssertNil(
+            FocusRouter.route(snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), zone: .terminal, shortcuts: registry)
+        )
+        // Untouched defaults keep working normally.
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_ANSI_T, mods: [.command], charsIgnoringMods: "t"), zone: .terminal, shortcuts: registry),
+            .newLocalTab
+        )
+    }
+}

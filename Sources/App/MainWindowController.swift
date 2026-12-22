@@ -72,6 +72,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let siligoClient: SiliGoClient
     public let notificationManager = NotificationManager()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
+    public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
 
     public private(set) var focusZone: FocusZone = .sidebar
     public private(set) var sidebarWidth: CGFloat
@@ -200,7 +201,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
 
         // Replace router with full weak-self action dispatcher now that `self` is initialized.
-        let activeRouter = FocusRouter(initialZone: focusZone, targetWindow: window) { [weak self] action in
+        let activeRouter = FocusRouter(
+            initialZone: focusZone,
+            targetWindow: window,
+            shortcutRegistry: ShortcutRegistry(configMap: config.shortcuts)
+        ) { [weak self] action in
             self?.handleFocusAction(action)
         }
         activeRouter.terminalKeyInterceptor = { [weak self] snapshot in
@@ -650,6 +655,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     } catch {
                         model?.errorMessage = error.localizedDescription
                     }
+                    let shortcutRegistry = ShortcutRegistry(configMap: self.appState.config.shortcuts)
+                    self.activeFocusRouter?.shortcutRegistry = shortcutRegistry
+                    self.onShortcutsDidChange?(shortcutRegistry)
                     model?.sync(config: self.appState.config, activeSelection: self.themeRegistry.selection)
                     self.sidebarNav.sync(with: self.appState.projection)
                     if reboundAny {

@@ -145,6 +145,7 @@ public final class FocusRouter {
     public typealias ActionHandler = @MainActor (FocusAction) -> Void
 
     public var zone: FocusZone
+    public var shortcutRegistry: ShortcutRegistry
     public weak var targetWindow: NSWindow?
     public var terminalKeyInterceptor: (@MainActor (KeyEventSnapshot) -> Bool)?
 
@@ -154,10 +155,12 @@ public final class FocusRouter {
     public init(
         initialZone: FocusZone = .sidebar,
         targetWindow: NSWindow? = nil,
+        shortcutRegistry: ShortcutRegistry = .empty,
         onAction: @escaping ActionHandler
     ) {
         self.zone = initialZone
         self.targetWindow = targetWindow
+        self.shortcutRegistry = shortcutRegistry
         self.onAction = onAction
     }
 
@@ -175,7 +178,7 @@ public final class FocusRouter {
                 return event
             }
             let snapshot = KeyEventSnapshot(event: event)
-            if let action = Self.route(snapshot, zone: self.zone) {
+            if let action = Self.route(snapshot, zone: self.zone, shortcuts: self.shortcutRegistry) {
                 self.onAction(action)
                 return nil
             }
@@ -214,8 +217,12 @@ public final class FocusRouter {
     /// 2. `.overlay(kind)` delegates to text-input-safe or IME-immune overlay routing.
     /// 3. `.terminal` passes all non-global keys straight through.
     /// 4. `.sidebar` matches single keys via physical `keyCode` (IME-immune).
-    public nonisolated static func route(_ snapshot: KeyEventSnapshot, zone: FocusZone) -> FocusAction? {
-        if let global = matchGlobalShortcut(snapshot) {
+    public nonisolated static func route(
+        _ snapshot: KeyEventSnapshot,
+        zone: FocusZone,
+        shortcuts: ShortcutRegistry = .empty
+    ) -> FocusAction? {
+        if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts) {
             return global
         }
         switch zone {
@@ -228,7 +235,20 @@ public final class FocusRouter {
         }
     }
 
-    public nonisolated static func matchGlobalShortcut(_ snapshot: KeyEventSnapshot) -> FocusAction? {
+    public nonisolated static func matchGlobalShortcut(
+        _ snapshot: KeyEventSnapshot,
+        shortcuts: ShortcutRegistry = .empty
+    ) -> FocusAction? {
+        if let overridden = shortcuts.matchOverride(snapshot) {
+            return overridden
+        }
+        guard let defaultAction = matchDefaultGlobalShortcut(snapshot) else {
+            return nil
+        }
+        return shortcuts.isOverridden(defaultAction) ? nil : defaultAction
+    }
+
+    private nonisolated static func matchDefaultGlobalShortcut(_ snapshot: KeyEventSnapshot) -> FocusAction? {
         let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
         let mods = snapshot.modifierFlags.intersection(relevant)
         let keyCode = Int(snapshot.keyCode)

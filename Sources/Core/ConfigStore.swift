@@ -127,6 +127,13 @@ public struct ConfigStore: Sendable {
             }
         }
 
+        if table.contains(key: "shortcuts") {
+            guard let shortcutsTable = table["shortcuts"]?.table else {
+                throw ConfigStoreError.invalidFieldType(key: "shortcuts", expected: "table")
+            }
+            config.shortcuts = readStringMap(shortcutsTable)
+        }
+
         if table.contains(key: "hosts") {
             guard let hostsArray = table["hosts"]?.array else {
                 throw ConfigStoreError.invalidFieldType(key: "hosts", expected: "array of tables")
@@ -187,6 +194,16 @@ public struct ConfigStore: Sendable {
             lines.append("[theme_custom]")
             for key in normalized.themeCustom.keys.sorted() {
                 if let value = normalized.themeCustom[key] {
+                    lines.append("\(tomlKey(key)) = \(tomlQuote(value))")
+                }
+            }
+        }
+
+        if !normalized.shortcuts.isEmpty {
+            lines.append("")
+            lines.append("[shortcuts]")
+            for key in normalized.shortcuts.keys.sorted() {
+                if let value = normalized.shortcuts[key] {
                     lines.append("\(tomlKey(key)) = \(tomlQuote(value))")
                 }
             }
