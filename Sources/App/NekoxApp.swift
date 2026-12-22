@@ -1,0 +1,197 @@
+import AppKit
+import Foundation
+
+@main
+@MainActor
+final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
+    private var mainWindowController: MainWindowController?
+    private var appearanceMenuItems: [ThemeAppearanceMode: NSMenuItem] = [:]
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = NekoxAppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.run()
+    }
+
+    func applicationDidFinishLaunching(_: Notification) {
+        // Avoid spawning interactive windows/shells when hosted by XCTest.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return
+        }
+
+        let controller = MainWindowController()
+        controller.onAppearanceModeDidChange = { [weak self] mode in
+            self?.updateAppearanceMenuCheckmarks(activeMode: mode)
+        }
+        self.mainWindowController = controller
+
+        NSApp.mainMenu = makeMainMenu()
+        updateAppearanceMenuCheckmarks(activeMode: controller.themeRegistry.mode)
+        controller.showMainWindow()
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        mainWindowController?.shutdown()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationSupportsSecureRestorableState(_: NSApplication) -> Bool {
+        true
+    }
+
+    // MARK: - Menu Actions
+
+    @objc private func newTabAction(_: Any?) {
+        mainWindowController?.stageViewController.newLocalTab()
+    }
+
+    @objc private func splitHorizontalAction(_: Any?) {
+        mainWindowController?.stageViewController.splitFocused(axis: .horizontal)
+    }
+
+    @objc private func splitVerticalAction(_: Any?) {
+        mainWindowController?.stageViewController.splitFocused(axis: .vertical)
+    }
+
+    @objc private func closePaneOrTabAction(_: Any?) {
+        mainWindowController?.stageViewController.closeFocusedPaneOrTab()
+    }
+
+    @objc private func previousTabAction(_: Any?) {
+        mainWindowController?.stageViewController.selectPreviousTab()
+    }
+
+    @objc private func nextTabAction(_: Any?) {
+        mainWindowController?.stageViewController.selectNextTab()
+    }
+
+    @objc private func setAppearanceModeAction(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = ThemeAppearanceMode(rawValue: raw)
+        else { return }
+        mainWindowController?.applyAppearanceMode(mode)
+    }
+
+    // MARK: - Menu Construction
+
+    private func makeMainMenu() -> NSMenu {
+        let appName = "Nekox"
+
+        let appMenu = NSMenu(title: appName)
+        appMenu.addItem(
+            withTitle: "About \(appName)",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(.separator())
+        appMenu.addItem(
+            withTitle: "Hide \(appName)",
+            action: #selector(NSApplication.hide(_:)),
+            keyEquivalent: "h"
+        )
+        let hideOthers = appMenu.addItem(
+            withTitle: "Hide Others",
+            action: #selector(NSApplication.hideOtherApplications(_:)),
+            keyEquivalent: "h"
+        )
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(
+            withTitle: "Show All",
+            action: #selector(NSApplication.unhideAllApplications(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(.separator())
+        appMenu.addItem(
+            withTitle: "Quit \(appName)",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+
+        // Shell menu (No Edit menu: terminal handles Cmd+C / Cmd+V directly.)
+        let shellMenu = NSMenu(title: "Shell")
+        let newTab = shellMenu.addItem(withTitle: "New Tab", action: #selector(newTabAction(_:)), keyEquivalent: "t")
+        newTab.target = self
+        shellMenu.addItem(.separator())
+        let splitH = shellMenu.addItem(
+            withTitle: "Split Horizontally",
+            action: #selector(splitHorizontalAction(_:)),
+            keyEquivalent: "d"
+        )
+        splitH.target = self
+        let splitV = shellMenu.addItem(
+            withTitle: "Split Vertically",
+            action: #selector(splitVerticalAction(_:)),
+            keyEquivalent: "D"
+        )
+        splitV.keyEquivalentModifierMask = [.command, .shift]
+        splitV.target = self
+        shellMenu.addItem(.separator())
+        let closeItem = shellMenu.addItem(
+            withTitle: "Close Pane or Tab",
+            action: #selector(closePaneOrTabAction(_:)),
+            keyEquivalent: "w"
+        )
+        closeItem.target = self
+
+        // Appearance menu (Auto / Crisp Light / Crisp Dark)
+        let appearanceMenu = NSMenu(title: "Appearance")
+        appearanceMenuItems.removeAll()
+        for mode in ThemeAppearanceMode.allCases {
+            let item = appearanceMenu.addItem(
+                withTitle: mode.menuTitle,
+                action: #selector(setAppearanceModeAction(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            appearanceMenuItems[mode] = item
+        }
+
+        // Window menu
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(
+            withTitle: "Minimize",
+            action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m"
+        )
+        windowMenu.addItem(
+            withTitle: "Zoom",
+            action: #selector(NSWindow.performZoom(_:)),
+            keyEquivalent: ""
+        )
+        windowMenu.addItem(.separator())
+        let prevTab = windowMenu.addItem(
+            withTitle: "Previous Tab",
+            action: #selector(previousTabAction(_:)),
+            keyEquivalent: "["
+        )
+        prevTab.keyEquivalentModifierMask = [.command, .shift]
+        prevTab.target = self
+        let nextTab = windowMenu.addItem(
+            withTitle: "Next Tab",
+            action: #selector(nextTabAction(_:)),
+            keyEquivalent: "]"
+        )
+        nextTab.keyEquivalentModifierMask = [.command, .shift]
+        nextTab.target = self
+
+        let mainMenu = NSMenu()
+        for menu in [appMenu, shellMenu, appearanceMenu, windowMenu] {
+            let container = mainMenu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "")
+            container.submenu = menu
+        }
+        NSApp.windowsMenu = windowMenu
+        return mainMenu
+    }
+
+    private func updateAppearanceMenuCheckmarks(activeMode: ThemeAppearanceMode) {
+        for (mode, item) in appearanceMenuItems {
+            item.state = (mode == activeMode) ? .on : .off
+        }
+    }
+}
