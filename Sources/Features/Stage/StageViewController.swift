@@ -978,6 +978,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         let previousStageView = currentActiveStageView
         let previousSplitView = activeSplitRootView
+        let previousSlotFrames = didChangeTab ? [:] : captureVisibleSlotFrames()
+        var didChangeSameTabLayout = false
         var incomingStageView: NSView?
         var detachedSplitForFade: NSView?
 
@@ -995,6 +997,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 return dockedTree.root
             }()
             if mountedTabID != tab.id || mountedDockedRoot != effectiveRoot || activeSplitRootView == nil {
+                if !didChangeTab {
+                    didChangeSameTabLayout = true
+                }
                 if let oldSplit = activeSplitRootView {
                     detachedSplitForFade = oldSplit
                     activeSplitRootView = nil
@@ -1065,6 +1070,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     return root
                 }()
                 if mountedTabID != tab.id || mountedLocalRoot != effectiveRoot {
+                    if !didChangeTab {
+                        didChangeSameTabLayout = true
+                    }
                     if let oldSplit = activeSplitRootView {
                         detachedSplitForFade = oldSplit
                         activeSplitRootView = nil
@@ -1132,6 +1140,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     && (mountedTmuxRoot?.hasSameStructure(as: effectiveRoot) ?? false)
                     && activeSplitRootView != nil
                 if !sameStructure {
+                    if !didChangeTab {
+                        didChangeSameTabLayout = true
+                    }
                     if let oldSplit = activeSplitRootView {
                         detachedSplitForFade = oldSplit
                         activeSplitRootView = nil
@@ -1191,6 +1202,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 updateActivePaneStyles()
             } else {
                 if let oldSplit = activeSplitRootView {
+                    if !didChangeTab {
+                        didChangeSameTabLayout = true
+                    }
                     detachedSplitForFade = oldSplit
                     activeSplitRootView = nil
                 }
@@ -1290,16 +1304,29 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             return false
         }()
 
-        applyStageTransition(
-            from: previousStageView,
-            to: incomingStageView,
-            previousWasSplit: previousStageView != nil && previousStageView === previousSplitView,
-            detachedSplit: detachedSplitForFade,
-            isIncomingLoading: isIncomingLoading,
-            incomingSlotID: mountedSlotID,
-            direction: transitionDirection,
-            itemKeyChanged: didChangeItemKey
-        )
+        if didChangeSameTabLayout {
+            detachedSplitForFade?.removeFromSuperview()
+            cancelPendingReveal()
+            pendingColdEntranceAfterLoading = false
+            transitioningOutView = nil
+            currentActiveStageView = incomingStageView
+            stageHost.layoutSubtreeIfNeeded()
+            animateSameTabSplitTransition(
+                previousFrames: previousSlotFrames,
+                currentViews: currentVisibleSlotViews(for: tab)
+            )
+        } else {
+            applyStageTransition(
+                from: previousStageView,
+                to: incomingStageView,
+                previousWasSplit: previousStageView != nil && previousStageView === previousSplitView,
+                detachedSplit: detachedSplitForFade,
+                isIncomingLoading: isIncomingLoading,
+                incomingSlotID: mountedSlotID,
+                direction: transitionDirection,
+                itemKeyChanged: didChangeItemKey
+            )
+        }
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
         updateLoadingOverlay()
@@ -1626,6 +1653,235 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             direction: direction
         )
         CATransaction.commit()
+    }
+
+    private func captureVisibleSlotFrames() -> [UUID: CGRect] {
+        var frames: [UUID: CGRect] = [:]
+        guard isViewLoaded, stageHost.bounds.width > 10 else { return frames }
+
+        for (slotID, container) in dockedPaneContainers where container.superview != nil && !container.isHidden {
+            frames[slotID] = container.convert(container.bounds, to: stageHost)
+        }
+        for (slotID, container) in paneContainers where container.superview != nil && !container.isHidden {
+            frames[slotID] = container.convert(container.bounds, to: stageHost)
+        }
+        for container in tmuxPaneContainers.values where container.superview != nil && !container.isHidden {
+            frames[container.paneID] = container.convert(container.bounds, to: stageHost)
+        }
+        for (slotID, card) in singlePaneCards where card.superview === stageHost && !card.isHidden {
+            frames[slotID] = card.convert(card.bounds, to: stageHost)
+        }
+        return frames
+    }
+
+    private func currentVisibleSlotViews(for tab: ManagedTab) -> [UUID: NSView] {
+        var views: [UUID: NSView] = [:]
+        if tab.isDockedComposite {
+            for slotID in tab.dockedSlots.keys {
+                if let container = dockedPaneContainers[slotID], container.superview != nil && !container.isHidden {
+                    views[slotID] = container
+                }
+            }
+            return views
+        }
+        if tab.kind == .localNative {
+            for slotID in tab.localSlots.keys {
+                if let container = paneContainers[slotID], container.superview != nil && !container.isHidden {
+                    views[slotID] = container
+                }
+            }
+            return views
+        }
+        if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty, tmuxTree.paneCount > 1 {
+            for (paneID, slot) in tab.tmuxPaneSlots {
+                if let container = tmuxPaneContainers["\(tab.id.uuidString):\(paneID)"],
+                   container.superview != nil && !container.isHidden
+                {
+                    views[slot.id] = container
+                }
+            }
+            return views
+        }
+        if let slot = pool.activeSlot(for: tab),
+           let card = singlePaneCards[slot.id],
+           card.superview === stageHost && !card.isHidden
+        {
+            views[slot.id] = card
+        }
+        return views
+    }
+
+    private static func centeredTransform(
+        size: CGSize,
+        anchorPoint: CGPoint,
+        dx: CGFloat,
+        dy: CGFloat,
+        sx: CGFloat,
+        sy: CGFloat
+    ) -> CATransform3D {
+        let cx = (0.5 - anchorPoint.x) * size.width
+        let cy = (0.5 - anchorPoint.y) * size.height
+        var t = CATransform3DMakeTranslation(dx + cx, dy + cy, 0)
+        t = CATransform3DScale(t, sx, sy, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        return t
+    }
+
+    private func animateSameTabSplitTransition(
+        previousFrames: [UUID: CGRect],
+        currentViews: [UUID: NSView]
+    ) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              stageHost.bounds.width > 10,
+              !previousFrames.isEmpty
+        else { return }
+
+        stageHost.wantsLayer = true
+        let stageBounds = stageHost.bounds
+        let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+        let palette = themeRegistry.activePalette
+
+        // A. Entering panes & B. Surviving/reflowing panes
+        for (slotID, view) in currentViews {
+            view.wantsLayer = true
+            guard let layer = view.layer else { continue }
+            layer.removeAnimation(forKey: "nekox.split.transition")
+            layer.removeAnimation(forKey: "nekox.stage.transition")
+
+            let newFrame = view.convert(view.bounds, to: stageHost)
+            if let oldFrame = previousFrames[slotID] {
+                let changed = abs(oldFrame.width - newFrame.width) > 2
+                    || abs(oldFrame.height - newFrame.height) > 2
+                    || abs(oldFrame.minX - newFrame.minX) > 2
+                    || abs(oldFrame.minY - newFrame.minY) > 2
+                guard changed else { continue }
+
+                let dx = (oldFrame.midX - newFrame.midX) * 0.45
+                let dy = (oldFrame.midY - newFrame.midY) * 0.45
+                let sx = min(max(oldFrame.width / max(newFrame.width, 1), 0.92), 1.08)
+                let sy = min(max(oldFrame.height / max(newFrame.height, 1), 0.92), 1.08)
+                let fromTransform = Self.centeredTransform(
+                    size: newFrame.size,
+                    anchorPoint: layer.anchorPoint,
+                    dx: dx,
+                    dy: dy,
+                    sx: sx,
+                    sy: sy
+                )
+
+                let moveAnim = CABasicAnimation(keyPath: "transform")
+                moveAnim.fromValue = fromTransform
+                moveAnim.toValue = CATransform3DIdentity
+
+                let fadeAnim = CABasicAnimation(keyPath: "opacity")
+                fadeAnim.fromValue = 0.82
+                fadeAnim.toValue = 1.0
+
+                let group = CAAnimationGroup()
+                group.animations = [moveAnim, fadeAnim]
+                group.duration = 0.26
+                group.timingFunction = timing
+                layer.opacity = 1.0
+                layer.transform = CATransform3DIdentity
+                layer.add(group, forKey: "nekox.split.transition")
+            } else {
+                let dx: CGFloat
+                let dy: CGFloat
+                if newFrame.width < stageBounds.width * 0.85 {
+                    dx = (newFrame.midX >= stageBounds.midX) ? 34.0 : -34.0
+                    dy = 0
+                } else if newFrame.height < stageBounds.height * 0.85 {
+                    dx = 0
+                    dy = (newFrame.midY >= stageBounds.midY) ? 28.0 : -28.0
+                } else {
+                    dx = 0
+                    dy = -12.0
+                }
+
+                let fromTransform = Self.centeredTransform(
+                    size: newFrame.size,
+                    anchorPoint: layer.anchorPoint,
+                    dx: dx,
+                    dy: dy,
+                    sx: 0.95,
+                    sy: 0.95
+                )
+
+                let moveAnim = CABasicAnimation(keyPath: "transform")
+                moveAnim.fromValue = fromTransform
+                moveAnim.toValue = CATransform3DIdentity
+
+                let fadeAnim = CABasicAnimation(keyPath: "opacity")
+                fadeAnim.fromValue = 0.0
+                fadeAnim.toValue = 1.0
+
+                let group = CAAnimationGroup()
+                group.animations = [moveAnim, fadeAnim]
+                group.duration = 0.28
+                group.timingFunction = timing
+                layer.opacity = 1.0
+                layer.transform = CATransform3DIdentity
+                layer.add(group, forKey: "nekox.split.transition")
+            }
+        }
+
+        // C. Departing panes (lightweight GPU ghost card)
+        if let hostLayer = stageHost.layer {
+            let exitTiming = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+            for (slotID, oldFrame) in previousFrames where currentViews[slotID] == nil {
+                let ghost = CALayer()
+                ghost.frame = oldFrame
+                ghost.backgroundColor = palette.bgTerminal.nsColor.cgColor
+                ghost.cornerRadius = 10
+                ghost.borderWidth = 1.0
+                ghost.borderColor = palette.borderSubtle.nsColor.cgColor
+                ghost.zPosition = 3
+                ghost.opacity = 0.0
+                hostLayer.addSublayer(ghost)
+
+                let outDX: CGFloat
+                let outDY: CGFloat
+                if oldFrame.width < stageBounds.width * 0.85 {
+                    outDX = (oldFrame.midX >= stageBounds.midX) ? 28.0 : -28.0
+                    outDY = 0
+                } else if oldFrame.height < stageBounds.height * 0.85 {
+                    outDX = 0
+                    outDY = (oldFrame.midY >= stageBounds.midY) ? 24.0 : -24.0
+                } else {
+                    outDX = 0
+                    outDY = -10.0
+                }
+
+                let toTransform = Self.centeredTransform(
+                    size: oldFrame.size,
+                    anchorPoint: ghost.anchorPoint,
+                    dx: outDX,
+                    dy: outDY,
+                    sx: 0.95,
+                    sy: 0.95
+                )
+
+                let moveAnim = CABasicAnimation(keyPath: "transform")
+                moveAnim.fromValue = CATransform3DIdentity
+                moveAnim.toValue = toTransform
+
+                let fadeAnim = CABasicAnimation(keyPath: "opacity")
+                fadeAnim.fromValue = 0.78
+                fadeAnim.toValue = 0.0
+
+                let group = CAAnimationGroup()
+                group.animations = [moveAnim, fadeAnim]
+                group.duration = 0.22
+                group.timingFunction = exitTiming
+                group.fillMode = .forwards
+                group.isRemovedOnCompletion = false
+                ghost.add(group, forKey: "nekox.split.exit")
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(240)) { [weak ghost] in
+                    ghost?.removeFromSuperlayer()
+                }
+            }
+        }
     }
 
     private func runEntranceAnimation(
