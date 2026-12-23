@@ -152,15 +152,46 @@ private final class LoadingOverlayView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var visibilityGeneration: UInt64 = 0
+
     func configure(text: String, palette: NekoxThemePalette, visible: Bool) {
         layer?.backgroundColor = palette.bgTerminal.nsColor.withAlphaComponent(0.92).cgColor
         label.stringValue = text
         label.textColor = palette.textSecondary.nsColor
-        isHidden = !visible
+        let targetChanged = (visible && isHidden) || (!visible && !isHidden)
+        if !targetChanged {
+            return
+        }
+        visibilityGeneration &+= 1
+        let gen = visibilityGeneration
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            isHidden = !visible
+            alphaValue = 1.0
+            visible ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
+            return
+        }
         if visible {
+            alphaValue = 0.0
+            isHidden = false
             spinner.startAnimation(nil)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().alphaValue = 1.0
+            }
         } else {
-            spinner.stopAnimation(nil)
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.visibilityGeneration == gen else { return }
+                    self.isHidden = true
+                    self.alphaValue = 1.0
+                    self.spinner.stopAnimation(nil)
+                }
+            })
         }
     }
 }
@@ -207,16 +238,47 @@ private final class ReconnectingPillView: NSView {
         nil
     }
 
+    private var visibilityGeneration: UInt64 = 0
+
     func configure(palette: NekoxThemePalette, visible: Bool) {
         let accent = palette.stateWaiting.nsColor
         layer?.backgroundColor = palette.bgHeader.nsColor.withAlphaComponent(0.92).cgColor
         layer?.borderColor = accent.withAlphaComponent(0.42).cgColor
         label.textColor = accent
-        isHidden = !visible
+        let targetChanged = (visible && isHidden) || (!visible && !isHidden)
+        if !targetChanged {
+            return
+        }
+        visibilityGeneration &+= 1
+        let gen = visibilityGeneration
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            isHidden = !visible
+            alphaValue = 1.0
+            visible ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
+            return
+        }
         if visible {
+            alphaValue = 0.0
+            isHidden = false
             spinner.startAnimation(nil)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().alphaValue = 1.0
+            }
         } else {
-            spinner.stopAnimation(nil)
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.visibilityGeneration == gen else { return }
+                    self.isHidden = true
+                    self.alphaValue = 1.0
+                    self.spinner.stopAnimation(nil)
+                }
+            })
         }
     }
 }
@@ -252,16 +314,50 @@ private final class HoverLinkPillView: NSView {
         nil
     }
 
+    private var visibilityGeneration: UInt64 = 0
+
     func configure(url: String?, palette: NekoxThemePalette) {
         guard let url, !url.isEmpty else {
-            isHidden = true
+            guard !isHidden else { return }
+            visibilityGeneration &+= 1
+            let gen = visibilityGeneration
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                isHidden = true
+                alphaValue = 1.0
+                return
+            }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.visibilityGeneration == gen else { return }
+                    self.isHidden = true
+                    self.alphaValue = 1.0
+                }
+            })
             return
         }
         label.stringValue = url
         label.textColor = palette.textSecondary.nsColor
         layer?.backgroundColor = palette.bgHeader.nsColor.withAlphaComponent(0.94).cgColor
         layer?.borderColor = palette.borderSubtle.nsColor.cgColor
-        isHidden = false
+        if isHidden {
+            visibilityGeneration &+= 1
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                isHidden = false
+                alphaValue = 1.0
+            } else {
+                alphaValue = 0.0
+                isHidden = false
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.16
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    animator().alphaValue = 1.0
+                }
+            }
+        }
     }
 }
 
@@ -344,6 +440,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let emptyPlaceholder = EmptyStagePlaceholderView()
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?
+    private var overlayAnimationGeneration: UInt64 = 0
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
     private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
@@ -496,12 +593,38 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public func setOverlayView(_ overlay: AnyView?) {
         guard isViewLoaded else { return }
         guard let overlay else {
-            overlayHostView.isHidden = true
-            overlayHostingView?.removeFromSuperview()
-            overlayHostingView = nil
+            guard !overlayHostView.isHidden else {
+                overlayHostingView?.removeFromSuperview()
+                overlayHostingView = nil
+                return
+            }
+            overlayAnimationGeneration &+= 1
+            let gen = overlayAnimationGeneration
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                overlayHostView.isHidden = true
+                overlayHostView.alphaValue = 1.0
+                overlayHostingView?.removeFromSuperview()
+                overlayHostingView = nil
+                return
+            }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                overlayHostView.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.overlayAnimationGeneration == gen else { return }
+                    self.overlayHostView.isHidden = true
+                    self.overlayHostView.alphaValue = 1.0
+                    self.overlayHostingView?.removeFromSuperview()
+                    self.overlayHostingView = nil
+                }
+            })
             return
         }
-        overlayHostView.isHidden = false
+
+        let wasHidden = overlayHostView.isHidden
+        overlayAnimationGeneration &+= 1
         if let hosting = overlayHostingView {
             hosting.rootView = overlay
         } else {
@@ -516,6 +639,23 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 hosting.bottomAnchor.constraint(equalTo: overlayHostView.bottomAnchor),
             ])
             overlayHostingView = hosting
+        }
+
+        if wasHidden {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                overlayHostView.alphaValue = 1.0
+                overlayHostView.isHidden = false
+            } else {
+                overlayHostView.alphaValue = 0.0
+                overlayHostView.isHidden = false
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    overlayHostView.animator().alphaValue = 1.0
+                }
+            }
+        } else {
+            overlayHostView.alphaValue = 1.0
         }
     }
 
@@ -1271,8 +1411,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         incomingView.layer?.zPosition = 2
         incomingView.layer?.opacity = 1.0
 
-        let duration: CFTimeInterval = 0.20
-        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let duration: CFTimeInterval = 0.24
+        let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
 
         let inFade = CABasicAnimation(keyPath: "opacity")
         inFade.fromValue = 0.0
@@ -1281,12 +1421,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         let inMove: CABasicAnimation = {
             if direction != 0 {
                 let anim = CABasicAnimation(keyPath: "transform.translation.x")
-                anim.fromValue = direction > 0 ? 16.0 : -16.0
+                anim.fromValue = direction > 0 ? 24.0 : -24.0
                 anim.toValue = 0.0
                 return anim
             } else {
                 let anim = CABasicAnimation(keyPath: "transform.translation.y")
-                anim.fromValue = -8.0
+                anim.fromValue = -12.0
                 anim.toValue = 0.0
                 return anim
             }
@@ -1300,18 +1440,18 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         let outFade = CABasicAnimation(keyPath: "opacity")
         outFade.fromValue = 1.0
-        outFade.toValue = 0.82
+        outFade.toValue = 0.72
 
         let outMove: CABasicAnimation = {
             if direction != 0 {
                 let anim = CABasicAnimation(keyPath: "transform.translation.x")
                 anim.fromValue = 0.0
-                anim.toValue = direction > 0 ? -10.0 : 10.0
+                anim.toValue = direction > 0 ? -12.0 : 12.0
                 return anim
             } else {
                 let anim = CABasicAnimation(keyPath: "transform.translation.y")
                 anim.fromValue = 0.0
-                anim.toValue = 4.0
+                anim.toValue = 6.0
                 return anim
             }
         }()
@@ -1322,7 +1462,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         outGroup.timingFunction = timing
         previousView.layer?.add(outGroup, forKey: "nekox.stage.transition")
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(210)) { [weak self, weak previousView, weak incomingView] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self, weak previousView, weak incomingView] in
             guard let self, self.transitionGeneration == gen else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)

@@ -55,6 +55,9 @@ public struct TabBarView: View {
     public let onCycleAppearance: () -> Void
     public let onOpenThemePicker: (() -> Void)?
 
+    @Namespace private var activeTabNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public init(
         tabs: [TabBarItemModel],
         palette: NekoxThemePalette,
@@ -114,8 +117,17 @@ public struct TabBarView: View {
                             tab: tab,
                             tabIndex: index < 9 ? index + 1 : nil,
                             palette: palette,
+                            activeTabNamespace: activeTabNS,
                             onSelect: { onSelectTab(tab.id) },
                             onClose: { onCloseTab(tab.id) }
+                        )
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .asymmetric(
+                                    insertion: .scale(scale: 0.92).combined(with: .opacity),
+                                    removal: .scale(scale: 0.90).combined(with: .opacity)
+                                )
                         )
                     }
 
@@ -130,6 +142,8 @@ public struct TabBarView: View {
                 }
                 .padding(.vertical, 6)
                 .padding(.trailing, 8)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: tabs.map(\.id))
+                .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12), value: tabs.first(where: \.isActive)?.id)
             }
 
             Spacer(minLength: 8)
@@ -222,7 +236,9 @@ private struct HeaderIconButton: View {
         .buttonStyle(.plain)
         .help(helpText)
         .onHover { hovering in
-            isHovered = hovering
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovered = hovering
+            }
         }
     }
 }
@@ -231,6 +247,7 @@ private struct TabChipView: View {
     let tab: TabBarItemModel
     let tabIndex: Int?
     let palette: NekoxThemePalette
+    let activeTabNamespace: Namespace.ID
     let onSelect: () -> Void
     let onClose: () -> Void
 
@@ -313,7 +330,9 @@ private struct TabChipView: View {
             .buttonStyle(.plain)
             .opacity(tab.isActive || isHovered ? 0.75 : 0)
             .onHover { hovering in
-                isCloseHovered = hovering
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isCloseHovered = hovering
+                }
             }
             .help(tab.kind == .localNative ? "Close Tab (⌘W)" : "Detach Viewer Tab (⌘W)")
         }
@@ -334,7 +353,9 @@ private struct TabChipView: View {
         .animation(.easeOut(duration: 0.20), value: tab.isActive)
         .onTapGesture(perform: onSelect)
         .onHover { hovering in
-            isHovered = hovering
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovered = hovering
+            }
         }
     }
 
@@ -389,6 +410,7 @@ private struct TabChipView: View {
                         ? palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.72 : 0.80)
                         : palette.bgTerminal.swiftUIColor
                 )
+                .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
         } else if isHovered {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.05 : 0.04))

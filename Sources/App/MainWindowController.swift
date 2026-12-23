@@ -648,12 +648,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard isZenMode != collapsed else { return }
         isZenMode = collapsed
         isProgrammaticResize = true
-        sidebarSplitItem.isCollapsed = collapsed
-        if !collapsed {
-            splitViewController.splitView.setPosition(sidebarWidth, ofDividerAt: 0)
-        }
-        DispatchQueue.main.async { [weak self] in
-            self?.isProgrammaticResize = false
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            sidebarSplitItem.isCollapsed = collapsed
+            if !collapsed {
+                splitViewController.splitView.setPosition(sidebarWidth, ofDividerAt: 0)
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.isProgrammaticResize = false
+            }
+        } else {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.24
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.allowsImplicitAnimation = true
+                sidebarSplitItem.animator().isCollapsed = collapsed
+                if !collapsed {
+                    splitViewController.splitView.setPosition(sidebarWidth, ofDividerAt: 0)
+                }
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if !self.isZenMode {
+                        self.splitViewController.splitView.setPosition(self.sidebarWidth, ofDividerAt: 0)
+                    }
+                    self.isProgrammaticResize = false
+                }
+            })
         }
         stageViewController.isZenMode = collapsed
         if collapsed {

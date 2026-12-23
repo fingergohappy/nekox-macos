@@ -148,6 +148,9 @@ public struct TextPromptOverlayView: View {
     public let onConfirm: () -> Void
     public let onCancel: () -> Void
 
+    @Namespace private var backendPickerNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public init(
         model: TextPromptModel,
         palette: NekoxThemePalette,
@@ -245,20 +248,26 @@ public struct TextPromptOverlayView: View {
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 28)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                            .fill(
-                                                isActive
-                                                    ? (isAxon
-                                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.14)
-                                                        : (palette.isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.95)))
-                                                    : Color.clear
-                                            )
+                                        Group {
+                                            if isActive {
+                                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                    .fill(
+                                                        isAxon
+                                                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.14)
+                                                            : (palette.isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.95))
+                                                    )
+                                                    .matchedGeometryEffect(id: "sessionBackendPill", in: backendPickerNS)
+                                            } else {
+                                                Color.clear
+                                            }
+                                        }
                                     )
                                     .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
+                        .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.14), value: model.selectedBackend)
                         .padding(3)
                         .background(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)

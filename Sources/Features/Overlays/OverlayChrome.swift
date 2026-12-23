@@ -41,6 +41,9 @@ public struct OverlayGlassCard<Content: View>: View {
     public var cornerRadius: CGFloat = 14
     private let content: () -> Content
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
+
     public init(
         palette: NekoxThemePalette,
         cornerRadius: CGFloat = 14,
@@ -53,50 +56,64 @@ public struct OverlayGlassCard<Content: View>: View {
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(macOS 26.0, *) {
-            content()
-                .clipShape(shape)
-                .glassEffect(
-                    .regular.tint(
-                        palette.isDark
-                            ? Color.black.opacity(0.18)
-                            : Color.white.opacity(0.22)
-                    ),
-                    in: .rect(cornerRadius: cornerRadius)
-                )
-                .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.42 : 0.14),
-                    radius: 26,
-                    x: 0,
-                    y: 12
-                )
-        } else {
-            content()
-                .background(
-                    ZStack {
-                        shape.fill(.regularMaterial)
-                        shape.fill(
+        Group {
+            if #available(macOS 26.0, *) {
+                content()
+                    .clipShape(shape)
+                    .glassEffect(
+                        .regular.tint(
                             palette.isDark
-                                ? palette.bgSidebar.swiftUIColor.opacity(0.88)
-                                : Color.white.opacity(0.88)
-                        )
-                    }
-                )
-                .clipShape(shape)
-                .overlay(
-                    shape.strokeBorder(
-                        palette.isDark
-                            ? Color.white.opacity(0.11)
-                            : Color.black.opacity(0.09),
-                        lineWidth: 0.5
+                                ? Color.black.opacity(0.18)
+                                : Color.white.opacity(0.22)
+                        ),
+                        in: .rect(cornerRadius: cornerRadius)
                     )
-                )
-                .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
-                    radius: 26,
-                    x: 0,
-                    y: 12
-                )
+                    .shadow(
+                        color: Color.black.opacity(palette.isDark ? 0.42 : 0.14),
+                        radius: 26,
+                        x: 0,
+                        y: 12
+                    )
+            } else {
+                content()
+                    .background(
+                        ZStack {
+                            shape.fill(.regularMaterial)
+                            shape.fill(
+                                palette.isDark
+                                    ? palette.bgSidebar.swiftUIColor.opacity(0.88)
+                                    : Color.white.opacity(0.88)
+                            )
+                        }
+                    )
+                    .clipShape(shape)
+                    .overlay(
+                        shape.strokeBorder(
+                            palette.isDark
+                                ? Color.white.opacity(0.11)
+                                : Color.black.opacity(0.09),
+                            lineWidth: 0.5
+                        )
+                    )
+                    .shadow(
+                        color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
+                        radius: 26,
+                        x: 0,
+                        y: 12
+                    )
+            }
+        }
+        .scaleEffect(appeared || reduceMotion ? 1.0 : 0.96)
+        .offset(y: appeared || reduceMotion ? 0 : -6)
+        .opacity(appeared || reduceMotion ? 1.0 : 0.0)
+        .onAppear {
+            guard !reduceMotion else {
+                appeared = true
+                return
+            }
+            withAnimation(.spring(duration: 0.24, bounce: 0.12)) {
+                appeared = true
+            }
         }
     }
 }

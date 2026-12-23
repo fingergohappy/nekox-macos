@@ -44,6 +44,9 @@ public struct AgentStatusGlyph: View {
     public let palette: NekoxThemePalette
     public var size: CGFloat = 13
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulseExpanded = false
+
     public init(state: AgentState, palette: NekoxThemePalette, size: CGFloat = 13) {
         self.state = state
         self.palette = palette
@@ -55,8 +58,19 @@ public struct AgentStatusGlyph: View {
             switch state {
             case .waiting:
                 Circle()
-                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.14))
+                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.16))
                     .frame(width: size, height: size)
+                    .scaleEffect(reduceMotion ? 1.0 : (pulseExpanded ? 1.28 : 0.92))
+                    .opacity(reduceMotion ? 1.0 : (pulseExpanded ? 0.35 : 0.95))
+                    .onAppear {
+                        guard !reduceMotion else { return }
+                        withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                            pulseExpanded = true
+                        }
+                    }
+                    .onDisappear {
+                        pulseExpanded = false
+                    }
                 Circle()
                     .fill(palette.stateWaiting.swiftUIColor)
                     .frame(width: max(5.5, size * 0.58), height: max(5.5, size * 0.58))
@@ -222,8 +236,12 @@ public struct AgentRowView: View {
         }
         .overlay(rowBorder)
         .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        .animation(.snappy(duration: 0.18), value: isSelected)
+        .animation(.easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
-            isHovered = hovering
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovered = hovering
+            }
         }
         .onTapGesture(count: 2, perform: onCommit)
         .onTapGesture(count: 1, perform: onSelect)
