@@ -1112,6 +1112,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     rootView.wantsLayer = true
                     rootView.translatesAutoresizingMaskIntoConstraints = false
                     stageHost.addSubview(rootView)
+                    rootView.frame = stageHost.bounds
                     NSLayoutConstraint.activate([
                         rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
                         rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
@@ -1187,6 +1188,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         rootView.wantsLayer = true
                         rootView.translatesAutoresizingMaskIntoConstraints = false
                         stageHost.addSubview(rootView)
+                        rootView.frame = stageHost.bounds
                         NSLayoutConstraint.activate([
                             rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
                             rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
@@ -1257,6 +1259,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         rootView.wantsLayer = true
                         rootView.translatesAutoresizingMaskIntoConstraints = false
                         stageHost.addSubview(rootView)
+                        rootView.frame = stageHost.bounds
                         NSLayoutConstraint.activate([
                             rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
                             rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
@@ -1844,54 +1847,28 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         return nil
     }
 
-    private func scheduleCurtainReveal(
-        for view: NSView,
+    private func triggerSlotReflowSettle(
         slot: (any SurfaceSlotHandle)?,
-        palette: NekoxThemePalette
+        onSettled: @escaping @MainActor () -> Void
     ) {
-        if let splitContainer = view as? SplitPaneContainerView {
-            splitContainer.beginReflowCurtain(palette: palette)
-        } else if let singleCard = view as? SinglePaneCardView {
-            singleCard.beginReflowCurtain(palette: palette)
-        } else {
-            return
-        }
-
-        var didReveal = false
-        let revealOnce: @MainActor () -> Void = { [weak view] in
-            guard !didReveal else { return }
-            didReveal = true
-            if let splitContainer = view as? SplitPaneContainerView {
-                splitContainer.endReflowCurtain(animated: true)
-            } else if let singleCard = view as? SinglePaneCardView {
-                singleCard.endReflowCurtain(animated: true)
-            }
-        }
-
-        // Safety fallback so a pane can never remain covered if a remote connection stalls.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1200))
-            revealOnce()
-        }
-
         if let ccSlot = slot as? TmuxCCSlot {
             ccSlot.syncViewportNowAndRehydrate {
-                revealOnce()
+                onSettled()
             }
         } else if let axonSlot = slot as? AxonTerminalSlot {
             axonSlot.syncViewportNowAndWait {
-                revealOnce()
+                onSettled()
             }
         } else if let localSlot = slot as? LocalTerminalSlot {
             localSlot.fitToSize()
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(160))
-                revealOnce()
+                onSettled()
             }
         } else {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(240))
-                revealOnce()
+                onSettled()
             }
         }
     }
@@ -1911,8 +1888,54 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
         let palette = themeRegistry.activePalette
 
+        // Unconditionally cover ALL panes in the transition and lift all curtains in lockstep
+        // only after every pane settles AND the 260ms slide animation completes.
+        let coveredViews = Array(currentViews.values)
+        for view in coveredViews {
+            if let splitContainer = view as? SplitPaneContainerView {
+                splitContainer.beginReflowCurtain(palette: palette)
+            } else if let singleCard = view as? SinglePaneCardView {
+                singleCard.beginReflowCurtain(palette: palette)
+            }
+        }
+
+        var didRevealAll = false
+        let revealAllOnce: @MainActor () -> Void = {
+            guard !didRevealAll else { return }
+            didRevealAll = true
+            for view in coveredViews {
+                if let splitContainer = view as? SplitPaneContainerView {
+                    splitContainer.endReflowCurtain(animated: true)
+                } else if let singleCard = view as? SinglePaneCardView {
+                    singleCard.endReflowCurtain(animated: true)
+                }
+            }
+        }
+
+        var remaining = currentViews.count + 1
+        let markOneSettled: @MainActor () -> Void = {
+            remaining -= 1
+            if remaining <= 0 {
+                revealAllOnce()
+            }
+        }
+
+        // Minimum hold matching the card slide animation so curtains never lift mid-slide.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(260))
+            markOneSettled()
+        }
+
+        // Safety fallback so panes can never remain covered if a remote connection stalls.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1300))
+            revealAllOnce()
+        }
+
         // A. Entering panes & B. Surviving/reflowing panes
         for (slotID, view) in currentViews {
+            triggerSlotReflowSettle(slot: resolveSlot(id: slotID, in: tab), onSettled: markOneSettled)
+
             view.wantsLayer = true
             guard let layer = view.layer else { continue }
             layer.removeAnimation(forKey: "nekox.split.transition")
@@ -1925,8 +1948,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     || abs(oldFrame.minX - newFrame.minX) > 2
                     || abs(oldFrame.minY - newFrame.minY) > 2
                 guard changed else { continue }
-
-                scheduleCurtainReveal(for: view, slot: resolveSlot(id: slotID, in: tab), palette: palette)
 
                 let dx = (oldFrame.midX - newFrame.midX) * 0.45
                 let dy = (oldFrame.midY - newFrame.midY) * 0.45
@@ -1957,8 +1978,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 layer.transform = CATransform3DIdentity
                 layer.add(group, forKey: "nekox.split.transition")
             } else {
-                scheduleCurtainReveal(for: view, slot: resolveSlot(id: slotID, in: tab), palette: palette)
-
                 let dx: CGFloat
                 let dy: CGFloat
                 if newFrame.width < stageBounds.width * 0.85 {

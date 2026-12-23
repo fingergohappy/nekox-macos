@@ -215,14 +215,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 let waitStart = ContinuousClock.now
                 while !self.didTerminate {
                     let now = ContinuousClock.now
-                    if waitStart.duration(to: now) >= .milliseconds(900) {
+                    if waitStart.duration(to: now) >= .milliseconds(950) {
                         break
                     }
                     if self.outputSequence > beforeSeq {
-                        if let last = self.lastOutputAt, last.duration(to: now) >= .milliseconds(110) {
+                        if let last = self.lastOutputAt, last.duration(to: now) >= .milliseconds(150) {
                             break
                         }
-                    } else if waitStart.duration(to: now) >= .milliseconds(220) {
+                    } else if waitStart.duration(to: now) >= .milliseconds(300) {
                         break
                     }
                     try? await Task.sleep(for: .milliseconds(20))

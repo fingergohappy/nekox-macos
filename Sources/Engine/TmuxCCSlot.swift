@@ -367,10 +367,6 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             onSettled?()
             return
         }
-        guard managesWindowSize else {
-            onSettled?()
-            return
-        }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
         isSyncingSplitViewport = true
@@ -396,29 +392,36 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             self.resizeDebounceTask?.cancel()
             self.resizeDebounceTask = nil
             let snap = self.ioBridge.snapshot()
-            if let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 {
-                let beforeSeq = self.ioBridge.outputSnapshot().seq
-                await conn.setPaneViewportSizeAndWait(paneID: snap.paneID, columns: snap.columns, rows: snap.rows)
-                let waitStart = ContinuousClock.now
-                while !self.didTerminate {
-                    let now = ContinuousClock.now
-                    if waitStart.duration(to: now) >= .milliseconds(900) {
-                        break
-                    }
-                    let out = self.ioBridge.outputSnapshot()
-                    if out.seq > beforeSeq {
-                        if let last = out.lastOutputAt, last.duration(to: now) >= .milliseconds(110) {
-                            break
-                        }
-                    } else if waitStart.duration(to: now) >= .milliseconds(220) {
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(20))
+            let beforeSeq = self.ioBridge.outputSnapshot().seq
+            if self.managesWindowSize {
+                if let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 {
+                    await conn.setPaneViewportSizeAndWait(paneID: snap.paneID, columns: snap.columns, rows: snap.rows)
                 }
-                if !self.didTerminate {
+            } else {
+                // Native tmux split: TabSurfacePool.syncSplitSizes sends setSplitWindowLayoutSize.
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            let waitStart = ContinuousClock.now
+            while !self.didTerminate {
+                let now = ContinuousClock.now
+                if waitStart.duration(to: now) >= .milliseconds(950) {
+                    break
+                }
+                let out = self.ioBridge.outputSnapshot()
+                if out.seq > beforeSeq {
+                    if let last = out.lastOutputAt, last.duration(to: now) >= .milliseconds(150) {
+                        break
+                    }
+                } else if waitStart.duration(to: now) >= .milliseconds(300) {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            if !self.didTerminate {
+                if self.managesWindowSize {
                     await self.rehydrate()
-                    try? await Task.sleep(for: .milliseconds(32))
                 }
+                try? await Task.sleep(for: .milliseconds(32))
             }
         }
     }
