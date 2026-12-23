@@ -259,6 +259,9 @@ public final class TabSurfacePool {
             if let cc = slot as? TmuxCCSlot, cc.lastViewportSize.columns >= 2, cc.lastViewportSize.rows >= 2 {
                 return cc.lastViewportSize
             }
+            if let local = slot as? LocalTerminalSlot, local.lastViewportSize.columns >= 2, local.lastViewportSize.rows >= 2 {
+                return local.lastViewportSize
+            }
         }
         for tab in tabs where tab.paneCount == 1 {
             if let axon = tab.tmuxSlot as? AxonTerminalSlot, axon.lastViewportSize.columns >= 2, axon.lastViewportSize.rows >= 2 {
@@ -266,6 +269,9 @@ public final class TabSurfacePool {
             }
             if let cc = tab.tmuxSlot as? TmuxCCSlot, cc.lastViewportSize.columns >= 2, cc.lastViewportSize.rows >= 2 {
                 return cc.lastViewportSize
+            }
+            if let local = tab.focusedLocalSlot as? LocalTerminalSlot, local.lastViewportSize.columns >= 2, local.lastViewportSize.rows >= 2 {
+                return local.lastViewportSize
             }
         }
         for slot in previewSlotsByHost.values {

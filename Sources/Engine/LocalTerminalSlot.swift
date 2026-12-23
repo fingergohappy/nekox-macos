@@ -11,6 +11,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     public let terminalView: TerminalView
     public var nsView: NSView? { terminalView }
     public var isLoading: Bool { false }
+    public private(set) var lastViewportSize: (columns: Int, rows: Int) = (0, 0)
 
     public var onTitleChange: ((String) -> Void)?
     public var onWorkingDirectoryChange: ((String) -> Void)?
@@ -73,7 +74,14 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
             write: { data in
                 processBox.get()?.write(data)
             },
-            resize: { viewport in
+            resize: { [weak self] viewport in
+                let cols = Int(viewport.columns)
+                let rows = Int(viewport.rows)
+                if cols >= 2 && rows >= 2 {
+                    Task { @MainActor [weak self] in
+                        self?.lastViewportSize = (cols, rows)
+                    }
+                }
                 let widthPx = UInt16(min(viewport.widthPixels, UInt32(UInt16.max)))
                 let heightPx = UInt16(min(viewport.heightPixels, UInt32(UInt16.max)))
                 processBox.get()?.resize(

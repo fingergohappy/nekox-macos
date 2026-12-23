@@ -634,6 +634,52 @@ final class AxonIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testLastKnownViewportPrefersActiveSinglePaneSlot() {
+        let controller = TerminalController(
+            configuration: ThemePresets.baseGhosttyConfiguration,
+            theme: ThemeRegistry().terminalTheme
+        )
+        let endpoint = AxonEndpoint.unixSocket(path: "/tmp/unused-axon.sock")
+        final class ViewportFactory: TabSurfaceSlotFactory {
+            let controller: TerminalController
+            let endpoint: AxonEndpoint
+            init(controller: TerminalController, endpoint: AxonEndpoint) {
+                self.controller = controller
+                self.endpoint = endpoint
+            }
+            func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                LocalTerminalSlot(controller: controller, initialTitle: initialTitle)
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                AxonTerminalSlot(
+                    deckID: deckID,
+                    target: item,
+                    controller: controller,
+                    endpoint: endpoint,
+                    initialViewport: (columns: 152, rows: 44)
+                )
+            }
+        }
+        let pool = TabSurfacePool(slotFactory: ViewportFactory(controller: controller, endpoint: endpoint))
+        let localTab = pool.newLocalTab()
+        defer { pool.terminateAll() }
+        XCTAssertEqual(localTab.focusedLocalSlot is LocalTerminalSlot, true)
+        XCTAssertNil(pool.lastKnownSinglePaneViewport)
+
+        let axonItem = AgentItem(
+            key: "alpha:p-vp2",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-vp2", session: "demo", backendKind: .native),
+            provider: .agy,
+            state: .idle,
+            displayName: "vp"
+        )
+        _ = pool.commit(item: axonItem, activate: true)
+        let vp = pool.lastKnownSinglePaneViewport
+        XCTAssertEqual(vp?.columns, 152)
+        XCTAssertEqual(vp?.rows, 44)
+    }
+
+    @MainActor
     func testAxonUnreadProjectionAndMarkReadWithZeroDoneRev() async throws {
         // Test AxonTopologyProjector optimistic markPaneRead clears unreadDone and .done -> .idle
         var projector = AxonTopologyProjector()

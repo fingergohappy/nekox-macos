@@ -352,6 +352,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var fadingOutSplitView: NSView?
     private var currentActiveStageView: NSView?
     private var transitionGeneration: UInt64 = 0
+    private var pendingRevealView: NSView?
+    private var pendingRevealPreviousView: NSView?
+    private var pendingRevealPreviousWasSplit: Bool = false
+    private var pendingRevealSlotID: UUID?
+    private var pendingRevealTask: Task<Void, Never>?
+    private var isSettlingPendingReveal: Bool = false
     private var mountedSlotID: UUID?
     private var mountedTabID: UUID?
     private var mountedLocalRoot: SplitNode<UUID>?
@@ -521,6 +527,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         loadingDelayTask = nil
         reconnectingDelayTask?.cancel()
         reconnectingDelayTask = nil
+        cancelPendingReveal()
         transitionGeneration &+= 1
         fadingOutSplitView?.removeFromSuperview()
         fadingOutSplitView = nil
@@ -724,6 +731,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             loadingDelayTask = nil
             reconnectingDelayTask?.cancel()
             reconnectingDelayTask = nil
+            cancelPendingReveal()
             transitionGeneration &+= 1
             fadingOutSplitView?.removeFromSuperview()
             fadingOutSplitView = nil
@@ -927,11 +935,22 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
         }
 
+        let isIncomingLoading: Bool = {
+            if tab.kind != .localNative, let mountedSlotID,
+               let activeSlot = pool.activeSlot(for: tab), activeSlot.id == mountedSlotID
+            {
+                return activeSlot.isLoading
+            }
+            return false
+        }()
+
         applyStageTransition(
             from: previousStageView,
             to: incomingStageView,
             previousWasSplit: previousStageView != nil && previousStageView === previousSplitView,
-            detachedSplit: detachedSplitForFade
+            detachedSplit: detachedSplitForFade,
+            isIncomingLoading: isIncomingLoading,
+            incomingSlotID: mountedSlotID
         )
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
@@ -946,29 +965,86 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
+    private func cancelPendingReveal() {
+        pendingRevealTask?.cancel()
+        pendingRevealTask = nil
+        if let pending = pendingRevealView {
+            pending.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            pending.layer?.opacity = 1.0
+            pending.layer?.zPosition = 0
+        }
+        pendingRevealView = nil
+        pendingRevealPreviousView = nil
+        pendingRevealPreviousWasSplit = false
+        pendingRevealSlotID = nil
+        isSettlingPendingReveal = false
+    }
+
     private func applyStageTransition(
         from previousView: NSView?,
         to incomingView: NSView?,
         previousWasSplit: Bool,
-        detachedSplit: NSView?
+        detachedSplit: NSView?,
+        isIncomingLoading: Bool,
+        incomingSlotID: UUID?
     ) {
         currentActiveStageView = incomingView
 
-        if let prevFade = fadingOutSplitView, prevFade !== detachedSplit {
-            prevFade.removeFromSuperview()
-            fadingOutSplitView = nil
-        }
-
         guard let incomingView else {
+            cancelPendingReveal()
+            if let prevFade = fadingOutSplitView {
+                prevFade.removeFromSuperview()
+                fadingOutSplitView = nil
+            }
             detachedSplit?.removeFromSuperview()
             return
         }
 
+        // If this incoming view is already waiting for its first hydrated frame, keep holding it invisibly.
+        if incomingView === pendingRevealView {
+            if isIncomingLoading {
+                incomingView.isHidden = false
+                incomingView.layer?.opacity = 0.0
+                incomingView.layer?.zPosition = 2
+                return
+            }
+            return
+        }
+
+        // If the previous view was a cold tab still hidden at opacity=0, keep the originally visible view underneath.
+        let replacingUnrevealed = (previousView != nil && previousView === pendingRevealView)
+        let effectivePreviousView = replacingUnrevealed ? pendingRevealPreviousView : previousView
+        let effectivePreviousWasSplit = replacingUnrevealed ? pendingRevealPreviousWasSplit : previousWasSplit
+        let previousHiddenCold = replacingUnrevealed ? pendingRevealView : nil
+
+        pendingRevealTask?.cancel()
+        pendingRevealTask = nil
+        pendingRevealView = nil
+        pendingRevealPreviousView = nil
+        pendingRevealPreviousWasSplit = false
+        pendingRevealSlotID = nil
+        isSettlingPendingReveal = false
+
+        if let hiddenCold = previousHiddenCold, hiddenCold !== incomingView {
+            hiddenCold.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            hiddenCold.layer?.opacity = 1.0
+            hiddenCold.layer?.zPosition = 0
+            hiddenCold.isHidden = true
+        }
+
+        if let prevFade = fadingOutSplitView,
+           prevFade !== detachedSplit,
+           prevFade !== effectivePreviousView
+        {
+            prevFade.removeFromSuperview()
+            fadingOutSplitView = nil
+        }
+
         incomingView.wantsLayer = true
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        guard let previousView,
-              previousView !== incomingView,
-              previousView.superview === stageHost,
+        guard let effectivePreviousView,
+              effectivePreviousView !== incomingView,
+              effectivePreviousView.superview === stageHost,
               !reduceMotion
         else {
             detachedSplit?.removeFromSuperview()
@@ -979,6 +1055,130 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             return
         }
 
+        if isIncomingLoading {
+            // Hold cold card mounted & unhidden at opacity=0 so Metal renders hydration bytes off-screen before fading in.
+            transitionGeneration &+= 1
+            let gen = transitionGeneration
+
+            effectivePreviousView.wantsLayer = true
+            effectivePreviousView.isHidden = false
+            effectivePreviousView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            effectivePreviousView.layer?.opacity = 1.0
+            effectivePreviousView.layer?.zPosition = 1
+
+            if effectivePreviousWasSplit {
+                fadingOutSplitView = detachedSplit ?? effectivePreviousView
+            } else {
+                detachedSplit?.removeFromSuperview()
+            }
+
+            incomingView.isHidden = false
+            incomingView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            incomingView.layer?.zPosition = 2
+            incomingView.layer?.opacity = 0.0
+
+            pendingRevealView = incomingView
+            pendingRevealPreviousView = effectivePreviousView
+            pendingRevealPreviousWasSplit = effectivePreviousWasSplit
+            pendingRevealSlotID = incomingSlotID
+
+            // Safety fallback: reveal loading overlay if cold handshake exceeds 300ms.
+            pendingRevealTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, let self, self.transitionGeneration == gen else { return }
+                self.pendingRevealTask = nil
+                self.revealPendingIncomingView(animated: true)
+            }
+            return
+        }
+
+        runCrossfade(
+            from: effectivePreviousView,
+            to: incomingView,
+            previousWasSplit: effectivePreviousWasSplit,
+            detachedSplit: detachedSplit
+        )
+    }
+
+    private func completePendingRevealIfReady() {
+        guard !isSettlingPendingReveal,
+              pendingRevealView != nil,
+              let slotID = pendingRevealSlotID,
+              let tab = pool.activeTab,
+              let slot = pool.activeSlot(for: tab),
+              slot.id == slotID,
+              !slot.isLoading
+        else { return }
+
+        isSettlingPendingReveal = true
+        pendingRevealTask?.cancel()
+        transitionGeneration &+= 1
+        let gen = transitionGeneration
+        // Wait 2 vsync frames (~32ms) so Ghostty draws the hydrated frame behind opacity=0 before fading in.
+        pendingRevealTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(32))
+            guard !Task.isCancelled, let self, self.transitionGeneration == gen else { return }
+            self.pendingRevealTask = nil
+            self.revealPendingIncomingView(animated: true)
+        }
+    }
+
+    private func revealPendingIncomingView(animated: Bool) {
+        guard let incomingView = pendingRevealView else { return }
+        let previousView = pendingRevealPreviousView
+        let previousWasSplit = pendingRevealPreviousWasSplit
+        let detached = previousWasSplit ? fadingOutSplitView : nil
+
+        pendingRevealTask?.cancel()
+        pendingRevealTask = nil
+        pendingRevealView = nil
+        pendingRevealPreviousView = nil
+        pendingRevealPreviousWasSplit = false
+        pendingRevealSlotID = nil
+        isSettlingPendingReveal = false
+
+        guard animated,
+              let previousView,
+              previousView !== incomingView,
+              previousView.superview === stageHost
+        else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            incomingView.layer?.opacity = 1.0
+            incomingView.layer?.zPosition = 1
+            if let previousView {
+                previousView.layer?.zPosition = 0
+                previousView.layer?.opacity = 1.0
+                if previousWasSplit {
+                    previousView.removeFromSuperview()
+                    if fadingOutSplitView === previousView {
+                        fadingOutSplitView = nil
+                    }
+                } else if previousView !== currentActiveStageView {
+                    previousView.isHidden = true
+                }
+            }
+            CATransaction.commit()
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        runCrossfade(
+            from: previousView,
+            to: incomingView,
+            previousWasSplit: previousWasSplit,
+            detachedSplit: detached
+        )
+        CATransaction.commit()
+    }
+
+    private func runCrossfade(
+        from previousView: NSView,
+        to incomingView: NSView,
+        previousWasSplit: Bool,
+        detachedSplit: NSView?
+    ) {
         transitionGeneration &+= 1
         let gen = transitionGeneration
 
@@ -1030,6 +1230,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     private func updateLoadingOverlay() {
         guard isViewLoaded else { return }
+        completePendingRevealIfReady()
         let palette = themeRegistry.activePalette
         guard let tab = pool.activeTab, tab.kind != .localNative else {
             loadingDelayTask?.cancel()

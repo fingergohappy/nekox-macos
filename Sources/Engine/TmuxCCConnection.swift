@@ -730,18 +730,22 @@ public actor TmuxCCConnection {
            vp.rows > 1,
            let current = meta,
            current.windowPanes <= 1,
-           let winID = current.windowID,
-           (current.windowWidth != vp.columns || current.windowHeight != vp.rows)
+           let winID = current.windowID
         {
-            sendResizeCommand(windowID: winID, columns: vp.columns, rows: vp.rows, key: winID)
-            try? await Task.sleep(for: .milliseconds(120))
-            if let refreshed = await fetchHydrationMeta(paneID: paneID) {
-                meta = refreshed
-            }
-            // Drop pre-capture SIGWINCH redraw chunks so they aren't replayed on top of the post-resize snapshot.
-            if var sub = subscribers[tokenID] {
-                sub.bufferedChunks.removeAll(keepingCapacity: true)
-                subscribers[tokenID] = sub
+            if current.windowWidth != vp.columns || current.windowHeight != vp.rows {
+                sendResizeCommand(windowID: winID, columns: vp.columns, rows: vp.rows, key: winID)
+                try? await Task.sleep(for: .milliseconds(160))
+                if let refreshed = await fetchHydrationMeta(paneID: paneID) {
+                    meta = refreshed
+                }
+                // Drop pre-capture SIGWINCH redraw chunks so they aren't replayed on top of the post-resize snapshot.
+                if var sub = subscribers[tokenID] {
+                    sub.bufferedChunks.removeAll(keepingCapacity: true)
+                    subscribers[tokenID] = sub
+                }
+            } else {
+                // Record confirmed matching size so immediate post-subscribe setPaneViewportSize deduplicates.
+                lastSentWindowSizes[winID] = (current.windowWidth, current.windowHeight)
             }
         }
 
