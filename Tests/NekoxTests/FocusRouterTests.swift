@@ -48,6 +48,8 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_L, mods: [.control, .option], charsIgnoringMods: "l"), .focusSplitRight),
             (snap(kVK_ANSI_Q, mods: [.control, .option], charsIgnoringMods: "q"), .closeSplitPane),
             (snap(kVK_ANSI_Z, mods: [.control, .option], charsIgnoringMods: "z"), .toggleSplitZoom),
+            (snap(kVK_ANSI_P, mods: [.control, .option], charsIgnoringMods: "p"), .pullPane),
+            (snap(kVK_ANSI_B, mods: [.control, .option], charsIgnoringMods: "b"), .undockSplitPane),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),
             (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .openSearchPalette),
             (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .openAttentionQueue),
@@ -307,5 +309,20 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertNil(FocusRouter.route(snap(kVK_Escape, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
         XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
         XCTAssertNil(FocusRouter.route(snap(kVK_Tab, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
+
+        // pullPane overlay: Tab cycles direction, Cmd+Arrow docks immediately overriding global tab switch.
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.pullPane)), .overlayCycleDirection)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.pullPane)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.pullPane)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control]), zone: .overlay(.pullPane)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control]), zone: .overlay(.pullPane)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Return), zone: .overlay(.pullPane)), .overlayConfirm)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.pullPane)), .overlayDismiss)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_LeftArrow, mods: [.command]), zone: .overlay(.pullPane)), .overlayDockDirection(.left))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_RightArrow, mods: [.command]), zone: .overlay(.pullPane)), .overlayDockDirection(.right))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow, mods: [.command]), zone: .overlay(.pullPane)), .overlayDockDirection(.top))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow, mods: [.command]), zone: .overlay(.pullPane)), .overlayDockDirection(.bottom))
+        XCTAssertNil(FocusRouter.route(snap(kVK_LeftArrow, mods: [.command], hasMarkedText: true), zone: .overlay(.pullPane)))
+        XCTAssertNil(FocusRouter.route(snap(kVK_Tab, hasMarkedText: true), zone: .overlay(.pullPane)))
     }
 }

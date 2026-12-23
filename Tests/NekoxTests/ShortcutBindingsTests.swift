@@ -119,6 +119,8 @@ final class ShortcutBindingsTests: XCTestCase {
             (.focusSplitRight, "ctrl+opt+l"),
             (.closeSplitPane, "ctrl+opt+q"),
             (.toggleSplitZoom, "ctrl+opt+z"),
+            (.pullPane, "ctrl+opt+p"),
+            (.undockSplitPane, "ctrl+opt+b"),
         ]
         for (action, raw) in expected {
             let shortcut = try XCTUnwrap(KeyShortcut(parsing: raw))

@@ -4,6 +4,7 @@ import Foundation
 
 public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case search
+    case pullPane
     case attentionQueue
     case agentLauncher
     case renameAgent
@@ -19,7 +20,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
 
     public var isTextInput: Bool {
         switch self {
-        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
+        case .search, .pullPane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             true
         case .attentionQueue, .agentLauncher, .killConfirm, .hiddenManager, .help, .themePicker:
             false
@@ -55,6 +56,8 @@ public enum FocusAction: Equatable, Sendable {
     case focusSplitRight
     case closeSplitPane
     case toggleSplitZoom
+    case pullPane
+    case undockSplitPane
     case openSearchPalette
     case openAttentionQueue
     case openSettings
@@ -114,6 +117,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlayThemeSearch
     case overlayThemeToggleSearch
     case overlayToggleSessionBackend
+    case overlayCycleDirection
+    case overlayDockDirection(DockSplitPosition)
     case overlaySearchNextAttention
     case overlayHiddenDelete
     case overlayHiddenAddRule(HiddenRuleKind)
@@ -235,6 +240,19 @@ public final class FocusRouter {
         zone: FocusZone,
         shortcuts: ShortcutRegistry = .empty
     ) -> FocusAction? {
+        if zone == .overlay(.pullPane) {
+            let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+            let mods = snapshot.modifierFlags.intersection(relevant)
+            if mods == [.command] {
+                switch Int(snapshot.keyCode) {
+                case kVK_LeftArrow: return snapshot.hasMarkedText ? nil : .overlayDockDirection(.left)
+                case kVK_RightArrow: return snapshot.hasMarkedText ? nil : .overlayDockDirection(.right)
+                case kVK_UpArrow: return snapshot.hasMarkedText ? nil : .overlayDockDirection(.top)
+                case kVK_DownArrow: return snapshot.hasMarkedText ? nil : .overlayDockDirection(.bottom)
+                default: break
+                }
+            }
+        }
         if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts) {
             return global
         }
@@ -288,6 +306,8 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_L || lowerChar == "l" { return .focusSplitRight }
             if keyCode == kVK_ANSI_Q || lowerChar == "q" { return .closeSplitPane }
             if keyCode == kVK_ANSI_Z || lowerChar == "z" { return .toggleSplitZoom }
+            if keyCode == kVK_ANSI_P || lowerChar == "p" { return .pullPane }
+            if keyCode == kVK_ANSI_B || lowerChar == "b" { return .undockSplitPane }
             return nil
         }
 
@@ -352,12 +372,14 @@ public final class FocusRouter {
                     return .overlayDismiss
                 case kVK_Return, kVK_ANSI_KeypadEnter:
                     return kind == .settings ? nil : .overlayConfirm
-                case kVK_UpArrow where kind == .search:
+                case kVK_UpArrow where kind == .search || kind == .pullPane:
                     return .overlayMoveUp
-                case kVK_DownArrow where kind == .search:
+                case kVK_DownArrow where kind == .search || kind == .pullPane:
                     return .overlayMoveDown
                 case kVK_Tab where kind == .search:
                     return .overlaySearchNextAttention
+                case kVK_Tab where kind == .pullPane:
+                    return .overlayCycleDirection
                 case kVK_Tab where kind == .themePickerSearch:
                     return .overlayThemeToggleSearch
                 case kVK_Tab where kind == .newSession:
@@ -370,6 +392,9 @@ public final class FocusRouter {
                     if kind == .search && lowerChar == "\t" {
                         return .overlaySearchNextAttention
                     }
+                    if kind == .pullPane && lowerChar == "\t" {
+                        return .overlayCycleDirection
+                    }
                     if kind == .themePickerSearch && lowerChar == "\t" {
                         return .overlayThemeToggleSearch
                     }
@@ -379,7 +404,7 @@ public final class FocusRouter {
                     return nil
                 }
             }
-            if (kind == .search || kind == .themePickerSearch) && mods == [.control] {
+            if (kind == .search || kind == .pullPane || kind == .themePickerSearch) && mods == [.control] {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
@@ -500,7 +525,7 @@ public final class FocusRouter {
                 }
             }
 
-        case .search, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
+        case .search, .pullPane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             return nil
         }
     }

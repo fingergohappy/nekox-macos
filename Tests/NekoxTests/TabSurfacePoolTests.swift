@@ -448,4 +448,91 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(macSlot?.terminateCount, 0)
         XCTAssertNil(pool.previewSlotsByHost["mac"])
     }
+
+    func testDockAndUndockCrossHostPanesWithoutKillingPrimary() throws {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+
+        let hostA = HostConfig(id: "linux", label: "linux", ssh: "linux")
+        let hostB = HostConfig(id: "mini", label: "mini", ssh: "mini")
+        let primaryItem = makeItem(hostID: "linux", paneID: "%1", title: "primary")
+        let axonItem = AgentItem(
+            key: "mini:p-9",
+            pane: PaneInfo(hostID: "mini", hostLabel: "mini", paneID: "p-9", session: "agents", backendKind: .native),
+            provider: .agy,
+            state: .running,
+            displayName: "axon-agent"
+        )
+
+        // Start from a preview tab; docking must promote it to committedTmux first.
+        let previewTab = pool.preview(item: primaryItem)
+        XCTAssertEqual(previewTab.kind, .preview)
+
+        let pulledSlot = try XCTUnwrap(pool.dockPane(item: axonItem, position: .left, in: previewTab.id) as? MockSurfaceSlot)
+        let activeTab = try XCTUnwrap(pool.activeTab)
+        XCTAssertEqual(activeTab.kind, .committedTmux)
+        XCTAssertTrue(activeTab.isDockedComposite)
+        XCTAssertEqual(activeTab.paneCount, 2)
+        XCTAssertEqual(pool.dockedItemKeys(in: activeTab), ["linux:%1", "mini:p-9"])
+
+        // Docked left puts pulled pane first and focuses it.
+        let tree = try XCTUnwrap(activeTab.dockedSplitTree)
+        XCTAssertEqual(tree.paneIDs.first, pulledSlot.id)
+        XCTAssertEqual(tree.focusedPaneID, pulledSlot.id)
+
+        // Re-docking an already-docked item focuses instead of duplicating.
+        let dup = pool.dockPane(item: axonItem, position: .right, in: activeTab.id)
+        XCTAssertTrue(dup === pulledSlot)
+        XCTAssertEqual(activeTab.paneCount, 2)
+
+        // Undocking the pulled pane terminates ONLY its local viewer and collapses back to primary.
+        let primarySlot = try XCTUnwrap(activeTab.tmuxSlot as? MockSurfaceSlot)
+        XCTAssertTrue(pool.undockPane(paneID: pulledSlot.id, in: activeTab.id))
+        XCTAssertEqual(pulledSlot.terminateCount, 1)
+        XCTAssertEqual(primarySlot.terminateCount, 0)
+        XCTAssertFalse(activeTab.isDockedComposite)
+        XCTAssertEqual(activeTab.paneCount, 1)
+        XCTAssertEqual(activeTab.itemKey, "linux:%1")
+
+        // Dock again and verify undocking the ORIGINAL primary promotes the pulled pane cleanly.
+        let pulledAgain = try XCTUnwrap(pool.dockPane(item: axonItem, position: .right, in: activeTab.id) as? MockSurfaceSlot)
+        XCTAssertTrue(pool.undockPane(paneID: primarySlot.id, in: activeTab.id))
+        XCTAssertEqual(primarySlot.terminateCount, 1)
+        XCTAssertEqual(pulledAgain.terminateCount, 0)
+        XCTAssertFalse(activeTab.isDockedComposite)
+        XCTAssertTrue(activeTab.tmuxSlot === pulledAgain)
+        XCTAssertEqual(activeTab.itemKey, "mini:p-9")
+
+        // Dock primary back and verify syncSnapshots auto-undocks a vanished pane on an online host.
+        let reDocked = try XCTUnwrap(pool.dockPane(item: primaryItem, position: .left, in: activeTab.id) as? MockSurfaceSlot)
+        XCTAssertTrue(activeTab.isDockedComposite)
+        let closedAny = pool.syncSnapshots([
+            HostSnapshot(host: hostA, online: true, items: []), // primaryItem vanished
+            HostSnapshot(host: hostB, online: true, items: [axonItem]),
+        ], hiddenStore: HiddenStore())
+        XCTAssertTrue(closedAny)
+        XCTAssertEqual(reDocked.terminateCount, 1)
+        XCTAssertFalse(activeTab.isDockedComposite)
+        XCTAssertEqual(activeTab.itemKey, "mini:p-9")
+    }
+
+    @MainActor
+    func testPullPaneModelFiltersAndCyclesDirection() {
+        let a = ProjectedItem(item: makeItem(hostID: "linux", paneID: "%1", title: "alpha-agent"))
+        let b = ProjectedItem(item: makeItem(hostID: "mini", paneID: "%2", title: "beta-shell"))
+        let model = PullPaneModel(items: [a, b])
+        XCTAssertEqual(model.position, .right)
+        model.cyclePosition()
+        XCTAssertEqual(model.position, .left)
+        model.cyclePosition()
+        XCTAssertEqual(model.position, .bottom)
+        model.cyclePosition()
+        XCTAssertEqual(model.position, .top)
+        model.cyclePosition()
+        XCTAssertEqual(model.position, .right)
+
+        model.updateQuery("beta")
+        XCTAssertEqual(model.results.count, 1)
+        XCTAssertEqual(model.selectedItem()?.key, "mini:%2")
+    }
 }

@@ -73,6 +73,14 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.performSplit(axis: .vertical)
     }
 
+    @objc private func pullPaneAction(_: Any?) {
+        mainWindowController?.openPullPaneOverlay()
+    }
+
+    @objc private func undockSplitPaneAction(_: Any?) {
+        mainWindowController?.undockActiveSplitPane()
+    }
+
     @objc private func closePaneOrTabAction(_: Any?) {
         if let keyWindow = NSApp.keyWindow, keyWindow !== mainWindowController?.window {
             keyWindow.performClose(nil)
@@ -196,6 +204,22 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         splitV.keyEquivalentModifierMask = [.control, .option]
         splitV.target = self
         shortcutMenuItems[.splitVertical] = splitV
+        let pullPane = shellMenu.addItem(
+            withTitle: L10n.s("拉入 Pane 并排…", "Pull Pane into Split…"),
+            action: #selector(pullPaneAction(_:)),
+            keyEquivalent: "p"
+        )
+        pullPane.keyEquivalentModifierMask = [.control, .option]
+        pullPane.target = self
+        shortcutMenuItems[.pullPane] = pullPane
+        let undockPane = shellMenu.addItem(
+            withTitle: L10n.s("移出并排 Pane", "Undock Split Pane"),
+            action: #selector(undockSplitPaneAction(_:)),
+            keyEquivalent: "b"
+        )
+        undockPane.keyEquivalentModifierMask = [.control, .option]
+        undockPane.target = self
+        shortcutMenuItems[.undockSplitPane] = undockPane
         shellMenu.addItem(.separator())
         let closeItem = shellMenu.addItem(
             withTitle: L10n.s("关闭分屏或标签页", "Close Pane or Tab"),

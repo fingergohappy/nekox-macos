@@ -96,6 +96,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private enum ActiveOverlay {
         case search(SearchPaletteModel)
+        case pullPane(PullPaneModel)
         case attentionQueue(AttentionQueueModel)
         case agentLauncher(AgentLauncherModel)
         case killConfirm(KillConfirmModel)
@@ -107,6 +108,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         @MainActor var kind: OverlayKind {
             switch self {
             case .search: .search
+            case .pullPane: .pullPane
             case .attentionQueue: .attentionQueue
             case .agentLauncher: .agentLauncher
             case .killConfirm: .killConfirm
@@ -522,11 +524,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func markActiveTabReadIfNeeded() {
-        guard let tab = tabPool.activeTab,
-              tab.kind != .localNative,
-              tab.kind != .preview
-        else { return }
+        guard let tab = tabPool.activeTab else { return }
         let targetKey: String? = {
+            if let focusedSlot = tab.focusedDockedSlot as? any TmuxSlotHandle {
+                return focusedSlot.target.key
+            }
+            guard tab.kind != .localNative, tab.kind != .preview else { return nil }
             if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
                let hostID = tab.item?.pane.hostID
             {
@@ -560,8 +563,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func syncSidebarSelectionToActiveTab() {
-        guard let tab = tabPool.activeTab, tab.kind != .localNative else { return }
+        guard let tab = tabPool.activeTab else { return }
         let targetKey: String? = {
+            if let focusedDocked = tab.focusedDockedSlot as? any TmuxSlotHandle {
+                return focusedDocked.target.key
+            }
+            guard tab.kind != .localNative else { return nil }
             if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
                let hostID = tab.item?.pane.hostID
             {
@@ -629,6 +636,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         guard focusZone == .terminal, let tab = tabPool.activeTab else { return }
 
+        if let dockedTree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
+            guard let target = dockedTree.neighborPane(in: direction) else { return }
+            tab.zoomedDockedPaneID = nil
+            tabPool.focusDockedPane(paneID: target, in: tab.id)
+            tabPool.syncVisibility()
+            stageViewController.refreshUI()
+            stageViewController.focusActiveTerminal()
+            syncSidebarSelectionToActiveTab()
+            return
+        }
+
         if tab.kind == .localNative {
             guard let tree = tab.splitTree, let target = tree.neighborPane(in: direction) else { return }
             tab.zoomedLocalPaneID = nil
@@ -683,6 +701,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public func closeActiveSplitPane() {
         clearOverlayState()
         guard let tab = tabPool.activeTab else { return }
+        if tab.isDockedComposite {
+            undockActiveSplitPane()
+            return
+        }
         tab.zoomedLocalPaneID = nil
         tab.zoomedRemotePaneID = nil
 
@@ -728,8 +750,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    public func undockActiveSplitPane() {
+        clearOverlayState()
+        guard let tab = tabPool.activeTab, let tree = tab.dockedSplitTree else { return }
+        tabPool.undockPane(paneID: tree.focusedPaneID, in: tab.id)
+        stageViewController.refreshUI()
+        if tabPool.activeTab == nil && focusZone == .terminal {
+            focusSidebar()
+        } else {
+            syncSidebarSelectionToActiveTab()
+            focusTerminal()
+        }
+        refreshAllChrome()
+    }
+
+    public func openPullPaneOverlay() {
+        if tabPool.activeTab == nil {
+            guard let selected = sidebarNav.selectedItem else { return }
+            stageViewController.commitTmuxItem(selected, activate: true, focusTerminal: false)
+        }
+        guard let activeTab = tabPool.activeTab else { return }
+        let excluded = tabPool.dockedItemKeys(in: activeTab)
+        let model = PullPaneModel(items: makePullPaneCandidates(excluding: excluded))
+        presentOverlay(.pullPane(model))
+    }
+
+    private func confirmPullPane(_ item: AgentItem, position: DockSplitPosition) {
+        guard let activeTab = tabPool.activeTab else {
+            dismissOverlay()
+            return
+        }
+        let targetTabID = activeTab.id
+        clearOverlayState()
+        tabPool.dockPane(item: item, position: position, in: targetTabID)
+        stageViewController.refreshUI()
+        syncSidebarSelectionToActiveTab()
+        focusTerminal()
+        refreshAllChrome()
+    }
+
     public func toggleActiveSplitZoom() {
         guard focusZone == .terminal, let tab = tabPool.activeTab else { return }
+        if let tree = tab.dockedSplitTree, tree.paneCount > 1 {
+            tab.zoomedDockedPaneID = (tab.zoomedDockedPaneID == nil) ? tree.focusedPaneID : nil
+            tabPool.syncVisibility()
+            stageViewController.refreshUI()
+            stageViewController.focusActiveTerminal()
+            return
+        }
         if tab.kind == .localNative {
             guard let tree = tab.splitTree, tree.paneCount > 1 else { return }
             tab.zoomedLocalPaneID = (tab.zoomedLocalPaneID == nil) ? tree.focusedPaneID : nil
@@ -757,6 +825,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func closeFocusedPaneOrTab() {
+        if let tab = tabPool.activeTab, tab.isDockedComposite {
+            // Closing a composite tab only closes the client viewer; never kills any remote pane.
+            stageViewController.closeTab(id: tab.id)
+            if tabPool.activeTab == nil && focusZone == .terminal {
+                focusSidebar()
+            }
+            refreshAllChrome()
+            return
+        }
         if let tab = tabPool.activeTab,
            tab.kind != .localNative,
            tab.paneCount > 1
@@ -1321,6 +1398,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return out
     }
 
+    private func makePullPaneCandidates(excluding excludedKeys: Set<String>) -> [ProjectedItem] {
+        var out: [ProjectedItem] = []
+        for snap in appState.snapshots {
+            for var item in snap.items {
+                if excludedKeys.contains(item.key) {
+                    continue
+                }
+                item.displayName = appState.resolvedDisplayName(for: item)
+                let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
+                if isHidden {
+                    continue
+                }
+                out.append(ProjectedItem(
+                    item: item,
+                    hiddenReason: reason,
+                    isPinned: appState.hiddenStore.isPinned(item.key),
+                    isUnread: item.unreadDone || item.state == .waiting || item.state == .done
+                ))
+            }
+        }
+        return out
+    }
+
     private func syncActiveOverlayData() {
         guard let activeOverlay else { return }
         switch activeOverlay {
@@ -1330,6 +1430,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 includeHidden: appState.peekHidden,
                 showBareShells: appState.showBareShells
             )
+        case let .pullPane(model):
+            let excluded = tabPool.activeTab.map { tabPool.dockedItemKeys(in: $0) } ?? []
+            model.updateCandidates(makePullPaneCandidates(excluding: excluded))
         case let .attentionQueue(model):
             model.updateItems(makeAttentionCandidates())
         case let .hiddenManager(model):
@@ -1353,6 +1456,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onSelectItem: { [weak self] item in
                         self?.commitSearchItem(item)
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .pullPane(model):
+            stageViewController.setOverlayView(AnyView(
+                PullPaneOverlayView(
+                    model: model,
+                    palette: palette,
+                    onConfirm: { [weak self] item, position in
+                        self?.confirmPullPane(item, position: position)
                     },
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
@@ -1941,6 +2057,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             closeActiveSplitPane()
         case .toggleSplitZoom:
             toggleActiveSplitZoom()
+        case .pullPane:
+            openPullPaneOverlay()
+        case .undockSplitPane:
+            undockActiveSplitPane()
         case .openSearchPalette:
             openSearchPalette()
         case .openAttentionQueue:
@@ -2068,6 +2188,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if let item = model.selectedItem() {
                     commitSearchItem(item)
                 }
+            case let .pullPane(model):
+                if let item = model.selectedItem() {
+                    confirmPullPane(item, position: model.position)
+                }
             case let .attentionQueue(model):
                 if let item = model.selectedItem() {
                     commitSearchItem(item)
@@ -2104,6 +2228,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             switch activeOverlay {
             case let .search(model):
                 model.moveUp()
+            case let .pullPane(model):
+                model.moveUp()
             case let .attentionQueue(model):
                 model.moveUp()
             case let .agentLauncher(model):
@@ -2119,6 +2245,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let activeOverlay else { break }
             switch activeOverlay {
             case let .search(model):
+                model.moveDown()
+            case let .pullPane(model):
                 model.moveDown()
             case let .attentionQueue(model):
                 model.moveDown()
@@ -2153,6 +2281,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .overlayToggleSessionBackend:
             if case let .textPrompt(model) = activeOverlay {
                 model.toggleBackend()
+            }
+        case .overlayCycleDirection:
+            if case let .pullPane(model) = activeOverlay {
+                model.cyclePosition()
+            }
+        case let .overlayDockDirection(position):
+            if case let .pullPane(model) = activeOverlay,
+               let item = model.selectedItem()
+            {
+                confirmPullPane(item, position: position)
             }
         case .overlaySearchNextAttention:
             if case let .search(model) = activeOverlay {

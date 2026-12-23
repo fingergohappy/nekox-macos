@@ -7,6 +7,36 @@ public enum SplitAxis: String, Sendable, Equatable, Codable {
     case vertical
 }
 
+public enum DockSplitPosition: String, CaseIterable, Sendable, Equatable, Codable {
+    case left
+    case right
+    case top
+    case bottom
+
+    public var axis: SplitAxis {
+        switch self {
+        case .left, .right: .horizontal
+        case .top, .bottom: .vertical
+        }
+    }
+
+    public var insertBefore: Bool {
+        switch self {
+        case .left, .top: true
+        case .right, .bottom: false
+        }
+    }
+
+    public var next: DockSplitPosition {
+        switch self {
+        case .right: .left
+        case .left: .bottom
+        case .bottom: .top
+        case .top: .right
+        }
+    }
+}
+
 public enum SplitDirection: Sendable, Equatable {
     case next
     case previous
@@ -69,26 +99,50 @@ public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable
         }
     }
 
+    public func map<T: Hashable & Sendable>(_ transform: (PaneID) -> T?) -> SplitNode<T>? {
+        switch self {
+        case let .leaf(id):
+            return transform(id).map(SplitNode<T>.leaf)
+        case let .split(axis, ratio, first, second):
+            let mappedFirst = first.map(transform)
+            let mappedSecond = second.map(transform)
+            switch (mappedFirst, mappedSecond) {
+            case let (.some(f), .some(s)):
+                return .split(axis: axis, ratio: ratio, first: f, second: s)
+            case let (.some(f), .none):
+                return f
+            case let (.none, .some(s)):
+                return s
+            case (.none, .none):
+                return nil
+            }
+        }
+    }
+
     fileprivate func splitting(
         target: PaneID,
         axis: SplitAxis,
         newPaneID: PaneID,
-        ratio: Double
+        ratio: Double,
+        insertBefore: Bool = false
     ) -> (node: SplitNode<PaneID>, didSplit: Bool) {
         switch self {
         case let .leaf(id):
             if id == target {
                 let clamped = min(max(ratio, 0.15), 0.85)
+                if insertBefore {
+                    return (.split(axis: axis, ratio: clamped, first: .leaf(newPaneID), second: .leaf(id)), true)
+                }
                 return (.split(axis: axis, ratio: clamped, first: .leaf(id), second: .leaf(newPaneID)), true)
             }
             return (self, false)
 
         case let .split(existingAxis, existingRatio, first, second):
-            let left = first.splitting(target: target, axis: axis, newPaneID: newPaneID, ratio: ratio)
+            let left = first.splitting(target: target, axis: axis, newPaneID: newPaneID, ratio: ratio, insertBefore: insertBefore)
             if left.didSplit {
                 return (.split(axis: existingAxis, ratio: existingRatio, first: left.node, second: second), true)
             }
-            let right = second.splitting(target: target, axis: axis, newPaneID: newPaneID, ratio: ratio)
+            let right = second.splitting(target: target, axis: axis, newPaneID: newPaneID, ratio: ratio, insertBefore: insertBefore)
             if right.didSplit {
                 return (.split(axis: existingAxis, ratio: existingRatio, first: first, second: right.node), true)
             }
@@ -187,6 +241,22 @@ public struct SplitTree<PaneID: Hashable & Sendable>: Sendable, Equatable {
         ratio: Double = 0.5
     ) -> SplitTree<PaneID> {
         let result = root.splitting(target: focusedPaneID, axis: axis, newPaneID: newPaneID, ratio: ratio)
+        guard result.didSplit else { return self }
+        return SplitTree(root: result.node, focusedPaneID: newPaneID)
+    }
+
+    public func splittingFocused(
+        position: DockSplitPosition,
+        newPaneID: PaneID,
+        ratio: Double = 0.5
+    ) -> SplitTree<PaneID> {
+        let result = root.splitting(
+            target: focusedPaneID,
+            axis: position.axis,
+            newPaneID: newPaneID,
+            ratio: ratio,
+            insertBefore: position.insertBefore
+        )
         guard result.didSplit else { return self }
         return SplitTree(root: result.node, focusedPaneID: newPaneID)
     }

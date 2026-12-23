@@ -471,6 +471,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
     private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
+    private var dockedPaneContainers: [UUID: SplitPaneContainerView] = [:]
     private var singlePaneCards: [UUID: SinglePaneCardView] = [:]
     private var activeSplitRootView: NSView?
     private var fadingOutSplitView: NSView?
@@ -489,6 +490,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var mountedTabID: UUID?
     private var mountedLocalRoot: SplitNode<UUID>?
     private var mountedTmuxRoot: SplitNode<String>?
+    private var mountedDockedRoot: SplitNode<UUID>?
     private var wasLoadingOverlayVisible = false
     private var loadingDelayTask: Task<Void, Never>?
     private var reconnectingDelayTask: Task<Void, Never>?
@@ -941,6 +943,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             mountedSlotID = nil
             mountedLocalRoot = nil
             mountedTmuxRoot = nil
+            mountedDockedRoot = nil
             emptyPlaceholder.isHidden = false
             loadingOverlay.isHidden = true
             reconnectingPill.isHidden = true
@@ -973,6 +976,71 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         var incomingStageView: NSView?
         var detachedSplitForFade: NSView?
 
+        if let dockedTree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
+            for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
+                card.isHidden = true
+            }
+            let effectiveRoot: SplitNode<UUID> = {
+                if let zoomed = tab.zoomedDockedPaneID,
+                   dockedTree.paneCount > 1,
+                   dockedTree.root.contains(zoomed)
+                {
+                    return .leaf(zoomed)
+                }
+                return dockedTree.root
+            }()
+            if mountedTabID != tab.id || mountedDockedRoot != effectiveRoot || activeSplitRootView == nil {
+                if let oldSplit = activeSplitRootView {
+                    detachedSplitForFade = oldSplit
+                    activeSplitRootView = nil
+                }
+                for slotID in tab.dockedSlots.keys {
+                    if let stale = singlePaneCards.removeValue(forKey: slotID) {
+                        stale.removeFromSuperview()
+                    }
+                }
+                pruneOrphanDockedPaneContainers()
+                if let rootView = buildDockedSplitView(from: effectiveRoot, in: tab) {
+                    rootView.wantsLayer = true
+                    rootView.translatesAutoresizingMaskIntoConstraints = false
+                    stageHost.addSubview(rootView)
+                    NSLayoutConstraint.activate([
+                        rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
+                        rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+                        rootView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+                        rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+                    ])
+                    activeSplitRootView = rootView
+                    stageHost.layoutSubtreeIfNeeded()
+                    if stageHost.bounds.width > 10 {
+                        applySplitDividerPositions(in: rootView)
+                    }
+                    DispatchQueue.main.async { [weak self, weak rootView] in
+                        guard let self, let rootView, rootView.superview === self.stageHost else { return }
+                        self.applySplitDividerPositions(in: rootView)
+                        self.pool.syncVisibility()
+                        self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                        if self.focusZone == .terminal {
+                            self.focusActiveTerminal()
+                        } else {
+                            self.syncSplitSurfaceCursors()
+                        }
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(50))
+                            guard let self else { return }
+                            self.syncSplitSurfaceCursors()
+                        }
+                    }
+                }
+                mountedTabID = tab.id
+                mountedSlotID = nil
+                mountedLocalRoot = nil
+                mountedTmuxRoot = nil
+                mountedDockedRoot = effectiveRoot
+            }
+            incomingStageView = activeSplitRootView
+            updateActivePaneStyles()
+        } else {
         switch tab.kind {
         case .localNative:
             for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
@@ -1035,6 +1103,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     mountedSlotID = nil
                     mountedLocalRoot = effectiveRoot
                     mountedTmuxRoot = nil
+                    mountedDockedRoot = nil
                 }
                 incomingStageView = activeSplitRootView
                 updateActivePaneStyles()
@@ -1101,6 +1170,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     mountedSlotID = nil
                     mountedLocalRoot = nil
                     mountedTmuxRoot = effectiveRoot
+                    mountedDockedRoot = nil
                 } else if view.window?.inLiveResize != true,
                           case .split = effectiveRoot,
                           let existingRoot = activeSplitRootView,
@@ -1127,6 +1197,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     mountedSlotID = nil
                     mountedLocalRoot = nil
                     mountedTmuxRoot = nil
+                    mountedDockedRoot = nil
                     updateLoadingOverlay()
                     return
                 }
@@ -1186,7 +1257,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 mountedSlotID = slot.id
                 mountedLocalRoot = nil
                 mountedTmuxRoot = nil
+                mountedDockedRoot = nil
             }
+        }
         }
 
         let isIncomingLoading: Bool = {
@@ -1589,7 +1662,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard isViewLoaded else { return }
         completePendingRevealIfReady()
         let palette = themeRegistry.activePalette
-        guard let tab = pool.activeTab, tab.kind != .localNative else {
+        guard let tab = pool.activeTab, (tab.kind != .localNative || tab.isDockedComposite) else {
             loadingDelayTask?.cancel()
             loadingDelayTask = nil
             reconnectingDelayTask?.cancel()
@@ -1612,7 +1685,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     try? await Task.sleep(for: .milliseconds(300))
                     guard !Task.isCancelled, let self else { return }
                     self.loadingDelayTask = nil
-                    guard let activeTab = self.pool.activeTab, activeTab.kind != .localNative else { return }
+                    guard let activeTab = self.pool.activeTab, (activeTab.kind != .localNative || activeTab.isDockedComposite) else { return }
                     let activeSlot = self.pool.activeSlot(for: activeTab)
                     let stillReconnecting = (activeSlot as? any ConnectionStateReporting)?.connectionState == .reconnecting
                     guard (activeSlot?.isLoading ?? false) && !stillReconnecting else { return }
@@ -1638,7 +1711,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled, let self else { return }
                     self.reconnectingDelayTask = nil
-                    guard let activeTab = self.pool.activeTab, activeTab.kind != .localNative else { return }
+                    guard let activeTab = self.pool.activeTab, (activeTab.kind != .localNative || activeTab.isDockedComposite) else { return }
                     let activeSlot = self.pool.activeSlot(for: activeTab)
                     guard (activeSlot as? any ConnectionStateReporting)?.connectionState == .reconnecting else { return }
                     self.reconnectingPill.configure(palette: self.themeRegistry.activePalette, visible: true)
@@ -1654,6 +1727,51 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         if finishedLoading && focusZone == .terminal {
             focusActiveTerminal()
+        }
+    }
+
+    private func buildDockedSplitView(from node: SplitNode<UUID>, in tab: ManagedTab) -> NSView? {
+        switch node {
+        case let .leaf(paneID):
+            guard let slot = tab.dockedSlots[paneID], let contentView = slot.nsView else { return nil }
+            let container: SplitPaneContainerView
+            if let existing = dockedPaneContainers[paneID],
+               existing.contentView === contentView,
+               existing.contentView.superview === existing
+            {
+                container = existing
+            } else {
+                let created = SplitPaneContainerView(paneID: paneID, contentView: contentView)
+                created.onMouseDown = { [weak self, weak tab] clickedPaneID in
+                    guard let self, let tab else { return }
+                    self.pool.focusDockedPane(paneID: clickedPaneID, in: tab.id)
+                    self.onFocusTerminal?()
+                    self.updateActivePaneStyles()
+                }
+                dockedPaneContainers[paneID] = created
+                container = created
+            }
+            container.removeFromSuperview()
+            container.translatesAutoresizingMaskIntoConstraints = true
+            return container
+
+        case let .split(axis, ratio, first, second):
+            guard let firstView = buildDockedSplitView(from: first, in: tab),
+                  let secondView = buildDockedSplitView(from: second, in: tab)
+            else {
+                return buildDockedSplitView(from: first, in: tab) ?? buildDockedSplitView(from: second, in: tab)
+            }
+            let splitView = ProportionalSplitView()
+            splitView.delegate = self
+            splitView.isVertical = (axis == .horizontal)
+            splitView.dividerStyle = .thin
+            splitView.targetRatio = CGFloat(ratio)
+            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
+            splitView.addArrangedSubview(firstView)
+            splitView.addArrangedSubview(secondView)
+            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
+            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+            return splitView
         }
     }
 
@@ -1795,6 +1913,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         updateSplitDividerRatios(in: splitView.arrangedSubviews[1], from: second)
     }
 
+    private func pruneOrphanDockedPaneContainers() {
+        var livePaneIDs = Set<UUID>()
+        for tab in pool.tabs where tab.isDockedComposite {
+            livePaneIDs.formUnion(tab.dockedSlots.keys)
+        }
+        dockedPaneContainers = dockedPaneContainers.filter { livePaneIDs.contains($0.key) }
+    }
+
     private func pruneOrphanPaneContainers() {
         var livePaneIDs = Set<UUID>()
         for tab in pool.tabs where tab.kind == .localNative {
@@ -1817,6 +1943,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         var liveSlotIDs = Set<UUID>()
         for tab in pool.tabs {
             for slot in tab.localSlots.values { liveSlotIDs.insert(slot.id) }
+            for slot in tab.dockedSlots.values { liveSlotIDs.insert(slot.id) }
             if let slot = tab.tmuxSlot { liveSlotIDs.insert(slot.id) }
             for slot in tab.tmuxPaneSlots.values { liveSlotIDs.insert(slot.id) }
         }
@@ -1850,7 +1977,22 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
 
         guard let tab = pool.activeTab else { return }
-        if tab.kind == .localNative, let tree = tab.splitTree {
+        if let tree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
+            let showsSplitBorder = tree.paneCount > 1 && tab.zoomedDockedPaneID == nil
+            let focusedID = tree.focusedPaneID
+            for paneID in tab.dockedSlots.keys {
+                dockedPaneContainers[paneID]?.applyStyle(
+                    isFocused: paneID == focusedID,
+                    showsSplitBorder: showsSplitBorder,
+                    isSidebarFocused: isSidebarFocused,
+                    isDark: palette.isDark,
+                    accentColor: palette.borderFocusTerminal.nsColor,
+                    subtleBorderColor: palette.borderSubtle.nsColor,
+                    backgroundColor: palette.bgTerminal.nsColor,
+                    animated: animated
+                )
+            }
+        } else if tab.kind == .localNative, let tree = tab.splitTree {
             let showsSplitBorder = tree.paneCount > 1 && tab.zoomedLocalPaneID == nil
             let focusedID = tree.focusedPaneID
             for paneID in tab.localSlots.keys {

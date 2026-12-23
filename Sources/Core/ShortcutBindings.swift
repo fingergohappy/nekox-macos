@@ -48,6 +48,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case focusSplitRight = "focus_split_right"
     case closeSplitPane = "close_split_pane"
     case toggleSplitZoom = "toggle_split_zoom"
+    case pullPane = "pull_pane"
+    case undockSplitPane = "undock_split_pane"
     case openSettings = "open_settings"
 
     public var id: String { rawValue }
@@ -74,6 +76,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusSplitRight: "焦点右移分屏"
         case .closeSplitPane: "关闭当前分屏"
         case .toggleSplitZoom: "缩放 / 还原分屏"
+        case .pullPane: "拉入 Pane 并排"
+        case .undockSplitPane: "移出并排 Pane"
         case .openSettings: "打开设置"
         }
     }
@@ -101,6 +105,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusSplitRight: L10n.s("焦点右移分屏", "Focus Split Right")
         case .closeSplitPane: L10n.s("关闭当前分屏", "Close Split Pane")
         case .toggleSplitZoom: L10n.s("缩放 / 还原分屏", "Zoom / Unzoom Split Pane")
+        case .pullPane: L10n.s("拉入 Pane 并排", "Pull Pane into Split")
+        case .undockSplitPane: L10n.s("移出并排 Pane", "Undock Split Pane")
         case .openSettings: L10n.s("打开设置", "Open Settings")
         }
     }
@@ -113,7 +119,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
              .splitHorizontal, .splitVertical,
              .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
-             .closeSplitPane, .toggleSplitZoom:
+             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane:
             .tabsSplits
         case .openSettings:
             .app
@@ -162,6 +168,10 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Q), option: true, control: true)
         case .toggleSplitZoom:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Z), option: true, control: true)
+        case .pullPane:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_P), option: true, control: true)
+        case .undockSplitPane:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_B), option: true, control: true)
         case .openSettings:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Comma), command: true)
         }
@@ -189,6 +199,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusSplitRight: .focusSplitRight
         case .closeSplitPane: .closeSplitPane
         case .toggleSplitZoom: .toggleSplitZoom
+        case .pullPane: .pullPane
+        case .undockSplitPane: .undockSplitPane
         case .openSettings: .openSettings
         }
     }

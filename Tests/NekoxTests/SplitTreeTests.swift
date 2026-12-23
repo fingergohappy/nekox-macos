@@ -118,4 +118,33 @@ final class SplitTreeTests: XCTestCase {
         XCTAssertEqual(four.focusing("b").neighborPane(in: .left), "a")
         XCTAssertEqual(four.focusing("b").neighborPane(in: .down), "d")
     }
+
+    func testDirectionalDockSplitsAndMap() {
+        let base = SplitTree(rootPaneID: "center")
+
+        let left = base.splittingFocused(position: .left, newPaneID: "l")
+        XCTAssertEqual(left.paneIDs, ["l", "center"])
+        XCTAssertEqual(left.focusedPaneID, "l")
+        XCTAssertEqual(left.neighborPane(in: .right), "center")
+
+        let right = base.splittingFocused(position: .right, newPaneID: "r")
+        XCTAssertEqual(right.paneIDs, ["center", "r"])
+        XCTAssertEqual(right.focusedPaneID, "r")
+        XCTAssertEqual(right.neighborPane(in: .left), "center")
+
+        let top = base.splittingFocused(position: .top, newPaneID: "t")
+        XCTAssertEqual(top.paneIDs, ["t", "center"])
+        XCTAssertEqual(top.focusedPaneID, "t")
+        XCTAssertEqual(top.neighborPane(in: .down), "center")
+
+        let bottom = base.splittingFocused(position: .bottom, newPaneID: "b")
+        XCTAssertEqual(bottom.paneIDs, ["center", "b"])
+        XCTAssertEqual(bottom.focusedPaneID, "b")
+        XCTAssertEqual(bottom.neighborPane(in: .up), "center")
+
+        let mapped = right.root.map { id -> Int? in
+            id == "center" ? 1 : (id == "r" ? 2 : nil)
+        }
+        XCTAssertEqual(mapped?.paneIDs, [1, 2])
+    }
 }
