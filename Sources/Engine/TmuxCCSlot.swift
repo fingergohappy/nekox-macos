@@ -344,25 +344,49 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         terminalView.fitToSize()
     }
 
-    /// Immediately flushes the current view's cell grid to tmux (bypassing live-resize debounce)
-    /// and triggers an atomic DEC 2026 repaint once the TUI has handled SIGWINCH.
-    public func syncViewportNowAndRehydrate() {
-        guard !didTerminate, fallbackSlot == nil, managesWindowSize else { return }
+    /// Immediately flushes the current view's cell grid to tmux (bypassing live-resize debounce),
+    /// waits for SIGWINCH reflow, and triggers an atomic DEC 2026 repaint before invoking `onSettled`.
+    public func syncViewportNowAndRehydrate(onSettled: (@MainActor () -> Void)? = nil) {
+        guard !didTerminate, fallbackSlot == nil else {
+            onSettled?()
+            return
+        }
+        guard managesWindowSize else {
+            onSettled?()
+            return
+        }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
         terminalView.fitToSize()
-        let snap = ioBridge.snapshot()
-        guard let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 else {
-            return
-        }
-        let cols = snap.columns
-        let rows = snap.rows
-        let paneID = snap.paneID
         Task { @MainActor [weak self] in
-            await conn.setPaneViewportSize(paneID: paneID, columns: cols, rows: rows)
-            try? await Task.sleep(for: .milliseconds(140))
-            guard let self, !self.didTerminate else { return }
-            await self.rehydrate()
+            guard let self else { return }
+            if self.ioBridge.snapshot().connection == nil || self.isLoading {
+                for _ in 0 ..< 18 {
+                    if self.didTerminate {
+                        onSettled?()
+                        return
+                    }
+                    if !self.isLoading && self.ioBridge.snapshot().connection != nil {
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+            }
+            guard !self.didTerminate else {
+                onSettled?()
+                return
+            }
+            self.terminalView.fitToSize()
+            let snap = self.ioBridge.snapshot()
+            if let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 {
+                await conn.setPaneViewportSize(paneID: snap.paneID, columns: snap.columns, rows: snap.rows)
+                try? await Task.sleep(for: .milliseconds(180))
+                if !self.didTerminate {
+                    await self.rehydrate()
+                    try? await Task.sleep(for: .milliseconds(32))
+                }
+            }
+            onSettled?()
         }
     }
 

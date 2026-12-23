@@ -163,6 +163,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         syncViewportToServerIfNeeded()
     }
 
+    public func syncViewportNow() {
+        terminalView.fitToSize()
+        syncViewportToServerIfNeeded(immediate: true)
+    }
+
     public func focus(in window: NSWindow?) {
         guard let window else { return }
         terminalView.fitToSize()
