@@ -684,6 +684,30 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard let tab = pool.activeTab, let slot = pool.activeSlot(for: tab) else { return }
         slot.fitToSize()
         slot.focus(in: view.window)
+        syncSplitSurfaceCursors()
+    }
+
+    private func syncSplitSurfaceCursors() {
+        let slots = pool.activeSurfaceSlots()
+        guard focusZone == .terminal,
+              let tab = pool.activeTab,
+              let activeSlot = pool.activeSlot(for: tab)
+        else {
+            for slot in slots {
+                _ = slot.nsView?.resignFirstResponder()
+            }
+            return
+        }
+        for slot in slots where slot.id != activeSlot.id {
+            _ = slot.nsView?.resignFirstResponder()
+        }
+        if let activeView = activeSlot.nsView, let window = view.window, activeView.window === window {
+            if window.firstResponder !== activeView {
+                activeSlot.focus(in: window)
+            } else {
+                _ = activeView.becomeFirstResponder()
+            }
+        }
     }
 
     public func terminateAll() {
@@ -990,6 +1014,16 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                             self.applySplitDividerPositions(in: rootView)
                             self.pool.syncVisibility()
                             self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                            if self.focusZone == .terminal {
+                                self.focusActiveTerminal()
+                            } else {
+                                self.syncSplitSurfaceCursors()
+                            }
+                            Task { @MainActor [weak self] in
+                                try? await Task.sleep(for: .milliseconds(50))
+                                guard let self else { return }
+                                self.syncSplitSurfaceCursors()
+                            }
                         }
                     }
                     mountedTabID = tab.id
@@ -1046,6 +1080,16 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                             self.applySplitDividerPositions(in: rootView)
                             self.pool.syncVisibility()
                             self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                            if self.focusZone == .terminal {
+                                self.focusActiveTerminal()
+                            } else {
+                                self.syncSplitSurfaceCursors()
+                            }
+                            Task { @MainActor [weak self] in
+                                try? await Task.sleep(for: .milliseconds(50))
+                                guard let self else { return }
+                                self.syncSplitSurfaceCursors()
+                            }
                         }
                     }
                     mountedTabID = tab.id
@@ -1832,6 +1876,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 )
             }
         }
+        syncSplitSurfaceCursors()
     }
 
     private func updateDividerColors(in view: NSView, color: NSColor) {

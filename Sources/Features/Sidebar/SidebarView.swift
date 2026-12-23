@@ -641,7 +641,7 @@ public struct SidebarView: View {
 
     private func treeScrollView(projection: SidebarProjection) -> some View {
         ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 if !projection.pinnedItems.isEmpty {
                     sectionHeader(
                         title: L10n.s("置顶", "PINNED"),
@@ -650,11 +650,9 @@ public struct SidebarView: View {
                         color: palette.textMuted.swiftUIColor.opacity(0.82),
                         topPadding: 6
                     )
-                    ForEach(Array(projection.pinnedItems.enumerated()), id: \.element.id) { idx, projected in
+                    ForEach(projection.pinnedItems) { projected in
                         let rowID = "pin:\(projected.id)"
                         let isSelected = navModel.selectedRowID == rowID
-                        let isLast = idx == projection.pinnedItems.count - 1
-                        let nextIsSelected = !isLast && navModel.selectedRowID == "pin:\(projection.pinnedItems[idx + 1].id)"
                         AgentRowView(
                             projected: projected,
                             palette: palette,
@@ -664,7 +662,6 @@ public struct SidebarView: View {
                             includeHost: true,
                             indented: false,
                             showSubtitle: true,
-                            showBottomDivider: !isLast && !nextIsSelected,
                             onSelect: { onSelectRow(rowID) },
                             onCommit: { onCommitItem(projected.item) }
                         )
@@ -686,11 +683,9 @@ public struct SidebarView: View {
                             color: statusSectionColor(group.state),
                             topPadding: index == 0 && projection.pinnedItems.isEmpty ? 6 : 12
                         )
-                        ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, projected in
+                        ForEach(group.items) { projected in
                             let rowID = "sitem:\(projected.id)"
                             let isSelected = navModel.selectedRowID == rowID
-                            let isLast = idx == group.items.count - 1
-                            let nextIsSelected = !isLast && navModel.selectedRowID == "sitem:\(group.items[idx + 1].id)"
                             AgentRowView(
                                 projected: projected,
                                 palette: palette,
@@ -700,7 +695,6 @@ public struct SidebarView: View {
                                 includeHost: true,
                                 indented: false,
                                 showSubtitle: true,
-                                showBottomDivider: !isLast && !nextIsSelected,
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
@@ -719,83 +713,112 @@ public struct SidebarView: View {
                         topPadding: projection.pinnedItems.isEmpty ? 6 : 8
                     )
 
-                    ForEach(Array(projection.hostGroups.enumerated()), id: \.element.id) { hIndex, host in
-                        let hostRowID = "host:\(host.id)"
-                        let isHostSelected = navModel.selectedRowID == hostRowID
-                        SidebarHostRow(
-                            host: host,
-                            palette: palette,
-                            sidebarWidth: sidebarWidth,
-                            isSelected: isHostSelected,
-                            isSidebarFocused: isSidebarFocused,
-                            onSelect: { onSelectRow(hostRowID) },
-                            onToggle: { onToggleHost(host.id) },
-                            onNewSession: { onNewSessionForHost(host.host) }
-                        )
-                        .padding(.top, hIndex == 0 ? 0 : 8)
-                        .background {
-                            if isHostSelected {
-                                RowScrollIntoViewAnchor(rowID: hostRowID)
-                            }
-                        }
-                        .id(hostRowID)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(projection.hostGroups) { host in
+                            let hostRowID = "host:\(host.id)"
+                            let isHostSelected = navModel.selectedRowID == hostRowID
+                            let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
-                        if !host.isCollapsed && !host.sessions.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
-                                ForEach(Array(host.sessions.enumerated()), id: \.element.id) { sIndex, session in
-                                    let sessRowID = "session:\(session.id)"
-                                    let isSessSelected = navModel.selectedRowID == sessRowID
-                                    SidebarSessionRow(
-                                        session: session,
-                                        palette: palette,
-                                        isSelected: isSessSelected,
-                                        isSidebarFocused: isSidebarFocused,
-                                        onSelect: { onSelectRow(sessRowID) },
-                                        onToggle: { onToggleSession(session.id) },
-                                        onNewWindow: { onNewWindowForSession(session) }
-                                    )
-                                    .padding(.top, sIndex == 0 ? 1 : 4)
-                                    .background {
-                                        if isSessSelected {
-                                            RowScrollIntoViewAnchor(rowID: sessRowID)
-                                        }
-                                    }
-                                    .id(sessRowID)
-
-                                    if !session.isCollapsed && !session.items.isEmpty {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            ForEach(Array(session.items.enumerated()), id: \.element.id) { idx, projected in
-                                                let itemRowID = "item:\(projected.id)"
-                                                let isItemSelected = navModel.selectedRowID == itemRowID
-                                                let isLast = idx == session.items.count - 1
-                                                let nextIsSelected = !isLast && navModel.selectedRowID == "item:\(session.items[idx + 1].id)"
-                                                AgentRowView(
-                                                    projected: projected,
-                                                    palette: palette,
-                                                    isSelected: isItemSelected,
-                                                    isSidebarFocused: isSidebarFocused,
-                                                    sidebarWidth: sidebarWidth,
-                                                    includeHost: false,
-                                                    indented: true,
-                                                    showSubtitle: false,
-                                                    showBottomDivider: !isLast && !nextIsSelected,
-                                                    onSelect: { onSelectRow(itemRowID) },
-                                                    onCommit: { onCommitItem(projected.item) }
-                                                )
-                                                .background {
-                                                    if isItemSelected {
-                                                        RowScrollIntoViewAnchor(rowID: itemRowID)
-                                                    }
-                                                }
-                                                .id(itemRowID)
-                                            }
-                                        }
-                                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                            VStack(alignment: .leading, spacing: 3) {
+                                SidebarHostRow(
+                                    host: host,
+                                    palette: palette,
+                                    sidebarWidth: sidebarWidth,
+                                    isSelected: isHostSelected,
+                                    isSidebarFocused: isSidebarFocused,
+                                    onSelect: { onSelectRow(hostRowID) },
+                                    onToggle: { onToggleHost(host.id) },
+                                    onNewSession: { onNewSessionForHost(host.host) }
+                                )
+                                .background {
+                                    if isHostSelected {
+                                        RowScrollIntoViewAnchor(rowID: hostRowID)
                                     }
                                 }
+                                .id(hostRowID)
+
+                                if !host.isCollapsed && !host.sessions.isEmpty {
+                                    Rectangle()
+                                        .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.35 : 0.45))
+                                        .frame(height: 0.5)
+                                        .padding(.horizontal, 4)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        ForEach(Array(host.sessions.enumerated()), id: \.element.id) { sIndex, session in
+                                            let sessRowID = "session:\(session.id)"
+                                            let isSessSelected = navModel.selectedRowID == sessRowID
+                                            SidebarSessionRow(
+                                                session: session,
+                                                palette: palette,
+                                                isSelected: isSessSelected,
+                                                isSidebarFocused: isSidebarFocused,
+                                                onSelect: { onSelectRow(sessRowID) },
+                                                onToggle: { onToggleSession(session.id) },
+                                                onNewWindow: { onNewWindowForSession(session) }
+                                            )
+                                            .padding(.top, sIndex == 0 ? 1 : 5)
+                                            .background {
+                                                if isSessSelected {
+                                                    RowScrollIntoViewAnchor(rowID: sessRowID)
+                                                }
+                                            }
+                                            .id(sessRowID)
+
+                                            if !session.isCollapsed && !session.items.isEmpty {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    ForEach(session.items) { projected in
+                                                        let itemRowID = "item:\(projected.id)"
+                                                        let isItemSelected = navModel.selectedRowID == itemRowID
+                                                        AgentRowView(
+                                                            projected: projected,
+                                                            palette: palette,
+                                                            isSelected: isItemSelected,
+                                                            isSidebarFocused: isSidebarFocused,
+                                                            sidebarWidth: sidebarWidth,
+                                                            includeHost: false,
+                                                            indented: true,
+                                                            showSubtitle: false,
+                                                            onSelect: { onSelectRow(itemRowID) },
+                                                            onCommit: { onCommitItem(projected.item) }
+                                                        )
+                                                        .background {
+                                                            if isItemSelected {
+                                                                RowScrollIntoViewAnchor(rowID: itemRowID)
+                                                            }
+                                                        }
+                                                        .id(itemRowID)
+                                                    }
+                                                }
+                                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                                            }
+                                        }
+                                    }
+                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                                    .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: host.sessions.map(\.isCollapsed))
+                                }
                             }
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                            .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: host.sessions.map(\.isCollapsed))
+                            .padding(6)
+                            .background(
+                                cardShape.fill(
+                                    palette.isDark
+                                        ? Color.white.opacity(0.045)
+                                        : Color.white.opacity(0.46)
+                                )
+                            )
+                            .overlay(
+                                cardShape.strokeBorder(
+                                    palette.isDark
+                                        ? Color.white.opacity(0.08)
+                                        : Color.white.opacity(0.75),
+                                    lineWidth: 0.75
+                                )
+                            )
+                            .shadow(
+                                color: Color.black.opacity(palette.isDark ? 0.18 : 0.045),
+                                radius: 5,
+                                x: 0,
+                                y: 1.5
+                            )
                         }
                     }
                 }
@@ -1026,26 +1049,47 @@ private struct SidebarHostRow: View {
         }()
         let raised = isRaisedGlass
 
-        HStack(spacing: 5.5) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
-                .rotationEffect(.degrees(host.isCollapsed ? 0 : 90))
-                .animation(.snappy(duration: 0.20), value: host.isCollapsed)
-                .frame(width: 9, height: 9)
+        HStack(spacing: 7) {
+            ZStack(alignment: .bottomTrailing) {
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                    .fill(
+                        palette.isDark
+                            ? Color.white.opacity(0.09)
+                            : Color.white.opacity(0.86)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .strokeBorder(
+                                palette.isDark
+                                    ? Color.white.opacity(0.10)
+                                    : Color.black.opacity(0.06),
+                                lineWidth: 0.5
+                            )
+                    )
+                    .frame(width: 20, height: 20)
+                    .overlay {
+                        Image(systemName: host.host.local ? "laptopcomputer" : "server.rack")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.92))
+                    }
 
-            Image(systemName: host.host.local ? "laptopcomputer" : "server.rack")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.90))
-                .frame(width: 14)
-
-            Circle()
-                .fill(
-                    host.online
-                        ? palette.stateDone.swiftUIColor
-                        : palette.textMuted.swiftUIColor.opacity(0.45)
-                )
-                .frame(width: 5, height: 5)
+                Circle()
+                    .fill(
+                        host.online
+                            ? palette.stateDone.swiftUIColor
+                            : palette.textMuted.swiftUIColor.opacity(0.50)
+                    )
+                    .frame(width: 6, height: 6)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                palette.isDark ? Color(white: 0.14) : Color.white,
+                                lineWidth: 1.0
+                            )
+                    )
+                    .offset(x: 1.5, y: 1.5)
+            }
+            .frame(width: 21, height: 21)
 
             Text(host.host.effectiveLabel)
                 .font(.system(size: 12, weight: .semibold))
@@ -1090,8 +1134,15 @@ private struct SidebarHostRow: View {
                     .foregroundStyle(palette.stateDanger.swiftUIColor.opacity(0.80))
                     .fixedSize()
             }
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.70))
+                .rotationEffect(.degrees(host.isCollapsed ? 0 : 90))
+                .animation(.snappy(duration: 0.20), value: host.isCollapsed)
+                .frame(width: 10, height: 10)
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, 6)
         .padding(.vertical, 4)
         .frame(minHeight: 28)
         .modifier(
@@ -1143,43 +1194,37 @@ private struct SidebarSessionRow: View {
         HStack(spacing: 5) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 7.5, weight: .semibold))
-                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
+                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.65))
                 .rotationEffect(.degrees(session.isCollapsed ? 0 : 90))
                 .animation(.snappy(duration: 0.20), value: session.isCollapsed)
                 .frame(width: 9, height: 9)
 
-            Image(systemName: session.isAxon ? "bolt.horizontal.fill" : "folder")
-                .font(.system(size: session.isAxon ? 9 : 9.5, weight: .medium))
-                .foregroundStyle(
-                    session.isAxon
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.90)
-                        : palette.textMuted.swiftUIColor.opacity(0.75)
-                )
-
             Text(session.name)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(
+                    isSelected
+                        ? palette.textPrimary.swiftUIColor
+                        : palette.textSecondary.swiftUIColor.opacity(0.92)
+                )
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            Text(session.isAxon ? "AXON" : "tmux")
-                .font(.system(size: 8, weight: session.isAxon ? .bold : .medium, design: .monospaced))
-                .foregroundStyle(
-                    session.isAxon
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : palette.textMuted.swiftUIColor.opacity(0.78)
-                )
+            if session.isAxon {
+                HStack(spacing: 2.5) {
+                    Image(systemName: "bolt.horizontal.fill")
+                        .font(.system(size: 7.5, weight: .bold))
+                    Text("AXON")
+                        .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(
-                            session.isAxon
-                                ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
-                                : Color.primary.opacity(palette.isDark ? 0.07 : 0.045)
-                        )
+                        .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12))
                 )
                 .fixedSize()
+            }
 
             Spacer(minLength: 4)
 
@@ -1204,12 +1249,12 @@ private struct SidebarSessionRow: View {
             } else {
                 Text("\(session.items.count)")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.72))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
                     .fixedSize()
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 7)
+        .padding(.leading, 4)
+        .padding(.trailing, 6)
         .padding(.vertical, 3)
         .frame(minHeight: 24)
         .modifier(

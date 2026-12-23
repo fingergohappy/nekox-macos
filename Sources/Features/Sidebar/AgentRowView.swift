@@ -102,7 +102,6 @@ public struct AgentRowView: View {
     public let includeHost: Bool
     public let indented: Bool
     public let showSubtitle: Bool
-    public let showBottomDivider: Bool
     public let onSelect: () -> Void
     public let onCommit: () -> Void
 
@@ -118,7 +117,6 @@ public struct AgentRowView: View {
         includeHost: Bool,
         indented: Bool = false,
         showSubtitle: Bool = true,
-        showBottomDivider: Bool = false,
         onSelect: @escaping () -> Void,
         onCommit: @escaping () -> Void
     ) {
@@ -130,7 +128,6 @@ public struct AgentRowView: View {
         self.includeHost = includeHost
         self.indented = indented
         self.showSubtitle = showSubtitle
-        self.showBottomDivider = showBottomDivider
         self.onSelect = onSelect
         self.onCommit = onCommit
     }
@@ -176,10 +173,34 @@ public struct AgentRowView: View {
         let tag = Self.compactPaneTag(for: item, includeHost: includeHost)
         let raised = isRaisedGlass
 
-        HStack(spacing: 8) {
-            ProviderIconView(kind: iconKind, palette: palette)
-                .frame(width: 15, height: 15)
-                .fixedSize()
+        HStack(spacing: 8.5) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        palette.isDark
+                            ? Color.white.opacity(isSelected ? 0.14 : 0.08)
+                            : Color.white.opacity(isSelected ? 0.96 : 0.84)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(
+                                palette.isDark
+                                    ? Color.white.opacity(0.10)
+                                    : Color.black.opacity(0.06),
+                                lineWidth: 0.5
+                            )
+                    )
+                    .shadow(
+                        color: palette.isDark ? .clear : Color.black.opacity(0.04),
+                        radius: 1.5,
+                        x: 0,
+                        y: 0.5
+                    )
+                ProviderIconView(kind: iconKind, palette: palette)
+                    .frame(width: 14, height: 14)
+            }
+            .frame(width: 22, height: 22)
+            .fixedSize()
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(item.displayName.isEmpty ? item.pane.windowName : item.displayName)
@@ -239,10 +260,10 @@ public struct AgentRowView: View {
             .layoutPriority(1)
         }
         .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
-        .padding(.leading, indented ? 22 : 8)
+        .padding(.leading, indented ? 10 : 8)
         .padding(.trailing, 8)
-        .padding(.vertical, subtitle.isEmpty ? 5 : 5.5)
-        .frame(minHeight: subtitle.isEmpty ? 31 : 40)
+        .padding(.vertical, subtitle.isEmpty ? 5 : 6)
+        .frame(minHeight: subtitle.isEmpty ? 32 : 42)
         .modifier(
             LiquidGlassSelectionModifier(
                 isRaisedGlass: raised,
@@ -255,15 +276,6 @@ public struct AgentRowView: View {
             )
         )
         .zIndex(raised ? 1 : 0)
-        .overlay(alignment: .bottom) {
-            if showBottomDivider && !isSelected && !isHovered {
-                Rectangle()
-                    .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.42 : 0.55))
-                    .frame(height: 0.5)
-                    .padding(.leading, indented ? 45 : 31)
-                    .padding(.trailing, 8)
-            }
-        }
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isSelected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)

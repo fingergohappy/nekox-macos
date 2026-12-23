@@ -582,10 +582,12 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(tab.tmuxPaneSlots.count, 2)
         let slot2 = tab.tmuxPaneSlots["p-2"] as? AxonMockSlot
         XCTAssertNotNil(slot2)
+        // Newly split pane p-2 is auto-focused.
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p-2")
 
         // Focus switch invokes onFocusAxonPane
-        pool.focusTmuxPane(paneID: "p-2", in: tab.id)
-        XCTAssertEqual(focusedKeys, ["alpha:p-2"])
+        pool.focusTmuxPane(paneID: "p-1", in: tab.id)
+        XCTAssertEqual(focusedKeys, ["alpha:p-1"])
 
         // 2 -> 1 collapse when original primary p-1 closes promotes surviving slot2 & terminates dead slot1
         let collapsedWin = AxonWindowSummary(
@@ -606,6 +608,7 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(slot2?.terminateCount, 0)
     }
 
+    @MainActor
     func testBackendTagsDistinguishAxonAndTmux() {
         let axonItem = AgentItem(
             key: "alpha:p-238287dac5984357",
@@ -935,15 +938,18 @@ final class AxonIntegrationTests: XCTestCase {
         proc.environment = ProcessInfo.processInfo.environment.filter {
             !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("XCTest")
         }
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = outPipe
+        let logURL = tempDir.appendingPathComponent("daemon.log")
+        fm.createFile(atPath: logURL.path, contents: nil)
+        let logHandle = try FileHandle(forWritingTo: logURL)
+        proc.standardOutput = logHandle
+        proc.standardError = logHandle
         try proc.run()
         defer {
             if proc.isRunning {
                 proc.terminate()
                 proc.waitUntilExit()
             }
+            try? logHandle.close()
         }
 
         let endpoint = AxonEndpoint.unixSocket(path: sockPath)
@@ -952,13 +958,14 @@ final class AxonIntegrationTests: XCTestCase {
         // Wait for daemon socket to come up.
         var ready = false
         for _ in 0 ..< 100 {
-            if (try? await client.health().ok) == true {
+            if fm.fileExists(atPath: sockPath), (try? await client.health().ok) == true {
                 ready = true
                 break
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        XCTAssertTrue(ready, "isolated axon daemon failed to become ready")
+        let daemonLog = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        XCTAssertTrue(ready, "isolated axon daemon failed to become ready (log: \(daemonLog))")
 
         let created = try await client.createSession(hostID: "mac-e2e", name: "e2e", windowName: "main", command: "/bin/sh -i")
         XCTAssertTrue(created.paneKey.hasPrefix("mac-e2e:"))
@@ -1042,5 +1049,123 @@ final class AxonIntegrationTests: XCTestCase {
 
         try await transport.send(AxonTermFrame(streamID: streamID, payload: .unsubscribe))
         try await client.killPane(paneKey: created.paneKey, killTree: true)
+    }
+
+    @MainActor
+    func testSyncAxonWindowLayoutsAutoFocusesNewlySplitPane() {
+        final class MockSlot: TmuxSlotHandle {
+            let id = UUID()
+            let kind: TerminalBackendKind
+            let deckID: String
+            var target: AgentItem
+            var title: String
+            var workingDirectory: String?
+            var isLoading = false
+            var isRunning = true
+            var nsView: NSView?
+            var onTitleChange: ((String) -> Void)?
+            var onWorkingDirectoryChange: ((String) -> Void)?
+            var onFocusChange: ((Bool) -> Void)?
+            var onExit: ((Int32) -> Void)?
+            var onLoadingChange: ((Bool) -> Void)?
+            var onHoverLinkChange: ((String?) -> Void)?
+
+            init(kind: TerminalBackendKind, target: AgentItem, deckID: String) {
+                self.kind = kind
+                self.target = target
+                self.deckID = deckID
+                self.title = target.displayName
+            }
+            func start() throws {}
+            func setVisible(_: Bool) {}
+            func fitToSize() {}
+            func focus(in _: NSWindow?) {}
+            func sendInput(_: Data) {}
+            func terminate() { isRunning = false }
+            func switchTarget(to item: AgentItem) async { target = item }
+            func updateMetadata(from item: AgentItem) { target = item }
+        }
+
+        final class MockFactory: TabSurfaceSlotFactory {
+            func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                let p = AgentItem(key: "local:%0", pane: PaneInfo(hostID: "local", local: true, paneID: "%0"), provider: .shell, state: .idle, displayName: initialTitle)
+                return MockSlot(kind: .localNative, target: p, deckID: "l")
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                MockSlot(kind: item.isAxonBacked ? .axonNative : .remoteTmux, target: item, deckID: deckID)
+            }
+        }
+
+        let pool = TabSurfacePool(slotFactory: MockFactory())
+        let p1Item = makeTestAxonItem(hostID: "h1", paneID: "p1", windowID: "w1")
+        let p2Item = makeTestAxonItem(hostID: "h1", paneID: "p2", windowID: "w1")
+        let p3Item = makeTestAxonItem(hostID: "h1", paneID: "p3", windowID: "w1")
+
+        let tab = pool.commit(item: p1Item, activate: true)
+        let allItems: [String: AgentItem] = [
+            p1Item.key: p1Item,
+            p2Item.key: p2Item,
+            p3Item.key: p3Item,
+        ]
+
+        // 1 -> 2 split: server still reports activePaneId == "p1", client must auto-focus new "p2".
+        let twoPaneTree = AxonSplitTree(
+            root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p1"), second: .leaf(paneId: "p2")),
+            focusedPaneId: "p1"
+        )
+        let w2 = AxonWindowSummary(
+            hostId: "h1",
+            sessionId: "s1",
+            windowId: "w1",
+            windowIndex: 0,
+            windowName: "win",
+            splitTree: twoPaneTree,
+            activePaneId: "p1"
+        )
+        XCTAssertTrue(pool.syncAxonWindowLayouts(["h1:w1": w2], allItemsByKey: allItems))
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p2")
+
+        // 2 -> 3 split: client must auto-focus new "p3".
+        let threePaneTree = AxonSplitTree(
+            root: .split(
+                axis: .horizontal,
+                ratio: 0.5,
+                first: .leaf(paneId: "p1"),
+                second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneId: "p2"), second: .leaf(paneId: "p3"))
+            ),
+            focusedPaneId: "p2"
+        )
+        let w3 = AxonWindowSummary(
+            hostId: "h1",
+            sessionId: "s1",
+            windowId: "w1",
+            windowIndex: 0,
+            windowName: "win",
+            splitTree: threePaneTree,
+            activePaneId: "p2"
+        )
+        XCTAssertTrue(pool.syncAxonWindowLayouts(["h1:w1": w3], allItemsByKey: allItems))
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p3")
+    }
+
+    private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
+        AgentItem(
+            key: "\(hostID):\(paneID)",
+            pane: PaneInfo(
+                hostID: hostID,
+                hostLabel: hostID,
+                paneID: paneID,
+                session: "main",
+                windowIndex: 0,
+                windowName: "win",
+                paneIndex: 0,
+                cwd: "/tmp",
+                backendKind: .native,
+                windowID: windowID
+            ),
+            provider: .shell,
+            state: .idle,
+            displayName: paneID
+        )
     }
 }

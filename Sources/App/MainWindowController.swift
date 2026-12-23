@@ -576,6 +576,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func performSplit(axis: SplitAxis) {
+        if focusZone != .terminal {
+            focusTerminal()
+        }
         if let tab = tabPool.activeTab,
            tab.kind != .localNative,
            let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
@@ -584,8 +587,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let paneKey = slot.target.key
             let cwd = slot.workingDirectory
             Task { @MainActor [weak self] in
-                _ = try? await axonClient.splitPane(paneKey: paneKey, axis: axis == .horizontal ? .horizontal : .vertical, cwd: cwd)
-                await self?.appState.refreshNow()
+                let spawned = try? await axonClient.splitPane(
+                    paneKey: paneKey,
+                    axis: axis == .horizontal ? .horizontal : .vertical,
+                    cwd: cwd
+                )
+                guard let self else { return }
+                await self.appState.refreshNow()
+                if let spawned,
+                   let spawnedPaneID = spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init),
+                   let activeTab = self.tabPool.activeTab,
+                   activeTab.tmuxSplitTree?.root.contains(spawnedPaneID) == true
+                {
+                    self.tabPool.focusTmuxPane(paneID: spawnedPaneID, in: activeTab.id)
+                    self.stageViewController.refreshUI()
+                    self.stageViewController.focusActiveTerminal()
+                }
             }
         } else if let tab = tabPool.activeTab,
                   tab.kind != .localNative,

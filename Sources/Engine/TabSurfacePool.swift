@@ -1246,14 +1246,25 @@ public final class TabSurfacePool {
             nextSlots[paneID] = slot
         }
 
+        let existingPaneSet: Set<String> = previousPaneIDs.isEmpty
+            ? Set([primaryPaneID].compactMap { $0 })
+            : previousPaneIDs
+        let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
+
         let currentFocused = previousFocus
         let chosenFocus: String
-        if let currentFocused, leafSet.contains(currentFocused) {
+        if !newlyAddedPanes.isEmpty {
+            if let activePane = update.activePaneID, newlyAddedPanes.contains(activePane) {
+                chosenFocus = activePane
+            } else {
+                chosenFocus = newlyAddedPanes.last!
+            }
+        } else if let currentFocused, leafSet.contains(currentFocused) {
             chosenFocus = currentFocused
-        } else if let primaryPaneID, leafSet.contains(primaryPaneID) {
-            chosenFocus = primaryPaneID
         } else if let activePane = update.activePaneID, leafSet.contains(activePane) {
             chosenFocus = activePane
+        } else if let primaryPaneID, leafSet.contains(primaryPaneID) {
+            chosenFocus = primaryPaneID
         } else {
             chosenFocus = leaves[0]
         }
@@ -1391,8 +1402,19 @@ public final class TabSurfacePool {
                 }
             }
 
+            let existingPaneSet: Set<String> = previousPaneIDs.isEmpty
+                ? Set([primaryPaneID])
+                : previousPaneIDs
+            let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
+
             let chosenFocus: String
-            if let current = previousFocus, leafSet.contains(current) {
+            if !newlyAddedPanes.isEmpty {
+                if newlyAddedPanes.contains(targetTree.focusedPaneID) {
+                    chosenFocus = targetTree.focusedPaneID
+                } else {
+                    chosenFocus = newlyAddedPanes.last!
+                }
+            } else if let current = previousFocus, leafSet.contains(current) {
                 chosenFocus = current
             } else if leafSet.contains(targetTree.focusedPaneID) {
                 chosenFocus = targetTree.focusedPaneID
