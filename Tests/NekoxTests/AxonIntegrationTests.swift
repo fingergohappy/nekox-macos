@@ -349,6 +349,142 @@ final class AxonIntegrationTests: XCTestCase {
         tmuxSlot.terminate()
     }
 
+    @MainActor
+    func testAppStateMergesSameHostTmuxAndAxonPanes() {
+        let host = HostConfig(id: "alpha", label: "alpha", ssh: "alpha")
+        let state = AppState(config: NekoxConfig(hosts: [host]))
+
+        let tmuxItem = AgentItem(
+            key: "alpha:%1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "%1", session: "legacy", backendKind: .tmux),
+            provider: .claude,
+            state: .running,
+            displayName: "tmux-agent"
+        )
+        let axonItem = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "demo", backendKind: .native),
+            provider: .shell,
+            state: .idle,
+            displayName: "axon-shell"
+        )
+
+        state.applyTmuxSnapshotsForTesting([HostSnapshot(host: host, online: true, items: [tmuxItem])])
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: [axonItem])], windows: [:])
+
+        XCTAssertEqual(state.snapshots.count, 1)
+        XCTAssertTrue(state.snapshots[0].online)
+        XCTAssertEqual(Set(state.snapshots[0].items.map(\.key)), ["alpha:p-1", "alpha:%1"])
+    }
+
+    @MainActor
+    func testAxonSlotSendsResizeAfterLeaseGrantAndSnapshotMismatch() async throws {
+        final class RecordingTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var sentFrames: [AxonTermFrame] = []
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if let w = waiter {
+                        waiter = nil
+                        return w
+                    }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func sent() -> [AxonTermFrame] {
+                lock.withLock { sentFrames }
+            }
+
+            func connect() async throws {}
+            func send(_ frame: AxonTermFrame) async throws {
+                lock.withLock { sentFrames.append(frame) }
+            }
+            func receive() async throws -> AxonTermFrame {
+                if let next = lock.withLock({ incomingQueue.isEmpty ? nil : incomingQueue.removeFirst() }) {
+                    return next
+                }
+                return try await withCheckedThrowingContinuation { cont in
+                    lock.withLock { waiter = cont }
+                }
+            }
+            func close() {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    let w = waiter
+                    waiter = nil
+                    return w
+                }
+                pending?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        let recording = RecordingTransport()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let item = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "demo", backendKind: .native),
+            provider: .shell,
+            state: .idle,
+            displayName: "hello"
+        )
+        let slot = AxonTerminalSlot(
+            target: item,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in recording }
+        )
+        // Simulate real stage viewport already larger than initial 80x24 snapshot.
+        slot.updateViewportSizeForTesting(columns: 140, rows: 42)
+        try slot.start()
+        defer { slot.terminate() }
+
+        // Wait for Subscribe frame.
+        var streamID: UInt32 = 0
+        for _ in 0 ..< 40 {
+            if let sub = recording.sent().first(where: {
+                if case .subscribe = $0.payload { return true }
+                return false
+            }) {
+                streamID = sub.streamID
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(streamID, 0)
+
+        // Deliver HydrateSnapshot at smaller 80x24 BEFORE lease grant, then grant lease.
+        let snapData = Data("\u{1B}[?2026h\u{1B}[2J\u{1B}[?2026l".utf8)
+        recording.enqueue(AxonTermFrame(
+            flags: AxonTermFrame.flagSyncFrame,
+            streamID: streamID,
+            payload: .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 80, rows: 24, rawBytes: snapData)
+        ))
+        recording.enqueue(AxonTermFrame(
+            streamID: streamID,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, instanceId: "i-1", leaseGranted: true, leaseGen: 1))
+        ))
+
+        var gotResize = false
+        for _ in 0 ..< 50 {
+            if recording.sent().contains(where: {
+                if case let .resize(cols, rows) = $0.payload {
+                    return cols == 140 && rows == 42
+                }
+                return false
+            }) {
+                gotResize = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(gotResize, "expected automatic Resize(140, 42) after lease grant")
+    }
+
     func testRealAxonDaemonEndToEndOverUDS() async throws {
         guard let binPath = ProcessInfo.processInfo.environment["AXON_TEST_BIN"],
               !binPath.isEmpty,

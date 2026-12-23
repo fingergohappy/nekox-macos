@@ -28,6 +28,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public var onViewportSizeChange: ((String, Int, Int) -> Void)?
 
     public private(set) var lastViewportSize: (columns: Int, rows: Int) = (80, 24)
+    private var serverConfirmedSize: (columns: Int, rows: Int)?
     public private(set) var leaseMachine = AxonLeaseStateMachine()
 
     private let endpoint: AxonEndpoint
@@ -142,6 +143,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 Task { @MainActor [weak self] in
                     await self?.resumeStream()
                 }
+            } else {
+                syncViewportToServerIfNeeded()
             }
         } else if changed && leaseMachine.activeStreamID != 0 && !leaseMachine.isPaused {
             Task { @MainActor [weak self] in
@@ -152,6 +155,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     public func fitToSize() {
         terminalView.fitToSize()
+        syncViewportToServerIfNeeded()
     }
 
     public func focus(in window: NSWindow?) {
@@ -190,6 +194,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let streamID = leaseMachine.activeStreamID
         transport = nil
         memorySession = nil
+        serverConfirmedSize = nil
         leaseMachine.markDisconnected()
         setConnectionState(.disconnected)
 
@@ -222,18 +227,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
             },
             resize: { [weak self] viewport in
-                let cols = min(max(Int(viewport.columns), 1), Int(AxonTermFrame.maxCols))
-                let rows = min(max(Int(viewport.rows), 1), Int(AxonTermFrame.maxRows))
+                let rawCols = Int(viewport.columns)
+                let rawRows = Int(viewport.rows)
+                guard rawCols >= 2, rawRows >= 2 else { return }
+                let cols = min(rawCols, Int(AxonTermFrame.maxCols))
+                let rows = min(rawRows, Int(AxonTermFrame.maxRows))
                 Task { @MainActor [weak self] in
                     guard let self, !self.didTerminate else { return }
                     self.lastViewportSize = (cols, rows)
                     self.onViewportSizeChange?(self.target.pane.paneID, cols, rows)
-                    guard self.leaseMachine.canSendInteractive, let active = self.transport else { return }
-                    let streamID = self.leaseMachine.activeStreamID
-                    try? await active.send(AxonTermFrame(
-                        streamID: streamID,
-                        payload: .resize(cols: UInt16(cols), rows: UInt16(rows))
-                    ))
+                    self.syncViewportToServerIfNeeded()
                 }
             }
         )
@@ -271,6 +274,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 if didTerminate || Task.isCancelled { return }
             }
             transport = nil
+            serverConfirmedSize = nil
             leaseMachine.markDisconnected()
             setConnectionState(.reconnecting)
             do {
@@ -289,6 +293,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let rows = UInt16(min(max(lastViewportSize.rows, 1), Int(AxonTermFrame.maxRows)))
         let wantOwner = forceObserver ? false : isOwner
         subscribedAsOwner = wantOwner
+        serverConfirmedSize = nil
         leaseMachine.beginSubscription(streamID: streamID)
         let sub = AxonSubscribePayload(
             paneKey: item.key,
@@ -311,6 +316,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func pauseStream() async {
         guard let active = transport, leaseMachine.activeStreamID != 0, !leaseMachine.isPaused else { return }
         let streamID = leaseMachine.activeStreamID
+        serverConfirmedSize = nil
         leaseMachine.markPaused()
         try? await active.send(AxonTermFrame(streamID: streamID, payload: .pause))
     }
@@ -321,6 +327,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         // reopen a fresh owner subscription instead of resuming the observer stream.
         if isOwner && !subscribedAsOwner {
             let oldID = leaseMachine.activeStreamID
+            serverConfirmedSize = nil
             leaseMachine.markResumed()
             setConnectionState(.reconnecting)
             try? await active.send(AxonTermFrame(streamID: oldID, payload: .unsubscribe))
@@ -330,6 +337,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             return
         }
         let streamID = leaseMachine.activeStreamID
+        serverConfirmedSize = nil
         leaseMachine.markResumed()
         setConnectionState(.reconnecting)
         try? await active.send(AxonTermFrame(streamID: streamID, payload: .resume))
@@ -357,6 +365,34 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
+    func syncViewportToServerIfNeeded() {
+        guard !didTerminate,
+              leaseMachine.canSendInteractive,
+              let active = transport,
+              lastViewportSize.columns >= 2,
+              lastViewportSize.rows >= 2
+        else { return }
+        if let confirmed = serverConfirmedSize,
+           confirmed.columns == lastViewportSize.columns,
+           confirmed.rows == lastViewportSize.rows
+        {
+            return
+        }
+        let targetSize = lastViewportSize
+        serverConfirmedSize = targetSize
+        let streamID = leaseMachine.activeStreamID
+        Task {
+            try? await active.send(AxonTermFrame(
+                streamID: streamID,
+                payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
+            ))
+        }
+    }
+
+    func updateViewportSizeForTesting(columns: Int, rows: Int) {
+        lastViewportSize = (columns, rows)
+    }
+
     private func handleIncomingFrame(_ frame: AxonTermFrame) {
         guard frame.streamID == leaseMachine.activeStreamID else { return }
         switch frame.payload {
@@ -365,18 +401,27 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             switch state.state {
             case .connected:
                 setConnectionState(.connected)
+                if leaseMachine.canSendInteractive {
+                    terminalView.fitToSize()
+                    syncViewportToServerIfNeeded()
+                }
             case .reconnecting:
+                serverConfirmedSize = nil
                 setConnectionState(.reconnecting)
             case .exited:
+                serverConfirmedSize = nil
                 setLoading(false)
                 setConnectionState(.disconnected)
                 leaseMachine.markExited()
                 onExit?(0)
             }
-        case let .hydrateSnapshot(_, _, _, _, rawBytes):
+        case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
             // Feed the entire DEC 2026 synchronized snapshot atomically; never replay stale buffers.
             memorySession?.receive(rawBytes)
+            serverConfirmedSize = (Int(cols), Int(rows))
             setLoading(false)
+            terminalView.fitToSize()
+            syncViewportToServerIfNeeded()
         case let .output(bytes):
             memorySession?.receive(bytes)
             if isLoading {

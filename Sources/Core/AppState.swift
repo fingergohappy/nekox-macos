@@ -189,12 +189,40 @@ public final class AppState {
         axonSnapshots.contains(where: { $0.host.id == hostID })
     }
 
+    public func applyTmuxSnapshotsForTesting(_ nextTmux: [HostSnapshot]) {
+        tmuxSnapshots = nextTmux
+        rebuildMergedSnapshots()
+    }
+
     private func rebuildMergedSnapshots() {
-        var merged = tmuxSnapshots
-        let axonHostIDs = Set(axonSnapshots.map { $0.host.id })
-        if !axonHostIDs.isEmpty {
-            merged.removeAll { axonHostIDs.contains($0.host.id) }
-            merged.append(contentsOf: axonSnapshots)
+        var merged: [HostSnapshot] = []
+        var axonByHost: [String: HostSnapshot] = [:]
+        for snap in axonSnapshots {
+            axonByHost[snap.host.id] = snap
+        }
+        var consumedAxonHosts = Set<String>()
+
+        for tmuxSnap in tmuxSnapshots {
+            if let axonSnap = axonByHost[tmuxSnap.host.id] {
+                consumedAxonHosts.insert(tmuxSnap.host.id)
+                var combinedItems = axonSnap.items
+                let axonKeys = Set(axonSnap.items.map(\.key))
+                for item in tmuxSnap.items where !axonKeys.contains(item.key) {
+                    combinedItems.append(item)
+                }
+                let isOnline = tmuxSnap.online || axonSnap.online
+                merged.append(HostSnapshot(
+                    host: tmuxSnap.host,
+                    online: isOnline,
+                    error: isOnline ? "" : (axonSnap.error.isEmpty ? tmuxSnap.error : axonSnap.error),
+                    items: combinedItems
+                ))
+            } else {
+                merged.append(tmuxSnap)
+            }
+        }
+        for axonSnap in axonSnapshots where !consumedAxonHosts.contains(axonSnap.host.id) {
+            merged.append(axonSnap)
         }
         snapshots = merged
         lastUpdatedAt = Date()
