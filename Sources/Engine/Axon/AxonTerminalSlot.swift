@@ -171,7 +171,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         syncViewportToServerIfNeeded(immediate: true)
     }
 
-    public func syncViewportNowAndWait(onSettled: (@MainActor () -> Void)? = nil) {
+    public func syncViewportNowAndWait(isEntering: Bool = false, onSettled: (@MainActor () -> Void)? = nil) {
         guard !didTerminate else {
             onSettled?()
             return
@@ -196,10 +196,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
             }
             guard !self.didTerminate else { return }
+            let beforeSeq = self.outputSequence
             self.terminalView.fitToSize()
             self.resizeDebounceTask?.cancel()
             self.resizeDebounceTask = nil
-            let beforeSeq = self.outputSequence
             if self.leaseMachine.canSendInteractive,
                let active = self.transport,
                self.lastViewportSize.columns >= 2,
@@ -213,16 +213,18 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
                 ))
                 let waitStart = ContinuousClock.now
+                let maxWaitMs = isEntering ? 1050 : 950
+                let noOutputTimeoutMs = isEntering ? 450 : 300
                 while !self.didTerminate {
                     let now = ContinuousClock.now
-                    if waitStart.duration(to: now) >= .milliseconds(950) {
+                    if waitStart.duration(to: now) >= .milliseconds(maxWaitMs) {
                         break
                     }
-                    if self.outputSequence > beforeSeq {
+                    if self.outputSequence > beforeSeq || (isEntering && self.outputSequence > 0) {
                         if let last = self.lastOutputAt, last.duration(to: now) >= .milliseconds(150) {
                             break
                         }
-                    } else if waitStart.duration(to: now) >= .milliseconds(300) {
+                    } else if waitStart.duration(to: now) >= .milliseconds(noOutputTimeoutMs) {
                         break
                     }
                     try? await Task.sleep(for: .milliseconds(20))

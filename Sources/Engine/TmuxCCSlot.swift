@@ -362,7 +362,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
     /// Immediately flushes the current view's cell grid to tmux, awaits tmux's ACK, waits for
     /// PTY SIGWINCH output quiescence, and performs an atomic DEC 2026 repaint before `onSettled`.
-    public func syncViewportNowAndRehydrate(onSettled: (@MainActor () -> Void)? = nil) {
+    public func syncViewportNowAndRehydrate(isEntering: Bool = false, onSettled: (@MainActor () -> Void)? = nil) {
         guard !didTerminate, fallbackSlot == nil else {
             onSettled?()
             return
@@ -388,11 +388,11 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 }
             }
             guard !self.didTerminate else { return }
+            let beforeSeq = self.ioBridge.outputSnapshot().seq
             self.terminalView.fitToSize()
             self.resizeDebounceTask?.cancel()
             self.resizeDebounceTask = nil
             let snap = self.ioBridge.snapshot()
-            let beforeSeq = self.ioBridge.outputSnapshot().seq
             if self.managesWindowSize {
                 if let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 {
                     await conn.setPaneViewportSizeAndWait(paneID: snap.paneID, columns: snap.columns, rows: snap.rows)
@@ -402,23 +402,25 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 try? await Task.sleep(for: .milliseconds(60))
             }
             let waitStart = ContinuousClock.now
+            let maxWaitMs = isEntering ? 1050 : 950
+            let noOutputTimeoutMs = isEntering ? 450 : 300
             while !self.didTerminate {
                 let now = ContinuousClock.now
-                if waitStart.duration(to: now) >= .milliseconds(950) {
+                if waitStart.duration(to: now) >= .milliseconds(maxWaitMs) {
                     break
                 }
                 let out = self.ioBridge.outputSnapshot()
-                if out.seq > beforeSeq {
+                if out.seq > beforeSeq || (isEntering && out.seq > 0) {
                     if let last = out.lastOutputAt, last.duration(to: now) >= .milliseconds(150) {
                         break
                     }
-                } else if waitStart.duration(to: now) >= .milliseconds(300) {
+                } else if waitStart.duration(to: now) >= .milliseconds(noOutputTimeoutMs) {
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(20))
             }
             if !self.didTerminate {
-                if self.managesWindowSize {
+                if self.managesWindowSize || isEntering {
                     await self.rehydrate()
                 }
                 try? await Task.sleep(for: .milliseconds(32))

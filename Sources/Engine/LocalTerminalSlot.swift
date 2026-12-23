@@ -22,10 +22,29 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
 
     private let controller: TerminalController
     private let launchConfig: PTYProcess.LaunchConfig
+    private let outputTracker = LocalOutputTracker()
     private var ptyProcess: PTYProcess?
     private var session: InMemoryTerminalSession?
     private var didStart = false
     private var didTerminate = false
+
+    private final class LocalOutputTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seq: UInt64 = 0
+        private var lastOutputAt: ContinuousClock.Instant?
+
+        func recordOutput() {
+            let now = ContinuousClock.now
+            lock.withLock {
+                seq &+= 1
+                lastOutputAt = now
+            }
+        }
+
+        func snapshot() -> (seq: UInt64, lastOutputAt: ContinuousClock.Instant?) {
+            lock.withLock { (seq, lastOutputAt) }
+        }
+    }
 
     public var isRunning: Bool {
         ptyProcess?.isRunning ?? false
@@ -95,7 +114,8 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
 
         let process = PTYProcess(
             config: launchConfig,
-            onOutput: { data in
+            onOutput: { [outputTracker] data in
+                outputTracker.recordOutput()
                 memorySession.receive(data)
             },
             onExit: { [weak self] exitCode, runtimeMs in
@@ -130,6 +150,42 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
 
     public func fitToSize() {
         terminalView.fitToSize()
+    }
+
+    public func syncViewportNowAndWait(isEntering: Bool = false, onSettled: (@MainActor () -> Void)? = nil) {
+        guard !didTerminate else {
+            onSettled?()
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { onSettled?() }
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !self.didTerminate else { return }
+            let beforeSnap = self.outputTracker.snapshot()
+            self.terminalView.fitToSize()
+            let waitStart = ContinuousClock.now
+            let maxWaitMs = isEntering ? 950 : 850
+            let noOutputTimeoutMs = isEntering ? 420 : 220
+            while !self.didTerminate {
+                let now = ContinuousClock.now
+                if waitStart.duration(to: now) >= .milliseconds(maxWaitMs) {
+                    break
+                }
+                let out = self.outputTracker.snapshot()
+                if out.seq > beforeSnap.seq || (isEntering && out.seq > 0) {
+                    if let last = out.lastOutputAt, last.duration(to: now) >= .milliseconds(110) {
+                        break
+                    }
+                } else if waitStart.duration(to: now) >= .milliseconds(noOutputTimeoutMs) {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            if !self.didTerminate {
+                try? await Task.sleep(for: .milliseconds(32))
+            }
+        }
     }
 
     public func focus(in window: NSWindow?) {

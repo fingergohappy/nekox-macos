@@ -573,7 +573,7 @@ public struct SettingsView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 TextField(
-                    L10n.s("搜索主题（如 Catppuccin、Tokyo、Kanagawa…）", "Search themes (e.g. Catppuccin, Tokyo, Kanagawa…)"),
+                    L10n.s("搜索主题…", "Search themes…"),
                     text: Binding(
                         get: { model.themeSearchQuery },
                         set: { model.updateThemeSearchQuery($0) }

@@ -30,7 +30,8 @@ private final class ReflowCurtainView: NSView {
         revealGeneration &+= 1
         wantsLayer = true
         layer?.removeAnimation(forKey: "nekox.reflow.curtain")
-        layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        let curtainColor = palette.isDark ? palette.bgElevated.nsColor : palette.bgHeader.nsColor
+        layer?.backgroundColor = curtainColor.cgColor
         layer?.zPosition = 50
         layer?.opacity = 1.0
         alphaValue = 1.0
@@ -54,13 +55,13 @@ private final class ReflowCurtainView: NSView {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = currentOpacity
         fade.toValue = 0.0
-        fade.duration = 0.18
+        fade.duration = 0.22
         fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
         fade.fillMode = .forwards
         fade.isRemovedOnCompletion = false
         layer?.add(fade, forKey: "nekox.reflow.curtain")
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(240)) { [weak self] in
             guard let self, self.revealGeneration == gen else { return }
             self.layer?.removeAnimation(forKey: "nekox.reflow.curtain")
             self.layer?.opacity = 0.0
@@ -234,10 +235,17 @@ private final class ProportionalSplitView: NSSplitView {
 private final class LoadingOverlayView: NSView {
     private let spinner = NSProgressIndicator()
     private let label = NSTextField(labelWithString: "")
+    private let stack: NSStackView
+    private var dismissTask: Task<Void, Never>?
 
     override init(frame frameRect: NSRect) {
+        self.stack = NSStackView(views: [spinner, label])
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        layer?.zPosition = 60
+        layer?.borderWidth = 0.75
 
         spinner.style = .spinning
         spinner.controlSize = .regular
@@ -248,10 +256,10 @@ private final class LoadingOverlayView: NSView {
         label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [spinner, label])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10
+        stack.wantsLayer = true
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(stack)
@@ -269,43 +277,139 @@ private final class LoadingOverlayView: NSView {
     private var visibilityGeneration: UInt64 = 0
 
     func configure(text: String, palette: NekoxThemePalette, visible: Bool) {
-        layer?.backgroundColor = palette.bgTerminal.nsColor.withAlphaComponent(0.92).cgColor
+        layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.65).cgColor
         label.stringValue = text
         label.textColor = palette.textSecondary.nsColor
-        let targetChanged = (visible && isHidden) || (!visible && !isHidden)
-        if !targetChanged {
-            return
-        }
-        visibilityGeneration &+= 1
-        let gen = visibilityGeneration
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            isHidden = !visible
-            alphaValue = 1.0
-            visible ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
-            return
-        }
+
         if visible {
-            alphaValue = 0.0
+            let wasDismissing = (dismissTask != nil)
+            dismissTask?.cancel()
+            dismissTask = nil
+            guard isHidden || wasDismissing else { return }
+            visibilityGeneration &+= 1
+            let gen = visibilityGeneration
+            layer?.removeAnimation(forKey: "nekox.loading.fade")
+            stack.layer?.removeAnimation(forKey: "nekox.loading.stack")
+            stack.layer?.opacity = 1.0
+            stack.layer?.transform = CATransform3DIdentity
+            alphaValue = 1.0
+
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                layer?.opacity = 1.0
+                isHidden = false
+                spinner.startAnimation(nil)
+                return
+            }
+
+            let startOpacity: Float = wasDismissing ? (layer?.presentation()?.opacity ?? layer?.opacity ?? 0.0) : 0.0
+            layer?.opacity = 1.0
             isHidden = false
             spinner.startAnimation(nil)
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                animator().alphaValue = 1.0
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = startOpacity
+            fadeIn.toValue = 1.0
+            fadeIn.duration = 0.18
+            fadeIn.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+            layer?.add(fadeIn, forKey: "nekox.loading.fade")
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
+                guard let self, self.visibilityGeneration == gen else { return }
+                self.layer?.removeAnimation(forKey: "nekox.loading.fade")
+                self.layer?.opacity = 1.0
             }
         } else {
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.14
-                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                animator().alphaValue = 0.0
-            }, completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.visibilityGeneration == gen else { return }
-                    self.isHidden = true
-                    self.alphaValue = 1.0
-                    self.spinner.stopAnimation(nil)
-                }
-            })
+            dismissSmoothly(onRevealStart: nil)
+        }
+    }
+
+    func hideImmediately() {
+        dismissTask?.cancel()
+        dismissTask = nil
+        visibilityGeneration &+= 1
+        layer?.removeAnimation(forKey: "nekox.loading.fade")
+        stack.layer?.removeAnimation(forKey: "nekox.loading.stack")
+        alphaValue = 1.0
+        layer?.opacity = 1.0
+        stack.layer?.opacity = 1.0
+        stack.layer?.transform = CATransform3DIdentity
+        spinner.stopAnimation(nil)
+        isHidden = true
+    }
+
+    func dismissSmoothly(onRevealStart: (@MainActor () -> Void)? = nil) {
+        guard !isHidden else { return }
+        guard dismissTask == nil else { return }
+        visibilityGeneration &+= 1
+        let gen = visibilityGeneration
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            hideImmediately()
+            onRevealStart?()
+            return
+        }
+
+        dismissTask = Task { @MainActor [weak self] in
+            // Allow Ghostty Metal surface to finish rasterizing the hydrated terminal frame underneath.
+            try? await Task.sleep(for: .milliseconds(48))
+            guard !Task.isCancelled,
+                  let self,
+                  self.visibilityGeneration == gen,
+                  !self.isHidden
+            else { return }
+            self.dismissTask = nil
+
+            onRevealStart?()
+
+            let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+            let duration: CFTimeInterval = 0.26
+
+            let currentOpacity = self.layer?.presentation()?.opacity ?? self.layer?.opacity ?? 1.0
+            let overlayFade = CABasicAnimation(keyPath: "opacity")
+            overlayFade.fromValue = currentOpacity
+            overlayFade.toValue = 0.0
+            overlayFade.duration = duration
+            overlayFade.timingFunction = timing
+            overlayFade.fillMode = .forwards
+            overlayFade.isRemovedOnCompletion = false
+            self.layer?.add(overlayFade, forKey: "nekox.loading.fade")
+
+            if let stackLayer = self.stack.layer {
+                let size = self.stack.bounds.size
+                let anchor = stackLayer.anchorPoint
+                let cx = (0.5 - anchor.x) * size.width
+                let cy = (0.5 - anchor.y) * size.height
+                var scaled = CATransform3DMakeTranslation(cx, cy, 0)
+                scaled = CATransform3DScale(scaled, 0.96, 0.96, 1)
+                scaled = CATransform3DTranslate(scaled, -cx, -cy, 0)
+
+                let stackFade = CABasicAnimation(keyPath: "opacity")
+                stackFade.fromValue = 1.0
+                stackFade.toValue = 0.0
+
+                let stackScale = CABasicAnimation(keyPath: "transform")
+                stackScale.fromValue = CATransform3DIdentity
+                stackScale.toValue = scaled
+
+                let group = CAAnimationGroup()
+                group.animations = [stackFade, stackScale]
+                group.duration = duration
+                group.timingFunction = timing
+                group.fillMode = .forwards
+                group.isRemovedOnCompletion = false
+                stackLayer.add(group, forKey: "nekox.loading.stack")
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(280)) { [weak self] in
+                guard let self, self.visibilityGeneration == gen else { return }
+                self.layer?.removeAnimation(forKey: "nekox.loading.fade")
+                self.stack.layer?.removeAnimation(forKey: "nekox.loading.stack")
+                self.alphaValue = 1.0
+                self.layer?.opacity = 1.0
+                self.stack.layer?.opacity = 1.0
+                self.stack.layer?.transform = CATransform3DIdentity
+                self.spinner.stopAnimation(nil)
+                self.isHidden = true
+            }
         }
     }
 }
@@ -1047,7 +1151,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             mountedDockedRoot = nil
             pendingColdEntranceAfterLoading = false
             emptyPlaceholder.isHidden = false
-            loadingOverlay.isHidden = true
+            loadingOverlay.hideImmediately()
             reconnectingPill.isHidden = true
             currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
@@ -1200,11 +1304,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         if stageHost.bounds.width > 10 {
                             applySplitDividerPositions(in: rootView)
                         }
+                        let skipExtraFit = didChangeSameTabLayout
                         DispatchQueue.main.async { [weak self, weak rootView] in
                             guard let self, let rootView, rootView.superview === self.stageHost else { return }
                             self.applySplitDividerPositions(in: rootView)
                             self.pool.syncVisibility()
-                            self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                            if !skipExtraFit {
+                                self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                            }
                             if self.focusZone == .terminal {
                                 self.focusActiveTerminal()
                             } else {
@@ -1271,11 +1378,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         if stageHost.bounds.width > 10 {
                             applySplitDividerPositions(in: rootView)
                         }
+                        let skipExtraFit = didChangeSameTabLayout
                         DispatchQueue.main.async { [weak self, weak rootView] in
                             guard let self, let rootView, rootView.superview === self.stageHost else { return }
                             self.applySplitDividerPositions(in: rootView)
                             self.pool.syncVisibility()
-                            self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                            if !skipExtraFit {
+                                self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                            }
                             if self.focusZone == .terminal {
                                 self.focusActiveTerminal()
                             } else {
@@ -1432,7 +1542,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             )
         }
 
-        pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+        if !didChangeSameTabLayout {
+            pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+        }
         updateLoadingOverlay()
 
         if didChangeTab {
@@ -1849,20 +1961,19 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     private func triggerSlotReflowSettle(
         slot: (any SurfaceSlotHandle)?,
+        isEntering: Bool,
         onSettled: @escaping @MainActor () -> Void
     ) {
         if let ccSlot = slot as? TmuxCCSlot {
-            ccSlot.syncViewportNowAndRehydrate {
+            ccSlot.syncViewportNowAndRehydrate(isEntering: isEntering) {
                 onSettled()
             }
         } else if let axonSlot = slot as? AxonTerminalSlot {
-            axonSlot.syncViewportNowAndWait {
+            axonSlot.syncViewportNowAndWait(isEntering: isEntering) {
                 onSettled()
             }
         } else if let localSlot = slot as? LocalTerminalSlot {
-            localSlot.fitToSize()
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(160))
+            localSlot.syncViewportNowAndWait(isEntering: isEntering) {
                 onSettled()
             }
         } else {
@@ -1928,13 +2039,17 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         // Safety fallback so panes can never remain covered if a remote connection stalls.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1300))
+            try? await Task.sleep(for: .milliseconds(1400))
             revealAllOnce()
         }
 
         // A. Entering panes & B. Surviving/reflowing panes
         for (slotID, view) in currentViews {
-            triggerSlotReflowSettle(slot: resolveSlot(id: slotID, in: tab), onSettled: markOneSettled)
+            triggerSlotReflowSettle(
+                slot: resolveSlot(id: slotID, in: tab),
+                isEntering: previousFrames[slotID] == nil,
+                onSettled: markOneSettled
+            )
 
             view.wantsLayer = true
             guard let layer = view.layer else { continue }
@@ -2245,6 +2360,46 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
+    private func runSettleGlide(on view: NSView) {
+        transitionGeneration &+= 1
+        let gen = transitionGeneration
+        transitioningOutView = nil
+
+        view.wantsLayer = true
+        view.isHidden = false
+        guard let layer = view.layer else { return }
+        layer.removeAnimation(forKey: "nekox.stage.transition")
+        layer.opacity = 1.0
+        layer.zPosition = 1
+
+        let fromTransform = Self.centeredTransform(
+            size: view.bounds.size,
+            anchorPoint: layer.anchorPoint,
+            dx: 0,
+            dy: -6.0,
+            sx: 0.985,
+            sy: 0.985
+        )
+        let settle = CABasicAnimation(keyPath: "transform")
+        settle.fromValue = fromTransform
+        settle.toValue = CATransform3DIdentity
+        settle.duration = 0.26
+        settle.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+        layer.transform = CATransform3DIdentity
+        layer.add(settle, forKey: "nekox.stage.transition")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(280)) { [weak self, weak view] in
+            guard let self, self.transitionGeneration == gen else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            view?.layer?.removeAnimation(forKey: "nekox.stage.transition")
+            view?.layer?.opacity = 1.0
+            view?.layer?.transform = CATransform3DIdentity
+            view?.layer?.zPosition = 1
+            CATransaction.commit()
+        }
+    }
+
     private func updateLoadingOverlay() {
         guard isViewLoaded else { return }
         completePendingRevealIfReady()
@@ -2255,7 +2410,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             reconnectingDelayTask?.cancel()
             reconnectingDelayTask = nil
             wasLoadingOverlayVisible = false
-            loadingOverlay.isHidden = true
+            loadingOverlay.hideImmediately()
             reconnectingPill.configure(palette: palette, visible: false)
             return
         }
@@ -2265,6 +2420,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         let finishedLoading = wasLoadingOverlayVisible && !isLoading
         wasLoadingOverlayVisible = isLoading
         let hostLabel = tab.hostLabel.isEmpty ? "tmux" : tab.hostLabel
+        let overlayWasShown = !loadingOverlay.isHidden
 
         if isLoading {
             if loadingOverlay.isHidden && loadingDelayTask == nil {
@@ -2289,7 +2445,19 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         } else {
             loadingDelayTask?.cancel()
             loadingDelayTask = nil
-            loadingOverlay.configure(text: "正在连接 \(hostLabel)…", palette: palette, visible: false)
+            if overlayWasShown {
+                pendingColdEntranceAfterLoading = false
+                let activeTabID = tab.id
+                loadingOverlay.dismissSmoothly { [weak self] in
+                    guard let self,
+                          !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                          self.pool.activeTab?.id == activeTabID,
+                          self.pendingRevealView == nil,
+                          let view = self.currentActiveStageView
+                    else { return }
+                    self.runSettleGlide(on: view)
+                }
+            }
         }
 
         if isReconnecting {
@@ -2312,7 +2480,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             reconnectingPill.configure(palette: palette, visible: false)
         }
 
-        if (finishedLoading || pendingColdEntranceAfterLoading) && !isLoading {
+        if !overlayWasShown && (finishedLoading || pendingColdEntranceAfterLoading) && !isLoading {
             pendingColdEntranceAfterLoading = false
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
                let activeTabID = pool.activeTab?.id,

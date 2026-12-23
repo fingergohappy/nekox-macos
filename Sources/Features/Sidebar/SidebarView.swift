@@ -158,62 +158,29 @@ public struct SidebarView: View {
         let c = palette.bgSidebar
         let chroma = Int(max(c.red, max(c.green, c.blue))) - Int(min(c.red, min(c.green, c.blue)))
         ZStack {
-            if palette.isDark {
+            if chroma > 18 {
                 LinearGradient(
                     colors: [
-                        c.swiftUIColor.opacity(0.68),
-                        c.swiftUIColor.opacity(0.52),
+                        c.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.22),
+                        c.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.14),
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [
-                        palette.borderFocusSidebar.swiftUIColor.opacity(0.10),
-                        .clear,
-                    ],
-                    center: .topLeading,
-                    startRadius: 10,
-                    endRadius: 240
-                )
-            } else if chroma > 18 {
-                LinearGradient(
-                    colors: [
-                        c.swiftUIColor.opacity(0.76),
-                        c.swiftUIColor.opacity(0.62),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [
-                        palette.borderFocusSidebar.swiftUIColor.opacity(0.06),
-                        .clear,
-                    ],
-                    center: .topLeading,
-                    startRadius: 10,
-                    endRadius: 220
                 )
             } else {
-                // Bright, airy pearl-ice translucent tint (avoids dull cement gray on neutral light themes)
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.976, green: 0.982, blue: 0.998).opacity(0.84),
-                        Color(red: 0.950, green: 0.962, blue: 0.990).opacity(0.74),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [
-                        palette.borderFocusSidebar.swiftUIColor.opacity(0.075),
-                        .clear,
-                    ],
-                    center: .topLeading,
-                    startRadius: 8,
-                    endRadius: 220
-                )
+                // Keep neutral themes completely clear so native macOS 26 Liquid Glass /
+                // behind-window frosted blur shines through without an opaque web-menu backing.
+                Color.clear
             }
+            RadialGradient(
+                colors: [
+                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.05 : 0.035),
+                    .clear,
+                ],
+                center: .topLeading,
+                startRadius: 8,
+                endRadius: 220
+            )
         }
     }
 
@@ -249,10 +216,7 @@ public struct SidebarView: View {
                 axonCount: axonCount,
                 tmuxCount: tmuxCount
             )
-            Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.48 : 0.62))
-                .frame(height: 0.5)
-                .padding(.horizontal, 10)
+            .padding(.bottom, 4)
             treeScrollView(projection: projection)
             footer(projection: projection, runCount: projection.allItems.filter { $0.state == .running && (appState.showBareShells || $0.provider.isAgent) }.count)
         }
@@ -801,15 +765,15 @@ public struct SidebarView: View {
                             .background(
                                 cardShape.fill(
                                     palette.isDark
-                                        ? Color.white.opacity(0.045)
-                                        : Color.white.opacity(0.46)
+                                        ? Color.white.opacity(0.055)
+                                        : Color.white.opacity(0.32)
                                 )
                             )
                             .overlay(
                                 cardShape.strokeBorder(
                                     palette.isDark
-                                        ? Color.white.opacity(0.08)
-                                        : Color.white.opacity(0.75),
+                                        ? Color.white.opacity(0.10)
+                                        : Color.white.opacity(0.58),
                                     lineWidth: 0.75
                                 )
                             )
@@ -944,11 +908,6 @@ public struct SidebarView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(palette.borderSubtle.swiftUIColor.opacity(0.45))
-                .frame(height: 0.5)
-        }
     }
 }
 

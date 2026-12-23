@@ -224,8 +224,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .unifiedCompact
         window.isMovableByWindowBackground = false
-        window.isOpaque = true
-        window.backgroundColor = registry.activePalette.bgHeader.nsColor
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.contentMinSize = minSize
         window.contentViewController = splitViewController
         window.setContentSize(defaultSize)
@@ -959,7 +959,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
-        window?.backgroundColor = themeRegistry.activePalette.bgHeader.nsColor
+        window?.backgroundColor = .clear
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
@@ -2477,7 +2477,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
-                window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
+                window?.backgroundColor = .clear
                 self.stageViewController.applyTheme()
                 self.refreshSidebar()
             }
