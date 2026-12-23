@@ -927,8 +927,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         uniqueKeysWithValues: self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) }
                     )
                     let prevLanguage = self.appState.config.language
+                    let prevAxonEndpoint = AxonEndpoint.fromConfig(self.appState.config)
                     mutate(&self.appState.config)
                     self.appState.config.normalize()
+                    let nextAxonEndpoint = AxonEndpoint.fromConfig(self.appState.config)
+                    if prevAxonEndpoint != nextAxonEndpoint {
+                        self.appState.reconfigureAxon()
+                    }
                     L10n.shared.language = AppLanguage(rawValue: self.appState.config.language) ?? .system
                     if prevLanguage != self.appState.config.language {
                         self.settingsWindowController?.window?.title = L10n.s("Nekox 设置", "Nekox Settings")

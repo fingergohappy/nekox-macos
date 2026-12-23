@@ -97,6 +97,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var axonURL: String
     public var axonToken: String
     public var axonDeviceID: String
+    public var axonQuicAddr: String
+    public var axonPreferQuic: Bool
     public var theme: String
     public var themeCustom: [String: String]
     public var shortcuts: [String: String]
@@ -122,6 +124,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         axonURL: String = "",
         axonToken: String = "",
         axonDeviceID: String = "",
+        axonQuicAddr: String = "",
+        axonPreferQuic: Bool = true,
         theme: String = defaultTheme,
         themeCustom: [String: String] = [:],
         shortcuts: [String: String] = [:],
@@ -141,6 +145,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.axonURL = axonURL
         self.axonToken = axonToken
         self.axonDeviceID = axonDeviceID
+        self.axonQuicAddr = axonQuicAddr
+        self.axonPreferQuic = axonPreferQuic
         self.theme = theme
         self.themeCustom = themeCustom
         self.shortcuts = shortcuts
@@ -270,6 +276,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         axonURL = axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
         axonToken = axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
         axonDeviceID = axonDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        axonQuicAddr = axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if hosts.isEmpty {
             hosts = Self.defaults(hostname: hostname).hosts

@@ -157,6 +157,34 @@ public final class AppState {
         rebuildMergedSnapshots()
     }
 
+    public func reconfigureAxon() {
+        let oldClient = axonClient
+        if let oldClient {
+            Task {
+                await oldClient.stopEventStream()
+            }
+        }
+        guard let endpoint = AxonEndpoint.fromConfig(config) else {
+            axonClient = nil
+            if !axonSnapshots.isEmpty || !axonWindowsByKey.isEmpty {
+                axonSnapshots = []
+                axonWindowsByKey = [:]
+                rebuildMergedSnapshots()
+            }
+            return
+        }
+        let client = AxonControlClient(endpoint: endpoint)
+        axonClient = client
+        Task { @MainActor [weak self, client] in
+            await client.setOnUpdate { [weak self] nextSnapshots, nextWindows in
+                Task { @MainActor [weak self] in
+                    self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
+                }
+            }
+            await client.startEventStream()
+        }
+    }
+
     public func isAxonHost(_ hostID: String) -> Bool {
         axonSnapshots.contains(where: { $0.host.id == hostID })
     }

@@ -5,8 +5,8 @@ import Foundation
 // MARK: - Endpoint Configuration
 
 public enum AxonEndpoint: Sendable, Equatable {
-    case unixSocket(path: String)
-    case remote(baseURL: URL, token: String, deviceID: String)
+    case unixSocket(path: String, token: String = "")
+    case remote(baseURL: URL, token: String, deviceID: String, quicAddr: String = "", preferQuic: Bool = true)
 
     public static let defaultSocketRelativePath = ".local/state/axon/axon.sock"
 
@@ -22,19 +22,26 @@ public enum AxonEndpoint: Sendable, Equatable {
         _ config: NekoxConfig,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> AxonEndpoint? {
+        var token = config.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if token.isEmpty {
+            token = environment["AXON_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
         let sock = config.axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sock.isEmpty {
-            return .unixSocket(path: expandTilde(sock))
+            return .unixSocket(path: expandTilde(sock), token: token)
         }
         let rawURL = config.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !rawURL.isEmpty, let url = URL(string: rawURL) {
-            var token = config.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
-            if token.isEmpty {
-                token = environment["AXON_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            }
             let deviceID = config.axonDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .remote(baseURL: url, token: token, deviceID: deviceID)
+            let quicAddr = config.axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .remote(
+                baseURL: url,
+                token: token,
+                deviceID: deviceID,
+                quicAddr: quicAddr,
+                preferQuic: config.axonPreferQuic
+            )
         }
         return nil
     }
@@ -617,9 +624,20 @@ public final class AxonWebSocketTermTransport: AxonTermTransport, @unchecked Sen
 
 public func makeAxonTermTransport(for endpoint: AxonEndpoint) -> any AxonTermTransport {
     switch endpoint {
-    case let .unixSocket(path):
+    case let .unixSocket(path, _):
         return AxonUnixTermTransport(socketPath: path)
-    case let .remote(baseURL, token, deviceID):
-        return AxonWebSocketTermTransport(baseURL: baseURL, token: token, deviceID: deviceID)
+    case let .remote(baseURL, token, deviceID, quicAddr, preferQuic):
+        let ws = AxonWebSocketTermTransport(baseURL: baseURL, token: token, deviceID: deviceID)
+        let trimmedQuic = quicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if preferQuic, !trimmedQuic.isEmpty {
+            return AxonPreferQuicTermTransport(
+                baseURL: baseURL,
+                quicAddr: trimmedQuic,
+                token: token,
+                deviceID: deviceID,
+                fallback: ws
+            )
+        }
+        return ws
     }
 }

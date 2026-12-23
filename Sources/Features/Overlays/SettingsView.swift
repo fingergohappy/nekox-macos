@@ -83,6 +83,13 @@ public final class SettingsViewModel {
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
     public var siligodURL: String
     public var siligodToken: String
+    public var axonSocketPath: String
+    public var axonURL: String
+    public var axonToken: String
+    public var axonQuicAddr: String
+    public var axonPreferQuic: Bool
+    public var isTestingAxon: Bool = false
+    public var axonTestResult: String?
     public var newPresetName: String = ""
     public var newPresetCommand: String = ""
     public var newPresetCwd: String = ""
@@ -105,6 +112,11 @@ public final class SettingsViewModel {
         self.filteredCommunityThemes = communityThemes
         self.siligodURL = config.siligodURL
         self.siligodToken = config.siligodToken
+        self.axonSocketPath = config.axonSocketPath
+        self.axonURL = config.axonURL
+        self.axonToken = config.axonToken
+        self.axonQuicAddr = config.axonQuicAddr
+        self.axonPreferQuic = config.axonPreferQuic
     }
 
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
@@ -1045,6 +1057,102 @@ public struct SettingsView: View {
                         .buttonStyle(.bordered)
                 }
             }
+        }
+
+        Section {
+            TextField(
+                L10n.s("本机 Unix Socket", "Local Unix Socket"),
+                text: $model.axonSocketPath,
+                prompt: Text("~/.local/state/axon/axon.sock")
+            )
+            HStack {
+                Spacer()
+                Button(L10n.s("填入默认 Socket", "Use Default Socket")) {
+                    model.axonSocketPath = "~/.local/state/axon/axon.sock"
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            TextField(
+                L10n.s("远端服务地址 (HTTPS)", "Remote URL (HTTPS)"),
+                text: $model.axonURL,
+                prompt: Text("https://node.example.ts.net:7420")
+            )
+            SecureField(
+                L10n.s("远端 Bearer Token", "Remote Bearer Token"),
+                text: $model.axonToken,
+                prompt: Text(L10n.s("可选，或通过 AXON_TOKEN 提供", "Optional, or set AXON_TOKEN"))
+            )
+            TextField(
+                L10n.s("QUIC UDP 地址", "QUIC UDP Address"),
+                text: $model.axonQuicAddr,
+                prompt: Text("100.64.0.10:7421")
+            )
+            Toggle(
+                L10n.s("优先使用 QUIC (900ms 自动回退 WSS)", "Prefer QUIC (900ms fallback to WSS)"),
+                isOn: $model.axonPreferQuic
+            )
+            if let result = model.axonTestResult {
+                Text(result)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            HStack(spacing: 8) {
+                Button(model.isTestingAxon ? L10n.s("测试中…", "Testing…") : L10n.s("测试连接", "Test Connection")) {
+                    var draft = model.config
+                    draft.axonSocketPath = model.axonSocketPath
+                    draft.axonURL = model.axonURL
+                    draft.axonToken = model.axonToken
+                    draft.axonQuicAddr = model.axonQuicAddr
+                    draft.axonPreferQuic = model.axonPreferQuic
+                    draft.normalize()
+                    guard let endpoint = AxonEndpoint.fromConfig(draft) else {
+                        model.axonTestResult = L10n.s("请先填写 Unix Socket 或远端地址", "Enter a Unix socket or remote URL first")
+                        return
+                    }
+                    model.isTestingAxon = true
+                    model.axonTestResult = nil
+                    Task { @MainActor in
+                        let client = AxonControlClient(endpoint: endpoint)
+                        do {
+                            let health = try await client.health()
+                            model.axonTestResult = "OK · v\(health.version) · seq=\(health.latestSeq)"
+                        } catch {
+                            model.axonTestResult = "FAIL · \(error.localizedDescription)"
+                        }
+                        model.isTestingAxon = false
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.isTestingAxon)
+                Spacer()
+                Button(L10n.s("保存并热重连", "Save & Reconnect")) {
+                    let sock = model.axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let url = model.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let token = model.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let quic = model.axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let prefer = model.axonPreferQuic
+                    onUpdateConfig { cfg in
+                        cfg.axonSocketPath = sock
+                        cfg.axonURL = url
+                        cfg.axonToken = token
+                        cfg.axonQuicAddr = quic
+                        cfg.axonPreferQuic = prefer
+                    }
+                    model.statusMessage = (sock.isEmpty && url.isEmpty)
+                        ? L10n.s("已清空并关闭 Axon 后端", "Cleared and disabled Axon backend")
+                        : L10n.s("已保存 Axon / QUIC 配置并热重连", "Saved Axon / QUIC config and reconnected")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } header: {
+            Text(L10n.s("Axon 统一后端 (UDS / WSS / QUIC)", "Axon Unified Backend (UDS / WSS / QUIC)"))
+        } footer: {
+            Text(L10n.s(
+                "本机优先使用 Unix Socket；远端启用 QUIC 地址后按 900ms 超时自动回退到 TLS WSS。未配置的主机仍走 SSH/tmux。",
+                "Uses Unix socket locally. Remote QUIC falls back to TLS WSS after 900ms. Unconfigured hosts stay on SSH/tmux."
+            ))
         }
 
         Section("SiliGo Hub 同步") {

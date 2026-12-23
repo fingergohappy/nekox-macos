@@ -108,6 +108,12 @@ public struct ConfigStore: Sendable {
         if let axonDeviceID = try optionalString(table, key: "axon_device_id") {
             config.axonDeviceID = axonDeviceID
         }
+        if let axonQuicAddr = try optionalString(table, key: "axon_quic_addr") {
+            config.axonQuicAddr = axonQuicAddr
+        }
+        if let axonPreferQuic = try optionalBool(table, key: "axon_prefer_quic") {
+            config.axonPreferQuic = axonPreferQuic
+        }
         if let language = try optionalString(table, key: "language") {
             config.language = language
         }
@@ -235,6 +241,12 @@ public struct ConfigStore: Sendable {
         }
         if !normalized.axonDeviceID.isEmpty {
             lines.append("axon_device_id = \(tomlQuote(normalized.axonDeviceID))")
+        }
+        if !normalized.axonQuicAddr.isEmpty {
+            lines.append("axon_quic_addr = \(tomlQuote(normalized.axonQuicAddr))")
+        }
+        if !normalized.axonPreferQuic {
+            lines.append("axon_prefer_quic = false")
         }
         if normalized.language != AppLanguage.system.rawValue {
             lines.append("language = \(tomlQuote(normalized.language))")

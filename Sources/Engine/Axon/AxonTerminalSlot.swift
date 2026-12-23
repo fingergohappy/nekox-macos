@@ -33,6 +33,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private let endpoint: AxonEndpoint
     private let transportFactory: @Sendable (AxonEndpoint) -> any AxonTermTransport
     private let isOwner: Bool
+    private var subscribedAsOwner: Bool = false
     private var transport: (any AxonTermTransport)?
     private var memorySession: InMemoryTerminalSession?
     private var receiveTask: Task<Void, Never>?
@@ -258,7 +259,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
                 transport = conn
                 nextStreamID = 0
-                await sendSubscribe(for: item)
+                // Paused tabs reconnect as observers and immediately pause so they never steal another client's lease.
+                await sendSubscribe(for: item, forceObserver: !isVisibleNow && leaseMachine.isPaused)
                 backoffMs = 250
                 await runReceiveLoop(on: conn)
                 if didTerminate || leaseMachine.streamStatus == .exited {
@@ -280,20 +282,26 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
-    private func sendSubscribe(for item: AgentItem) async {
+    private func sendSubscribe(for item: AgentItem, forceObserver: Bool = false) async {
         guard let active = transport, !didTerminate else { return }
         let streamID = allocateStreamID()
         let cols = UInt16(min(max(lastViewportSize.columns, 1), Int(AxonTermFrame.maxCols)))
         let rows = UInt16(min(max(lastViewportSize.rows, 1), Int(AxonTermFrame.maxRows)))
+        let wantOwner = forceObserver ? false : isOwner
+        subscribedAsOwner = wantOwner
         leaseMachine.beginSubscription(streamID: streamID)
         let sub = AxonSubscribePayload(
             paneKey: item.key,
             cols: cols,
             rows: rows,
-            isOwner: isOwner
+            isOwner: wantOwner
         )
         do {
             try await active.send(AxonTermFrame(streamID: streamID, payload: .subscribe(sub)))
+            if forceObserver {
+                leaseMachine.markPaused()
+                try? await active.send(AxonTermFrame(streamID: streamID, payload: .pause))
+            }
         } catch {
             leaseMachine.markDisconnected()
             setConnectionState(.reconnecting)
@@ -309,6 +317,18 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     private func resumeStream() async {
         guard let active = transport, leaseMachine.activeStreamID != 0, leaseMachine.isPaused else { return }
+        // If this tab originally wanted ownership but reconnected as an observer while paused,
+        // reopen a fresh owner subscription instead of resuming the observer stream.
+        if isOwner && !subscribedAsOwner {
+            let oldID = leaseMachine.activeStreamID
+            leaseMachine.markResumed()
+            setConnectionState(.reconnecting)
+            try? await active.send(AxonTermFrame(streamID: oldID, payload: .unsubscribe))
+            active.close()
+            transport = nil
+            await connectAndSubscribe(to: target)
+            return
+        }
         let streamID = leaseMachine.activeStreamID
         leaseMachine.markResumed()
         setConnectionState(.reconnecting)

@@ -213,6 +213,8 @@ final class AxonIntegrationTests: XCTestCase {
         base.axonURL = "https://example.test:7420"
         base.axonToken = "tok-test"
         base.axonDeviceID = "mac-1"
+        base.axonQuicAddr = "100.64.0.10:7421"
+        base.axonPreferQuic = false
         let axonTOML = ConfigStore.serialize(base, hostname: "mac")
         let parsedAxon = try ConfigStore.parse(tomlString: axonTOML, hostname: "mac")
         XCTAssertTrue(parsedAxon.isAxonConfigured)
@@ -220,6 +222,94 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(parsedAxon.axonURL, "https://example.test:7420")
         XCTAssertEqual(parsedAxon.axonToken, "tok-test")
         XCTAssertEqual(parsedAxon.axonDeviceID, "mac-1")
+        XCTAssertEqual(parsedAxon.axonQuicAddr, "100.64.0.10:7421")
+        XCTAssertFalse(parsedAxon.axonPreferQuic)
+    }
+
+    func testQuicControlFramingAndHeaderValidation() throws {
+        let encoded = try AxonQuicControlFraming.encode(AxonQuicAuthRequest(token: "secret-tok", zstd: false))
+        let len = try AxonQuicControlFraming.decodeLengthPrefix(Data(encoded.prefix(4)))
+        XCTAssertEqual(len, encoded.count - 4)
+        let bodyText = String(decoding: encoded.dropFirst(4), as: UTF8.self)
+        XCTAssertTrue(bodyText.contains("\"mode\":\"client\""))
+        XCTAssertTrue(bodyText.contains("\"zstd\":false"))
+
+        // Length prefix bounds
+        XCTAssertThrowsError(try AxonQuicControlFraming.decodeLengthPrefix(Data([0, 0, 0, 0])))
+        XCTAssertThrowsError(try AxonQuicControlFraming.decodeLengthPrefix(Data([0, 0, 0x20, 0x01]))) // 8193
+
+        // Auth reply validation
+        let okReply = try AxonQuicControlFraming.parseAuthReply(Data("{\"ok\":true,\"zstd\":false}".utf8))
+        XCTAssertTrue(okReply.ok)
+        XCTAssertThrowsError(try AxonQuicControlFraming.parseAuthReply(Data("{\"ok\":false}".utf8)))
+
+        // Unnegotiated ZSTD flag (0x08) must be rejected
+        let zstdHeader = Data([1, AxonTermFrame.typeOutput, 0x00, 0x08, 0, 0, 0, 1, 0, 0, 0, 4])
+        XCTAssertThrowsError(try AxonQuicControlFraming.validateFrameHeader(zstdHeader, negotiatedZstd: false)) { err in
+            XCTAssertEqual(err as? AxonQuicError, .unnegotiatedCompression)
+        }
+
+        // Host:port parsing including IPv6
+        let v4 = try AxonQuicControlFraming.parseHostPort("100.64.0.10:7421")
+        XCTAssertEqual(v4.host, "100.64.0.10")
+        XCTAssertEqual(v4.port, 7421)
+        let v6 = try AxonQuicControlFraming.parseHostPort("[::1]:7421")
+        XCTAssertEqual(v6.host, "::1")
+        XCTAssertEqual(v6.port, 7421)
+        XCTAssertThrowsError(try AxonQuicControlFraming.parseHostPort("missing-port"))
+    }
+
+    func testMakeAxonTermTransportSelectsQuicFallbackAndFallsBackOnTimeout() async throws {
+        let remoteURL = try XCTUnwrap(URL(string: "https://example.test:7420"))
+
+        let uds = makeAxonTermTransport(for: .unixSocket(path: "/tmp/test.sock"))
+        XCTAssertTrue(uds is AxonUnixTermTransport)
+
+        let wsOnly = makeAxonTermTransport(for: .remote(baseURL: remoteURL, token: "t", deviceID: "d"))
+        XCTAssertTrue(wsOnly is AxonWebSocketTermTransport)
+
+        let quicDisabled = makeAxonTermTransport(
+            for: .remote(baseURL: remoteURL, token: "t", deviceID: "d", quicAddr: "100.64.0.10:7421", preferQuic: false)
+        )
+        XCTAssertTrue(quicDisabled is AxonWebSocketTermTransport)
+
+        let preferQuic = makeAxonTermTransport(
+            for: .remote(baseURL: remoteURL, token: "t", deviceID: "d", quicAddr: "100.64.0.10:7421", preferQuic: true)
+        )
+        XCTAssertTrue(preferQuic is AxonPreferQuicTermTransport)
+
+        // Verify timeout falls back cleanly to WSS transport
+        final class StubTransport: AxonTermTransport, @unchecked Sendable {
+            let sleepMs: UInt64
+            let shouldFail: Bool
+            var connected = false
+            var closed = false
+            init(sleepMs: UInt64 = 0, shouldFail: Bool = false) {
+                self.sleepMs = sleepMs
+                self.shouldFail = shouldFail
+            }
+            func connect() async throws {
+                if sleepMs > 0 { try await Task.sleep(for: .milliseconds(sleepMs)) }
+                if shouldFail { throw AxonQuicError.connectTimeout }
+                connected = true
+            }
+            func send(_: AxonTermFrame) async throws {}
+            func receive() async throws -> AxonTermFrame { throw AxonQuicError.streamClosed }
+            func close() { closed = true }
+        }
+
+        let slowQuic = StubTransport(sleepMs: 500)
+        let fastWS = StubTransport()
+        let racing = AxonPreferQuicTermTransport(
+            dialTimeoutMs: 60,
+            quicFactory: { slowQuic },
+            fallbackFactory: { fastWS }
+        )
+        try await racing.connect()
+        XCTAssertFalse(racing.isUsingQuic)
+        XCTAssertTrue(slowQuic.closed)
+        XCTAssertTrue(fastWS.connected)
+        racing.close()
     }
 
     @MainActor

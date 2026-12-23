@@ -39,7 +39,12 @@ public actor AxonControlClient {
     ) async throws -> Data {
         let (status, respBody): (Int, Data)
         switch endpoint {
-        case let .unixSocket(path):
+        case let .unixSocket(path, token):
+            var headers: [String: String] = [:]
+            if !token.isEmpty {
+                headers["Authorization"] = "Bearer \(token)"
+            }
+            let reqHeaders = headers
             (status, respBody) = try await withCheckedThrowingContinuation { cont in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
@@ -47,7 +52,8 @@ public actor AxonControlClient {
                             socketPath: path,
                             method: method,
                             pathAndQuery: pathAndQuery,
-                            body: body
+                            body: body,
+                            headers: reqHeaders
                         )
                         cont.resume(returning: result)
                     } catch {
@@ -55,7 +61,7 @@ public actor AxonControlClient {
                     }
                 }
             }
-        case let .remote(baseURL, token, deviceID):
+        case let .remote(baseURL, token, deviceID, _, _):
             let base = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard let url = URL(string: base + pathAndQuery) else {
                 throw AxonTransportError.invalidURL(base + pathAndQuery)
@@ -305,19 +311,27 @@ public actor AxonControlClient {
 
     private func runWebSocketLoop(afterSeq: Int64) async throws {
         switch endpoint {
-        case let .unixSocket(path):
-            try await runUnixEventWS(socketPath: path, afterSeq: afterSeq)
-        case let .remote(baseURL, token, deviceID):
+        case let .unixSocket(path, token):
+            try await runUnixEventWS(socketPath: path, token: token, afterSeq: afterSeq)
+        case let .remote(baseURL, token, deviceID, _, _):
             try await runRemoteEventWS(baseURL: baseURL, token: token, deviceID: deviceID, afterSeq: afterSeq)
         }
     }
 
-    private func runUnixEventWS(socketPath: String, afterSeq: Int64) async throws {
+    private func runUnixEventWS(socketPath: String, token: String, afterSeq: Int64) async throws {
+        var headers: [String: String] = [:]
+        if !token.isEmpty {
+            headers["Authorization"] = "Bearer \(token)"
+        }
+        let hsHeaders = headers
         let fd: AxonRawFD = try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
                 do {
                     let conn = try AxonRawFD.connectUnix(path: socketPath)
-                    try conn.performWebSocketHandshake(pathAndQuery: "/v1/ws?after_seq=\(afterSeq)")
+                    try conn.performWebSocketHandshake(
+                        pathAndQuery: "/v1/ws?after_seq=\(afterSeq)",
+                        headers: hsHeaders
+                    )
                     cont.resume(returning: conn)
                 } catch {
                     cont.resume(throwing: error)
