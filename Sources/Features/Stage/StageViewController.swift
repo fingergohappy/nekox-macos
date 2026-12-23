@@ -378,8 +378,8 @@ private final class HoverLinkPillView: NSView {
 }
 
 private final class EmptyStagePlaceholderView: NSView {
-    private let titleLabel = NSTextField(labelWithString: "没有打开的终端 Tab")
-    private let hintLabel = NSTextField(labelWithString: "⌘T 新建本机原生终端  ·  ⌥H 返回侧栏")
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let hintLabel = NSTextField(labelWithString: "")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -387,6 +387,7 @@ private final class EmptyStagePlaceholderView: NSView {
 
         titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         hintLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        refreshCopy()
 
         let stack = NSStackView(views: [titleLabel, hintLabel])
         stack.orientation = .vertical
@@ -406,7 +407,16 @@ private final class EmptyStagePlaceholderView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func refreshCopy() {
+        titleLabel.stringValue = L10n.s("未打开任何终端", "No Open Terminal")
+        hintLabel.stringValue = L10n.s(
+            "在左侧选择会话  ·  ⌘K 快速跳转  ·  ⌘T 新建本机终端",
+            "Select a session in sidebar  ·  ⌘K Quick Jump  ·  ⌘T New Local Tab"
+        )
+    }
+
     func applyPalette(_ palette: NekoxThemePalette) {
+        refreshCopy()
         layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
         titleLabel.textColor = palette.textSecondary.nsColor
         hintLabel.textColor = palette.textMuted.nsColor
@@ -537,11 +547,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     }
 
     // MARK: - Public Actions
-
-    public func ensureInitialTab() {
-        guard pool.tabs.isEmpty else { return }
-        newLocalTab()
-    }
 
     @discardableResult
     public func newLocalTab() -> ManagedTab {

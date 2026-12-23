@@ -481,7 +481,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public func showMainWindow(startPolling: Bool = true) {
         showWindow(nil)
         setSidebarWidth(sidebarWidth, persist: false)
-        stageViewController.ensureInitialTab()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         focusSidebar()
@@ -507,6 +506,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func focusTerminal() {
+        guard tabPool.activeTab != nil else { return }
         clearOverlayState()
         focusZone = .terminal
         activeFocusRouter?.zone = .terminal
@@ -576,6 +576,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func performSplit(axis: SplitAxis) {
+        guard tabPool.activeTab != nil else { return }
         if focusZone != .terminal {
             focusTerminal()
         }
