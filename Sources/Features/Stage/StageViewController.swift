@@ -350,11 +350,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var singlePaneCards: [UUID: SinglePaneCardView] = [:]
     private var activeSplitRootView: NSView?
     private var fadingOutSplitView: NSView?
+    private var transitioningOutView: NSView?
     private var currentActiveStageView: NSView?
     private var transitionGeneration: UInt64 = 0
+    private var lastActiveTabIndex: Int?
     private var pendingRevealView: NSView?
     private var pendingRevealPreviousView: NSView?
     private var pendingRevealPreviousWasSplit: Bool = false
+    private var pendingRevealDirection: Int = 0
     private var pendingRevealSlotID: UUID?
     private var pendingRevealTask: Task<Void, Never>?
     private var isSettlingPendingReveal: Bool = false
@@ -531,6 +534,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         transitionGeneration &+= 1
         fadingOutSplitView?.removeFromSuperview()
         fadingOutSplitView = nil
+        transitioningOutView = nil
+        lastActiveTabIndex = nil
         currentActiveStageView = nil
         pool.terminateAll()
         activeSplitRootView?.removeFromSuperview()
@@ -660,6 +665,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         headerContainer.wantsLayer = true
         headerContainer.translatesAutoresizingMaskIntoConstraints = false
         stageHost.wantsLayer = true
+        stageHost.layer?.masksToBounds = true
         stageHost.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.layer?.cornerRadius = 10
@@ -735,6 +741,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             transitionGeneration &+= 1
             fadingOutSplitView?.removeFromSuperview()
             fadingOutSplitView = nil
+            transitioningOutView = nil
+            lastActiveTabIndex = nil
             activeSplitRootView?.removeFromSuperview()
             activeSplitRootView = nil
             currentActiveStageView = nil
@@ -762,6 +770,16 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         emptyPlaceholder.isHidden = true
 
+        let previousTabIndex = lastActiveTabIndex
+        let newTabIndex = pool.tabs.firstIndex(where: { $0.id == tab.id })
+        let transitionDirection: Int = {
+            guard didChangeTab, let prev = previousTabIndex, let next = newTabIndex, prev != next else {
+                return 0
+            }
+            return next > prev ? 1 : -1
+        }()
+        lastActiveTabIndex = newTabIndex
+
         let previousStageView = currentActiveStageView
         let previousSplitView = activeSplitRootView
         var incomingStageView: NSView?
@@ -769,7 +787,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         switch tab.kind {
         case .localNative:
-            for card in singlePaneCards.values {
+            for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
                 card.isHidden = true
             }
             if let root = tab.splitTree?.root {
@@ -817,7 +835,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         case .committedTmux, .preview:
             if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty, tmuxTree.paneCount > 1 {
-                for card in singlePaneCards.values {
+                for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
                     card.isHidden = true
                 }
                 let sameStructure = mountedTabID == tab.id
@@ -891,7 +909,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 let keyPrefix = "\(tab.id.uuidString):"
                 tmuxPaneContainers = tmuxPaneContainers.filter { !$0.key.hasPrefix(keyPrefix) }
 
-                for (cardSlotID, card) in singlePaneCards where cardSlotID != slot.id {
+                for (cardSlotID, card) in singlePaneCards
+                    where cardSlotID != slot.id && card !== transitioningOutView && card !== pendingRevealPreviousView
+                {
                     card.isHidden = true
                 }
 
@@ -950,7 +970,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             previousWasSplit: previousStageView != nil && previousStageView === previousSplitView,
             detachedSplit: detachedSplitForFade,
             isIncomingLoading: isIncomingLoading,
-            incomingSlotID: mountedSlotID
+            incomingSlotID: mountedSlotID,
+            direction: transitionDirection
         )
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
@@ -969,13 +990,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         pendingRevealTask?.cancel()
         pendingRevealTask = nil
         if let pending = pendingRevealView {
-            pending.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            pending.layer?.removeAnimation(forKey: "nekox.stage.transition")
             pending.layer?.opacity = 1.0
             pending.layer?.zPosition = 0
         }
         pendingRevealView = nil
         pendingRevealPreviousView = nil
         pendingRevealPreviousWasSplit = false
+        pendingRevealDirection = 0
         pendingRevealSlotID = nil
         isSettlingPendingReveal = false
     }
@@ -986,17 +1008,34 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         previousWasSplit: Bool,
         detachedSplit: NSView?,
         isIncomingLoading: Bool,
-        incomingSlotID: UUID?
+        incomingSlotID: UUID?,
+        direction: Int
     ) {
         currentActiveStageView = incomingView
 
         guard let incomingView else {
             cancelPendingReveal()
+            if let prevOut = transitioningOutView {
+                prevOut.layer?.removeAnimation(forKey: "nekox.stage.transition")
+                prevOut.layer?.opacity = 1.0
+                prevOut.layer?.transform = CATransform3DIdentity
+                prevOut.layer?.zPosition = 0
+                if prevOut !== fadingOutSplitView {
+                    prevOut.isHidden = true
+                }
+                transitioningOutView = nil
+            }
             if let prevFade = fadingOutSplitView {
                 prevFade.removeFromSuperview()
                 fadingOutSplitView = nil
             }
             detachedSplit?.removeFromSuperview()
+            return
+        }
+
+        // CRITICAL: Redundant renderActiveTab calls for the already-active view (e.g. pool.onChange + explicit call
+        // in activateTab/commitTmuxItem) MUST NOT cancel an in-flight transition or hide transitioningOutView.
+        if incomingView === previousView && incomingView !== pendingRevealView {
             return
         }
 
@@ -1022,14 +1061,30 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         pendingRevealView = nil
         pendingRevealPreviousView = nil
         pendingRevealPreviousWasSplit = false
+        pendingRevealDirection = 0
         pendingRevealSlotID = nil
         isSettlingPendingReveal = false
 
         if let hiddenCold = previousHiddenCold, hiddenCold !== incomingView {
-            hiddenCold.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            hiddenCold.layer?.removeAnimation(forKey: "nekox.stage.transition")
             hiddenCold.layer?.opacity = 1.0
+            hiddenCold.layer?.transform = CATransform3DIdentity
             hiddenCold.layer?.zPosition = 0
             hiddenCold.isHidden = true
+        }
+
+        if let prevOut = transitioningOutView,
+           prevOut !== incomingView,
+           prevOut !== effectivePreviousView
+        {
+            prevOut.layer?.removeAnimation(forKey: "nekox.stage.transition")
+            prevOut.layer?.opacity = 1.0
+            prevOut.layer?.transform = CATransform3DIdentity
+            prevOut.layer?.zPosition = 0
+            if prevOut !== fadingOutSplitView {
+                prevOut.isHidden = true
+            }
+            transitioningOutView = nil
         }
 
         if let prevFade = fadingOutSplitView,
@@ -1049,8 +1104,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         else {
             detachedSplit?.removeFromSuperview()
             transitionGeneration &+= 1
-            incomingView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            transitioningOutView = nil
+            incomingView.layer?.removeAnimation(forKey: "nekox.stage.transition")
             incomingView.layer?.opacity = 1.0
+            incomingView.layer?.transform = CATransform3DIdentity
             incomingView.layer?.zPosition = 1
             return
         }
@@ -1062,8 +1119,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
             effectivePreviousView.wantsLayer = true
             effectivePreviousView.isHidden = false
-            effectivePreviousView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            effectivePreviousView.layer?.removeAnimation(forKey: "nekox.stage.transition")
             effectivePreviousView.layer?.opacity = 1.0
+            effectivePreviousView.layer?.transform = CATransform3DIdentity
             effectivePreviousView.layer?.zPosition = 1
 
             if effectivePreviousWasSplit {
@@ -1073,13 +1131,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
 
             incomingView.isHidden = false
-            incomingView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            incomingView.layer?.removeAnimation(forKey: "nekox.stage.transition")
+            incomingView.layer?.transform = CATransform3DIdentity
             incomingView.layer?.zPosition = 2
             incomingView.layer?.opacity = 0.0
 
             pendingRevealView = incomingView
             pendingRevealPreviousView = effectivePreviousView
             pendingRevealPreviousWasSplit = effectivePreviousWasSplit
+            pendingRevealDirection = direction
             pendingRevealSlotID = incomingSlotID
 
             // Safety fallback: reveal loading overlay if cold handshake exceeds 300ms.
@@ -1096,7 +1156,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             from: effectivePreviousView,
             to: incomingView,
             previousWasSplit: effectivePreviousWasSplit,
-            detachedSplit: detachedSplit
+            detachedSplit: detachedSplit,
+            direction: direction
         )
     }
 
@@ -1127,6 +1188,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard let incomingView = pendingRevealView else { return }
         let previousView = pendingRevealPreviousView
         let previousWasSplit = pendingRevealPreviousWasSplit
+        let direction = pendingRevealDirection
         let detached = previousWasSplit ? fadingOutSplitView : nil
 
         pendingRevealTask?.cancel()
@@ -1134,6 +1196,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         pendingRevealView = nil
         pendingRevealPreviousView = nil
         pendingRevealPreviousWasSplit = false
+        pendingRevealDirection = 0
         pendingRevealSlotID = nil
         isSettlingPendingReveal = false
 
@@ -1145,10 +1208,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             incomingView.layer?.opacity = 1.0
+            incomingView.layer?.transform = CATransform3DIdentity
             incomingView.layer?.zPosition = 1
             if let previousView {
                 previousView.layer?.zPosition = 0
                 previousView.layer?.opacity = 1.0
+                previousView.layer?.transform = CATransform3DIdentity
                 if previousWasSplit {
                     previousView.removeFromSuperview()
                     if fadingOutSplitView === previousView {
@@ -1158,6 +1223,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     previousView.isHidden = true
                 }
             }
+            transitioningOutView = nil
             CATransaction.commit()
             return
         }
@@ -1168,7 +1234,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             from: previousView,
             to: incomingView,
             previousWasSplit: previousWasSplit,
-            detachedSplit: detached
+            detachedSplit: detached,
+            direction: direction
         )
         CATransaction.commit()
     }
@@ -1177,16 +1244,19 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         from previousView: NSView,
         to incomingView: NSView,
         previousWasSplit: Bool,
-        detachedSplit: NSView?
+        detachedSplit: NSView?,
+        direction: Int
     ) {
         transitionGeneration &+= 1
         let gen = transitionGeneration
+        transitioningOutView = previousView
 
-        // Keep previous view visible underneath during crossfade (GPU-only zPosition, never re-parents Metal view).
+        // Keep previous view visible underneath during directional glide + crossfade (GPU-only, zero Metal redraw).
         previousView.wantsLayer = true
         previousView.isHidden = false
-        previousView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+        previousView.layer?.removeAnimation(forKey: "nekox.stage.transition")
         previousView.layer?.opacity = 1.0
+        previousView.layer?.transform = CATransform3DIdentity
         previousView.layer?.zPosition = 1
 
         if previousWasSplit {
@@ -1196,25 +1266,75 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
 
         incomingView.isHidden = false
-        incomingView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+        incomingView.layer?.removeAnimation(forKey: "nekox.stage.transition")
+        incomingView.layer?.transform = CATransform3DIdentity
         incomingView.layer?.zPosition = 2
         incomingView.layer?.opacity = 1.0
 
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.0
-        fade.toValue = 1.0
-        fade.duration = 0.14
-        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-        incomingView.layer?.add(fade, forKey: "nekox.stage.fade")
+        let duration: CFTimeInterval = 0.20
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self, weak previousView, weak incomingView] in
+        let inFade = CABasicAnimation(keyPath: "opacity")
+        inFade.fromValue = 0.0
+        inFade.toValue = 1.0
+
+        let inMove: CABasicAnimation = {
+            if direction != 0 {
+                let anim = CABasicAnimation(keyPath: "transform.translation.x")
+                anim.fromValue = direction > 0 ? 16.0 : -16.0
+                anim.toValue = 0.0
+                return anim
+            } else {
+                let anim = CABasicAnimation(keyPath: "transform.translation.y")
+                anim.fromValue = -8.0
+                anim.toValue = 0.0
+                return anim
+            }
+        }()
+
+        let inGroup = CAAnimationGroup()
+        inGroup.animations = [inFade, inMove]
+        inGroup.duration = duration
+        inGroup.timingFunction = timing
+        incomingView.layer?.add(inGroup, forKey: "nekox.stage.transition")
+
+        let outFade = CABasicAnimation(keyPath: "opacity")
+        outFade.fromValue = 1.0
+        outFade.toValue = 0.82
+
+        let outMove: CABasicAnimation = {
+            if direction != 0 {
+                let anim = CABasicAnimation(keyPath: "transform.translation.x")
+                anim.fromValue = 0.0
+                anim.toValue = direction > 0 ? -10.0 : 10.0
+                return anim
+            } else {
+                let anim = CABasicAnimation(keyPath: "transform.translation.y")
+                anim.fromValue = 0.0
+                anim.toValue = 4.0
+                return anim
+            }
+        }()
+
+        let outGroup = CAAnimationGroup()
+        outGroup.animations = [outFade, outMove]
+        outGroup.duration = duration
+        outGroup.timingFunction = timing
+        previousView.layer?.add(outGroup, forKey: "nekox.stage.transition")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(210)) { [weak self, weak previousView, weak incomingView] in
             guard let self, self.transitionGeneration == gen else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            incomingView?.layer?.removeAnimation(forKey: "nekox.stage.transition")
+            incomingView?.layer?.opacity = 1.0
+            incomingView?.layer?.transform = CATransform3DIdentity
             incomingView?.layer?.zPosition = 1
             if let previousView {
+                previousView.layer?.removeAnimation(forKey: "nekox.stage.transition")
                 previousView.layer?.zPosition = 0
                 previousView.layer?.opacity = 1.0
+                previousView.layer?.transform = CATransform3DIdentity
                 if previousWasSplit {
                     previousView.removeFromSuperview()
                     if self.fadingOutSplitView === previousView {
@@ -1222,6 +1342,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     }
                 } else if previousView !== self.currentActiveStageView {
                     previousView.isHidden = true
+                }
+                if self.transitioningOutView === previousView {
+                    self.transitioningOutView = nil
                 }
             }
             CATransaction.commit()

@@ -331,7 +331,7 @@ private struct TabChipView: View {
             y: 1
         )
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .animation(.easeOut(duration: 0.14), value: tab.isActive)
+        .animation(.easeOut(duration: 0.20), value: tab.isActive)
         .onTapGesture(perform: onSelect)
         .onHover { hovering in
             isHovered = hovering
