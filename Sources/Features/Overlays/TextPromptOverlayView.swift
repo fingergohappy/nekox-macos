@@ -2,12 +2,28 @@ import Foundation
 import Observation
 import SwiftUI
 
+public enum SessionCreationBackend: String, Equatable, Sendable, CaseIterable {
+    case axon
+    case tmux
+
+    public var label: String {
+        switch self {
+        case .axon: "AXON"
+        case .tmux: "tmux"
+        }
+    }
+}
+
 public enum TextPromptKind: Equatable, Sendable {
     case renameAgent(item: AgentItem)
-    case renameSession(host: HostConfig, oldName: String)
+    case renameSession(host: HostConfig, oldName: String, isAxon: Bool = false)
     case renameWindow(item: AgentItem, host: HostConfig)
-    case newWindow(host: HostConfig, sessionName: String, cwd: String)
-    case newSession(host: HostConfig)
+    case newWindow(host: HostConfig, sessionName: String, cwd: String, isAxon: Bool = false)
+    case newSession(
+        host: HostConfig,
+        availableBackends: [SessionCreationBackend] = [.tmux],
+        defaultBackend: SessionCreationBackend = .tmux
+    )
 }
 
 @MainActor
@@ -15,6 +31,8 @@ public enum TextPromptKind: Equatable, Sendable {
 public final class TextPromptModel {
     public let kind: TextPromptKind
     public var text: String
+    public var selectedBackend: SessionCreationBackend
+    public let availableBackends: [SessionCreationBackend]
     public var isSubmitting: Bool = false
     public var errorMessage: String?
     public var focusTrigger: Int = 0
@@ -24,15 +42,33 @@ public final class TextPromptModel {
         switch kind {
         case let .renameAgent(item):
             self.text = item.displayName.isEmpty ? item.pane.windowName : item.displayName
-        case let .renameSession(_, oldName):
+            self.availableBackends = [item.isAxonBacked ? .axon : .tmux]
+            self.selectedBackend = item.isAxonBacked ? .axon : .tmux
+        case let .renameSession(_, oldName, isAxon):
             self.text = oldName
+            self.availableBackends = [isAxon ? .axon : .tmux]
+            self.selectedBackend = isAxon ? .axon : .tmux
         case let .renameWindow(item, _):
             self.text = item.pane.windowName
-        case .newWindow:
+            self.availableBackends = [item.isAxonBacked ? .axon : .tmux]
+            self.selectedBackend = item.isAxonBacked ? .axon : .tmux
+        case let .newWindow(_, _, _, isAxon):
             self.text = "shell"
-        case .newSession:
+            self.availableBackends = [isAxon ? .axon : .tmux]
+            self.selectedBackend = isAxon ? .axon : .tmux
+        case let .newSession(_, availableBackends, defaultBackend):
+            let normalized = availableBackends.isEmpty ? [.tmux] : availableBackends
             self.text = "work"
+            self.availableBackends = normalized
+            self.selectedBackend = normalized.contains(defaultBackend) ? defaultBackend : normalized[0]
         }
+    }
+
+    public func toggleBackend() {
+        guard availableBackends.count > 1,
+              let idx = availableBackends.firstIndex(of: selectedBackend)
+        else { return }
+        selectedBackend = availableBackends[(idx + 1) % availableBackends.count]
     }
 
     public var overlayKind: OverlayKind {
@@ -46,11 +82,24 @@ public final class TextPromptModel {
 
     public var title: String {
         switch kind {
-        case .renameAgent: "重命名显示名"
-        case .renameSession: "重命名 tmux Session"
-        case .renameWindow: "重命名 tmux Window"
-        case .newWindow: "新建 tmux Window"
-        case .newSession: "新建 tmux Session"
+        case .renameAgent:
+            L10n.s("重命名显示名", "Rename Display Name")
+        case let .renameSession(_, _, isAxon):
+            isAxon
+                ? L10n.s("重命名 Axon Session", "Rename Axon Session")
+                : L10n.s("重命名 tmux Session", "Rename tmux Session")
+        case let .renameWindow(item, _):
+            item.isAxonBacked
+                ? L10n.s("重命名 Axon Window", "Rename Axon Window")
+                : L10n.s("重命名 tmux Window", "Rename tmux Window")
+        case let .newWindow(_, _, _, isAxon):
+            isAxon
+                ? L10n.s("新建 Axon Window", "New Axon Window")
+                : L10n.s("新建 tmux Window", "New tmux Window")
+        case .newSession:
+            selectedBackend == .axon
+                ? L10n.s("新建 Axon Session", "New Axon Session")
+                : L10n.s("新建 tmux Session", "New tmux Session")
         }
     }
 
@@ -58,14 +107,16 @@ public final class TextPromptModel {
         switch kind {
         case let .renameAgent(item):
             "\(item.pane.hostLabel) · \(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID)（留空恢复默认名）"
-        case let .renameSession(host, oldName):
+        case let .renameSession(host, oldName, _):
             "\(host.effectiveLabel) · 当前 session: \(oldName)"
         case let .renameWindow(item, host):
             "\(host.effectiveLabel) · \(item.pane.session):\(item.pane.windowIndex) \(item.pane.paneID)"
-        case let .newWindow(host, sessionName, _):
+        case let .newWindow(host, sessionName, _, _):
             "\(host.effectiveLabel) · 目标 session: \(sessionName)"
-        case let .newSession(host):
-            "\(host.effectiveLabel) · 创建新 detached tmux session"
+        case let .newSession(host, _, _):
+            selectedBackend == .axon
+                ? L10n.s("\(host.effectiveLabel) · 创建新原生 Axon session", "\(host.effectiveLabel) · Create native Axon session")
+                : L10n.s("\(host.effectiveLabel) · 创建新 detached tmux session", "\(host.effectiveLabel) · Create detached tmux session")
         }
     }
 
@@ -109,6 +160,20 @@ public struct TextPromptOverlayView: View {
         self.onCancel = onCancel
     }
 
+    private var showsBackendPicker: Bool {
+        if case .newSession = model.kind {
+            return model.availableBackends.count > 1
+        }
+        return false
+    }
+
+    private var isNewSessionSingleBackend: Bool {
+        if case .newSession = model.kind {
+            return model.availableBackends.count == 1
+        }
+        return false
+    }
+
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onCancel) {
             OverlayGlassCard(palette: palette, cornerRadius: 16) {
@@ -123,9 +188,31 @@ public struct TextPromptOverlayView: View {
                                 .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(model.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(palette.textPrimary.swiftUIColor)
+                            HStack(spacing: 6) {
+                                Text(model.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary.swiftUIColor)
+
+                                if isNewSessionSingleBackend {
+                                    Text(model.selectedBackend.label)
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(
+                                            model.selectedBackend == .axon
+                                                ? palette.borderFocusSidebar.swiftUIColor
+                                                : palette.textMuted.swiftUIColor
+                                        )
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1.5)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(
+                                                    model.selectedBackend == .axon
+                                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.12)
+                                                        : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                                                )
+                                        )
+                                }
+                            }
 
                             Text(model.subtitle)
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -134,6 +221,53 @@ public struct TextPromptOverlayView: View {
                                 .truncationMode(.middle)
                         }
                         Spacer(minLength: 0)
+                    }
+
+                    if showsBackendPicker {
+                        HStack(spacing: 4) {
+                            ForEach(model.availableBackends, id: \.self) { backend in
+                                let isActive = model.selectedBackend == backend
+                                let isAxon = backend == .axon
+                                Button {
+                                    model.selectedBackend = backend
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: isAxon ? "bolt.horizontal.fill" : "terminal")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(backend.label)
+                                            .font(.system(size: 11.5, weight: isActive ? .bold : .medium, design: .monospaced))
+                                    }
+                                    .foregroundStyle(
+                                        isActive
+                                            ? (isAxon ? palette.borderFocusSidebar.swiftUIColor : palette.textPrimary.swiftUIColor)
+                                            : palette.textSecondary.swiftUIColor
+                                    )
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 28)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                            .fill(
+                                                isActive
+                                                    ? (isAxon
+                                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.14)
+                                                        : (palette.isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.95)))
+                                                    : Color.clear
+                                            )
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.05))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(palette.isDark ? 0.08 : 0.05), lineWidth: 0.5)
+                        )
                     }
 
                     OverlayTextField(
@@ -163,9 +297,13 @@ public struct TextPromptOverlayView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text(L10n.s("Esc 取消 · ↵ \(model.confirmLabel)", "Esc Cancel · ↵ Confirm"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
+                        Text(
+                            showsBackendPicker
+                                ? L10n.s("Tab 切换类型 · Esc 取消 · ↵ \(model.confirmLabel)", "Tab Switch · Esc Cancel · ↵ Confirm")
+                                : L10n.s("Esc 取消 · ↵ \(model.confirmLabel)", "Esc Cancel · ↵ Confirm")
+                        )
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
 
                         Spacer(minLength: 0)
 

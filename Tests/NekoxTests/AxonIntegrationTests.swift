@@ -633,6 +633,125 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(tmuxTab.backendKind, .tmux)
     }
 
+    @MainActor
+    func testAxonUnreadProjectionAndMarkReadWithZeroDoneRev() async throws {
+        // Test AxonTopologyProjector optimistic markPaneRead clears unreadDone and .done -> .idle
+        var projector = AxonTopologyProjector()
+        let topo = AxonTopologyResponse(
+            latestSeq: 1,
+            hosts: [AxonHostSummary(id: "alpha", label: "alpha", online: true, snapshotComplete: true)],
+            sessions: [AxonSessionSummary(hostId: "alpha", sessionId: "s-1", name: "demo")],
+            windows: [
+                AxonWindowSummary(
+                    hostId: "alpha",
+                    sessionId: "s-1",
+                    windowId: "w-1",
+                    windowIndex: 0,
+                    windowName: "main",
+                    splitTree: AxonSplitTree(root: .leaf(paneId: "p-1"), focusedPaneId: "p-1"),
+                    activePaneId: "p-1"
+                ),
+            ],
+            panes: [
+                AxonPaneSummary(
+                    key: "alpha:p-1",
+                    paneId: "p-1",
+                    session: "demo",
+                    windowId: "w-1",
+                    windowName: "main",
+                    provider: .agy,
+                    state: .idle,
+                    unreadDone: true,
+                    doneRev: 0,
+                    readThrough: 0
+                ),
+            ]
+        )
+        projector.replace(with: topo)
+        let beforeItem = try XCTUnwrap(projector.makeSnapshots().first?.items.first)
+        XCTAssertTrue(beforeItem.unreadDone)
+
+        let state = AppState(config: NekoxConfig(hosts: [HostConfig(id: "alpha", label: "alpha", local: false, ssh: "alpha")]))
+        state.applyAxonUpdate(snapshots: projector.makeSnapshots(), windows: projector.windowsByKey)
+
+        // Even when state == .idle, unreadDone == true must hoist into UNREAD and match .active filter.
+        XCTAssertEqual(state.projection.unreadItems.map(\.id), ["alpha:p-1"])
+        state.filter = .active
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["alpha:p-1"])
+
+        projector.markPaneRead(paneKey: "alpha:p-1")
+        let afterItem = try XCTUnwrap(projector.makeSnapshots().first?.items.first)
+        XCTAssertFalse(afterItem.unreadDone)
+        XCTAssertEqual(afterItem.state, .idle)
+
+        // Verify AxonReadPaneRequest encodes {} when readThrough is nil (so server uses authoritative done_rev).
+        let encoded = try JSONEncoder().encode(AxonReadPaneRequest(readThrough: nil))
+        XCTAssertEqual(String(data: encoded, encoding: .utf8), "{}")
+    }
+
+    @MainActor
+    func testBackendFilterAndSameNameSessionSeparation() {
+        let host = HostConfig(id: "alpha", label: "alpha", local: false, ssh: "alpha")
+        let state = AppState(config: NekoxConfig(hosts: [host]))
+
+        let axonItem = AgentItem(
+            key: "alpha:p-10",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-10", session: "work", backendKind: .native),
+            provider: .claude,
+            state: .idle,
+            displayName: "axon-lead"
+        )
+        let tmuxItem = AgentItem(
+            key: "alpha:%10",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "%10", session: "work", backendKind: .tmux),
+            provider: .claude,
+            state: .idle,
+            displayName: "tmux-lead"
+        )
+
+        state.applyTmuxSnapshotsForTesting([HostSnapshot(host: host, online: true, items: [tmuxItem])])
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: [axonItem])], windows: [:])
+
+        let allGroups = state.projection.hostGroups.first?.sessions ?? []
+        XCTAssertEqual(allGroups.count, 2)
+        XCTAssertTrue(allGroups[0].isAxon)
+        XCTAssertFalse(allGroups[1].isAxon)
+        XCTAssertNotEqual(allGroups[0].id, allGroups[1].id)
+        XCTAssertEqual(allGroups[0].hostSessionKey, "alpha:work")
+        XCTAssertEqual(allGroups[1].hostSessionKey, "alpha:work")
+
+        state.backendFilter = .axon
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["alpha:p-10"])
+
+        state.backendFilter = .tmux
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["alpha:%10"])
+
+        state.backendFilter = .all
+        XCTAssertEqual(state.projection.filteredItems.count, 2)
+    }
+
+    @MainActor
+    func testTextPromptBackendPickerAndTabShortcut() {
+        let host = HostConfig(id: "alpha", label: "alpha", local: false, ssh: "alpha")
+        let model = TextPromptModel(kind: .newSession(
+            host: host,
+            availableBackends: [.axon, .tmux],
+            defaultBackend: .axon
+        ))
+        XCTAssertEqual(model.selectedBackend, .axon)
+        XCTAssertTrue(model.title.contains("Axon"))
+
+        model.toggleBackend()
+        XCTAssertEqual(model.selectedBackend, .tmux)
+        XCTAssertTrue(model.title.contains("tmux"))
+
+        model.toggleBackend()
+        XCTAssertEqual(model.selectedBackend, .axon)
+
+        let tabEvent = KeyEventSnapshot(keyCode: 48, modifierFlags: [], charactersIgnoringModifiers: "\t")
+        XCTAssertEqual(FocusRouter.route(tabEvent, zone: .overlay(.newSession)), .overlayToggleSessionBackend)
+    }
+
     func testRealAxonDaemonEndToEndOverUDS() async throws {
         guard let binPath = ProcessInfo.processInfo.environment["AXON_TEST_BIN"],
               !binPath.isEmpty,

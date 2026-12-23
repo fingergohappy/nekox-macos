@@ -235,12 +235,16 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control], charsIgnoringMods: "j"), zone: .overlay(.search)), .overlayMoveDown)
         XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.search)), .overlaySearchNextAttention)
 
-        // Non-search text prompts leave arrows/Tab/Ctrl+J/Ctrl+K untouched for editing.
+        // Non-search text prompts leave arrows/Ctrl+J/Ctrl+K untouched; Tab toggles backend only on .newSession.
         for kind in [OverlayKind.renameAgent, .renameWindow, .newSession, .newWindow] {
             XCTAssertNil(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(kind)))
             XCTAssertNil(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(kind)))
-            XCTAssertNil(FocusRouter.route(snap(kVK_Tab), zone: .overlay(kind)))
             XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control]), zone: .overlay(kind)))
+            if kind == .newSession {
+                XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(kind)), .overlayToggleSessionBackend)
+            } else {
+                XCTAssertNil(FocusRouter.route(snap(kVK_Tab), zone: .overlay(kind)))
+            }
         }
     }
 

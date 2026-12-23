@@ -345,11 +345,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
     private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
+    private var singlePaneCards: [UUID: SinglePaneCardView] = [:]
+    private var activeSplitRootView: NSView?
     private var mountedSlotID: UUID?
     private var mountedTabID: UUID?
     private var mountedLocalRoot: SplitNode<UUID>?
     private var mountedTmuxRoot: SplitNode<String>?
     private var wasLoadingOverlayVisible = false
+    private var loadingDelayTask: Task<Void, Never>?
+    private var reconnectingDelayTask: Task<Void, Never>?
     private var isHandlingSplitResize = false
     private var currentHoverURL: String?
     private nonisolated(unsafe) var clickMonitor: Any?
@@ -508,7 +512,17 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     }
 
     public func terminateAll() {
+        loadingDelayTask?.cancel()
+        loadingDelayTask = nil
+        reconnectingDelayTask?.cancel()
+        reconnectingDelayTask = nil
         pool.terminateAll()
+        activeSplitRootView?.removeFromSuperview()
+        activeSplitRootView = nil
+        for card in singlePaneCards.values {
+            card.removeFromSuperview()
+        }
+        singlePaneCards.removeAll()
         paneContainers.removeAll()
         tmuxPaneContainers.removeAll()
         mountedSlotID = nil
@@ -523,10 +537,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = NSColor.clear.cgColor
         emptyPlaceholder.applyPalette(palette)
-        for subview in stageHost.subviews {
-            if let card = subview as? SinglePaneCardView {
-                card.applyPalette(palette)
-            }
+        for card in singlePaneCards.values {
+            card.applyPalette(palette)
         }
         updateDividerColors(in: stageHost, color: .clear)
         hoverLinkPill.configure(url: currentHoverURL, palette: palette)
@@ -695,7 +707,16 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard isViewLoaded else { return }
 
         guard let tab = pool.activeTab else {
-            stageHost.subviews.forEach { $0.removeFromSuperview() }
+            loadingDelayTask?.cancel()
+            loadingDelayTask = nil
+            reconnectingDelayTask?.cancel()
+            reconnectingDelayTask = nil
+            activeSplitRootView?.removeFromSuperview()
+            activeSplitRootView = nil
+            for card in singlePaneCards.values {
+                card.isHidden = true
+            }
+            pruneOrphanSinglePaneCards()
             mountedTabID = nil
             mountedSlotID = nil
             mountedLocalRoot = nil
@@ -718,9 +739,18 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         switch tab.kind {
         case .localNative:
+            for card in singlePaneCards.values {
+                card.isHidden = true
+            }
             if let root = tab.splitTree?.root {
                 if mountedTabID != tab.id || mountedLocalRoot != root {
-                    stageHost.subviews.forEach { $0.removeFromSuperview() }
+                    activeSplitRootView?.removeFromSuperview()
+                    activeSplitRootView = nil
+                    for slotID in tab.localSlots.keys {
+                        if let stale = singlePaneCards.removeValue(forKey: slotID) {
+                            stale.removeFromSuperview()
+                        }
+                    }
                     pruneOrphanPaneContainers()
                     if let rootView = buildSplitView(from: root, in: tab) {
                         rootView.translatesAutoresizingMaskIntoConstraints = false
@@ -731,6 +761,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                             rootView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
                             rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
                         ])
+                        activeSplitRootView = rootView
                         stageHost.layoutSubtreeIfNeeded()
                         if stageHost.bounds.width > 10 {
                             applySplitDividerPositions(in: rootView)
@@ -752,11 +783,20 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         case .committedTmux, .preview:
             if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty, tmuxTree.paneCount > 1 {
+                for card in singlePaneCards.values {
+                    card.isHidden = true
+                }
                 let sameStructure = mountedTabID == tab.id
                     && (mountedTmuxRoot?.hasSameStructure(as: tmuxTree.root) ?? false)
-                    && !stageHost.subviews.isEmpty
+                    && activeSplitRootView != nil
                 if !sameStructure {
-                    stageHost.subviews.forEach { $0.removeFromSuperview() }
+                    activeSplitRootView?.removeFromSuperview()
+                    activeSplitRootView = nil
+                    for slot in tab.tmuxPaneSlots.values {
+                        if let stale = singlePaneCards.removeValue(forKey: slot.id) {
+                            stale.removeFromSuperview()
+                        }
+                    }
                     pruneOrphanTmuxPaneContainers()
                     if let rootView = buildTmuxSplitView(from: tmuxTree.root, in: tab) {
                         rootView.translatesAutoresizingMaskIntoConstraints = false
@@ -767,6 +807,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                             rootView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
                             rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
                         ])
+                        activeSplitRootView = rootView
                         stageHost.layoutSubtreeIfNeeded()
                         if stageHost.bounds.width > 10 {
                             applySplitDividerPositions(in: rootView)
@@ -783,7 +824,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     mountedLocalRoot = nil
                     mountedTmuxRoot = tmuxTree.root
                 } else if view.window?.inLiveResize != true,
-                          let existingRoot = stageHost.subviews.first,
+                          let existingRoot = activeSplitRootView,
                           (mountedTmuxRoot?.hasMateriallyDifferentRatios(from: tmuxTree.root, tolerance: 0.035) ?? false)
                 {
                     updateSplitDividerRatios(in: existingRoot, from: tmuxTree.root)
@@ -791,8 +832,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 }
                 updateActivePaneStyles()
             } else {
+                activeSplitRootView?.removeFromSuperview()
+                activeSplitRootView = nil
                 guard let slot = pool.activeSlot(for: tab), let contentView = slot.nsView else {
-                    stageHost.subviews.forEach { $0.removeFromSuperview() }
+                    for card in singlePaneCards.values {
+                        card.isHidden = true
+                    }
+                    pruneOrphanSinglePaneCards()
                     mountedTabID = tab.id
                     mountedSlotID = nil
                     mountedLocalRoot = nil
@@ -800,33 +846,47 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     updateLoadingOverlay()
                     return
                 }
-                let existingCard = stageHost.subviews.first as? SinglePaneCardView
-                let alreadyMounted = mountedTabID == tab.id
-                    && mountedSlotID == slot.id
-                    && mountedTmuxRoot == nil
-                    && existingCard?.contentView === contentView
-                if !alreadyMounted {
-                    stageHost.subviews.forEach { $0.removeFromSuperview() }
-                    let keyPrefix = "\(tab.id.uuidString):"
-                    tmuxPaneContainers = tmuxPaneContainers.filter { !$0.key.hasPrefix(keyPrefix) }
-                    let card = SinglePaneCardView(contentView: contentView)
-                    card.applyPalette(themeRegistry.activePalette)
-                    card.translatesAutoresizingMaskIntoConstraints = false
-                    stageHost.addSubview(card)
-                    NSLayoutConstraint.activate([
-                        card.topAnchor.constraint(equalTo: stageHost.topAnchor),
-                        card.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-                        card.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-                        card.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
-                    ])
-                    stageHost.layoutSubtreeIfNeeded()
-                    mountedTabID = tab.id
-                    mountedSlotID = slot.id
-                    mountedLocalRoot = nil
-                    mountedTmuxRoot = nil
-                } else {
-                    existingCard?.applyPalette(themeRegistry.activePalette)
+                let keyPrefix = "\(tab.id.uuidString):"
+                tmuxPaneContainers = tmuxPaneContainers.filter { !$0.key.hasPrefix(keyPrefix) }
+
+                for (cardSlotID, card) in singlePaneCards where cardSlotID != slot.id {
+                    card.isHidden = true
                 }
+
+                let card: SinglePaneCardView
+                if let existing = singlePaneCards[slot.id],
+                   existing.contentView === contentView,
+                   existing.contentView.superview === existing
+                {
+                    // Keep the live Metal surface mounted across tab switches & preview promotion (zero flash).
+                    card = existing
+                    card.applyPalette(themeRegistry.activePalette)
+                    card.isHidden = false
+                    card.layoutSubtreeIfNeeded()
+                } else {
+                    if let stale = singlePaneCards.removeValue(forKey: slot.id) {
+                        stale.removeFromSuperview()
+                    }
+                    let created = SinglePaneCardView(contentView: contentView)
+                    created.applyPalette(themeRegistry.activePalette)
+                    created.translatesAutoresizingMaskIntoConstraints = false
+                    stageHost.addSubview(created)
+                    NSLayoutConstraint.activate([
+                        created.topAnchor.constraint(equalTo: stageHost.topAnchor),
+                        created.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+                        created.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+                        created.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+                    ])
+                    singlePaneCards[slot.id] = created
+                    stageHost.layoutSubtreeIfNeeded()
+                    card = created
+                }
+                card.isHidden = false
+                pruneOrphanSinglePaneCards()
+                mountedTabID = tab.id
+                mountedSlotID = slot.id
+                mountedLocalRoot = nil
+                mountedTmuxRoot = nil
             }
         }
 
@@ -846,6 +906,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard isViewLoaded else { return }
         let palette = themeRegistry.activePalette
         guard let tab = pool.activeTab, tab.kind != .localNative else {
+            loadingDelayTask?.cancel()
+            loadingDelayTask = nil
+            reconnectingDelayTask?.cancel()
+            reconnectingDelayTask = nil
             wasLoadingOverlayVisible = false
             loadingOverlay.isHidden = true
             reconnectingPill.configure(palette: palette, visible: false)
@@ -857,12 +921,53 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         let finishedLoading = wasLoadingOverlayVisible && !isLoading
         wasLoadingOverlayVisible = isLoading
         let hostLabel = tab.hostLabel.isEmpty ? "tmux" : tab.hostLabel
-        loadingOverlay.configure(
-            text: "正在连接 \(hostLabel)…",
-            palette: palette,
-            visible: isLoading
-        )
-        reconnectingPill.configure(palette: palette, visible: isReconnecting)
+
+        if isLoading {
+            if loadingOverlay.isHidden && loadingDelayTask == nil {
+                loadingDelayTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled, let self else { return }
+                    self.loadingDelayTask = nil
+                    guard let activeTab = self.pool.activeTab, activeTab.kind != .localNative else { return }
+                    let activeSlot = self.pool.activeSlot(for: activeTab)
+                    let stillReconnecting = (activeSlot as? any ConnectionStateReporting)?.connectionState == .reconnecting
+                    guard (activeSlot?.isLoading ?? false) && !stillReconnecting else { return }
+                    let label = activeTab.hostLabel.isEmpty ? "tmux" : activeTab.hostLabel
+                    self.loadingOverlay.configure(
+                        text: "正在连接 \(label)…",
+                        palette: self.themeRegistry.activePalette,
+                        visible: true
+                    )
+                }
+            } else if !loadingOverlay.isHidden {
+                loadingOverlay.configure(text: "正在连接 \(hostLabel)…", palette: palette, visible: true)
+            }
+        } else {
+            loadingDelayTask?.cancel()
+            loadingDelayTask = nil
+            loadingOverlay.configure(text: "正在连接 \(hostLabel)…", palette: palette, visible: false)
+        }
+
+        if isReconnecting {
+            if reconnectingPill.isHidden && reconnectingDelayTask == nil {
+                reconnectingDelayTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled, let self else { return }
+                    self.reconnectingDelayTask = nil
+                    guard let activeTab = self.pool.activeTab, activeTab.kind != .localNative else { return }
+                    let activeSlot = self.pool.activeSlot(for: activeTab)
+                    guard (activeSlot as? any ConnectionStateReporting)?.connectionState == .reconnecting else { return }
+                    self.reconnectingPill.configure(palette: self.themeRegistry.activePalette, visible: true)
+                }
+            } else if !reconnectingPill.isHidden {
+                reconnectingPill.configure(palette: palette, visible: true)
+            }
+        } else {
+            reconnectingDelayTask?.cancel()
+            reconnectingDelayTask = nil
+            reconnectingPill.configure(palette: palette, visible: false)
+        }
+
         if finishedLoading && focusZone == .terminal {
             focusActiveTerminal()
         }
@@ -1022,6 +1127,28 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
         }
         tmuxPaneContainers = tmuxPaneContainers.filter { liveKeys.contains($0.key) }
+    }
+
+    private func pruneOrphanSinglePaneCards() {
+        var liveSlotIDs = Set<UUID>()
+        for tab in pool.tabs {
+            for slot in tab.localSlots.values { liveSlotIDs.insert(slot.id) }
+            if let slot = tab.tmuxSlot { liveSlotIDs.insert(slot.id) }
+            for slot in tab.tmuxPaneSlots.values { liveSlotIDs.insert(slot.id) }
+        }
+        for slot in pool.previewSlotsByHost.values {
+            liveSlotIDs.insert(slot.id)
+        }
+        var deadIDs: [UUID] = []
+        for (slotID, card) in singlePaneCards {
+            if !liveSlotIDs.contains(slotID) || card.contentView.superview !== card {
+                card.removeFromSuperview()
+                deadIDs.append(slotID)
+            }
+        }
+        for id in deadIDs {
+            singlePaneCards.removeValue(forKey: id)
+        }
     }
 
     private func updateActivePaneStyles() {

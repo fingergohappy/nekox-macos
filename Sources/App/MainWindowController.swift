@@ -173,6 +173,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var previousFocusZone: FocusZone = .sidebar
     private var killPreviewTask: Task<Void, Never>?
+    private var inFlightMarkReadKeys: Set<String> = []
     private var siligoSyncTask: Task<Void, Never>?
     private var lastSiliGoSyncAt: Date?
     private var appearanceObservation: NSKeyValueObservation?
@@ -320,6 +321,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         stage.onActiveTabChanged = { [weak self] _ in
             self?.syncSidebarSelectionToActiveTab()
+            self?.markActiveTabReadIfNeeded()
         }
 
         notificationManager.onSelectItemKey = { [weak self] key in
@@ -369,6 +371,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
             self.refreshAllChrome()
+            if self.focusZone == .terminal && NSApp.isActive {
+                self.markActiveTabReadIfNeeded()
+            }
             self.syncSiliGoIfNeeded()
         }
 
@@ -535,9 +540,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         refreshSidebar()
         stageViewController.refreshTabBar()
         stageViewController.focusActiveTerminal()
+        markActiveTabReadIfNeeded()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.focusZone == .terminal else { return }
             self.stageViewController.focusActiveTerminal()
+        }
+    }
+
+    private func markActiveTabReadIfNeeded() {
+        guard let tab = tabPool.activeTab,
+              tab.kind != .localNative,
+              tab.kind != .preview
+        else { return }
+        let targetKey: String? = {
+            if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
+               let hostID = tab.item?.pane.hostID
+            {
+                return "\(hostID):\(focusedPaneID)"
+            }
+            return tab.itemKey
+        }()
+        guard let key = targetKey, !inFlightMarkReadKeys.contains(key) else { return }
+        guard let item = appState.snapshots.lazy.flatMap(\.items).first(where: { $0.key == key }),
+              item.unreadDone || item.state == .done
+        else { return }
+        inFlightMarkReadKeys.insert(key)
+        Task { @MainActor [weak self] in
+            defer { self?.inFlightMarkReadKeys.remove(key) }
+            await self?.appState.markRead(key: key)
         }
     }
 
@@ -761,25 +791,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentOverlay(.attentionQueue(model))
     }
 
-    public func openAgentLauncher(host: HostConfig? = nil, sessionName: String? = nil, cwd: String? = nil) {
+    public func openAgentLauncher(
+        host: HostConfig? = nil,
+        sessionName: String? = nil,
+        cwd: String? = nil,
+        isAxon: Bool? = nil
+    ) {
         let resolvedHost: HostConfig?
         let resolvedSession: String
         let resolvedCwd: String
+        let resolvedIsAxon: Bool
 
         if let host {
             resolvedHost = host
             resolvedSession = sessionName ?? "agents"
             resolvedCwd = cwd ?? "~"
+            resolvedIsAxon = isAxon ?? appState.canCreateAxonSession(on: host)
         } else if let row = sidebarNav.selectedRow {
             switch row {
             case let .host(h):
                 resolvedHost = h.host
-                resolvedSession = h.sessions.first?.name ?? "agents"
+                if let firstSession = h.sessions.first {
+                    resolvedSession = firstSession.name
+                    resolvedIsAxon = isAxon ?? firstSession.isAxon
+                } else {
+                    resolvedSession = "agents"
+                    resolvedIsAxon = isAxon ?? appState.canCreateAxonSession(on: h.host)
+                }
                 resolvedCwd = "~"
             case let .session(s):
-                resolvedHost = appState.config.hosts.first(where: { $0.id == s.hostID })
+                resolvedHost = appState.resolveHostConfig(hostID: s.hostID)
                 resolvedSession = s.name
                 resolvedCwd = "~"
+                resolvedIsAxon = isAxon ?? s.isAxon
             case let .pinnedItem(p),
                  let .unreadItem(p),
                  let .treeItem(p, _, _),
@@ -787,11 +831,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 resolvedHost = resolveHostConfig(for: p.item)
                 resolvedSession = p.item.pane.session
                 resolvedCwd = p.item.pane.cwd.isEmpty ? "~" : p.item.pane.cwd
+                resolvedIsAxon = isAxon ?? p.item.isAxonBacked
             }
         } else {
             resolvedHost = appState.config.hosts.first
             resolvedSession = "agents"
             resolvedCwd = "~"
+            resolvedIsAxon = isAxon ?? (resolvedHost.map { appState.canCreateAxonSession(on: $0) } ?? false)
         }
 
         guard let finalHost = resolvedHost else { return }
@@ -799,6 +845,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             host: finalHost,
             sessionName: resolvedSession,
             cwd: resolvedCwd,
+            isAxon: resolvedIsAxon,
             userPresets: appState.config.agentPresets
         )
         presentOverlay(.agentLauncher(model))
@@ -838,10 +885,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             do {
                 let createdKey: String
-                if self.appState.isAxonHost(targetHost.id), let axonClient = self.appState.axonClient {
-                    if let sessionID = await axonClient.resolveSessionID(hostID: targetHost.id, sessionName: targetSession) {
+                if model?.isAxon == true, let axonClient = self.appState.axonClient {
+                    let axonHostID = self.appState.resolveAxonHostID(for: targetHost) ?? targetHost.id
+                    if let sessionID = await axonClient.resolveSessionID(hostID: axonHostID, sessionName: targetSession) {
                         let created = try await axonClient.createWindow(
-                            hostID: targetHost.id,
+                            hostID: axonHostID,
                             sessionID: sessionID,
                             name: winName,
                             command: preset.command,
@@ -850,7 +898,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         createdKey = created.paneKey
                     } else {
                         let created = try await axonClient.createSession(
-                            hostID: targetHost.id,
+                            hostID: axonHostID,
                             name: targetSession,
                             windowName: winName,
                             command: preset.command,
@@ -1366,8 +1414,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
              let .statusItem(p):
             presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: p.item))))
         case let .session(session):
-            guard let host = appState.config.hosts.first(where: { $0.id == session.hostID }) else { return }
-            presentOverlay(.textPrompt(TextPromptModel(kind: .renameSession(host: host, oldName: session.name))))
+            guard let host = appState.resolveHostConfig(hostID: session.hostID) else { return }
+            presentOverlay(.textPrompt(TextPromptModel(kind: .renameSession(host: host, oldName: session.name, isAxon: session.isAxon))))
         case .host:
             break
         }
@@ -1379,19 +1427,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentOverlay(.textPrompt(TextPromptModel(kind: .renameWindow(item: item, host: host))))
     }
 
+    private func makeNewSessionPromptModel(for host: HostConfig) -> TextPromptModel {
+        let canAxon = appState.canCreateAxonSession(on: host)
+        let canTmux = appState.canCreateTmuxSession(on: host)
+        var backends: [SessionCreationBackend] = []
+        if canAxon { backends.append(.axon) }
+        if canTmux { backends.append(.tmux) }
+        if backends.isEmpty { backends = [.tmux] }
+        let defaultBackend: SessionCreationBackend = {
+            if appState.backendFilter == .tmux && canTmux { return .tmux }
+            if appState.backendFilter == .axon && canAxon { return .axon }
+            return canAxon ? .axon : .tmux
+        }()
+        return TextPromptModel(kind: .newSession(
+            host: host,
+            availableBackends: backends,
+            defaultBackend: defaultBackend
+        ))
+    }
+
     private func openNewWindowPrompt() {
         guard let row = sidebarNav.selectedRow else {
             if let host = appState.config.hosts.first {
-                presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: host))))
+                presentOverlay(.textPrompt(makeNewSessionPromptModel(for: host)))
             }
             return
         }
         switch row {
         case let .host(hostGroup):
-            presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: hostGroup.host))))
+            presentOverlay(.textPrompt(makeNewSessionPromptModel(for: hostGroup.host)))
         case let .session(session):
-            if let host = appState.config.hosts.first(where: { $0.id == session.hostID }) {
-                presentOverlay(.textPrompt(TextPromptModel(kind: .newWindow(host: host, sessionName: session.name, cwd: "~"))))
+            if let host = appState.resolveHostConfig(hostID: session.hostID) {
+                presentOverlay(.textPrompt(TextPromptModel(
+                    kind: .newWindow(host: host, sessionName: session.name, cwd: "~", isAxon: session.isAxon)
+                )))
             }
         case let .pinnedItem(p),
              let .unreadItem(p),
@@ -1399,7 +1468,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
              let .statusItem(p):
             let host = resolveHostConfig(for: p.item)
             presentOverlay(.textPrompt(TextPromptModel(
-                kind: .newWindow(host: host, sessionName: p.item.pane.session, cwd: p.item.pane.cwd)
+                kind: .newWindow(
+                    host: host,
+                    sessionName: p.item.pane.session,
+                    cwd: p.item.pane.cwd,
+                    isAxon: p.item.isAxonBacked
+                )
             )))
         }
     }
@@ -1409,7 +1483,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if let row = sidebarNav.selectedRow {
                 switch row {
                 case let .host(h): return h.host
-                case let .session(s): return appState.config.hosts.first(where: { $0.id == s.hostID })
+                case let .session(s): return appState.resolveHostConfig(hostID: s.hostID)
                 case let .pinnedItem(p),
                      let .unreadItem(p),
                      let .treeItem(p, _, _),
@@ -1420,7 +1494,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return appState.config.hosts.first
         }()
         guard let host else { return }
-        presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: host))))
+        presentOverlay(.textPrompt(makeNewSessionPromptModel(for: host)))
     }
 
     private func executeTextPrompt(_ model: TextPromptModel) {
@@ -1459,7 +1533,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.errorMessage = error.localizedDescription
             }
 
-        case let .renameSession(host, oldName):
+        case let .renameSession(host, oldName, isAxon):
             guard !trimmed.isEmpty else {
                 model.errorMessage = "名称不能为空"
                 return
@@ -1468,10 +1542,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor [weak self, weak model] in
                 guard let self else { return }
                 do {
-                    if self.appState.isAxonHost(host.id), let axonClient = self.appState.axonClient,
-                       let sessionID = await axonClient.resolveSessionID(hostID: host.id, sessionName: oldName)
-                    {
-                        try await axonClient.renameSession(hostID: host.id, sessionID: sessionID, newName: trimmed)
+                    if isAxon, let axonClient = self.appState.axonClient {
+                        let axonHostID = self.appState.resolveAxonHostID(for: host) ?? host.id
+                        guard let sessionID = await axonClient.resolveSessionID(hostID: axonHostID, sessionName: oldName) else {
+                            throw AxonTransportError.httpStatus(code: 404, body: "Axon session not found: \(oldName)")
+                        }
+                        try await axonClient.renameSession(hostID: axonHostID, sessionID: sessionID, newName: trimmed)
                     } else {
                         try await self.appState.discoveryEngine.renameSession(
                             host: host,
@@ -1513,18 +1589,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
 
-        case let .newWindow(host, sessionName, cwd):
+        case let .newWindow(host, sessionName, cwd, isAxon):
             let finalWindow = trimmed.isEmpty ? "shell" : trimmed
             model.isSubmitting = true
             Task { @MainActor [weak self, weak model] in
                 guard let self else { return }
                 do {
                     let createdKey: String
-                    if self.appState.isAxonHost(host.id), let axonClient = self.appState.axonClient,
-                       let sessionID = await axonClient.resolveSessionID(hostID: host.id, sessionName: sessionName)
-                    {
+                    if isAxon, let axonClient = self.appState.axonClient {
+                        let axonHostID = self.appState.resolveAxonHostID(for: host) ?? host.id
+                        guard let sessionID = await axonClient.resolveSessionID(hostID: axonHostID, sessionName: sessionName) else {
+                            throw AxonTransportError.httpStatus(code: 404, body: "Axon session not found: \(sessionName)")
+                        }
                         let created = try await axonClient.createWindow(
-                            hostID: host.id,
+                            hostID: axonHostID,
                             sessionID: sessionID,
                             name: finalWindow,
                             cwd: cwd.isEmpty ? nil : cwd
@@ -1552,16 +1630,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
 
-        case let .newSession(host):
+        case let .newSession(host, _, _):
             let finalSession = trimmed.isEmpty ? "work" : trimmed
+            let useAxon = model.selectedBackend == .axon
             model.isSubmitting = true
             Task { @MainActor [weak self, weak model] in
                 guard let self else { return }
                 do {
                     let createdKey: String
-                    if self.appState.isAxonHost(host.id), let axonClient = self.appState.axonClient {
+                    if useAxon, let axonClient = self.appState.axonClient {
+                        let axonHostID = self.appState.resolveAxonHostID(for: host) ?? host.id
                         let created = try await axonClient.createSession(
-                            hostID: host.id,
+                            hostID: axonHostID,
                             name: finalSession,
                             windowName: "shell"
                         )
@@ -1911,6 +1991,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .themePicker(model) = activeOverlay {
                 toggleThemePickerSearch(model)
             }
+        case .overlayToggleSessionBackend:
+            if case let .textPrompt(model) = activeOverlay {
+                model.toggleBackend()
+            }
         case .overlaySearchNextAttention:
             if case let .search(model) = activeOverlay {
                 model.jumpNextAttention()
@@ -2036,6 +2120,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 guard let self else { return }
                 self.handleSidebarCommand(self.sidebarNav.applyFilter(filter, appState: self.appState))
             },
+            onBackendFilterChange: { [weak self] backend in
+                guard let self else { return }
+                self.appState.backendFilter = backend
+                self.sidebarNav.sync(with: self.appState.projection)
+                self.refreshAllChrome()
+            },
             onToggleBareShells: { [weak self] in
                 guard let self else { return }
                 self.handleSidebarCommand(self.sidebarNav.toggleBareShells(appState: self.appState))
@@ -2063,13 +2153,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             onNewSessionForHost: { [weak self] host in
                 guard let self else { return }
-                self.presentOverlay(.textPrompt(TextPromptModel(kind: .newSession(host: host))))
+                self.presentOverlay(.textPrompt(self.makeNewSessionPromptModel(for: host)))
             },
             onNewWindowForSession: { [weak self] session in
                 guard let self,
-                      let host = self.appState.config.hosts.first(where: { $0.id == session.hostID })
+                      let host = self.appState.resolveHostConfig(hostID: session.hostID)
                 else { return }
-                self.openAgentLauncher(host: host, sessionName: session.name, cwd: "~")
+                self.openAgentLauncher(host: host, sessionName: session.name, cwd: "~", isAxon: session.isAxon)
             },
             onOpenAttentionQueue: { [weak self] in
                 self?.toggleAttentionQueue()

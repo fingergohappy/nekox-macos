@@ -248,6 +248,8 @@ public actor AxonControlClient {
             pathAndQuery: "/v1/panes/\(k)/read",
             body: AxonReadPaneRequest(readThrough: readThrough)
         )
+        projector.markPaneRead(paneKey: paneKey)
+        emitProjection()
     }
 
     // MARK: - Projection & Event Stream (/v1/ws)

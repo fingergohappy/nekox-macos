@@ -107,6 +107,7 @@ public enum FocusAction: Equatable, Sendable {
     case overlayMoveRight
     case overlayThemeSearch
     case overlayThemeToggleSearch
+    case overlayToggleSessionBackend
     case overlaySearchNextAttention
     case overlayHiddenDelete
     case overlayHiddenAddRule(HiddenRuleKind)
@@ -340,6 +341,8 @@ public final class FocusRouter {
                     return .overlaySearchNextAttention
                 case kVK_Tab where kind == .themePickerSearch:
                     return .overlayThemeToggleSearch
+                case kVK_Tab where kind == .newSession:
+                    return .overlayToggleSessionBackend
                 case kVK_UpArrow where kind == .themePickerSearch:
                     return .overlayMoveUp
                 case kVK_DownArrow where kind == .themePickerSearch:
@@ -350,6 +353,9 @@ public final class FocusRouter {
                     }
                     if kind == .themePickerSearch && lowerChar == "\t" {
                         return .overlayThemeToggleSearch
+                    }
+                    if kind == .newSession && lowerChar == "\t" {
+                        return .overlayToggleSessionBackend
                     }
                     return nil
                 }

@@ -339,7 +339,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let streamID = leaseMachine.activeStreamID
         serverConfirmedSize = nil
         leaseMachine.markResumed()
-        setConnectionState(.reconnecting)
         try? await active.send(AxonTermFrame(streamID: streamID, payload: .resume))
     }
 

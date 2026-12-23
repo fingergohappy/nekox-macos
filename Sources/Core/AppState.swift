@@ -26,16 +26,42 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
 }
 
 public struct SessionGroup: Sendable, Equatable, Identifiable {
-    public var id: String { "\(hostID):\(name)" }
+    public var id: String { isAxon ? "\(hostID):axon:\(name)" : "\(hostID):\(name)" }
+    public var hostSessionKey: String { "\(hostID):\(name)" }
     public let hostID: String
     public let hostLabel: String
     public let name: String
+    public let isAxon: Bool
     public let isCollapsed: Bool
     public let isHidden: Bool
     public let waitCount: Int
     public let runCount: Int
     public let doneCount: Int
     public let items: [ProjectedItem]
+
+    public init(
+        hostID: String,
+        hostLabel: String,
+        name: String,
+        isAxon: Bool = false,
+        isCollapsed: Bool,
+        isHidden: Bool,
+        waitCount: Int,
+        runCount: Int,
+        doneCount: Int,
+        items: [ProjectedItem]
+    ) {
+        self.hostID = hostID
+        self.hostLabel = hostLabel
+        self.name = name
+        self.isAxon = isAxon
+        self.isCollapsed = isCollapsed
+        self.isHidden = isHidden
+        self.waitCount = waitCount
+        self.runCount = runCount
+        self.doneCount = doneCount
+        self.items = items
+    }
 
     public var visibleItems: [ProjectedItem] {
         isCollapsed ? [] : items
@@ -97,6 +123,7 @@ public final class AppState {
     public private(set) var axonSnapshots: [HostSnapshot] = []
     public private(set) var axonWindowsByKey: [String: AxonWindowSummary] = [:]
     public var filter: SidebarFilter = .all
+    public var backendFilter: BackendFilter = .all
     public var groupingMode: GroupingMode = .byHost
     public var hostFilter: String = ""
     public var showBareShells: Bool
@@ -189,6 +216,34 @@ public final class AppState {
         axonSnapshots.contains(where: { $0.host.id == hostID })
     }
 
+    public func resolveAxonHostID(for host: HostConfig) -> String? {
+        if let match = axonSnapshots.first(where: { $0.host.id == host.id }) {
+            return match.host.id
+        }
+        if host.local {
+            let label = host.effectiveLabel.lowercased()
+            if let match = axonSnapshots.first(where: { $0.host.id.lowercased() == label }) {
+                return match.host.id
+            }
+        }
+        return nil
+    }
+
+    public func canCreateAxonSession(on host: HostConfig) -> Bool {
+        axonClient != nil && resolveAxonHostID(for: host) != nil
+    }
+
+    public func canCreateTmuxSession(on host: HostConfig) -> Bool {
+        config.hosts.contains(where: { $0.id == host.id }) || host.local || !host.ssh.isEmpty
+    }
+
+    public func resolveHostConfig(hostID: String) -> HostConfig? {
+        if let configured = config.hosts.first(where: { $0.id == hostID }) {
+            return configured
+        }
+        return axonSnapshots.first(where: { $0.host.id == hostID })?.host
+    }
+
     public func applyTmuxSnapshotsForTesting(_ nextTmux: [HostSnapshot]) {
         tmuxSnapshots = nextTmux
         rebuildMergedSnapshots()
@@ -269,6 +324,9 @@ public final class AppState {
             if !showBareShells && !item.provider.isAgent {
                 continue
             }
+            if !backendFilter.matches(item) {
+                continue
+            }
             if !hostFilter.isEmpty && item.pane.hostID != hostFilter {
                 continue
             }
@@ -279,7 +337,7 @@ public final class AppState {
             if isHidden && !peekHidden {
                 continue
             }
-            if !filter.matches(item.state) {
+            if !filter.matches(item.state, unreadDone: item.unreadDone) {
                 continue
             }
             if isSearching && !Self.matchesQuery(item, query: trimmedQuery) {
@@ -296,6 +354,7 @@ public final class AppState {
                 let hb = hostOrder[b.pane.hostID] ?? Int.max
                 if ha != hb { return ha < hb }
                 if a.pane.session != b.pane.session { return a.pane.session < b.pane.session }
+                if a.isAxonBacked != b.isAxonBacked { return a.isAxonBacked && !b.isAxonBacked }
                 if a.pane.windowIndex != b.pane.windowIndex { return a.pane.windowIndex < b.pane.windowIndex }
                 if a.pane.paneIndex != b.pane.paneIndex { return a.pane.paneIndex < b.pane.paneIndex }
                 return a.pane.paneID < b.pane.paneID
@@ -370,7 +429,7 @@ public final class AppState {
         var treeRaw: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         var hasWaitingUnread = false
         for entry in unpinned {
-            if entry.hiddenReason == nil && (entry.item.state == .waiting || entry.item.state == .done) {
+            if entry.hiddenReason == nil && (entry.item.state == .waiting || entry.item.state == .done || entry.item.unreadDone) {
                 unreadRaw.append(entry)
                 if entry.item.state == .waiting {
                     hasWaitingUnread = true
@@ -439,14 +498,18 @@ public final class AppState {
                 && !(peekHidden && (hostHidden || hostHasHidden))
                 && hiddenStore.isHostCollapsed(host.id)
 
-            // Bucket host entries by session preserving sorted order.
-            var sessionBuckets: [(name: String, entries: [(item: AgentItem, hiddenReason: HiddenRuleKind?)])] = []
+            // Bucket host entries by (session, backend) preserving sorted order so same-name Axon & tmux sessions stay distinct.
+            var sessionBuckets: [(name: String, isAxon: Bool, entries: [(item: AgentItem, hiddenReason: HiddenRuleKind?)])] = []
             for entry in hostEntries {
                 let sname = entry.item.pane.session
-                if let lastIndex = sessionBuckets.indices.last, sessionBuckets[lastIndex].name == sname {
+                let isAxon = entry.item.isAxonBacked
+                if let lastIndex = sessionBuckets.indices.last,
+                   sessionBuckets[lastIndex].name == sname,
+                   sessionBuckets[lastIndex].isAxon == isAxon
+                {
                     sessionBuckets[lastIndex].entries.append(entry)
                 } else {
-                    sessionBuckets.append((name: sname, entries: [entry]))
+                    sessionBuckets.append((name: sname, isAxon: isAxon, entries: [entry]))
                 }
             }
 
@@ -466,11 +529,12 @@ public final class AppState {
                     case .idle: break
                     }
                 }
+                let sessionID = bucket.isAxon ? "\(host.id):axon:\(bucket.name)" : "\(host.id):\(bucket.name)"
                 let hostSession = "\(host.id):\(bucket.name)"
                 let sessHidden = hiddenStore.isSessionHidden(hostSession)
                 let sessCollapsed = !isSearching
                     && !(peekHidden && (sessHidden || sessHasHidden))
-                    && hiddenStore.isSessionCollapsed(hostSession)
+                    && hiddenStore.isSessionCollapsed(sessionID)
 
                 let projectedItems = bucket.entries.map {
                     ProjectedItem(item: $0.item, hiddenReason: $0.hiddenReason, isPinned: false, isUnread: false)
@@ -479,6 +543,7 @@ public final class AppState {
                     hostID: host.id,
                     hostLabel: host.effectiveLabel,
                     name: bucket.name,
+                    isAxon: bucket.isAxon,
                     isCollapsed: sessCollapsed,
                     isHidden: sessHidden,
                     waitCount: sWait,
@@ -579,10 +644,17 @@ public final class AppState {
             snap.items.contains(where: { $0.key == key })
         }
         if isAxonItem, let axonClient {
-            let doneRev = axonSnapshots
-                .flatMap(\.items)
-                .first(where: { $0.key == key })?.pane.doneRev
-            try? await axonClient.markPaneRead(paneKey: key, readThrough: doneRev)
+            for sIdx in axonSnapshots.indices {
+                for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
+                    axonSnapshots[sIdx].items[iIdx].unreadDone = false
+                    if axonSnapshots[sIdx].items[iIdx].state == .done {
+                        axonSnapshots[sIdx].items[iIdx].state = .idle
+                    }
+                }
+            }
+            rebuildMergedSnapshots()
+            // Pass nil so the server defaults to its authoritative done_rev instead of clamping to stale 0.
+            try? await axonClient.markPaneRead(paneKey: key, readThrough: nil)
             for sIdx in axonSnapshots.indices {
                 for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
                     axonSnapshots[sIdx].items[iIdx].unreadDone = false

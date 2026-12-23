@@ -181,8 +181,9 @@ public struct AgentRowView: View {
             .layoutPriority(0)
 
             HStack(spacing: 5) {
-                if item.state != .idle {
-                    AgentStatusGlyph(state: item.state, palette: palette, size: 12)
+                if item.state != .idle || item.unreadDone {
+                    let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
+                    AgentStatusGlyph(state: glyphState, palette: palette, size: 12)
                         .fixedSize()
                 }
 

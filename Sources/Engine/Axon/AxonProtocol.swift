@@ -1338,6 +1338,17 @@ public struct AxonTopologyProjector: Sendable {
         return false
     }
 
+    /// Optimistically marks a pane read locally before the WS `pane.read` event arrives.
+    public mutating func markPaneRead(paneKey: String) {
+        guard var pane = panesByKey[paneKey] else { return }
+        pane.unreadDone = false
+        pane.readThrough = pane.doneRev
+        if pane.state == .done {
+            pane.state = .idle
+        }
+        panesByKey[paneKey] = pane
+    }
+
     public func makeSnapshots() -> [HostSnapshot] {
         var panesByHost: [String: [AxonPaneSummary]] = [:]
         for pane in panesByKey.values {

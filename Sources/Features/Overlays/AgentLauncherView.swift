@@ -7,6 +7,7 @@ import SwiftUI
 public final class AgentLauncherModel {
     public let host: HostConfig
     public let sessionName: String
+    public let isAxon: Bool
     public var cwd: String
     public let presets: [AgentPreset]
     public var selectedIndex: Int = 0
@@ -17,10 +18,12 @@ public final class AgentLauncherModel {
         host: HostConfig,
         sessionName: String,
         cwd: String = "~",
+        isAxon: Bool = false,
         userPresets: [AgentPreset] = []
     ) {
         self.host = host
         self.sessionName = sessionName.isEmpty ? "agents" : sessionName
+        self.isAxon = isAxon
         self.cwd = cwd.isEmpty ? "~" : cwd
 
         var merged: [AgentPreset] = []
@@ -158,9 +161,28 @@ public struct AgentLauncherView: View {
                 Text(L10n.s("新建 Agent 窗口", "New Agent Window"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
-                Text("\(model.host.effectiveLabel) · \(model.sessionName)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                HStack(spacing: 5) {
+                    Text("\(model.host.effectiveLabel) · \(model.sessionName)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
+                    Text(model.isAxon ? "AXON" : "tmux")
+                        .font(.system(size: 8.5, weight: model.isAxon ? .bold : .medium, design: .monospaced))
+                        .foregroundStyle(
+                            model.isAxon
+                                ? palette.borderFocusSidebar.swiftUIColor
+                                : palette.textMuted.swiftUIColor
+                        )
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    model.isAxon
+                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.12)
+                                        : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                                )
+                        )
+                }
             }
 
             Spacer(minLength: 8)

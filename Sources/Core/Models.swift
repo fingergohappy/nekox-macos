@@ -552,6 +552,23 @@ public struct HostSnapshot: Sendable, Equatable {
     }
 }
 
+public enum BackendFilter: String, Sendable, Equatable, Hashable, CaseIterable {
+    case all
+    case axon
+    case tmux
+
+    public func matches(_ item: AgentItem) -> Bool {
+        switch self {
+        case .all:
+            true
+        case .axon:
+            item.isAxonBacked
+        case .tmux:
+            !item.isAxonBacked
+        }
+    }
+}
+
 public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
     case all
     case active
@@ -559,12 +576,12 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
     case running
     case idle
 
-    public func matches(_ state: AgentState) -> Bool {
+    public func matches(_ state: AgentState, unreadDone: Bool = false) -> Bool {
         switch self {
         case .all:
             true
         case .active:
-            state == .waiting || state == .running || state == .done
+            state == .waiting || state == .running || state == .done || unreadDone
         case .waiting:
             state == .waiting
         case .running:

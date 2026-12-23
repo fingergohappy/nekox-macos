@@ -77,6 +77,7 @@ public struct SidebarView: View {
     public let onToggleSession: (String) -> Void
     public let onFocusSidebar: () -> Void
     public let onFilterChange: (SidebarFilter) -> Void
+    public let onBackendFilterChange: (BackendFilter) -> Void
     public let onToggleBareShells: () -> Void
     public let onCycleHostFilter: () -> Void
     public let onTogglePeekHidden: () -> Void
@@ -117,6 +118,7 @@ public struct SidebarView: View {
         onToggleSession: @escaping (String) -> Void,
         onFocusSidebar: @escaping () -> Void,
         onFilterChange: @escaping (SidebarFilter) -> Void,
+        onBackendFilterChange: @escaping (BackendFilter) -> Void = { _ in },
         onToggleBareShells: @escaping () -> Void,
         onCycleHostFilter: @escaping () -> Void,
         onTogglePeekHidden: @escaping () -> Void = {},
@@ -136,6 +138,7 @@ public struct SidebarView: View {
         self.onToggleSession = onToggleSession
         self.onFocusSidebar = onFocusSidebar
         self.onFilterChange = onFilterChange
+        self.onBackendFilterChange = onBackendFilterChange
         self.onToggleBareShells = onToggleBareShells
         self.onCycleHostFilter = onCycleHostFilter
         self.onTogglePeekHidden = onTogglePeekHidden
@@ -159,9 +162,18 @@ public struct SidebarView: View {
     public var body: some View {
         let projection = appState.projection
         let activeCount = projection.allItems.filter {
-            ($0.state == .waiting || $0.state == .running || $0.state == .done)
+            ($0.state == .waiting || $0.state == .running || $0.state == .done || $0.unreadDone)
                 && (appState.showBareShells || $0.provider.isAgent)
+                && appState.backendFilter.matches($0)
         }.count
+        let backendScopedItems = projection.allItems.filter {
+            (appState.showBareShells || $0.provider.isAgent)
+                && (appState.hostFilter.isEmpty || $0.pane.hostID == appState.hostFilter)
+                && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
+        }
+        let axonCount = backendScopedItems.filter(\.isAxonBacked).count
+        let tmuxCount = backendScopedItems.count - axonCount
+        let showBackendStrip = appState.config.isAxonConfigured || axonCount > 0 || appState.backendFilter != .all
         let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
         let queueCount = projection.allItems.filter {
             ($0.state == .waiting || $0.state == .done || $0.unreadDone)
@@ -173,7 +185,12 @@ public struct SidebarView: View {
             SidebarSearchTrigger(palette: palette, action: onOpenSearch)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
-            filterStrip(activeCount: activeCount)
+            filterStrip(
+                activeCount: activeCount,
+                showBackendStrip: showBackendStrip,
+                axonCount: axonCount,
+                tmuxCount: tmuxCount
+            )
             treeScrollView(projection: projection)
             footer(projection: projection, runCount: projection.allItems.filter { $0.state == .running && (appState.showBareShells || $0.provider.isAgent) }.count)
         }
@@ -271,7 +288,12 @@ public struct SidebarView: View {
 
     // MARK: - 3-Segment Filter Bar (Agent | 全部 | 活跃)
 
-    private func filterStrip(activeCount: Int) -> some View {
+    private func filterStrip(
+        activeCount: Int,
+        showBackendStrip: Bool,
+        axonCount: Int,
+        tmuxCount: Int
+    ) -> some View {
         let isAgentActive = appState.filter == .all && !appState.showBareShells
         let isAllActive = appState.filter == .all && appState.showBareShells
         let isActiveFilter = appState.filter == .active
@@ -313,6 +335,47 @@ public struct SidebarView: View {
                         lineWidth: 0.5
                     )
             )
+
+            if showBackendStrip {
+                HStack(spacing: 2) {
+                    backendFilterButton(
+                        label: L10n.s("全部", "All"),
+                        count: nil,
+                        isAxonAccent: false,
+                        active: appState.backendFilter == .all
+                    ) {
+                        onBackendFilterChange(.all)
+                    }
+                    backendFilterButton(
+                        label: "AXON",
+                        count: axonCount > 0 ? axonCount : nil,
+                        isAxonAccent: true,
+                        active: appState.backendFilter == .axon
+                    ) {
+                        onBackendFilterChange(.axon)
+                    }
+                    backendFilterButton(
+                        label: "tmux",
+                        count: tmuxCount > 0 ? tmuxCount : nil,
+                        isAxonAccent: false,
+                        active: appState.backendFilter == .tmux
+                    ) {
+                        onBackendFilterChange(.tmux)
+                    }
+                }
+                .padding(2)
+                .background(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .strokeBorder(
+                            Color.primary.opacity(palette.isDark ? 0.07 : 0.045),
+                            lineWidth: 0.5
+                        )
+                )
+            }
 
             if !appState.hostFilter.isEmpty || appState.peekHidden {
                 HStack(spacing: 5) {
@@ -361,6 +424,52 @@ public struct SidebarView: View {
         .padding(.horizontal, 10)
         .padding(.top, 2)
         .padding(.bottom, 6)
+    }
+
+    private func backendFilterButton(
+        label: String,
+        count: Int?,
+        isAxonAccent: Bool,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let activeTextColor: Color = isAxonAccent
+            ? palette.borderFocusSidebar.swiftUIColor
+            : palette.textPrimary.swiftUIColor
+        return Button(action: action) {
+            HStack(spacing: 3) {
+                Text(label)
+                    .font(.system(size: 10, weight: active ? .bold : .medium, design: isAxonAccent || label == "tmux" ? .monospaced : .default))
+                    .foregroundStyle(active ? activeTextColor : palette.textSecondary.swiftUIColor)
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(
+                            active && isAxonAccent
+                                ? palette.borderFocusSidebar.swiftUIColor
+                                : palette.textMuted.swiftUIColor
+                        )
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 20)
+            .background(
+                Group {
+                    if active {
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .fill(
+                                isAxonAccent
+                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
+                                    : (palette.isDark ? Color.white.opacity(0.13) : Color.white.opacity(0.92))
+                            )
+                    } else {
+                        Color.clear
+                    }
+                }
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func segmentedFilterButton(
@@ -956,15 +1065,38 @@ private struct SidebarSessionRow: View {
                 .rotationEffect(.degrees(session.isCollapsed ? 0 : 90))
                 .frame(width: 9, height: 9)
 
-            Image(systemName: "folder")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
+            Image(systemName: session.isAxon ? "bolt.horizontal.fill" : "folder")
+                .font(.system(size: session.isAxon ? 9 : 9.5, weight: .medium))
+                .foregroundStyle(
+                    session.isAxon
+                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.90)
+                        : palette.textMuted.swiftUIColor.opacity(0.75)
+                )
 
             Text(session.name)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
+
+            Text(session.isAxon ? "AXON" : "tmux")
+                .font(.system(size: 8, weight: session.isAxon ? .bold : .medium, design: .monospaced))
+                .foregroundStyle(
+                    session.isAxon
+                        ? palette.borderFocusSidebar.swiftUIColor
+                        : palette.textMuted.swiftUIColor.opacity(0.78)
+                )
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            session.isAxon
+                                ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
+                                : Color.primary.opacity(palette.isDark ? 0.07 : 0.045)
+                        )
+                )
+                .fixedSize()
 
             Spacer(minLength: 4)
 

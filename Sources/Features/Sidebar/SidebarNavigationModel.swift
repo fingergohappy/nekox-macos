@@ -460,8 +460,8 @@ public final class SidebarNavigationModel {
                 }
                 _ = try? appState.removeHiddenRule(rule, persist: persist)
             case let .session(session):
-                if appState.hiddenStore.isSessionHidden(session.id) {
-                    _ = try? appState.removeHiddenRule(HiddenRule(kind: .session, value: session.id), persist: persist)
+                if appState.hiddenStore.isSessionHidden(session.hostSessionKey) {
+                    _ = try? appState.removeHiddenRule(HiddenRule(kind: .session, value: session.hostSessionKey), persist: persist)
                 } else if appState.hiddenStore.isHostHidden(session.hostID) {
                     _ = try? appState.removeHiddenRule(HiddenRule(kind: .host, value: session.hostID), persist: persist)
                 } else {
@@ -483,7 +483,7 @@ public final class SidebarNavigationModel {
                  let .statusItem(p):
                 _ = try? appState.hidePane(key: p.item.key, persist: persist)
             case let .session(session):
-                _ = try? appState.hideSession(hostSession: session.id, persist: persist)
+                _ = try? appState.hideSession(hostSession: session.hostSessionKey, persist: persist)
             case let .host(host):
                 _ = try? appState.hideHost(hostID: host.id, persist: persist)
             }
