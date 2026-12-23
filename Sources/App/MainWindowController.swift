@@ -204,6 +204,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         registry.apply(to: controller)
 
+        final class WeakPoolBox {
+            weak var pool: TabSurfacePool?
+        }
+        let poolBox = WeakPoolBox()
+
         let ccManager = TmuxCCSessionManager(controlDir: config.sshControlDir)
         let slotFactory = LiveTabSurfaceSlotFactory(
             controller: controller,
@@ -215,13 +220,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             axonEndpointProvider: { [weak state] in
                 guard let state else { return nil }
                 return AxonEndpoint.fromConfig(state.config)
+            },
+            initialViewportProvider: {
+                poolBox.pool?.lastKnownSinglePaneViewport
             }
         )
         let pool = TabSurfacePool(
             slotFactory: slotFactory,
-            maxCommittedTmuxSurfaces: 3,
-            maxPreviewSlots: 1
+            maxCommittedTmuxSurfaces: 12,
+            maxPreviewSlots: 6
         )
+        poolBox.pool = pool
         let stage = StageViewController(pool: pool, themeRegistry: registry)
 
         let sidebarItem = NSSplitViewItem(viewController: sidebarVC)

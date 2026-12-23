@@ -182,7 +182,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         sessionManager: TmuxCCSessionManager,
         hostConfig: HostConfig? = nil,
         controlDir: String = NekoxConfig.defaultSSHControlDir,
-        scriptRunner: any ScriptRunning = ShellRunner()
+        scriptRunner: any ScriptRunning = ShellRunner(),
+        initialViewport: (columns: Int, rows: Int)? = nil
     ) {
         self.id = id
         self.deckID = deckID ?? "cc_\(id.uuidString.prefix(8).lowercased())"
@@ -197,6 +198,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         self.terminalView = TerminalView(frame: .zero)
         super.init()
 
+        if let vp = initialViewport, vp.columns > 1, vp.rows > 1 {
+            ioBridge.updateSize(columns: vp.columns, rows: vp.rows)
+        }
         terminalView.delegate = self
         terminalView.controller = controller
         terminalView.setAccessibilityIdentifier("nekox.tmuxcc.\(id.uuidString)")

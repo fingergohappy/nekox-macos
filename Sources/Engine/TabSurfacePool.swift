@@ -35,6 +35,7 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
     private let ccSessionManager: TmuxCCSessionManager?
     private let hostConfigProvider: (@MainActor (String) -> HostConfig?)?
     private let axonEndpointProvider: (@MainActor () -> AxonEndpoint?)?
+    private let initialViewportProvider: (@MainActor () -> (columns: Int, rows: Int)?)?
 
     public init(
         controller: TerminalController,
@@ -42,7 +43,8 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
         scriptRunner: any ScriptRunning = ShellRunner(),
         ccSessionManager: TmuxCCSessionManager? = nil,
         hostConfigProvider: (@MainActor (String) -> HostConfig?)? = nil,
-        axonEndpointProvider: (@MainActor () -> AxonEndpoint?)? = nil
+        axonEndpointProvider: (@MainActor () -> AxonEndpoint?)? = nil,
+        initialViewportProvider: (@MainActor () -> (columns: Int, rows: Int)?)? = nil
     ) {
         self.controller = controller
         self.controlDir = controlDir
@@ -50,6 +52,7 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
         self.ccSessionManager = ccSessionManager
         self.hostConfigProvider = hostConfigProvider
         self.axonEndpointProvider = axonEndpointProvider
+        self.initialViewportProvider = initialViewportProvider
     }
 
     public static func shouldUseControlMode(host: HostConfig, tmuxVersion: (major: Int, minor: Int)?) -> Bool {
@@ -85,7 +88,8 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
             sessionManager: ccSessionManager,
             hostConfig: resolvedHost,
             controlDir: controlDir,
-            scriptRunner: scriptRunner
+            scriptRunner: scriptRunner,
+            initialViewport: initialViewportProvider?()
         )
     }
 
@@ -95,7 +99,8 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
                 deckID: deckID,
                 target: item,
                 controller: controller,
-                endpoint: endpoint
+                endpoint: endpoint,
+                initialViewport: initialViewportProvider?()
             )
         }
         let resolvedHost = hostConfigProvider?(item.pane.hostID) ?? item.pane.hostConfig
@@ -107,7 +112,8 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
                 sessionManager: ccSessionManager,
                 hostConfig: resolvedHost,
                 controlDir: controlDir,
-                scriptRunner: scriptRunner
+                scriptRunner: scriptRunner,
+                initialViewport: initialViewportProvider?()
             )
         }
         return TmuxTerminalSlot(
@@ -245,6 +251,38 @@ public final class TabSurfacePool {
         return tabs.first(where: { $0.id == activeTabID })
     }
 
+    public var lastKnownSinglePaneViewport: (columns: Int, rows: Int)? {
+        if let active = activeTab, active.paneCount == 1, let slot = activeSlot(for: active) {
+            if let axon = slot as? AxonTerminalSlot, axon.lastViewportSize.columns >= 2, axon.lastViewportSize.rows >= 2 {
+                return axon.lastViewportSize
+            }
+            if let cc = slot as? TmuxCCSlot, cc.lastViewportSize.columns >= 2, cc.lastViewportSize.rows >= 2 {
+                return cc.lastViewportSize
+            }
+        }
+        for tab in tabs where tab.paneCount == 1 {
+            if let axon = tab.tmuxSlot as? AxonTerminalSlot, axon.lastViewportSize.columns >= 2, axon.lastViewportSize.rows >= 2 {
+                return axon.lastViewportSize
+            }
+            if let cc = tab.tmuxSlot as? TmuxCCSlot, cc.lastViewportSize.columns >= 2, cc.lastViewportSize.rows >= 2 {
+                return cc.lastViewportSize
+            }
+        }
+        for slot in previewSlotsByHost.values {
+            if let axon = slot as? AxonTerminalSlot, axon.lastViewportSize.columns >= 2, axon.lastViewportSize.rows >= 2 {
+                return axon.lastViewportSize
+            }
+            if let cc = slot as? TmuxCCSlot, cc.lastViewportSize.columns >= 2, cc.lastViewportSize.rows >= 2 {
+                return cc.lastViewportSize
+            }
+        }
+        return nil
+    }
+
+    private static func previewKey(for item: AgentItem) -> String {
+        item.isAxonBacked ? "\(item.pane.hostID):axon" : item.pane.hostID
+    }
+
     public var liveCommittedTmuxSurfaceCount: Int {
         tabs.reduce(0) { count, tab in
             count + ((tab.kind == .committedTmux && tab.tmuxSlot != nil) ? 1 : 0)
@@ -308,22 +346,22 @@ public final class TabSurfacePool {
             tabs.append(previewTab)
         }
 
-        let hostID = item.pane.hostID
-        previewHostAccessTicks[hostID] = nextTick()
-        evictPreviewSlotsIfNeeded(keepingHostID: hostID)
+        let pKey = Self.previewKey(for: item)
+        previewHostAccessTicks[pKey] = nextTick()
+        evictPreviewSlotsIfNeeded(keepingHostID: pKey)
         let wantsCC = slotFactory.prefersControlMode(for: item)
-        if let existingHostSlot = previewSlotsByHost[hostID] {
+        if let existingHostSlot = previewSlotsByHost[pKey] {
             let transportMismatch =
                 (existingHostSlot.kind == .axonNative) != item.isAxonBacked
                 || (!item.isAxonBacked && ((existingHostSlot is TmuxCCSlot && !wantsCC) || (existingHostSlot is TmuxTerminalSlot && wantsCC)))
             if transportMismatch {
                 existingHostSlot.terminate()
-                previewSlotsByHost.removeValue(forKey: hostID)
-                let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(hostID)
+                previewSlotsByHost.removeValue(forKey: pKey)
+                let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(pKey)
                 let deckID = "p_\(sanitizedHost)_\(poolInstanceTag)"
                 let slot = slotFactory.makeTmuxSlot(item: item, deckID: deckID)
                 wireTmuxSlotCallbacks(slot)
-                previewSlotsByHost[hostID] = slot
+                previewSlotsByHost[pKey] = slot
                 if let ccSlot = slot as? TmuxCCSlot {
                     wireControlModeLayoutTracking(ccSlot, in: previewTab)
                 }
@@ -345,11 +383,11 @@ public final class TabSurfacePool {
                 }
             }
         } else {
-            let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(hostID)
+            let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(pKey)
             let deckID = "p_\(sanitizedHost)_\(poolInstanceTag)"
             let slot = slotFactory.makeTmuxSlot(item: item, deckID: deckID)
             wireTmuxSlotCallbacks(slot)
-            previewSlotsByHost[hostID] = slot
+            previewSlotsByHost[pKey] = slot
             if let ccSlot = slot as? TmuxCCSlot {
                 wireControlModeLayoutTracking(ccSlot, in: previewTab)
             }
@@ -409,8 +447,9 @@ public final class TabSurfacePool {
         // Zero-flash promotion: if the active preview tab and its warm slot are already showing
         // this exact item, transfer the live slot(s) directly into the committed tab without tearing down.
         let exactPreview = tabs.first(where: { $0.kind == .preview && $0.itemKey == item.key })
+        let commitPreviewKey = Self.previewKey(for: item)
         if let exactPreview,
-           let hostSlot = previewSlotsByHost[item.pane.hostID],
+           let hostSlot = previewSlotsByHost[commitPreviewKey],
            hostSlot.target.key == item.key
         {
             let wasPreviewActive = (exactPreview.id == activeTabID)
@@ -420,8 +459,8 @@ public final class TabSurfacePool {
             let promotedPaneSlots = exactPreview.tmuxPaneSlots
             let promotedPrevFocus = exactPreview.previousFocusedTmuxPaneID
 
-            previewSlotsByHost.removeValue(forKey: item.pane.hostID)
-            previewHostAccessTicks.removeValue(forKey: item.pane.hostID)
+            previewSlotsByHost.removeValue(forKey: commitPreviewKey)
+            previewHostAccessTicks.removeValue(forKey: commitPreviewKey)
             teardownLayoutObserver(for: exactPreview.id)
             exactPreview.tmuxPaneSlots.removeAll()
             exactPreview.tmuxSplitTree = nil
@@ -645,9 +684,10 @@ public final class TabSurfacePool {
             teardownTmuxSlots(in: tab)
         case .preview:
             teardownPreviewSplits(in: tab)
-            if let hostID = tab.item?.pane.hostID {
-                previewHostAccessTicks.removeValue(forKey: hostID)
-                if let slot = previewSlotsByHost.removeValue(forKey: hostID) {
+            if let item = tab.item {
+                let pKey = Self.previewKey(for: item)
+                previewHostAccessTicks.removeValue(forKey: pKey)
+                if let slot = previewSlotsByHost.removeValue(forKey: pKey) {
                     slot.terminate()
                 }
             }
@@ -693,8 +733,8 @@ public final class TabSurfacePool {
             if let tree = tab.tmuxSplitTree, let slot = tab.tmuxPaneSlots[tree.focusedPaneID] {
                 return slot
             }
-            guard let hostID = tab.item?.pane.hostID else { return nil }
-            return previewSlotsByHost[hostID]
+            guard let item = tab.item else { return nil }
+            return previewSlotsByHost[Self.previewKey(for: item)]
         }
     }
 
@@ -712,8 +752,8 @@ public final class TabSurfacePool {
             if !tab.tmuxPaneSlots.isEmpty {
                 return Array(tab.tmuxPaneSlots.values)
             }
-            guard let hostID = tab.item?.pane.hostID,
-                  let slot = previewSlotsByHost[hostID]
+            guard let item = tab.item,
+                  let slot = previewSlotsByHost[Self.previewKey(for: item)]
             else { return [] }
             return [slot]
         }
@@ -783,7 +823,7 @@ public final class TabSurfacePool {
                     }
                 }
                 if tab.kind == .preview,
-                   let hostSlot = previewSlotsByHost[updated.pane.hostID],
+                   let hostSlot = previewSlotsByHost[Self.previewKey(for: updated)],
                    hostSlot.target.key == updated.key
                 {
                     hostSlot.updateMetadata(from: updated)
@@ -822,8 +862,11 @@ public final class TabSurfacePool {
         for tab in tabs where tab.kind == .preview && tab.item?.pane.hostID == hostID {
             teardownPreviewSplits(in: tab)
         }
-        if let previewSlot = previewSlotsByHost.removeValue(forKey: hostID) {
-            previewSlot.terminate()
+        for pKey in [hostID, "\(hostID):axon"] {
+            previewHostAccessTicks.removeValue(forKey: pKey)
+            if let previewSlot = previewSlotsByHost.removeValue(forKey: pKey) {
+                previewSlot.terminate()
+            }
         }
 
         for tab in tabs where tab.kind == .committedTmux && tab.item?.pane.hostID == hostID {
@@ -837,11 +880,12 @@ public final class TabSurfacePool {
            let item = active.item, item.pane.hostID == hostID
         {
             teardownPreviewSplits(in: active)
-            let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(hostID)
+            let pKey = Self.previewKey(for: item)
+            let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(pKey)
             let deckID = "p_\(sanitizedHost)_\(poolInstanceTag)"
             let slot = slotFactory.makeTmuxSlot(item: item, deckID: deckID)
             wireTmuxSlotCallbacks(slot)
-            previewSlotsByHost[hostID] = slot
+            previewSlotsByHost[pKey] = slot
             if let ccSlot = slot as? TmuxCCSlot {
                 wireControlModeLayoutTracking(ccSlot, in: active)
             }
@@ -980,8 +1024,8 @@ public final class TabSurfacePool {
         case .committedTmux:
             return tab.tmuxSlot as? TmuxCCSlot
         case .preview:
-            guard let hostID = tab.item?.pane.hostID else { return nil }
-            return previewSlotsByHost[hostID] as? TmuxCCSlot
+            guard let item = tab.item else { return nil }
+            return previewSlotsByHost[Self.previewKey(for: item)] as? TmuxCCSlot
         case .localNative:
             return nil
         }
@@ -1084,8 +1128,8 @@ public final class TabSurfacePool {
             if let survivingSlot, survivingSlot.id != primarySlot?.id {
                 if tab.kind == .committedTmux {
                     tab.tmuxSlot = survivingSlot
-                } else if tab.kind == .preview, let hostID = tab.item?.pane.hostID {
-                    previewSlotsByHost[hostID] = survivingSlot
+                } else if tab.kind == .preview, let item = tab.item {
+                    previewSlotsByHost[Self.previewKey(for: item)] = survivingSlot
                 }
                 tab.item = survivingSlot.target
                 tab.title = Self.displayTitle(for: survivingSlot.target)
@@ -1216,9 +1260,10 @@ public final class TabSurfacePool {
 
             let leaves = window.splitTree.paneIDs
             let leafSet = Set(leaves)
+            let pKey = Self.previewKey(for: baseItem)
             let primarySlot: (any TmuxSlotHandle)? = (tab.kind == .committedTmux)
                 ? tab.tmuxSlot
-                : previewSlotsByHost[hostID]
+                : previewSlotsByHost[pKey]
             let previousRoot = tab.tmuxSplitTree?.root
             let previousFocus = tab.tmuxSplitTree?.focusedPaneID
             let previousPaneIDs = Set(tab.tmuxPaneSlots.keys)
@@ -1234,7 +1279,7 @@ public final class TabSurfacePool {
                         if tab.kind == .committedTmux {
                             tab.tmuxSlot = survivingSlot
                         } else if tab.kind == .preview {
-                            previewSlotsByHost[hostID] = survivingSlot
+                            previewSlotsByHost[pKey] = survivingSlot
                         }
                         tab.item = survivingSlot.target
                         tab.title = Self.displayTitle(for: survivingSlot.target)

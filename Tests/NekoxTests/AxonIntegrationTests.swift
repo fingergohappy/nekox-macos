@@ -752,6 +752,109 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(tabEvent, zone: .overlay(.newSession)), .overlayToggleSessionBackend)
     }
 
+    @MainActor
+    func testAxonSlotPreSeedsViewportAndSkipsWarmPauseResume() {
+        let controller = TerminalController(
+            configuration: ThemePresets.baseGhosttyConfiguration,
+            theme: ThemeRegistry().terminalTheme
+        )
+        let item = AgentItem(
+            key: "alpha:p-vp",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-vp", session: "demo", backendKind: .native),
+            provider: .agy,
+            state: .idle,
+            displayName: "hello"
+        )
+        let slot = AxonTerminalSlot(
+            target: item,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            initialViewport: (columns: 144, rows: 39)
+        )
+        XCTAssertEqual(slot.lastViewportSize.columns, 144)
+        XCTAssertEqual(slot.lastViewportSize.rows, 39)
+
+        slot.setVisible(false)
+        XCTAssertFalse(slot.leaseMachine.isPaused)
+        slot.setVisible(true)
+        XCTAssertFalse(slot.leaseMachine.isPaused)
+        slot.terminate()
+    }
+
+    @MainActor
+    func testPreviewPoolSeparatesAxonAndTmuxOnSameHost() {
+        final class MockSlot: TmuxSlotHandle {
+            let id = UUID()
+            let kind: TerminalBackendKind
+            let deckID: String
+            var target: AgentItem
+            var title: String
+            var workingDirectory: String?
+            var isLoading = false
+            var isRunning = true
+            var nsView: NSView?
+            var onTitleChange: ((String) -> Void)?
+            var onWorkingDirectoryChange: ((String) -> Void)?
+            var onFocusChange: ((Bool) -> Void)?
+            var onExit: ((Int32) -> Void)?
+            var onLoadingChange: ((Bool) -> Void)?
+            var onHoverLinkChange: ((String?) -> Void)?
+            var terminateCount = 0
+
+            init(kind: TerminalBackendKind, target: AgentItem, deckID: String) {
+                self.kind = kind
+                self.target = target
+                self.deckID = deckID
+                self.title = target.displayName
+            }
+            func start() throws {}
+            func setVisible(_: Bool) {}
+            func fitToSize() {}
+            func focus(in _: NSWindow?) {}
+            func sendInput(_: Data) {}
+            func terminate() { terminateCount += 1; isRunning = false }
+            func switchTarget(to item: AgentItem) async { target = item }
+            func updateMetadata(from item: AgentItem) { target = item }
+        }
+
+        final class MockFactory: TabSurfaceSlotFactory {
+            func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                let p = AgentItem(key: "local:%0", pane: PaneInfo(hostID: "local", local: true, paneID: "%0"), provider: .shell, state: .idle, displayName: initialTitle)
+                return MockSlot(kind: .localNative, target: p, deckID: "l")
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                MockSlot(kind: item.isAxonBacked ? .axonNative : .remoteTmux, target: item, deckID: deckID)
+            }
+        }
+
+        let pool = TabSurfacePool(slotFactory: MockFactory(), maxCommittedTmuxSurfaces: 12, maxPreviewSlots: 6)
+        let tmuxItem = AgentItem(
+            key: "alpha:%1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "%1", session: "work", backendKind: .tmux),
+            provider: .claude,
+            state: .idle,
+            displayName: "tmux-pane"
+        )
+        let axonItem = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "demo", backendKind: .native),
+            provider: .agy,
+            state: .idle,
+            displayName: "axon-pane"
+        )
+
+        _ = pool.preview(item: tmuxItem)
+        let tmuxSlot = pool.previewSlotsByHost["alpha"] as? MockSlot
+        XCTAssertNotNil(tmuxSlot)
+
+        _ = pool.preview(item: axonItem)
+        let axonSlot = pool.previewSlotsByHost["alpha:axon"] as? MockSlot
+        XCTAssertNotNil(axonSlot)
+        XCTAssertEqual(pool.previewSlotsByHost.count, 2)
+        XCTAssertEqual(tmuxSlot?.terminateCount, 0)
+        XCTAssertEqual(axonSlot?.terminateCount, 0)
+    }
+
     func testRealAxonDaemonEndToEndOverUDS() async throws {
         guard let binPath = ProcessInfo.processInfo.environment["AXON_TEST_BIN"],
               !binPath.isEmpty,

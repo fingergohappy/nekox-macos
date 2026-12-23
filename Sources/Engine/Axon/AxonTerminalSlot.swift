@@ -51,6 +51,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         controller: TerminalController,
         endpoint: AxonEndpoint,
         isOwner: Bool = true,
+        initialViewport: (columns: Int, rows: Int)? = nil,
         transportFactory: @escaping @Sendable (AxonEndpoint) -> any AxonTermTransport = makeAxonTermTransport
     ) {
         self.id = id
@@ -62,6 +63,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         self.endpoint = endpoint
         self.isOwner = isOwner
         self.transportFactory = transportFactory
+        if let vp = initialViewport, vp.columns >= 2, vp.rows >= 2 {
+            self.lastViewportSize = (
+                min(vp.columns, Int(AxonTermFrame.maxCols)),
+                min(vp.rows, Int(AxonTermFrame.maxRows))
+            )
+        }
         self.terminalView = TerminalView(frame: .zero)
         super.init()
 
@@ -134,23 +141,20 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     public func setVisible(_ visible: Bool) {
-        let changed = (isVisibleNow != visible)
         isVisibleNow = visible
         terminalView.setSurfaceVisible(visible)
         if visible {
             terminalView.fitToSize()
-            if changed && leaseMachine.isPaused {
+            if leaseMachine.isPaused {
                 Task { @MainActor [weak self] in
                     await self?.resumeStream()
                 }
             } else {
                 syncViewportToServerIfNeeded()
             }
-        } else if changed && leaseMachine.activeStreamID != 0 && !leaseMachine.isPaused {
-            Task { @MainActor [weak self] in
-                await self?.pauseStream()
-            }
         }
+        // Keep warm live tabs subscribed (zero-flash, zero spurious HydrateSnapshot/SIGWINCH on tab switch);
+        // terminalView.setSurfaceVisible(false) already pauses GPU rendering.
     }
 
     public func fitToSize() {
@@ -252,6 +256,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func connectAndSubscribe(to item: AgentItem?) async {
         guard !didTerminate, let item else { return }
         var backoffMs: UInt64 = 250
+        var isReconnect = false
         while !didTerminate && !Task.isCancelled {
             let conn = transportFactory(endpoint)
             do {
@@ -262,9 +267,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
                 transport = conn
                 nextStreamID = 0
-                // Paused tabs reconnect as observers and immediately pause so they never steal another client's lease.
-                await sendSubscribe(for: item, forceObserver: !isVisibleNow && leaseMachine.isPaused)
+                // Only force observer+pause on reconnect while hidden so background reconnects never steal leases,
+                // while initial open (before Stage mounts and calls setVisible(true)) subscribes cleanly as owner.
+                await sendSubscribe(for: item, forceObserver: isReconnect && !isVisibleNow)
                 backoffMs = 250
+                isReconnect = true
                 await runReceiveLoop(on: conn)
                 if didTerminate || leaseMachine.streamStatus == .exited {
                     return
@@ -272,6 +279,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             } catch {
                 conn.close()
                 if didTerminate || Task.isCancelled { return }
+                isReconnect = true
             }
             transport = nil
             serverConfirmedSize = nil
@@ -337,7 +345,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             return
         }
         let streamID = leaseMachine.activeStreamID
-        serverConfirmedSize = nil
         leaseMachine.markResumed()
         try? await active.send(AxonTermFrame(streamID: streamID, payload: .resume))
     }

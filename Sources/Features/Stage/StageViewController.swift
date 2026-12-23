@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 import SwiftUI
 
 private final class WindowDragHeaderContainer: NSView {
@@ -70,15 +71,16 @@ private final class SplitPaneContainerView: NSView {
 private final class SinglePaneCardView: NSView {
     let contentView: NSView
 
-    init(contentView: NSView) {
+    init(frame: NSRect = .zero, contentView: NSView) {
         self.contentView = contentView
-        super.init(frame: .zero)
+        super.init(frame: frame)
         wantsLayer = true
         layer?.cornerRadius = 10
         layer?.masksToBounds = true
         layer?.borderWidth = 0.75
 
         contentView.removeFromSuperview()
+        contentView.frame = CGRect(origin: .zero, size: frame.size)
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
         NSLayoutConstraint.activate([
@@ -706,6 +708,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private func renderActiveTab(focusTerminal: Bool) {
         guard isViewLoaded else { return }
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         guard let tab = pool.activeTab else {
             loadingDelayTask?.cancel()
             loadingDelayTask = nil
@@ -862,12 +868,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     card = existing
                     card.applyPalette(themeRegistry.activePalette)
                     card.isHidden = false
-                    card.layoutSubtreeIfNeeded()
+                    if card.bounds.size != stageHost.bounds.size {
+                        card.layoutSubtreeIfNeeded()
+                    }
                 } else {
                     if let stale = singlePaneCards.removeValue(forKey: slot.id) {
                         stale.removeFromSuperview()
                     }
-                    let created = SinglePaneCardView(contentView: contentView)
+                    let created = SinglePaneCardView(frame: stageHost.bounds, contentView: contentView)
                     created.applyPalette(themeRegistry.activePalette)
                     created.translatesAutoresizingMaskIntoConstraints = false
                     stageHost.addSubview(created)
