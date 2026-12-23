@@ -3,15 +3,23 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// Renders a macOS squircle icon in exact-pixel bitmaps and packages Resources/AppIcon.icns.
-// Theme: Crisp Dark graphite base (#1E222B -> #111214) + cobalt/cyan geometric "N" terminal emblem.
+// Renders a macOS HIG squircle icon from Resources/AppIconMaster.png into exact-pixel
+// bitmaps (16..1024) and packages Resources/AppIcon.icns.
 
 let fileManager = FileManager.default
 let scriptURL = URL(fileURLWithPath: #filePath)
 let repoRoot = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-let outputURL = repoRoot
-    .appendingPathComponent("Resources", isDirectory: true)
-    .appendingPathComponent("AppIcon.icns")
+let resourcesDir = repoRoot.appendingPathComponent("Resources", isDirectory: true)
+let masterURL = resourcesDir.appendingPathComponent("AppIconMaster.png")
+let outputURL = resourcesDir.appendingPathComponent("AppIcon.icns")
+
+guard let masterData = try? Data(contentsOf: masterURL),
+      let masterRep = NSBitmapImageRep(data: masterData),
+      let masterImage = masterRep.cgImage
+else {
+    fputs("Failed to load master icon artwork at \(masterURL.path)\n", stderr)
+    exit(1)
+}
 
 func rgba(_ hex: UInt32, alpha: CGFloat = 1.0) -> CGColor {
     let r = CGFloat((hex >> 16) & 0xFF) / 255.0
@@ -92,8 +100,6 @@ func renderIcon(pixelSize: Int) -> Data {
     ctx.clear(CGRect(x: 0, y: 0, width: size, height: size))
 
     let s = size / 1024.0
-    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-
     // Outer macOS HIG icon canvas margin (~10% inset so dock shadow has room).
     let bodyRect = CGRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s)
     let squircle = makeSquirclePath(in: bodyRect, radius: 184 * s)
@@ -101,181 +107,42 @@ func renderIcon(pixelSize: Int) -> Data {
     // Soft drop shadow
     ctx.saveGState()
     ctx.setShadow(
-        offset: CGSize(width: 0, height: -22 * s),
-        blur: 38 * s,
-        color: rgba(0x000000, alpha: 0.42)
+        offset: CGSize(width: 0, height: -20 * s),
+        blur: 36 * s,
+        color: rgba(0x000000, alpha: 0.40)
     )
     ctx.addPath(squircle)
     ctx.setFillColor(rgba(0x111214))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Clipped graphite-carbon surface
+    // Clipped master artwork + crisp inner specular rim
     ctx.saveGState()
     ctx.addPath(squircle)
     ctx.clip()
 
-    if let bgGradient = CGGradient(
-        colorsSpace: colorSpace,
-        colors: [rgba(0x232833), rgba(0x161920), rgba(0x101215)] as CFArray,
-        locations: [0.0, 0.55, 1.0]
-    ) {
-        ctx.drawLinearGradient(
-            bgGradient,
-            start: CGPoint(x: size * 0.5, y: bodyRect.maxY),
-            end: CGPoint(x: size * 0.5, y: bodyRect.minY),
-            options: []
-        )
-    }
+    ctx.draw(masterImage, in: bodyRect)
 
-    // Subtle cobalt ambient glow (top-left) + cyan ambient glow (bottom-right)
-    if let cobaltGlow = CGGradient(
+    // Subtle top emerald specular glint
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    if let topGlint = CGGradient(
         colorsSpace: colorSpace,
-        colors: [rgba(0x3B82F6, alpha: 0.24), rgba(0x3B82F6, alpha: 0.0)] as CFArray,
+        colors: [rgba(0x34D399, alpha: 0.14), rgba(0x34D399, alpha: 0.0)] as CFArray,
         locations: [0.0, 1.0]
     ) {
-        ctx.drawRadialGradient(
-            cobaltGlow,
-            startCenter: CGPoint(x: 270 * s, y: 760 * s),
-            startRadius: 0,
-            endCenter: CGPoint(x: 270 * s, y: 760 * s),
-            endRadius: 430 * s,
-            options: []
-        )
-    }
-
-    if let cyanGlow = CGGradient(
-        colorsSpace: colorSpace,
-        colors: [rgba(0x22D3EE, alpha: 0.20), rgba(0x22D3EE, alpha: 0.0)] as CFArray,
-        locations: [0.0, 1.0]
-    ) {
-        ctx.drawRadialGradient(
-            cyanGlow,
-            startCenter: CGPoint(x: 760 * s, y: 260 * s),
-            startRadius: 0,
-            endCenter: CGPoint(x: 760 * s, y: 260 * s),
-            endRadius: 400 * s,
-            options: []
-        )
-    }
-
-    // Very subtle terminal grid scanlines for texture (skip on tiny sizes to keep crisp)
-    if pixelSize >= 128 {
-        ctx.setStrokeColor(rgba(0xFFFFFF, alpha: 0.025))
-        ctx.setLineWidth(max(1.0, 2.0 * s))
-        var y = bodyRect.minY + 46 * s
-        while y < bodyRect.maxY {
-            ctx.move(to: CGPoint(x: bodyRect.minX, y: y))
-            ctx.addLine(to: CGPoint(x: bodyRect.maxX, y: y))
-            y += 46 * s
-        }
-        ctx.strokePath()
-    }
-
-    // Inner inset glass rim
-    let innerRect = bodyRect.insetBy(dx: 28 * s, dy: 28 * s)
-    let innerSquircle = makeSquirclePath(in: innerRect, radius: 158 * s)
-    ctx.addPath(innerSquircle)
-    ctx.setStrokeColor(rgba(0xFFFFFF, alpha: 0.07))
-    ctx.setLineWidth(max(1.0, 2.5 * s))
-    ctx.strokePath()
-
-    // Geometric "N" terminal monogram
-    let leftX = 310 * s
-    let rightX = 714 * s
-    let bottomY = 290 * s
-    let topY = 734 * s
-    let strokeW = 92 * s
-
-    // Subtle monogram glow
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -4 * s),
-        blur: 32 * s,
-        color: rgba(0x3B82F6, alpha: 0.35)
-    )
-
-    // Left vertical pillar (cool slate-white)
-    let leftBar = CGPath(
-        roundedRect: CGRect(x: leftX - strokeW * 0.5, y: bottomY, width: strokeW, height: topY - bottomY),
-        cornerWidth: strokeW * 0.34,
-        cornerHeight: strokeW * 0.34,
-        transform: nil
-    )
-    ctx.addPath(leftBar)
-    ctx.setFillColor(rgba(0xE6EAF0))
-    ctx.fillPath()
-
-    // Right vertical pillar (cool slate-white)
-    let rightBar = CGPath(
-        roundedRect: CGRect(x: rightX - strokeW * 0.5, y: bottomY, width: strokeW, height: topY - bottomY),
-        cornerWidth: strokeW * 0.34,
-        cornerHeight: strokeW * 0.34,
-        transform: nil
-    )
-    ctx.addPath(rightBar)
-    ctx.setFillColor(rgba(0xE6EAF0))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // Cobalt -> Cyan diagonal slash completing the "N"
-    let slashPath = CGMutablePath()
-    let half = strokeW * 0.52
-    slashPath.move(to: CGPoint(x: leftX - half * 0.85, y: topY))
-    slashPath.addLine(to: CGPoint(x: leftX + half * 1.15, y: topY))
-    slashPath.addLine(to: CGPoint(x: rightX + half * 0.85, y: bottomY))
-    slashPath.addLine(to: CGPoint(x: rightX - half * 1.15, y: bottomY))
-    slashPath.closeSubpath()
-
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: 0),
-        blur: 28 * s,
-        color: rgba(0x22D3EE, alpha: 0.45)
-    )
-    ctx.addPath(slashPath)
-    ctx.clip()
-    if let accentGrad = CGGradient(
-        colorsSpace: colorSpace,
-        colors: [rgba(0x3B82F6), rgba(0x06B6D4), rgba(0x22D3EE)] as CFArray,
-        locations: [0.0, 0.55, 1.0]
-    ) {
         ctx.drawLinearGradient(
-            accentGrad,
-            start: CGPoint(x: leftX, y: topY),
-            end: CGPoint(x: rightX, y: bottomY),
+            topGlint,
+            start: CGPoint(x: bodyRect.midX, y: bodyRect.maxY),
+            end: CGPoint(x: bodyRect.midX, y: bodyRect.maxY - 96 * s),
             options: []
         )
     }
-    ctx.restoreGState()
 
-    // Terminal cursor accent pill tucked below the "N" (prompt/live heartbeat cue)
-    let cursorW = 148 * s
-    let cursorH = 26 * s
-    let cursorRect = CGRect(x: 512 * s - cursorW * 0.5, y: 208 * s, width: cursorW, height: cursorH)
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: .zero,
-        blur: 18 * s,
-        color: rgba(0x22D3EE, alpha: 0.55)
-    )
-    let cursorPath = CGPath(
-        roundedRect: cursorRect,
-        cornerWidth: cursorH * 0.5,
-        cornerHeight: cursorH * 0.5,
-        transform: nil
-    )
-    ctx.addPath(cursorPath)
-    ctx.setFillColor(rgba(0x22D3EE))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // Top-edge specular highlight rim
+    // Crisp subtle inner rim
     ctx.addPath(squircle)
-    ctx.setStrokeColor(rgba(0xFFFFFF, alpha: 0.16))
+    ctx.setStrokeColor(rgba(0xFFFFFF, alpha: 0.12))
     ctx.setLineWidth(max(1.0, 4.0 * s))
     ctx.strokePath()
-
     ctx.restoreGState()
 
     guard let pngData = rep.representation(using: .png, properties: [:]) else {
@@ -309,10 +176,7 @@ for spec in iconSpecs {
     try data.write(to: tempDir.appendingPathComponent(spec.name), options: .atomic)
 }
 
-try fileManager.createDirectory(
-    at: outputURL.deletingLastPathComponent(),
-    withIntermediateDirectories: true
-)
+try fileManager.createDirectory(at: resourcesDir, withIntermediateDirectories: true)
 
 let process = Process()
 process.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
