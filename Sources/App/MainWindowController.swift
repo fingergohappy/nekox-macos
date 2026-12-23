@@ -4,8 +4,12 @@ import GhosttyTerminal
 import SwiftUI
 
 private final class NekoxSplitView: NSSplitView {
-    override var dividerColor: NSColor { .clear }
-    override var dividerThickness: CGFloat { 4.0 }
+    var dividerColorOverride: NSColor = NSColor.separatorColor.withAlphaComponent(0.55) {
+        didSet { needsDisplay = true }
+    }
+
+    override var dividerColor: NSColor { dividerColorOverride }
+    override var dividerThickness: CGFloat { 1.0 }
 }
 
 private final class SidebarContainerViewController: NSViewController {
@@ -24,67 +28,34 @@ private final class SidebarContainerViewController: NSViewController {
         host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
 
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.style = .regular
-            glass.cornerRadius = 14
-            glass.translatesAutoresizingMaskIntoConstraints = false
-            glass.contentView = host
-            view.addSubview(glass)
-            NSLayoutConstraint.activate([
-                glass.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
-                glass.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-                glass.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
-                glass.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-            ])
-        } else {
-            let shadowBox = NSView()
-            shadowBox.wantsLayer = true
-            shadowBox.layer?.shadowColor = NSColor.black.cgColor
-            shadowBox.layer?.shadowOpacity = 0.14
-            shadowBox.layer?.shadowRadius = 10
-            shadowBox.layer?.shadowOffset = CGSize(width: 0, height: -2)
-            shadowBox.translatesAutoresizingMaskIntoConstraints = false
+        let effect = NSVisualEffectView()
+        effect.material = .sidebar
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.translatesAutoresizingMaskIntoConstraints = false
 
-            let effect = NSVisualEffectView()
-            effect.material = .sidebar
-            effect.blendingMode = .behindWindow
-            effect.state = .followsWindowActiveState
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = 14
-            effect.layer?.masksToBounds = true
-            effect.layer?.borderWidth = 0.5
-            effect.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
-            effect.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(host)
+        view.addSubview(effect)
+        NSLayoutConstraint.activate([
+            effect.topAnchor.constraint(equalTo: view.topAnchor),
+            effect.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            effect.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            effect.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            effect.addSubview(host)
-            shadowBox.addSubview(effect)
-            view.addSubview(shadowBox)
-            NSLayoutConstraint.activate([
-                shadowBox.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
-                shadowBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-                shadowBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
-                shadowBox.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-
-                effect.topAnchor.constraint(equalTo: shadowBox.topAnchor),
-                effect.leadingAnchor.constraint(equalTo: shadowBox.leadingAnchor),
-                effect.trailingAnchor.constraint(equalTo: shadowBox.trailingAnchor),
-                effect.bottomAnchor.constraint(equalTo: shadowBox.bottomAnchor),
-
-                host.topAnchor.constraint(equalTo: effect.topAnchor),
-                host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-                host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
-            ])
-        }
+            host.topAnchor.constraint(equalTo: effect.topAnchor),
+            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+        ])
         hostingView = host
     }
 }
 
 private final class NekoxSplitViewController: NSSplitViewController {
     var onDividerDidMove: ((CGFloat) -> Void)?
-    var dividerColorOverride: NSColor = .clear {
+    var dividerColorOverride: NSColor = NSColor.separatorColor.withAlphaComponent(0.55) {
         didSet {
+            (splitView as? NekoxSplitView)?.dividerColorOverride = dividerColorOverride
             splitView.needsDisplay = true
         }
     }
@@ -265,8 +236,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .unifiedCompact
         window.isMovableByWindowBackground = false
-        window.isOpaque = true
-        window.backgroundColor = registry.activePalette.bgHeader.nsColor
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        splitViewController.dividerColorOverride = registry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
         window.contentMinSize = minSize
         window.contentViewController = splitViewController
         window.setContentSize(defaultSize)
@@ -888,7 +860,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
-        window?.backgroundColor = themeRegistry.activePalette.bgHeader.nsColor
+        window?.backgroundColor = .clear
+        splitViewController.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
@@ -2345,7 +2318,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
-                window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
+                window?.backgroundColor = .clear
+                self.splitViewController.dividerColorOverride = self.themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
                 self.stageViewController.applyTheme()
                 self.refreshSidebar()
             }

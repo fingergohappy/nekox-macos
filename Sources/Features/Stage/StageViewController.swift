@@ -45,25 +45,46 @@ private final class SplitPaneContainerView: NSView {
     func applyStyle(
         isFocused: Bool,
         showsSplitBorder: Bool,
+        isSidebarFocused: Bool,
+        isDark: Bool,
         accentColor: NSColor,
         subtleBorderColor: NSColor,
-        backgroundColor: NSColor
+        backgroundColor: NSColor,
+        animated: Bool = false
     ) {
         layer?.backgroundColor = backgroundColor.cgColor
         layer?.cornerRadius = 10
         layer?.masksToBounds = true
-        if showsSplitBorder && isFocused {
+        let targetAlpha: CGFloat
+        if isSidebarFocused {
+            layer?.borderWidth = 0.75
+            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.75).cgColor
+            targetAlpha = isDark ? 0.58 : 0.62
+        } else if showsSplitBorder && isFocused {
             layer?.borderWidth = 1.0
-            layer?.borderColor = accentColor.withAlphaComponent(0.50).cgColor
-            contentView.alphaValue = 1.0
+            layer?.borderColor = accentColor.withAlphaComponent(isDark ? 0.55 : 0.48).cgColor
+            targetAlpha = 1.0
         } else if showsSplitBorder {
             layer?.borderWidth = 0.75
-            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.85).cgColor
-            contentView.alphaValue = 0.93
+            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.80).cgColor
+            targetAlpha = 0.78
         } else {
-            layer?.borderWidth = 0.75
-            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.85).cgColor
-            contentView.alphaValue = 1.0
+            layer?.borderWidth = 1.0
+            layer?.borderColor = accentColor.withAlphaComponent(isDark ? 0.52 : 0.44).cgColor
+            targetAlpha = 1.0
+        }
+        applyContentAlpha(targetAlpha, isReceding: isSidebarFocused, animated: animated)
+    }
+
+    private func applyContentAlpha(_ targetAlpha: CGFloat, isReceding: Bool, animated: Bool) {
+        guard animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            contentView.alphaValue = targetAlpha
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = isReceding ? 0.18 : 0.12
+            context.timingFunction = CAMediaTimingFunction(name: isReceding ? .easeOut : .easeIn)
+            contentView.animator().alphaValue = targetAlpha
         }
     }
 }
@@ -96,9 +117,30 @@ private final class SinglePaneCardView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func applyPalette(_ palette: NekoxThemePalette) {
+    func applyStyle(
+        palette: NekoxThemePalette,
+        isTerminalFocused: Bool,
+        isSidebarFocused: Bool,
+        animated: Bool = false
+    ) {
         layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
-        layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.85).cgColor
+        if isTerminalFocused {
+            layer?.borderWidth = 1.0
+            layer?.borderColor = palette.borderFocusTerminal.nsColor.withAlphaComponent(palette.isDark ? 0.52 : 0.44).cgColor
+        } else {
+            layer?.borderWidth = 0.75
+            layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.75).cgColor
+        }
+        let targetAlpha: CGFloat = isSidebarFocused ? (palette.isDark ? 0.58 : 0.62) : 1.0
+        guard animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            contentView.alphaValue = targetAlpha
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = isSidebarFocused ? 0.18 : 0.12
+            context.timingFunction = CAMediaTimingFunction(name: isSidebarFocused ? .easeOut : .easeIn)
+            contentView.animator().alphaValue = targetAlpha
+        }
     }
 }
 
@@ -361,34 +403,6 @@ private final class HoverLinkPillView: NSView {
     }
 }
 
-private final class SidebarFocusDimView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.75
-        isHidden = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func hitTest(_: NSPoint) -> NSView? {
-        nil
-    }
-
-    func configure(palette: NekoxThemePalette) {
-        let fill: NSColor = palette.isDark
-            ? NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: 0.36)
-            : NSColor(srgbRed: 0.46, green: 0.48, blue: 0.52, alpha: 0.24)
-        layer?.backgroundColor = fill.cgColor
-        layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.85).cgColor
-    }
-}
-
 private final class EmptyStagePlaceholderView: NSView {
     private let titleLabel = NSTextField(labelWithString: "没有打开的终端 Tab")
     private let hintLabel = NSTextField(labelWithString: "⌘T 新建本机原生终端  ·  ⌥H 返回侧栏")
@@ -434,7 +448,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         didSet {
             if oldValue != focusZone {
                 refreshTabBar()
-                updateFocusDimming(animated: true)
+                updateActivePaneStyles(animated: true)
             }
         }
     }
@@ -463,7 +477,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
     private let stageHost = NSView()
-    private let focusDimView = SidebarFocusDimView()
     private let loadingOverlay = LoadingOverlayView()
     private let reconnectingPill = ReconnectingPillView()
     private let hoverLinkPill = HoverLinkPillView()
@@ -471,7 +484,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?
     private var overlayAnimationGeneration: UInt64 = 0
-    private var dimAnimationGeneration: UInt64 = 0
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
     private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
@@ -539,7 +551,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         installClickFocusMonitor()
         applyTheme()
         refreshUI()
-        updateFocusDimming(animated: false)
     }
 
     override public func viewDidLayout() {
@@ -729,16 +740,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         view.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = NSColor.clear.cgColor
-        focusDimView.configure(palette: palette)
         emptyPlaceholder.applyPalette(palette)
-        for card in singlePaneCards.values {
-            card.applyPalette(palette)
-        }
         updateDividerColors(in: stageHost, color: .clear)
         hoverLinkPill.configure(url: currentHoverURL, palette: palette)
-        updateActivePaneStyles()
+        updateActivePaneStyles(animated: false)
         updateLoadingOverlay()
-        updateFocusDimming(animated: false)
         refreshTabBar()
     }
 
@@ -841,7 +847,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         stageHost.wantsLayer = true
         stageHost.layer?.masksToBounds = true
         stageHost.translatesAutoresizingMaskIntoConstraints = false
-        focusDimView.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.layer?.cornerRadius = 10
         loadingOverlay.layer?.masksToBounds = true
@@ -860,7 +865,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         view.addSubview(headerContainer)
         view.addSubview(stageHost)
-        view.addSubview(focusDimView)
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
         view.addSubview(reconnectingPill)
@@ -877,11 +881,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
             stageHost.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
             stageHost.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6),
-
-            focusDimView.topAnchor.constraint(equalTo: stageHost.topAnchor),
-            focusDimView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-            focusDimView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-            focusDimView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
 
             emptyPlaceholder.topAnchor.constraint(equalTo: stageHost.topAnchor),
             emptyPlaceholder.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
@@ -940,7 +939,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             reconnectingPill.isHidden = true
             currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
-            updateFocusDimming(animated: false)
             return
         }
 
@@ -1120,7 +1118,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 {
                     // Keep the live Metal surface mounted across tab switches & preview promotion (zero flash).
                     card = existing
-                    card.applyPalette(themeRegistry.activePalette)
+                    card.applyStyle(
+                        palette: themeRegistry.activePalette,
+                        isTerminalFocused: focusZone == .terminal,
+                        isSidebarFocused: focusZone == .sidebar,
+                        animated: false
+                    )
                     card.isHidden = false
                     if card.bounds.size != stageHost.bounds.size {
                         card.layoutSubtreeIfNeeded()
@@ -1130,7 +1133,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         stale.removeFromSuperview()
                     }
                     let created = SinglePaneCardView(frame: stageHost.bounds, contentView: contentView)
-                    created.applyPalette(themeRegistry.activePalette)
+                    created.applyStyle(
+                        palette: themeRegistry.activePalette,
+                        isTerminalFocused: focusZone == .terminal,
+                        isSidebarFocused: focusZone == .sidebar,
+                        animated: false
+                    )
                     created.translatesAutoresizingMaskIntoConstraints = false
                     stageHost.addSubview(created)
                     NSLayoutConstraint.activate([
@@ -1174,7 +1182,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
         updateLoadingOverlay()
-        updateFocusDimming(animated: false)
 
         if didChangeTab {
             onActiveTabChanged?(tab)
@@ -1800,70 +1807,49 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
-    private func updateFocusDimming(animated: Bool) {
-        guard isViewLoaded else { return }
-        let shouldDim = (focusZone == .sidebar) && (pool.activeTab != nil)
-        let targetDimAlpha: CGFloat = shouldDim ? 1.0 : 0.0
-        let targetStageAlpha: CGFloat = shouldDim ? 0.80 : 1.0
-
-        dimAnimationGeneration &+= 1
-        let gen = dimAnimationGeneration
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-
-        if !animated || reduceMotion {
-            focusDimView.alphaValue = targetDimAlpha
-            focusDimView.isHidden = !shouldDim
-            stageHost.alphaValue = targetStageAlpha
-            return
-        }
-
-        if shouldDim && focusDimView.isHidden {
-            focusDimView.alphaValue = 0.0
-            focusDimView.isHidden = false
-        }
-
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = shouldDim ? 0.18 : 0.14
-            context.timingFunction = CAMediaTimingFunction(name: shouldDim ? .easeOut : .easeIn)
-            focusDimView.animator().alphaValue = targetDimAlpha
-            stageHost.animator().alphaValue = targetStageAlpha
-        }, completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.dimAnimationGeneration == gen else { return }
-                if !shouldDim {
-                    self.focusDimView.isHidden = true
-                    self.focusDimView.alphaValue = 0.0
-                    self.stageHost.alphaValue = 1.0
-                }
-            }
-        })
-    }
-
-    private func updateActivePaneStyles() {
-        guard let tab = pool.activeTab else { return }
+    private func updateActivePaneStyles(animated: Bool = false) {
         let palette = themeRegistry.activePalette
+        let isTerminalFocused = (focusZone == .terminal)
+        let isSidebarFocused = (focusZone == .sidebar)
+
+        for card in singlePaneCards.values {
+            card.applyStyle(
+                palette: palette,
+                isTerminalFocused: isTerminalFocused,
+                isSidebarFocused: isSidebarFocused,
+                animated: animated
+            )
+        }
+
+        guard let tab = pool.activeTab else { return }
         if tab.kind == .localNative, let tree = tab.splitTree {
-            let showsSplitBorder = tree.paneCount > 1
+            let showsSplitBorder = tree.paneCount > 1 && tab.zoomedLocalPaneID == nil
             let focusedID = tree.focusedPaneID
             for paneID in tab.localSlots.keys {
                 paneContainers[paneID]?.applyStyle(
                     isFocused: paneID == focusedID,
                     showsSplitBorder: showsSplitBorder,
+                    isSidebarFocused: isSidebarFocused,
+                    isDark: palette.isDark,
                     accentColor: palette.borderFocusTerminal.nsColor,
                     subtleBorderColor: palette.borderSubtle.nsColor,
-                    backgroundColor: palette.bgTerminal.nsColor
+                    backgroundColor: palette.bgTerminal.nsColor,
+                    animated: animated
                 )
             }
         } else if let tree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty {
-            let showsSplitBorder = tree.paneCount > 1
+            let showsSplitBorder = tree.paneCount > 1 && tab.zoomedRemotePaneID == nil
             let focusedID = tree.focusedPaneID
             for paneID in tab.tmuxPaneSlots.keys {
                 tmuxPaneContainers["\(tab.id.uuidString):\(paneID)"]?.applyStyle(
                     isFocused: paneID == focusedID,
                     showsSplitBorder: showsSplitBorder,
+                    isSidebarFocused: isSidebarFocused,
+                    isDark: palette.isDark,
                     accentColor: palette.borderFocusTerminal.nsColor,
                     subtleBorderColor: palette.borderSubtle.nsColor,
-                    backgroundColor: palette.bgTerminal.nsColor
+                    backgroundColor: palette.bgTerminal.nsColor,
+                    animated: animated
                 )
             }
         }

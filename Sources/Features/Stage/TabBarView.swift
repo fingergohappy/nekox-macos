@@ -117,6 +117,7 @@ public struct TabBarView: View {
                             tab: tab,
                             tabIndex: index < 9 ? index + 1 : nil,
                             palette: palette,
+                            isTerminalFocused: isTerminalFocused,
                             activeTabNamespace: activeTabNS,
                             onSelect: { onSelectTab(tab.id) },
                             onClose: { onCloseTab(tab.id) }
@@ -247,6 +248,7 @@ private struct TabChipView: View {
     let tab: TabBarItemModel
     let tabIndex: Int?
     let palette: NekoxThemePalette
+    let isTerminalFocused: Bool
     let activeTabNamespace: Namespace.ID
     let onSelect: () -> Void
     let onClose: () -> Void
@@ -269,7 +271,7 @@ private struct TabChipView: View {
                 .italic(tab.kind == .preview)
                 .foregroundStyle(
                     tab.isActive
-                        ? palette.textPrimary.swiftUIColor
+                        ? (isTerminalFocused ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                         : palette.textSecondary.swiftUIColor
                 )
                 .lineLimit(1)
@@ -342,7 +344,7 @@ private struct TabChipView: View {
         .background(backgroundShape)
         .overlay(borderShape)
         .shadow(
-            color: tab.isActive
+            color: tab.isActive && isTerminalFocused
                 ? Color.black.opacity(palette.isDark ? 0.28 : 0.07)
                 : Color.clear,
             radius: 3,
@@ -351,6 +353,7 @@ private struct TabChipView: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .animation(.easeOut(duration: 0.20), value: tab.isActive)
+        .animation(.easeOut(duration: 0.16), value: isTerminalFocused)
         .onTapGesture(perform: onSelect)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
@@ -406,9 +409,11 @@ private struct TabChipView: View {
         if tab.isActive {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(
-                    tab.kind == .preview
-                        ? palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.72 : 0.80)
-                        : palette.bgTerminal.swiftUIColor
+                    isTerminalFocused
+                        ? (tab.kind == .preview
+                            ? palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.72 : 0.80)
+                            : palette.bgTerminal.swiftUIColor)
+                        : palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.48 : 0.58)
                 )
                 .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
         } else if isHovered {

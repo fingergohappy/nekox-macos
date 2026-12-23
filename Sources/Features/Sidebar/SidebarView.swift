@@ -159,7 +159,7 @@ public struct SidebarView: View {
         if chroma <= 18 {
             return .clear
         }
-        return c.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10)
+        return c.swiftUIColor.opacity(palette.isDark ? 0.11 : 0.07)
     }
 
     public var body: some View {
@@ -206,16 +206,16 @@ public struct SidebarView: View {
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    // MARK: - Header (34pt inside 6pt floating glass inset)
+    // MARK: - Header (40pt aligned with traffic lights & tab bar)
 
     private func header(attentionCount: Int, hiddenCount: Int) -> some View {
         ZStack {
             SidebarWindowDragArea()
 
             HStack(spacing: 0) {
-                // Traffic-light safe area nestled inside the floating Liquid Glass island.
+                // Traffic-light safe area inside the full-bleed frosted sidebar.
                 Color.clear
-                    .frame(width: 72, height: 34)
+                    .frame(width: 74, height: 40)
 
                 Text("Nekox")
                     .font(.system(size: 12.5, weight: .semibold))
@@ -292,7 +292,7 @@ public struct SidebarView: View {
             }
             .padding(.trailing, 10)
         }
-        .frame(height: 34)
+        .frame(height: 40)
     }
 
     // MARK: - Single-Bar Filter Strip + Native Backend Menu
