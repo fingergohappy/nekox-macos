@@ -132,6 +132,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var siligoSyncTask: Task<Void, Never>?
     private var lastSiliGoSyncAt: Date?
     private var appearanceObservation: NSKeyValueObservation?
+    private var sidebarWidthPersistTask: Task<Void, Never>?
     private var didShutdown = false
     private var isProgrammaticResize = false
 
@@ -263,9 +264,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, !self.isProgrammaticResize, !self.isZenMode else { return }
             let clamped = Self.clampSidebarWidth(width)
             if abs(clamped - self.sidebarWidth) >= 1 {
+                let crossedHostTagBreakpoint = (self.sidebarWidth >= 245) != (clamped >= 245)
                 self.sidebarWidth = clamped
-                UserDefaults.standard.set(Double(clamped), forKey: Self.sidebarWidthDefaultsKey)
-                self.refreshSidebar()
+                self.sidebarWidthPersistTask?.cancel()
+                self.sidebarWidthPersistTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled, let self else { return }
+                    UserDefaults.standard.set(Double(self.sidebarWidth), forKey: Self.sidebarWidthDefaultsKey)
+                }
+                if crossedHostTagBreakpoint {
+                    self.refreshSidebar()
+                }
             }
         }
 
@@ -817,17 +826,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public func setSidebarWidth(_ width: CGFloat, persist: Bool) {
         let clamped = Self.clampSidebarWidth(width)
+        let crossedHostTagBreakpoint = (sidebarWidth >= 245) != (clamped >= 245)
         sidebarWidth = clamped
         if persist {
-            UserDefaults.standard.set(Double(clamped), forKey: Self.sidebarWidthDefaultsKey)
+            sidebarWidthPersistTask?.cancel()
+            sidebarWidthPersistTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, let self else { return }
+                UserDefaults.standard.set(Double(self.sidebarWidth), forKey: Self.sidebarWidthDefaultsKey)
+            }
         }
         guard !isZenMode else { return }
         isProgrammaticResize = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         splitViewController.splitView.setPosition(clamped, ofDividerAt: 0)
+        CATransaction.commit()
         DispatchQueue.main.async { [weak self] in
             self?.isProgrammaticResize = false
         }
-        refreshSidebar()
+        if crossedHostTagBreakpoint {
+            refreshSidebar()
+        }
     }
 
     // MARK: - Theme
@@ -2203,7 +2223,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if sidebarChromeState.focusZone != focusZone {
             sidebarChromeState.focusZone = focusZone
         }
-        if sidebarChromeState.sidebarWidth != sidebarWidth {
+        if (sidebarChromeState.sidebarWidth >= 245) != (sidebarWidth >= 245) {
             sidebarChromeState.sidebarWidth = sidebarWidth
         }
         sidebarVC.installIfNeeded(sidebarView: makeSidebarView())

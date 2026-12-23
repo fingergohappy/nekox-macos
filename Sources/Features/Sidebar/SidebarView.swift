@@ -153,17 +153,68 @@ public struct SidebarView: View {
         self.onOpenAttentionQueue = onOpenAttentionQueue
     }
 
-    private var sidebarTintOverlay: Color {
-        if #available(macOS 26.0, *) {
-            // Keep the system floating Liquid Glass sidebar untinted and crystal clear.
-            return .clear
-        }
+    @ViewBuilder
+    private var sidebarBackdrop: some View {
         let c = palette.bgSidebar
         let chroma = Int(max(c.red, max(c.green, c.blue))) - Int(min(c.red, min(c.green, c.blue)))
-        if chroma <= 18 {
-            return .clear
+        ZStack {
+            if palette.isDark {
+                LinearGradient(
+                    colors: [
+                        c.swiftUIColor.opacity(0.68),
+                        c.swiftUIColor.opacity(0.52),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [
+                        palette.borderFocusSidebar.swiftUIColor.opacity(0.10),
+                        .clear,
+                    ],
+                    center: .topLeading,
+                    startRadius: 10,
+                    endRadius: 240
+                )
+            } else if chroma > 18 {
+                LinearGradient(
+                    colors: [
+                        c.swiftUIColor.opacity(0.76),
+                        c.swiftUIColor.opacity(0.62),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [
+                        palette.borderFocusSidebar.swiftUIColor.opacity(0.06),
+                        .clear,
+                    ],
+                    center: .topLeading,
+                    startRadius: 10,
+                    endRadius: 220
+                )
+            } else {
+                // Bright, airy pearl-ice translucent tint (avoids dull cement gray on neutral light themes)
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.976, green: 0.982, blue: 0.998).opacity(0.84),
+                        Color(red: 0.950, green: 0.962, blue: 0.990).opacity(0.74),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [
+                        palette.borderFocusSidebar.swiftUIColor.opacity(0.075),
+                        .clear,
+                    ],
+                    center: .topLeading,
+                    startRadius: 8,
+                    endRadius: 220
+                )
+            }
         }
-        return c.swiftUIColor.opacity(palette.isDark ? 0.11 : 0.07)
     }
 
     public var body: some View {
@@ -206,7 +257,7 @@ public struct SidebarView: View {
             footer(projection: projection, runCount: projection.allItems.filter { $0.state == .running && (appState.showBareShells || $0.provider.isAgent) }.count)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(sidebarTintOverlay)
+        .background(sidebarBackdrop)
         .ignoresSafeArea(.container, edges: .top)
     }
 
@@ -425,7 +476,20 @@ public struct SidebarView: View {
             .frame(height: 26)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
+                    .fill(
+                        palette.isDark
+                            ? Color.white.opacity(0.075)
+                            : Color.white.opacity(0.62)
+                    )
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        palette.isDark
+                            ? Color.white.opacity(0.10)
+                            : Color.black.opacity(0.055),
+                        lineWidth: 0.5
+                    )
             )
 
             if showBackendStrip {
@@ -526,34 +590,35 @@ public struct SidebarView: View {
         active: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3.5) {
-                Text(label)
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
-                if let count, let countColor {
-                    Text("\(count)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(countColor)
-                        .contentTransition(.numericText())
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
-                }
+        let labelContent = HStack(spacing: 3.5) {
+            Text(label)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+            if let count, let countColor {
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(countColor)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 22)
-            .background(
-                Group {
-                    if active {
-                        if #available(macOS 26.0, *) {
-                            Capsule(style: .continuous)
-                                .fill(Color.clear)
-                                .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
-                                .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
-                        } else {
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 22)
+        .contentShape(Capsule(style: .continuous))
+
+        return Button(action: action) {
+            if active {
+                if #available(macOS 26.0, *) {
+                    labelContent
+                        .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
+                        .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
+                } else {
+                    labelContent
+                        .background(
                             Capsule(style: .continuous)
                                 .fill(
                                     palette.isDark
-                                        ? Color.white.opacity(0.15)
+                                        ? Color.white.opacity(0.16)
                                         : Color.white.opacity(0.96)
                                 )
                                 .shadow(
@@ -563,13 +628,11 @@ public struct SidebarView: View {
                                     y: 0.8
                                 )
                                 .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
-                        }
-                    } else {
-                        Color.clear
-                    }
+                        )
                 }
-            )
-            .contentShape(Capsule(style: .continuous))
+            } else {
+                labelContent
+            }
         }
         .buttonStyle(.plain)
     }
@@ -901,22 +964,16 @@ private struct SidebarSearchTrigger: View {
             .frame(height: 28)
             .background(
                 shape.fill(
-                    Color.primary.opacity(
-                        palette.isDark
-                            ? (isHovered ? 0.115 : 0.085)
-                            : (isHovered ? 0.068 : 0.048)
-                    )
+                    palette.isDark
+                        ? Color.white.opacity(isHovered ? 0.11 : 0.075)
+                        : Color.white.opacity(isHovered ? 0.88 : 0.74)
                 )
             )
             .overlay(
                 shape.strokeBorder(
-                    LinearGradient(
-                        colors: palette.isDark
-                            ? [Color.black.opacity(0.28), Color.white.opacity(0.08)]
-                            : [Color.black.opacity(0.09), Color.white.opacity(0.55)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
+                    palette.isDark
+                        ? Color.white.opacity(0.10)
+                        : Color.black.opacity(0.065),
                     lineWidth: 0.5
                 )
             )

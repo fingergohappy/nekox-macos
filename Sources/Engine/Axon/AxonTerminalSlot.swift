@@ -39,6 +39,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var memorySession: InMemoryTerminalSession?
     private var receiveTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
+    private var resizeDebounceTask: Task<Void, Never>?
     private var nextStreamID: UInt32 = 0
     private var didStart = false
     private var didTerminate = false
@@ -192,6 +193,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         connectTask = nil
         receiveTask?.cancel()
         receiveTask = nil
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
         terminalView.setSurfaceVisible(false)
 
         let active = transport
@@ -240,7 +243,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     guard let self, !self.didTerminate else { return }
                     self.lastViewportSize = (cols, rows)
                     self.onViewportSizeChange?(self.target.pane.paneID, cols, rows)
-                    self.syncViewportToServerIfNeeded()
+                    self.syncViewportToServerIfNeeded(immediate: false)
                 }
             }
         )
@@ -371,7 +374,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
-    func syncViewportToServerIfNeeded() {
+    func syncViewportToServerIfNeeded(immediate: Bool = true) {
         guard !didTerminate,
               leaseMachine.canSendInteractive,
               let active = transport,
@@ -382,16 +385,30 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
            confirmed.columns == lastViewportSize.columns,
            confirmed.rows == lastViewportSize.rows
         {
+            resizeDebounceTask?.cancel()
+            resizeDebounceTask = nil
             return
         }
-        let targetSize = lastViewportSize
-        serverConfirmedSize = targetSize
-        let streamID = leaseMachine.activeStreamID
-        Task {
-            try? await active.send(AxonTermFrame(
-                streamID: streamID,
-                payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
-            ))
+        if immediate || serverConfirmedSize == nil {
+            resizeDebounceTask?.cancel()
+            resizeDebounceTask = nil
+            let targetSize = lastViewportSize
+            serverConfirmedSize = targetSize
+            let streamID = leaseMachine.activeStreamID
+            Task {
+                try? await active.send(AxonTermFrame(
+                    streamID: streamID,
+                    payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
+                ))
+            }
+            return
+        }
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            self.resizeDebounceTask = nil
+            self.syncViewportToServerIfNeeded(immediate: true)
         }
     }
 

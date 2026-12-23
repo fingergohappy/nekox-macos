@@ -483,6 +483,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var loadingDelayTask: Task<Void, Never>?
     private var reconnectingDelayTask: Task<Void, Never>?
     private var isHandlingSplitResize = false
+    private var lastFittedStageSize: CGSize = .zero
     private var currentHoverURL: String?
     private nonisolated(unsafe) var clickMonitor: Any?
 
@@ -529,6 +530,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     override public func viewDidLayout() {
         super.viewDidLayout()
+        let size = stageHost.bounds.size
+        guard size.width > 10, size.height > 10, size != lastFittedStageSize else { return }
+        lastFittedStageSize = size
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
     }
 
@@ -918,6 +922,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         let didChangeTab = (mountedTabID != tab.id)
         if didChangeTab {
+            lastFittedStageSize = .zero
             currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
         }

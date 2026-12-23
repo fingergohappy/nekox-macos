@@ -310,7 +310,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 content
                     .glassEffect(
                         .regular
-                            .tint(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                            .tint(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.14))
                             .interactive(),
                         in: shape
                     )
@@ -356,7 +356,13 @@ struct LiquidGlassSelectionModifier: ViewModifier {
         } else if isSelected {
             content
                 .background(
-                    shape.fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
+                    shape.fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.17 : 0.10))
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.28 : 0.20),
+                        lineWidth: 0.5
+                    )
                 )
         } else if isHovered {
             content

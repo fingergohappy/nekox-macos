@@ -155,6 +155,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     private var fallbackSlot: TmuxTerminalSlot?
 
     private var lifecycleTask: Task<Void, Never>?
+    private var resizeDebounceTask: Task<Void, Never>?
     private var didStart = false
     private var didTerminate = false
     private var isVisibleNow = false
@@ -373,6 +374,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         didTerminate = true
         lifecycleTask?.cancel()
         lifecycleTask = nil
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
         terminalView.setSurfaceVisible(false)
 
         if let fallbackSlot {
@@ -429,7 +432,13 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                         self.onViewportSizeChange?(snap.paneID, cols, rows)
                     }
                     guard self.managesWindowSize, let conn = snap.connection, !snap.paneID.isEmpty else { return }
-                    await conn.setPaneViewportSize(paneID: snap.paneID, columns: cols, rows: rows)
+                    self.resizeDebounceTask?.cancel()
+                    self.resizeDebounceTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(120))
+                        guard !Task.isCancelled, let self, !self.didTerminate else { return }
+                        self.resizeDebounceTask = nil
+                        await conn.setPaneViewportSize(paneID: snap.paneID, columns: cols, rows: rows)
+                    }
                 }
             }
         )
@@ -538,6 +547,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         guard !didTerminate, fallbackSlot == nil else { return }
         let oldKey = activeKey
         let oldToken = activeToken
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
         activeKey = nil
         activeToken = nil
         activeConnection = nil
