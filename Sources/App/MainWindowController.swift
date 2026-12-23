@@ -335,9 +335,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.refreshAllChrome()
         }
 
+        pool.onFocusAxonPane = { [weak state] paneKey in
+            guard let axonClient = state?.axonClient else { return }
+            Task {
+                try? await axonClient.focusPane(paneKey: paneKey)
+            }
+        }
+
         appState.onSnapshotsUpdated = { [weak self] snapshots in
             guard let self else { return }
             let closedDeadTabs = self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
+            let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
             self.sidebarNav.sync(with: self.appState.projection)
             self.syncActiveOverlayData()
             let activeNotificationKey: String? = (self.focusZone == .terminal && NSApp.isActive)
@@ -350,8 +358,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 activeKey: activeNotificationKey,
                 isAppActive: NSApp.isActive
             )
-            if closedDeadTabs {
+            if closedDeadTabs || axonLayoutChanged {
                 self.stageViewController.refreshUI()
+            }
+            if closedDeadTabs {
                 if self.tabPool.activeTab == nil && self.focusZone == .terminal {
                     self.focusSidebar()
                 } else if self.focusZone == .terminal {
@@ -1647,6 +1657,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .splitHorizontal:
             if let tab = tabPool.activeTab,
                tab.kind != .localNative,
+               let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
+               let axonClient = appState.axonClient
+            {
+                let paneKey = slot.target.key
+                let cwd = slot.workingDirectory
+                Task { @MainActor [weak self] in
+                    _ = try? await axonClient.splitPane(paneKey: paneKey, axis: .horizontal, cwd: cwd)
+                    await self?.appState.refreshNow()
+                }
+            } else if let tab = tabPool.activeTab,
+               tab.kind != .localNative,
                let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
                let conn = slot.activeCCConnection
             {
@@ -1659,6 +1680,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         case .splitVertical:
             if let tab = tabPool.activeTab,
+               tab.kind != .localNative,
+               let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
+               let axonClient = appState.axonClient
+            {
+                let paneKey = slot.target.key
+                let cwd = slot.workingDirectory
+                Task { @MainActor [weak self] in
+                    _ = try? await axonClient.splitPane(paneKey: paneKey, axis: .vertical, cwd: cwd)
+                    await self?.appState.refreshNow()
+                }
+            } else if let tab = tabPool.activeTab,
                tab.kind != .localNative,
                let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
                let conn = slot.activeCCConnection
@@ -1921,15 +1953,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 await self?.appState.markRead(key: item.key)
             }
             stageViewController.commitTmuxItem(item, activate: true, focusTerminal: false)
+            if syncAxonLayoutsIfNeeded() {
+                stageViewController.refreshUI()
+            }
             stageViewController.attentionCount = appState.projection.attentionCount
             focusTerminal()
         case let .openInBackground(item):
             stageViewController.commitTmuxItem(item, activate: false, focusTerminal: false)
+            if syncAxonLayoutsIfNeeded() {
+                stageViewController.refreshUI()
+            }
             refreshAllChrome()
         case .stateChanged:
             appState.cancelPendingPreview()
             refreshAllChrome()
         }
+    }
+
+    @discardableResult
+    private func syncAxonLayoutsIfNeeded() -> Bool {
+        guard !appState.axonWindowsByKey.isEmpty else { return false }
+        var byKey: [String: AgentItem] = [:]
+        for snap in appState.snapshots {
+            for item in snap.items {
+                byKey[item.key] = item
+            }
+        }
+        return tabPool.syncAxonWindowLayouts(appState.axonWindowsByKey, allItemsByKey: byKey)
     }
 
     // MARK: - Chrome Refresh

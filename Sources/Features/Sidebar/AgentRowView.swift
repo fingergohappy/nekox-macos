@@ -138,8 +138,11 @@ public struct AgentRowView: View {
             : "\(winPane) \(paneID)"
     }
 
-    private static func compactPaneTag(for item: AgentItem, includeHost: Bool) -> String {
+    public static func compactPaneTag(for item: AgentItem, includeHost: Bool) -> String {
         let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
+        if item.isAxonBacked {
+            return includeHost ? host : ""
+        }
         return includeHost ? "\(host) · \(item.pane.paneID)" : item.pane.paneID
     }
 
@@ -187,10 +190,14 @@ public struct AgentRowView: View {
                     HiddenBadgeView(palette: palette)
                         .fixedSize()
                 } else {
-                    Text(tag)
-                        .font(.system(size: 10, weight: .regular, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.82))
-                        .lineLimit(1)
+                    if !tag.isEmpty {
+                        Text(tag)
+                            .font(.system(size: 10, weight: .regular, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.82))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    BackendBadgePill(isAxon: item.isAxonBacked, palette: palette)
                         .fixedSize()
                 }
             }
@@ -212,6 +219,31 @@ public struct AgentRowView: View {
         }
         .onTapGesture(count: 2, perform: onCommit)
         .onTapGesture(count: 1, perform: onSelect)
+    }
+
+    private struct BackendBadgePill: View {
+        let isAxon: Bool
+        let palette: NekoxThemePalette
+
+        var body: some View {
+            Text(isAxon ? "AXON" : "tmux")
+                .font(.system(size: 8.5, weight: isAxon ? .bold : .medium, design: .monospaced))
+                .foregroundStyle(
+                    isAxon
+                        ? palette.borderFocusSidebar.swiftUIColor
+                        : palette.textMuted.swiftUIColor.opacity(0.85)
+                )
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 1.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            isAxon
+                                ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.12)
+                                : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                        )
+                )
+        }
     }
 
     @ViewBuilder

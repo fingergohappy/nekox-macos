@@ -10,6 +10,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
     public let iconKind: SidebarIconKind?
     public let state: AgentState?
     public let isLoading: Bool
+    public let backendKind: PaneBackendKind
 
     public init(
         id: UUID,
@@ -20,7 +21,8 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
         paneCount: Int = 1,
         iconKind: SidebarIconKind? = nil,
         state: AgentState? = nil,
-        isLoading: Bool = false
+        isLoading: Bool = false,
+        backendKind: PaneBackendKind = .tmux
     ) {
         self.id = id
         self.kind = kind
@@ -31,6 +33,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
         self.iconKind = iconKind
         self.state = state
         self.isLoading = isLoading
+        self.backendKind = backendKind
     }
 }
 
@@ -260,6 +263,28 @@ private struct TabChipView: View {
                 Text("· \(tab.subtitleHost)")
                     .font(.system(size: 10.5, weight: .regular))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.70))
+                    .fixedSize()
+            }
+
+            if tab.kind != .localNative {
+                let isAxon = tab.backendKind != .tmux
+                Text(isAxon ? "AXON" : "tmux")
+                    .font(.system(size: 8.5, weight: isAxon ? .bold : .medium, design: .monospaced))
+                    .foregroundStyle(
+                        isAxon
+                            ? palette.borderFocusSidebar.swiftUIColor
+                            : palette.textMuted.swiftUIColor.opacity(0.80)
+                    )
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                isAxon
+                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.12)
+                                    : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                            )
+                    )
                     .fixedSize()
             }
 

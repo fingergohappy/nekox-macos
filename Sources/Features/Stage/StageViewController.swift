@@ -564,7 +564,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 paneCount: tab.paneCount,
                 iconKind: item.map { SidebarIconKind.resolve(for: $0) },
                 state: item?.state,
-                isLoading: tab.kind != .localNative && (activeSlot?.isLoading ?? false)
+                isLoading: tab.kind != .localNative && (activeSlot?.isLoading ?? false),
+                backendKind: item?.pane.backendKind ?? .tmux
             )
         }
 

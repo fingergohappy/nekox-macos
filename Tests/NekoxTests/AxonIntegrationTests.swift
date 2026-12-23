@@ -485,6 +485,154 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertTrue(gotResize, "expected automatic Resize(140, 42) after lease grant")
     }
 
+    @MainActor
+    func testTabSurfacePoolAppliesAxonSplitLayoutAndCollapsesPromotingSurvivor() {
+        final class AxonMockSlot: TmuxSlotHandle {
+            let id = UUID()
+            let kind: TerminalBackendKind
+            let deckID: String
+            private(set) var target: AgentItem
+            private(set) var title: String
+            private(set) var workingDirectory: String?
+            private(set) var isRunning = false
+            private(set) var isLoading = false
+            let nsView: NSView? = nil
+
+            var onTitleChange: ((String) -> Void)?
+            var onWorkingDirectoryChange: ((String) -> Void)?
+            var onFocusChange: ((Bool) -> Void)?
+            var onExit: ((Int32) -> Void)?
+            var onLoadingChange: ((Bool) -> Void)?
+            var onHoverLinkChange: ((String?) -> Void)?
+
+            private(set) var terminateCount = 0
+
+            init(kind: TerminalBackendKind, target: AgentItem, deckID: String = "") {
+                self.kind = kind
+                self.target = target
+                self.title = target.displayName
+                self.workingDirectory = target.pane.cwd.isEmpty ? nil : target.pane.cwd
+                self.deckID = deckID
+            }
+
+            func start() throws { isRunning = true }
+            func setVisible(_: Bool) {}
+            func fitToSize() {}
+            func focus(in _: NSWindow?) {}
+            func sendInput(_: Data) {}
+            func terminate() { terminateCount += 1; isRunning = false }
+            func switchTarget(to item: AgentItem) async { target = item; title = item.displayName }
+            func updateMetadata(from item: AgentItem) { target = item; title = item.displayName }
+        }
+
+        final class AxonMockFactory: TabSurfaceSlotFactory {
+            var created: [AxonMockSlot] = []
+            func makeLocalSlot(workingDirectory: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                let placeholder = AgentItem(key: "local:%0", pane: PaneInfo(hostID: "local", local: true, paneID: "%0"), provider: .shell, state: .idle, displayName: initialTitle)
+                let slot = AxonMockSlot(kind: .localNative, target: placeholder)
+                created.append(slot)
+                return slot
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                let slot = AxonMockSlot(kind: item.isAxonBacked ? .axonNative : .remoteTmux, target: item, deckID: deckID)
+                created.append(slot)
+                return slot
+            }
+        }
+
+        let factory = AxonMockFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+        var focusedKeys: [String] = []
+        pool.onFocusAxonPane = { focusedKeys.append($0) }
+
+        let p1 = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "demo", windowName: "hello", backendKind: .native, windowID: "w-1"),
+            provider: .shell,
+            state: .idle,
+            displayName: "hello"
+        )
+        let p2 = AgentItem(
+            key: "alpha:p-2",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-2", session: "demo", windowName: "hello", backendKind: .native, windowID: "w-1"),
+            provider: .shell,
+            state: .idle,
+            displayName: "sibling"
+        )
+
+        let tab = pool.commit(item: p1, activate: true)
+        let slot1 = tab.tmuxSlot as? AxonMockSlot
+
+        // 1 -> 2 split layout
+        let splitWin = AxonWindowSummary(
+            hostId: "alpha",
+            sessionId: "s-1",
+            windowId: "w-1",
+            windowIndex: 0,
+            windowName: "hello",
+            splitTree: AxonSplitTree(
+                root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p-1"), second: .leaf(paneId: "p-2")),
+                focusedPaneId: "p-1"
+            ),
+            activePaneId: "p-1"
+        )
+        let changed = pool.syncAxonWindowLayouts(["alpha:w-1": splitWin], allItemsByKey: [p1.key: p1, p2.key: p2])
+        XCTAssertTrue(changed)
+        XCTAssertEqual(tab.paneCount, 2)
+        XCTAssertEqual(tab.tmuxPaneSlots.count, 2)
+        let slot2 = tab.tmuxPaneSlots["p-2"] as? AxonMockSlot
+        XCTAssertNotNil(slot2)
+
+        // Focus switch invokes onFocusAxonPane
+        pool.focusTmuxPane(paneID: "p-2", in: tab.id)
+        XCTAssertEqual(focusedKeys, ["alpha:p-2"])
+
+        // 2 -> 1 collapse when original primary p-1 closes promotes surviving slot2 & terminates dead slot1
+        let collapsedWin = AxonWindowSummary(
+            hostId: "alpha",
+            sessionId: "s-1",
+            windowId: "w-1",
+            windowIndex: 0,
+            windowName: "hello",
+            splitTree: AxonSplitTree(root: .leaf(paneId: "p-2"), focusedPaneId: "p-2"),
+            activePaneId: "p-2"
+        )
+        let collapsed = pool.syncAxonWindowLayouts(["alpha:w-1": collapsedWin], allItemsByKey: [p2.key: p2])
+        XCTAssertTrue(collapsed)
+        XCTAssertEqual(tab.paneCount, 1)
+        XCTAssertTrue(tab.tmuxPaneSlots.isEmpty)
+        XCTAssertTrue(tab.tmuxSlot === slot2)
+        XCTAssertEqual(slot1?.terminateCount, 1)
+        XCTAssertEqual(slot2?.terminateCount, 0)
+    }
+
+    func testBackendTagsDistinguishAxonAndTmux() {
+        let axonItem = AgentItem(
+            key: "alpha:p-238287dac5984357",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-238287dac5984357", session: "demo", backendKind: .native),
+            provider: .shell,
+            state: .idle,
+            displayName: "hello"
+        )
+        let tmuxItem = AgentItem(
+            key: "alpha:%42",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "%42", session: "work", backendKind: .tmux),
+            provider: .claude,
+            state: .running,
+            displayName: "lead"
+        )
+
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: false), "")
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: true), "alpha")
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: false), "%42")
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: true), "alpha · %42")
+
+        let axonTab = TabBarItemModel(id: UUID(), kind: .committedTmux, title: "hello", isActive: true, backendKind: .native)
+        let tmuxTab = TabBarItemModel(id: UUID(), kind: .committedTmux, title: "lead", isActive: false, backendKind: .tmux)
+        XCTAssertEqual(axonTab.backendKind, .native)
+        XCTAssertEqual(tmuxTab.backendKind, .tmux)
+    }
+
     func testRealAxonDaemonEndToEndOverUDS() async throws {
         guard let binPath = ProcessInfo.processInfo.environment["AXON_TEST_BIN"],
               !binPath.isEmpty,
