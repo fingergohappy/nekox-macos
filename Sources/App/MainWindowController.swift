@@ -29,7 +29,7 @@ private final class SidebarContainerViewController: NSViewController {
         host.translatesAutoresizingMaskIntoConstraints = false
 
         let effect = NSVisualEffectView()
-        effect.material = .sidebar
+        effect.material = .hudWindow
         effect.blendingMode = .behindWindow
         effect.state = .active
         effect.translatesAutoresizingMaskIntoConstraints = false
@@ -238,7 +238,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.isMovableByWindowBackground = false
         window.isOpaque = false
         window.backgroundColor = .clear
-        splitViewController.dividerColorOverride = registry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
+        splitViewController.dividerColorOverride = NSColor.separatorColor.withAlphaComponent(registry.activePalette.isDark ? 0.36 : 0.24)
         window.contentMinSize = minSize
         window.contentViewController = splitViewController
         window.setContentSize(defaultSize)
@@ -861,7 +861,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
         window?.backgroundColor = .clear
-        splitViewController.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
+        splitViewController.dividerColorOverride = NSColor.separatorColor.withAlphaComponent(themeRegistry.activePalette.isDark ? 0.36 : 0.24)
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
@@ -2319,7 +2319,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
                 window?.backgroundColor = .clear
-                self.splitViewController.dividerColorOverride = self.themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
+                self.splitViewController.dividerColorOverride = NSColor.separatorColor.withAlphaComponent(self.themeRegistry.activePalette.isDark ? 0.36 : 0.24)
                 self.stageViewController.applyTheme()
                 self.refreshSidebar()
             }

@@ -106,6 +106,7 @@ public struct AgentRowView: View {
     public let onSelect: () -> Void
     public let onCommit: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     public init(
@@ -163,22 +164,8 @@ public struct AgentRowView: View {
         return includeHost ? "\(host) · \(item.pane.paneID)" : item.pane.paneID
     }
 
-    private var isActiveAccentSelected: Bool {
+    private var isRaisedGlass: Bool {
         isSelected && isSidebarFocused && !projected.isHidden
-    }
-
-    private var accentUsesDarkInk: Bool {
-        let c = palette.borderFocusSidebar
-        let lum = (0.299 * Double(c.red) + 0.587 * Double(c.green) + 0.114 * Double(c.blue)) / 255.0
-        return lum > 0.62
-    }
-
-    private var activePrimaryForeground: Color {
-        accentUsesDarkInk ? Color.black.opacity(0.90) : Color.white
-    }
-
-    private var activeSecondaryForeground: Color {
-        accentUsesDarkInk ? Color.black.opacity(0.68) : Color.white.opacity(0.80)
     }
 
     public var body: some View {
@@ -187,7 +174,7 @@ public struct AgentRowView: View {
         let isAgent = item.provider.isAgent
         let subtitle = showSubtitle && isAgent ? item.summary.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let tag = Self.compactPaneTag(for: item, includeHost: includeHost)
-        let activeAccent = isActiveAccentSelected
+        let raised = isRaisedGlass
 
         HStack(spacing: 8) {
             ProviderIconView(kind: iconKind, palette: palette)
@@ -197,11 +184,7 @@ public struct AgentRowView: View {
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(item.displayName.isEmpty ? item.pane.windowName : item.displayName)
                     .font(.system(size: 12.5, weight: (isSelected || projected.isUnread) ? .semibold : (isAgent ? .medium : .regular)))
-                    .foregroundStyle(
-                        activeAccent
-                            ? activePrimaryForeground
-                            : (isAgent || isSelected ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
-                    )
+                    .foregroundStyle(isAgent || isSelected ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -209,11 +192,9 @@ public struct AgentRowView: View {
                     Text(subtitle)
                         .font(.system(size: 10.5, weight: .regular))
                         .foregroundStyle(
-                            activeAccent
-                                ? activeSecondaryForeground
-                                : (item.state == .waiting
-                                    ? palette.stateWaiting.swiftUIColor
-                                    : palette.textSecondary.swiftUIColor)
+                            item.state == .waiting
+                                ? palette.stateWaiting.swiftUIColor
+                                : palette.textSecondary.swiftUIColor
                         )
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -226,24 +207,13 @@ public struct AgentRowView: View {
                 if indented && projected.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(
-                            activeAccent
-                                ? activeSecondaryForeground
-                                : palette.borderFocusSidebar.swiftUIColor.opacity(0.78)
-                        )
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(0.82))
                         .fixedSize()
                 }
 
                 if item.state != .idle || item.unreadDone {
                     let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
                     AgentStatusGlyph(state: glyphState, palette: palette, size: 12)
-                        .padding(activeAccent ? 2 : 0)
-                        .background {
-                            if activeAccent {
-                                Circle()
-                                    .fill(accentUsesDarkInk ? Color.black.opacity(0.10) : Color.white.opacity(0.92))
-                            }
-                        }
                         .fixedSize()
                 }
 
@@ -254,21 +224,13 @@ public struct AgentRowView: View {
                     if !indented && item.isAxonBacked {
                         Image(systemName: "bolt.horizontal.fill")
                             .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(
-                                activeAccent
-                                    ? activeSecondaryForeground
-                                    : palette.borderFocusSidebar.swiftUIColor.opacity(0.78)
-                            )
+                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(0.82))
                             .fixedSize()
                     }
                     if !tag.isEmpty {
                         Text(tag)
                             .font(.system(size: 10, weight: .regular, design: .monospaced))
-                            .foregroundStyle(
-                                activeAccent
-                                    ? activeSecondaryForeground
-                                    : palette.textSecondary.swiftUIColor.opacity(0.80)
-                            )
+                            .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(raised ? 0.90 : 0.78))
                             .lineLimit(1)
                             .fixedSize()
                     }
@@ -283,6 +245,20 @@ public struct AgentRowView: View {
         .frame(minHeight: subtitle.isEmpty ? 31 : 40)
         .background(rowBackground)
         .overlay(rowBorder)
+        .shadow(
+            color: raised ? Color.black.opacity(palette.isDark ? 0.42 : 0.08) : .clear,
+            radius: palette.isDark ? 2 : 1.5,
+            x: 0,
+            y: palette.isDark ? 1 : 0.75
+        )
+        .shadow(
+            color: raised ? Color.black.opacity(palette.isDark ? 0.32 : 0.085) : .clear,
+            radius: palette.isDark ? 8 : 7,
+            x: 0,
+            y: palette.isDark ? 3.5 : 3
+        )
+        .scaleEffect(raised && !reduceMotion ? 1.008 : 1.0)
+        .zIndex(raised ? 1 : 0)
         .overlay(alignment: .bottom) {
             if showBottomDivider && !isSelected && !isHovered {
                 Rectangle()
@@ -292,9 +268,9 @@ public struct AgentRowView: View {
                     .padding(.trailing, 8)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .animation(.snappy(duration: 0.18), value: isSelected)
-        .animation(.easeOut(duration: 0.16), value: isSidebarFocused)
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isSelected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
@@ -306,18 +282,26 @@ public struct AgentRowView: View {
 
     @ViewBuilder
     private var rowBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         if isSelected {
             if isSidebarFocused && !projected.isHidden {
                 shape
-                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.88 : 0.94))
+                    .fill(
+                        LinearGradient(
+                            colors: palette.isDark
+                                ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
+                                : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
             } else {
                 shape
-                    .fill(Color.primary.opacity(palette.isDark ? 0.14 : 0.095))
+                    .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.065))
             }
         } else if isHovered {
             shape
-                .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.045))
+                .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
         } else {
             Color.clear
         }
@@ -325,7 +309,7 @@ public struct AgentRowView: View {
 
     @ViewBuilder
     private var rowBorder: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         if projected.isHidden {
             shape
                 .strokeBorder(
@@ -333,6 +317,24 @@ public struct AgentRowView: View {
                         ? palette.stateWaiting.swiftUIColor.opacity(0.55)
                         : palette.borderSubtle.swiftUIColor,
                     style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
+                )
+        } else if isRaisedGlass {
+            shape
+                .strokeBorder(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
+                            : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
+        } else if isSelected {
+            shape
+                .strokeBorder(
+                    Color.primary.opacity(palette.isDark ? 0.08 : 0.05),
+                    lineWidth: 0.5
                 )
         } else {
             EmptyView()

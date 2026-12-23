@@ -120,26 +120,17 @@ private final class SinglePaneCardView: NSView {
     func applyStyle(
         palette: NekoxThemePalette,
         isTerminalFocused: Bool,
-        isSidebarFocused: Bool,
-        animated: Bool = false
+        isSidebarFocused _: Bool,
+        animated _: Bool = false
     ) {
         layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        contentView.alphaValue = 1.0
         if isTerminalFocused {
             layer?.borderWidth = 1.0
             layer?.borderColor = palette.borderFocusTerminal.nsColor.withAlphaComponent(palette.isDark ? 0.52 : 0.44).cgColor
         } else {
             layer?.borderWidth = 0.75
             layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.75).cgColor
-        }
-        let targetAlpha: CGFloat = isSidebarFocused ? (palette.isDark ? 0.58 : 0.62) : 1.0
-        guard animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            contentView.alphaValue = targetAlpha
-            return
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = isSidebarFocused ? 0.18 : 0.12
-            context.timingFunction = CAMediaTimingFunction(name: isSidebarFocused ? .easeOut : .easeIn)
-            contentView.animator().alphaValue = targetAlpha
         }
     }
 }
@@ -403,6 +394,31 @@ private final class HoverLinkPillView: NSView {
     }
 }
 
+private final class TerminalRecessionOverlayView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    func configure(palette: NekoxThemePalette) {
+        layer?.backgroundColor = palette.bgTerminal.nsColor
+            .withAlphaComponent(palette.isDark ? 0.42 : 0.40)
+            .cgColor
+    }
+}
+
 private final class EmptyStagePlaceholderView: NSView {
     private let titleLabel = NSTextField(labelWithString: "没有打开的终端 Tab")
     private let hintLabel = NSTextField(labelWithString: "⌘T 新建本机原生终端  ·  ⌥H 返回侧栏")
@@ -449,6 +465,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             if oldValue != focusZone {
                 refreshTabBar()
                 updateActivePaneStyles(animated: true)
+                updateTerminalRecession(animated: true)
             }
         }
     }
@@ -477,6 +494,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
     private let stageHost = NSView()
+    private let recessionOverlay = TerminalRecessionOverlayView()
     private let loadingOverlay = LoadingOverlayView()
     private let reconnectingPill = ReconnectingPillView()
     private let hoverLinkPill = HoverLinkPillView()
@@ -484,6 +502,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?
     private var overlayAnimationGeneration: UInt64 = 0
+    private var recessionAnimationGeneration: UInt64 = 0
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
     private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
@@ -551,6 +570,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         installClickFocusMonitor()
         applyTheme()
         refreshUI()
+        updateTerminalRecession(animated: false)
     }
 
     override public func viewDidLayout() {
@@ -740,10 +760,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         view.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = NSColor.clear.cgColor
+        recessionOverlay.configure(palette: palette)
         emptyPlaceholder.applyPalette(palette)
         updateDividerColors(in: stageHost, color: .clear)
         hoverLinkPill.configure(url: currentHoverURL, palette: palette)
         updateActivePaneStyles(animated: false)
+        updateTerminalRecession(animated: false)
         updateLoadingOverlay()
         refreshTabBar()
     }
@@ -847,6 +869,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         stageHost.wantsLayer = true
         stageHost.layer?.masksToBounds = true
         stageHost.translatesAutoresizingMaskIntoConstraints = false
+        recessionOverlay.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.layer?.cornerRadius = 10
         loadingOverlay.layer?.masksToBounds = true
@@ -865,6 +888,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         view.addSubview(headerContainer)
         view.addSubview(stageHost)
+        view.addSubview(recessionOverlay)
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
         view.addSubview(reconnectingPill)
@@ -875,12 +899,17 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             headerContainer.topAnchor.constraint(equalTo: view.topAnchor),
             headerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             headerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            headerContainer.heightAnchor.constraint(equalToConstant: 40),
+            headerContainer.heightAnchor.constraint(equalToConstant: 42),
 
             stageHost.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
             stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
             stageHost.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
             stageHost.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6),
+
+            recessionOverlay.topAnchor.constraint(equalTo: stageHost.topAnchor),
+            recessionOverlay.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+            recessionOverlay.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+            recessionOverlay.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
 
             emptyPlaceholder.topAnchor.constraint(equalTo: stageHost.topAnchor),
             emptyPlaceholder.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
@@ -939,6 +968,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             reconnectingPill.isHidden = true
             currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
+            updateTerminalRecession(animated: false)
             return
         }
 
@@ -1182,6 +1212,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
         updateLoadingOverlay()
+        updateTerminalRecession(animated: false)
 
         if didChangeTab {
             onActiveTabChanged?(tab)
@@ -1805,6 +1836,41 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         for id in deadIDs {
             singlePaneCards.removeValue(forKey: id)
         }
+    }
+
+    private func updateTerminalRecession(animated: Bool) {
+        guard isViewLoaded else { return }
+        let shouldRecede = (focusZone == .sidebar) && (pool.activeTab != nil)
+        let targetAlpha: CGFloat = shouldRecede ? 1.0 : 0.0
+
+        recessionAnimationGeneration &+= 1
+        let gen = recessionAnimationGeneration
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if !animated || reduceMotion {
+            recessionOverlay.alphaValue = targetAlpha
+            recessionOverlay.isHidden = !shouldRecede
+            return
+        }
+
+        if shouldRecede && recessionOverlay.isHidden {
+            recessionOverlay.alphaValue = 0.0
+            recessionOverlay.isHidden = false
+        }
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = shouldRecede ? 0.18 : 0.12
+            context.timingFunction = CAMediaTimingFunction(name: shouldRecede ? .easeOut : .easeIn)
+            recessionOverlay.animator().alphaValue = targetAlpha
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.recessionAnimationGeneration == gen else { return }
+                if !shouldRecede {
+                    self.recessionOverlay.isHidden = true
+                    self.recessionOverlay.alphaValue = 0.0
+                }
+            }
+        })
     }
 
     private func updateActivePaneStyles(animated: Bool = false) {

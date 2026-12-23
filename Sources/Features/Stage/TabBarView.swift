@@ -103,16 +103,17 @@ public struct TabBarView: View {
             // Traffic lights live in the tab bar only when sidebar is collapsed (Zen mode).
             if isZenMode {
                 Color.clear
-                    .frame(width: 78, height: 40)
+                    .frame(width: 78, height: 42)
             } else {
                 Color.clear
-                    .frame(width: 6, height: 40)
+                    .frame(width: 8, height: 42)
             }
 
-            // Hybrid tab strip (committed tmux + local native + single italic preview)
+            // Redesigned native tab strip with subtle dividers between inactive tabs
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                        let nextTabIsActive = (index + 1 < tabs.count) && tabs[index + 1].isActive
                         TabChipView(
                             tab: tab,
                             tabIndex: index < 9 ? index + 1 : nil,
@@ -130,6 +131,13 @@ public struct TabBarView: View {
                                     removal: .scale(scale: 0.90).combined(with: .opacity)
                                 )
                         )
+
+                        if index < tabs.count - 1 && !tab.isActive && !nextTabIsActive {
+                            Rectangle()
+                                .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.50 : 0.72))
+                                .frame(width: 0.5, height: 14)
+                                .padding(.horizontal, 1)
+                        }
                     }
 
                     HeaderIconButton(
@@ -137,11 +145,12 @@ public struct TabBarView: View {
                         palette: palette,
                         helpText: "New Local Tab (⌘T)",
                         fontSize: 11.5,
+                        size: 26,
                         action: onNewTab
                     )
-                    .padding(.leading, 2)
+                    .padding(.leading, 4)
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
                 .padding(.trailing, 8)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: tabs.map(\.id))
                 .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.12), value: tabs.first(where: \.isActive)?.id)
@@ -149,53 +158,84 @@ public struct TabBarView: View {
 
             Spacer(minLength: 8)
 
-            // Trailing minimal icon actions
+            // Trailing unified macOS 26 toolbar capsule
             HStack(spacing: 4) {
                 if isThemePreviewing {
                     Text("Preview · \(palette.name)")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
                         )
                         .fixedSize()
-                } else if isZenMode {
-                    HeaderIconButton(
-                        systemName: "sidebar.left",
-                        palette: palette,
-                        helpText: "Expand Sidebar (⌥H)",
-                        badgeColor: attentionCount > 0 ? palette.stateWaiting.swiftUIColor : nil,
-                        action: onFocusSidebar
-                    )
-                    HeaderIconButton(
-                        systemName: "magnifyingglass",
-                        palette: palette,
-                        helpText: "Quick Jump (⌘K)",
-                        action: onOpenSearch
-                    )
                 } else {
-                    HeaderIconButton(
-                        systemName: "magnifyingglass",
-                        palette: palette,
-                        helpText: "Quick Jump (⌘K)",
-                        action: onOpenSearch
+                    HStack(spacing: 0) {
+                        if isZenMode {
+                            HeaderIconButton(
+                                systemName: "sidebar.left",
+                                palette: palette,
+                                helpText: "Expand Sidebar (⌥H)",
+                                size: 28,
+                                badgeColor: attentionCount > 0 ? palette.stateWaiting.swiftUIColor : nil,
+                                action: onFocusSidebar
+                            )
+                            capsuleDivider
+                            HeaderIconButton(
+                                systemName: "magnifyingglass",
+                                palette: palette,
+                                helpText: "Quick Jump (⌘K)",
+                                size: 28,
+                                action: onOpenSearch
+                            )
+                        } else {
+                            HeaderIconButton(
+                                systemName: "magnifyingglass",
+                                palette: palette,
+                                helpText: "Quick Jump (⌘K)",
+                                size: 28,
+                                action: onOpenSearch
+                            )
+                            capsuleDivider
+                            HeaderIconButton(
+                                systemName: "paintpalette",
+                                palette: palette,
+                                helpText: "Themes (T)",
+                                size: 28,
+                                action: { (onOpenThemePicker ?? onCycleAppearance)() }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                    .frame(height: 28)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
                     )
-                    HeaderIconButton(
-                        systemName: "paintpalette",
-                        palette: palette,
-                        helpText: "Themes (T)",
-                        action: { (onOpenThemePicker ?? onCycleAppearance)() }
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.65), lineWidth: 0.5)
                     )
                 }
             }
-            .padding(.trailing, 8)
+            .padding(.trailing, 10)
         }
-        .frame(height: 40)
+        .frame(height: 42)
         .background(palette.bgHeader.swiftUIColor)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.45 : 0.55))
+                .frame(height: 0.5)
+        }
         .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private var capsuleDivider: some View {
+        Rectangle()
+            .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.68))
+            .frame(width: 0.5, height: 13)
     }
 }
 
@@ -204,6 +244,7 @@ private struct HeaderIconButton: View {
     let palette: NekoxThemePalette
     let helpText: String
     var fontSize: CGFloat = 12
+    var size: CGFloat = 28
     var badgeColor: Color? = nil
     let action: () -> Void
 
@@ -214,12 +255,12 @@ private struct HeaderIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: fontSize, weight: .medium))
                 .foregroundStyle(isHovered ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
-                .frame(width: 28, height: 28)
+                .frame(width: size, height: size - 2)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    Capsule(style: .continuous)
                         .fill(
                             isHovered
-                                ? palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06)
+                                ? palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.10 : 0.07)
                                 : Color.clear
                         )
                 )
@@ -232,7 +273,7 @@ private struct HeaderIconButton: View {
                             .padding(.trailing, 4.5)
                     }
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .help(helpText)
@@ -267,7 +308,7 @@ private struct TabChipView: View {
             leadingGlyph
 
             Text(tab.title)
-                .font(.system(size: 12, weight: tab.isActive ? .medium : .regular))
+                .font(.system(size: 12, weight: tab.isActive ? (isTerminalFocused ? .semibold : .medium) : .regular))
                 .italic(tab.kind == .preview)
                 .foregroundStyle(
                     tab.isActive
@@ -276,34 +317,19 @@ private struct TabChipView: View {
                 )
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 170, alignment: .leading)
+                .frame(maxWidth: 152, alignment: .leading)
 
             if !tab.subtitleHost.isEmpty && tab.kind != .preview {
                 Text("· \(tab.subtitleHost)")
                     .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.70))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
                     .fixedSize()
             }
 
-            if tab.kind != .localNative {
-                let isAxon = tab.backendKind != .tmux
-                Text(isAxon ? "AXON" : "tmux")
-                    .font(.system(size: 8.5, weight: isAxon ? .bold : .medium, design: .monospaced))
-                    .foregroundStyle(
-                        isAxon
-                            ? palette.borderFocusSidebar.swiftUIColor
-                            : palette.textMuted.swiftUIColor.opacity(0.80)
-                    )
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(
-                                isAxon
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.12)
-                                    : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
-                            )
-                    )
+            if tab.kind != .localNative && tab.backendKind != .tmux {
+                Image(systemName: "bolt.horizontal.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(tab.isActive && isTerminalFocused ? 0.88 : 0.65))
                     .fixedSize()
             }
 
@@ -340,18 +366,27 @@ private struct TabChipView: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 7)
+        .frame(minWidth: 96, maxWidth: 204)
         .frame(height: 28)
         .background(backgroundShape)
         .overlay(borderShape)
         .shadow(
             color: tab.isActive && isTerminalFocused
-                ? Color.black.opacity(palette.isDark ? 0.28 : 0.07)
+                ? Color.black.opacity(palette.isDark ? 0.36 : 0.07)
                 : Color.clear,
-            radius: 3,
+            radius: 1.5,
             x: 0,
-            y: 1
+            y: 0.75
         )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .shadow(
+            color: tab.isActive && isTerminalFocused
+                ? Color.black.opacity(palette.isDark ? 0.26 : 0.07)
+                : Color.clear,
+            radius: 5,
+            x: 0,
+            y: 2
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
         .animation(.easeOut(duration: 0.20), value: tab.isActive)
         .animation(.easeOut(duration: 0.16), value: isTerminalFocused)
         .onTapGesture(perform: onSelect)
@@ -404,21 +439,55 @@ private struct TabChipView: View {
         }
     }
 
+    private var isChromaticTheme: Bool {
+        let c = palette.bgTerminal
+        let chroma = Int(max(c.red, max(c.green, c.blue))) - Int(min(c.red, min(c.green, c.blue)))
+        return chroma > 18
+    }
+
     @ViewBuilder
     private var backgroundShape: some View {
+        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
         if tab.isActive {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(
-                    isTerminalFocused
-                        ? (tab.kind == .preview
-                            ? palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.72 : 0.80)
-                            : palette.bgTerminal.swiftUIColor)
-                        : palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.48 : 0.58)
-                )
-                .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+            if isTerminalFocused {
+                if isChromaticTheme {
+                    shape
+                        .fill(
+                            palette.bgTerminal.swiftUIColor.opacity(tab.kind == .preview ? 0.76 : 1.0)
+                        )
+                        .overlay(
+                            shape.fill(
+                                LinearGradient(
+                                    colors: palette.isDark
+                                        ? [Color.white.opacity(0.10), Color.clear]
+                                        : [Color.white.opacity(0.35), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        )
+                        .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+                } else {
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: palette.isDark
+                                    ? [Color.white.opacity(0.15), Color.white.opacity(0.09)]
+                                    : [Color.white.opacity(0.98), Color.white.opacity(0.86)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+                }
+            } else {
+                shape
+                    .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.055))
+                    .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+            }
         } else if isHovered {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.05 : 0.04))
+            shape
+                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.055 : 0.04))
         } else {
             Color.clear
         }
@@ -426,24 +495,27 @@ private struct TabChipView: View {
 
     @ViewBuilder
     private var borderShape: some View {
+        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
         if tab.isActive {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: palette.isDark
-                            ? [
-                                Color.white.opacity(tab.kind == .preview ? 0.12 : 0.16),
-                                Color.white.opacity(tab.kind == .preview ? 0.03 : 0.04),
-                            ]
-                            : [
-                                Color.white.opacity(tab.kind == .preview ? 0.72 : 0.85),
-                                Color.black.opacity(tab.kind == .preview ? 0.06 : 0.09),
-                            ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.5
-                )
+            if isTerminalFocused {
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: palette.isDark
+                                ? [Color.white.opacity(0.28), Color.white.opacity(0.08), Color.black.opacity(0.28)]
+                                : [Color.white.opacity(0.98), Color.white.opacity(0.50), Color.black.opacity(0.10)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1.0
+                    )
+            } else {
+                shape
+                    .strokeBorder(
+                        palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.45 : 0.55),
+                        lineWidth: 0.5
+                    )
+            }
         } else {
             EmptyView()
         }

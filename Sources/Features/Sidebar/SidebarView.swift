@@ -206,7 +206,7 @@ public struct SidebarView: View {
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    // MARK: - Header (40pt aligned with traffic lights & tab bar)
+    // MARK: - Header (42pt aligned with traffic lights & tab bar)
 
     private func header(attentionCount: Int, hiddenCount: Int) -> some View {
         ZStack {
@@ -215,7 +215,7 @@ public struct SidebarView: View {
             HStack(spacing: 0) {
                 // Traffic-light safe area inside the full-bleed frosted sidebar.
                 Color.clear
-                    .frame(width: 74, height: 40)
+                    .frame(width: 78, height: 42)
 
                 Text("Nekox")
                     .font(.system(size: 12.5, weight: .semibold))
@@ -292,7 +292,7 @@ public struct SidebarView: View {
             }
             .padding(.trailing, 10)
         }
-        .frame(height: 40)
+        .frame(height: 42)
     }
 
     // MARK: - Single-Bar Filter Strip + Native Backend Menu
@@ -893,24 +893,11 @@ private struct SidebarHostRow: View {
     let onToggle: () -> Void
     let onNewSession: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    private var isActiveAccentSelected: Bool {
+    private var isRaisedGlass: Bool {
         isSelected && isSidebarFocused && !host.isHidden
-    }
-
-    private var accentUsesDarkInk: Bool {
-        let c = palette.borderFocusSidebar
-        let lum = (0.299 * Double(c.red) + 0.587 * Double(c.green) + 0.114 * Double(c.blue)) / 255.0
-        return lum > 0.62
-    }
-
-    private var activePrimaryForeground: Color {
-        accentUsesDarkInk ? Color.black.opacity(0.90) : Color.white
-    }
-
-    private var activeSecondaryForeground: Color {
-        accentUsesDarkInk ? Color.black.opacity(0.68) : Color.white.opacity(0.80)
     }
 
     var body: some View {
@@ -919,38 +906,38 @@ private struct SidebarHostRow: View {
             if host.host.effectiveTransport == NekoxConfig.transportMosh { return "mosh" }
             return "ssh"
         }()
-        let activeAccent = isActiveAccentSelected
+        let raised = isRaisedGlass
 
         HStack(spacing: 5.5) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.72))
+                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
                 .rotationEffect(.degrees(host.isCollapsed ? 0 : 90))
                 .animation(.snappy(duration: 0.20), value: host.isCollapsed)
                 .frame(width: 9, height: 9)
 
             Image(systemName: host.host.local ? "laptopcomputer" : "server.rack")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor.opacity(0.88))
+                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.90))
                 .frame(width: 14)
 
             Circle()
                 .fill(
                     host.online
-                        ? (activeAccent ? (accentUsesDarkInk ? Color.black.opacity(0.72) : Color.white.opacity(0.92)) : palette.stateDone.swiftUIColor)
-                        : (activeAccent ? activeSecondaryForeground.opacity(0.55) : palette.textMuted.swiftUIColor.opacity(0.45))
+                        ? palette.stateDone.swiftUIColor
+                        : palette.textMuted.swiftUIColor.opacity(0.45)
                 )
                 .frame(width: 5, height: 5)
 
             Text(host.host.effectiveLabel)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textPrimary.swiftUIColor)
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
 
             if sidebarWidth >= 245 {
                 Text(hostTag)
                     .font(.system(size: 9.5, weight: .regular))
-                    .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.65))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
                     .fixedSize()
             }
 
@@ -959,15 +946,11 @@ private struct SidebarHostRow: View {
             Button(action: onNewSession) {
                 Image(systemName: "plus")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .frame(width: 18, height: 18)
                     .background(
                         RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(
-                                activeAccent
-                                    ? (accentUsesDarkInk ? Color.black.opacity(0.12) : Color.white.opacity(0.22))
-                                    : Color.primary.opacity(palette.isDark ? 0.10 : 0.07)
-                            )
+                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
                     )
             }
             .buttonStyle(.plain)
@@ -981,12 +964,12 @@ private struct SidebarHostRow: View {
             } else if host.totalItemCount > 0 {
                 Text("\(host.totalItemCount)")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.82))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.84))
                     .fixedSize()
             } else if host.seen && !host.online {
                 Text("offline")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(activeAccent ? activePrimaryForeground : palette.stateDanger.swiftUIColor.opacity(0.80))
+                    .foregroundStyle(palette.stateDanger.swiftUIColor.opacity(0.80))
                     .fixedSize()
             }
         }
@@ -994,30 +977,64 @@ private struct SidebarHostRow: View {
         .padding(.vertical, 4)
         .frame(minHeight: 28)
         .background {
+            let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
             if isSelected {
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .fill(
-                        activeAccent
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.88 : 0.94)
-                            : Color.primary.opacity(palette.isDark ? 0.14 : 0.095)
+                if raised {
+                    shape.fill(
+                        LinearGradient(
+                            colors: palette.isDark
+                                ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
+                                : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
+                } else {
+                    shape.fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.065))
+                }
             } else if isHovered {
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.045))
+                shape.fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
             }
         }
         .overlay {
+            let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
             if host.isHidden {
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
-                        style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
-                    )
+                shape.strokeBorder(
+                    isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
+                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
+                )
+            } else if raised {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
+                            : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
+            } else if isSelected {
+                shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.08 : 0.05), lineWidth: 0.5)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-        .animation(.snappy(duration: 0.18), value: isSelected)
-        .animation(.easeOut(duration: 0.16), value: isSidebarFocused)
+        .shadow(
+            color: raised ? Color.black.opacity(palette.isDark ? 0.42 : 0.08) : .clear,
+            radius: palette.isDark ? 2 : 1.5,
+            x: 0,
+            y: palette.isDark ? 1 : 0.75
+        )
+        .shadow(
+            color: raised ? Color.black.opacity(palette.isDark ? 0.32 : 0.085) : .clear,
+            radius: palette.isDark ? 8 : 7,
+            x: 0,
+            y: palette.isDark ? 3.5 : 3
+        )
+        .scaleEffect(raised && !reduceMotion ? 1.008 : 1.0)
+        .zIndex(raised ? 1 : 0)
+        .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isSelected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
@@ -1039,33 +1056,20 @@ private struct SidebarSessionRow: View {
     let onToggle: () -> Void
     let onNewWindow: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    private var isActiveAccentSelected: Bool {
+    private var isRaisedGlass: Bool {
         isSelected && isSidebarFocused && !session.isHidden
     }
 
-    private var accentUsesDarkInk: Bool {
-        let c = palette.borderFocusSidebar
-        let lum = (0.299 * Double(c.red) + 0.587 * Double(c.green) + 0.114 * Double(c.blue)) / 255.0
-        return lum > 0.62
-    }
-
-    private var activePrimaryForeground: Color {
-        accentUsesDarkInk ? Color.black.opacity(0.90) : Color.white
-    }
-
-    private var activeSecondaryForeground: Color {
-        accentUsesDarkInk ? Color.black.opacity(0.68) : Color.white.opacity(0.80)
-    }
-
     var body: some View {
-        let activeAccent = isActiveAccentSelected
+        let raised = isRaisedGlass
 
         HStack(spacing: 5) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 7.5, weight: .semibold))
-                .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.65))
+                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
                 .rotationEffect(.degrees(session.isCollapsed ? 0 : 90))
                 .animation(.snappy(duration: 0.20), value: session.isCollapsed)
                 .frame(width: 9, height: 9)
@@ -1073,38 +1077,32 @@ private struct SidebarSessionRow: View {
             Image(systemName: session.isAxon ? "bolt.horizontal.fill" : "folder")
                 .font(.system(size: session.isAxon ? 9 : 9.5, weight: .medium))
                 .foregroundStyle(
-                    activeAccent
-                        ? activePrimaryForeground
-                        : (session.isAxon
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(0.90)
-                            : palette.textMuted.swiftUIColor.opacity(0.75))
+                    session.isAxon
+                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.90)
+                        : palette.textMuted.swiftUIColor.opacity(0.75)
                 )
 
             Text(session.name)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
             Text(session.isAxon ? "AXON" : "tmux")
                 .font(.system(size: 8, weight: session.isAxon ? .bold : .medium, design: .monospaced))
                 .foregroundStyle(
-                    activeAccent
-                        ? activeSecondaryForeground
-                        : (session.isAxon
-                            ? palette.borderFocusSidebar.swiftUIColor
-                            : palette.textMuted.swiftUIColor.opacity(0.78))
+                    session.isAxon
+                        ? palette.borderFocusSidebar.swiftUIColor
+                        : palette.textMuted.swiftUIColor.opacity(0.78)
                 )
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(
                     Capsule(style: .continuous)
                         .fill(
-                            activeAccent
-                                ? (accentUsesDarkInk ? Color.black.opacity(0.10) : Color.white.opacity(0.20))
-                                : (session.isAxon
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
-                                    : Color.primary.opacity(palette.isDark ? 0.07 : 0.045))
+                            session.isAxon
+                                ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
+                                : Color.primary.opacity(palette.isDark ? 0.07 : 0.045)
                         )
                 )
                 .fixedSize()
@@ -1114,15 +1112,11 @@ private struct SidebarSessionRow: View {
             Button(action: onNewWindow) {
                 Image(systemName: "plus")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .frame(width: 17, height: 17)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(
-                                activeAccent
-                                    ? (accentUsesDarkInk ? Color.black.opacity(0.12) : Color.white.opacity(0.22))
-                                    : Color.primary.opacity(palette.isDark ? 0.10 : 0.07)
-                            )
+                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
                     )
             }
             .buttonStyle(.plain)
@@ -1136,7 +1130,7 @@ private struct SidebarSessionRow: View {
             } else {
                 Text("\(session.items.count)")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.70))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.72))
                     .fixedSize()
             }
         }
@@ -1145,30 +1139,64 @@ private struct SidebarSessionRow: View {
         .padding(.vertical, 3)
         .frame(minHeight: 24)
         .background {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
             if isSelected {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        activeAccent
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.88 : 0.94)
-                            : Color.primary.opacity(palette.isDark ? 0.14 : 0.095)
+                if raised {
+                    shape.fill(
+                        LinearGradient(
+                            colors: palette.isDark
+                                ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
+                                : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
+                } else {
+                    shape.fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.065))
+                }
             } else if isHovered {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.045))
+                shape.fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
             }
         }
         .overlay {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
             if session.isHidden {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
-                        style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
-                    )
+                shape.strokeBorder(
+                    isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
+                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
+                )
+            } else if raised {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
+                            : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
+            } else if isSelected {
+                shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.08 : 0.05), lineWidth: 0.5)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .animation(.snappy(duration: 0.18), value: isSelected)
-        .animation(.easeOut(duration: 0.16), value: isSidebarFocused)
+        .shadow(
+            color: raised ? Color.black.opacity(palette.isDark ? 0.42 : 0.08) : .clear,
+            radius: palette.isDark ? 2 : 1.5,
+            x: 0,
+            y: palette.isDark ? 1 : 0.75
+        )
+        .shadow(
+            color: raised ? Color.black.opacity(palette.isDark ? 0.32 : 0.085) : .clear,
+            radius: palette.isDark ? 8 : 7,
+            x: 0,
+            y: palette.isDark ? 3.5 : 3
+        )
+        .scaleEffect(raised && !reduceMotion ? 1.008 : 1.0)
+        .zIndex(raised ? 1 : 0)
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isSelected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
