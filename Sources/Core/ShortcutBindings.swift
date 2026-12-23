@@ -42,6 +42,12 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case nextTab = "next_tab"
     case splitHorizontal = "split_horizontal"
     case splitVertical = "split_vertical"
+    case focusSplitLeft = "focus_split_left"
+    case focusSplitDown = "focus_split_down"
+    case focusSplitUp = "focus_split_up"
+    case focusSplitRight = "focus_split_right"
+    case closeSplitPane = "close_split_pane"
+    case toggleSplitZoom = "toggle_split_zoom"
     case openSettings = "open_settings"
 
     public var id: String { rawValue }
@@ -62,6 +68,12 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .nextTab: "下一个标签页"
         case .splitHorizontal: "左右分屏"
         case .splitVertical: "上下分屏"
+        case .focusSplitLeft: "焦点左移分屏"
+        case .focusSplitDown: "焦点下移分屏"
+        case .focusSplitUp: "焦点上移分屏"
+        case .focusSplitRight: "焦点右移分屏"
+        case .closeSplitPane: "关闭当前分屏"
+        case .toggleSplitZoom: "缩放 / 还原分屏"
         case .openSettings: "打开设置"
         }
     }
@@ -83,6 +95,12 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .nextTab: L10n.s("下一个标签页", "Next Tab")
         case .splitHorizontal: L10n.s("左右分屏", "Split Horizontally")
         case .splitVertical: L10n.s("上下分屏", "Split Vertically")
+        case .focusSplitLeft: L10n.s("焦点左移分屏", "Focus Split Left")
+        case .focusSplitDown: L10n.s("焦点下移分屏", "Focus Split Down")
+        case .focusSplitUp: L10n.s("焦点上移分屏", "Focus Split Up")
+        case .focusSplitRight: L10n.s("焦点右移分屏", "Focus Split Right")
+        case .closeSplitPane: L10n.s("关闭当前分屏", "Close Split Pane")
+        case .toggleSplitZoom: L10n.s("缩放 / 还原分屏", "Zoom / Unzoom Split Pane")
         case .openSettings: L10n.s("打开设置", "Open Settings")
         }
     }
@@ -93,7 +111,9 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
              .shrinkSidebar, .widenSidebar, .resetSidebarWidth:
             .windowFocus
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
-             .splitHorizontal, .splitVertical:
+             .splitHorizontal, .splitVertical,
+             .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
+             .closeSplitPane, .toggleSplitZoom:
             .tabsSplits
         case .openSettings:
             .app
@@ -127,9 +147,21 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .nextTab:
             KeyShortcut(keyCode: UInt16(kVK_RightArrow), command: true)
         case .splitHorizontal:
-            KeyShortcut(keyCode: UInt16(kVK_ANSI_D), command: true)
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_V), option: true, control: true)
         case .splitVertical:
-            KeyShortcut(keyCode: UInt16(kVK_ANSI_D), command: true, shift: true)
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_S), option: true, control: true)
+        case .focusSplitLeft:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_H), option: true, control: true)
+        case .focusSplitDown:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_J), option: true, control: true)
+        case .focusSplitUp:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_K), option: true, control: true)
+        case .focusSplitRight:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_L), option: true, control: true)
+        case .closeSplitPane:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_Q), option: true, control: true)
+        case .toggleSplitZoom:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_Z), option: true, control: true)
         case .openSettings:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Comma), command: true)
         }
@@ -151,6 +183,12 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .nextTab: .nextTab
         case .splitHorizontal: .splitHorizontal
         case .splitVertical: .splitVertical
+        case .focusSplitLeft: .focusSplitLeft
+        case .focusSplitDown: .focusSplitDown
+        case .focusSplitUp: .focusSplitUp
+        case .focusSplitRight: .focusSplitRight
+        case .closeSplitPane: .closeSplitPane
+        case .toggleSplitZoom: .toggleSplitZoom
         case .openSettings: .openSettings
         }
     }

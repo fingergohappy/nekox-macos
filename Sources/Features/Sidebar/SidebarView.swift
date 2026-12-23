@@ -72,7 +72,6 @@ public struct SidebarView: View {
     public let chromeState: SidebarChromeState
 
     @Namespace private var primaryFilterNS
-    @Namespace private var backendFilterNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let onSelectRow: (String) -> Void
@@ -195,6 +194,10 @@ public struct SidebarView: View {
                 axonCount: axonCount,
                 tmuxCount: tmuxCount
             )
+            Rectangle()
+                .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.48 : 0.62))
+                .frame(height: 0.5)
+                .padding(.horizontal, 10)
             treeScrollView(projection: projection)
             footer(projection: projection, runCount: projection.allItems.filter { $0.state == .running && (appState.showBareShells || $0.provider.isAgent) }.count)
         }
@@ -292,7 +295,7 @@ public struct SidebarView: View {
         .frame(height: 34)
     }
 
-    // MARK: - 3-Segment Filter Bar (Agent | 全部 | 活跃)
+    // MARK: - Single-Bar Filter Strip + Native Backend Menu
 
     private func filterStrip(
         activeCount: Int,
@@ -304,86 +307,113 @@ public struct SidebarView: View {
         let isAllActive = appState.filter == .all && appState.showBareShells
         let isActiveFilter = appState.filter == .active
         let primaryFilterKey = isActiveFilter ? "active" : (isAllActive ? "all" : (isAgentActive ? "agent" : "other"))
+        let backendLabel: String = switch appState.backendFilter {
+        case .all: L10n.s("全部", "All")
+        case .axon: "AXON"
+        case .tmux: "tmux"
+        }
+        let isBackendFiltered = appState.backendFilter != .all
 
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 2) {
-                segmentedFilterButton(label: "Agent", active: isAgentActive) {
-                    if appState.filter != .all {
+            HStack(spacing: 6) {
+                HStack(spacing: 2) {
+                    segmentedFilterButton(label: "Agent", active: isAgentActive) {
+                        if appState.filter != .all {
+                            onFilterChange(.all)
+                        }
+                        if appState.showBareShells {
+                            onToggleBareShells()
+                        }
+                    }
+                    segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
+                        if !appState.showBareShells {
+                            onToggleBareShells()
+                        }
                         onFilterChange(.all)
                     }
-                    if appState.showBareShells {
-                        onToggleBareShells()
-                    }
-                }
-                segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
-                    if !appState.showBareShells {
-                        onToggleBareShells()
-                    }
-                    onFilterChange(.all)
-                }
-                segmentedFilterButton(
-                    label: L10n.s("活跃", "Active"),
-                    count: activeCount > 0 ? activeCount : nil,
-                    countColor: palette.stateRunning.swiftUIColor,
-                    active: isActiveFilter
-                ) {
-                    onFilterChange(.active)
-                }
-            }
-            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: primaryFilterKey)
-            .padding(2.5)
-            .background(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                    .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                    .strokeBorder(
-                        Color.primary.opacity(palette.isDark ? 0.08 : 0.05),
-                        lineWidth: 0.5
-                    )
-            )
-
-            if showBackendStrip {
-                HStack(spacing: 2) {
-                    backendFilterButton(
-                        label: L10n.s("全部", "All"),
-                        count: nil,
-                        isAxonAccent: false,
-                        active: appState.backendFilter == .all
+                    segmentedFilterButton(
+                        label: L10n.s("活跃", "Active"),
+                        count: activeCount > 0 ? activeCount : nil,
+                        countColor: palette.stateRunning.swiftUIColor,
+                        active: isActiveFilter
                     ) {
-                        onBackendFilterChange(.all)
-                    }
-                    backendFilterButton(
-                        label: "AXON",
-                        count: axonCount > 0 ? axonCount : nil,
-                        isAxonAccent: true,
-                        active: appState.backendFilter == .axon
-                    ) {
-                        onBackendFilterChange(.axon)
-                    }
-                    backendFilterButton(
-                        label: "tmux",
-                        count: tmuxCount > 0 ? tmuxCount : nil,
-                        isAxonAccent: false,
-                        active: appState.backendFilter == .tmux
-                    ) {
-                        onBackendFilterChange(.tmux)
+                        onFilterChange(.active)
                     }
                 }
-                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: appState.backendFilter)
+                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: primaryFilterKey)
                 .padding(2)
+                .frame(maxWidth: .infinity)
+                .frame(height: 26)
                 .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .strokeBorder(
-                            Color.primary.opacity(palette.isDark ? 0.07 : 0.045),
-                            lineWidth: 0.5
+
+                if showBackendStrip {
+                    Menu {
+                        Button {
+                            onBackendFilterChange(.all)
+                        } label: {
+                            HStack {
+                                Text(L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"))
+                                if appState.backendFilter == .all {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        Button {
+                            onBackendFilterChange(.axon)
+                        } label: {
+                            HStack {
+                                Text(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"))
+                                if appState.backendFilter == .axon {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        Button {
+                            onBackendFilterChange(.tmux)
+                        } label: {
+                            HStack {
+                                Text(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"))
+                                if appState.backendFilter == .tmux {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: appState.backendFilter == .axon ? "bolt.horizontal.fill" : "line.3.horizontal.decrease")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(backendLabel)
+                                .font(.system(size: 10.5, weight: isBackendFiltered ? .semibold : .medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 7, weight: .semibold))
+                                .opacity(0.65)
+                        }
+                        .foregroundStyle(
+                            isBackendFiltered
+                                ? palette.borderFocusSidebar.swiftUIColor
+                                : palette.textSecondary.swiftUIColor
                         )
-                )
+                        .padding(.horizontal, 7)
+                        .frame(height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(
+                                    isBackendFiltered
+                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
+                                        : Color.primary.opacity(palette.isDark ? 0.08 : 0.045)
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(L10n.s("筛选后端来源 (AXON / tmux)", "Filter backend (AXON / tmux)"))
+                }
             }
 
             if !appState.hostFilter.isEmpty || appState.peekHidden {
@@ -432,56 +462,7 @@ public struct SidebarView: View {
         }
         .padding(.horizontal, 10)
         .padding(.top, 2)
-        .padding(.bottom, 6)
-    }
-
-    private func backendFilterButton(
-        label: String,
-        count: Int?,
-        isAxonAccent: Bool,
-        active: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let activeTextColor: Color = isAxonAccent
-            ? palette.borderFocusSidebar.swiftUIColor
-            : palette.textPrimary.swiftUIColor
-        return Button(action: action) {
-            HStack(spacing: 3) {
-                Text(label)
-                    .font(.system(size: 10, weight: active ? .bold : .medium, design: isAxonAccent || label == "tmux" ? .monospaced : .default))
-                    .foregroundStyle(active ? activeTextColor : palette.textSecondary.swiftUIColor)
-                if let count {
-                    Text("\(count)")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(
-                            active && isAxonAccent
-                                ? palette.borderFocusSidebar.swiftUIColor
-                                : palette.textMuted.swiftUIColor
-                        )
-                        .contentTransition(.numericText())
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 20)
-            .background(
-                Group {
-                    if active {
-                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                            .fill(
-                                isAxonAccent
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
-                                    : (palette.isDark ? Color.white.opacity(0.13) : Color.white.opacity(0.92))
-                            )
-                            .matchedGeometryEffect(id: "backendFilterPill", in: backendFilterNS)
-                    } else {
-                        Color.clear
-                    }
-                }
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-        }
-        .buttonStyle(.plain)
+        .padding(.bottom, 7)
     }
 
     private func segmentedFilterButton(
@@ -505,34 +486,21 @@ public struct SidebarView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 24)
+            .frame(height: 22)
             .background(
                 Group {
                     if active {
-                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                             .fill(
                                 palette.isDark
-                                    ? Color.white.opacity(0.14)
+                                    ? Color.white.opacity(0.15)
                                     : Color.white.opacity(0.96)
                             )
                             .shadow(
                                 color: palette.isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.085),
-                                radius: 2.5,
+                                radius: 2,
                                 x: 0,
-                                y: 1
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                    .strokeBorder(
-                                        LinearGradient(
-                                            colors: palette.isDark
-                                                ? [Color.white.opacity(0.20), Color.black.opacity(0.22)]
-                                                : [Color.white.opacity(0.95), Color.black.opacity(0.08)],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        ),
-                                        lineWidth: 0.5
-                                    )
+                                y: 0.8
                             )
                             .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
                     } else {
@@ -540,7 +508,7 @@ public struct SidebarView: View {
                     }
                 }
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -549,18 +517,20 @@ public struct SidebarView: View {
 
     private func treeScrollView(projection: SidebarProjection) -> some View {
         ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 if !projection.pinnedItems.isEmpty {
                     sectionHeader(
                         title: L10n.s("置顶", "PINNED"),
                         icon: "pin.fill",
                         meta: "\(projection.pinnedItems.count)",
                         color: palette.textMuted.swiftUIColor.opacity(0.82),
-                        topPadding: 4
+                        topPadding: 6
                     )
-                    ForEach(projection.pinnedItems) { projected in
+                    ForEach(Array(projection.pinnedItems.enumerated()), id: \.element.id) { idx, projected in
                         let rowID = "pin:\(projected.id)"
                         let isSelected = navModel.selectedRowID == rowID
+                        let isLast = idx == projection.pinnedItems.count - 1
+                        let nextIsSelected = !isLast && navModel.selectedRowID == "pin:\(projection.pinnedItems[idx + 1].id)"
                         AgentRowView(
                             projected: projected,
                             palette: palette,
@@ -570,6 +540,7 @@ public struct SidebarView: View {
                             includeHost: true,
                             indented: false,
                             showSubtitle: true,
+                            showBottomDivider: !isLast && !nextIsSelected,
                             onSelect: { onSelectRow(rowID) },
                             onCommit: { onCommitItem(projected.item) }
                         )
@@ -589,11 +560,13 @@ public struct SidebarView: View {
                             title: statusSectionTitle(group.state),
                             meta: "\(group.items.count)",
                             color: statusSectionColor(group.state),
-                            topPadding: index == 0 && projection.pinnedItems.isEmpty ? 4 : 10
+                            topPadding: index == 0 && projection.pinnedItems.isEmpty ? 6 : 12
                         )
-                        ForEach(group.items) { projected in
+                        ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, projected in
                             let rowID = "sitem:\(projected.id)"
                             let isSelected = navModel.selectedRowID == rowID
+                            let isLast = idx == group.items.count - 1
+                            let nextIsSelected = !isLast && navModel.selectedRowID == "sitem:\(group.items[idx + 1].id)"
                             AgentRowView(
                                 projected: projected,
                                 palette: palette,
@@ -603,6 +576,7 @@ public struct SidebarView: View {
                                 includeHost: true,
                                 indented: false,
                                 showSubtitle: true,
+                                showBottomDivider: !isLast && !nextIsSelected,
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
@@ -618,7 +592,7 @@ public struct SidebarView: View {
                     sectionHeader(
                         title: L10n.s("工作区", "WORKSPACES"),
                         color: palette.textMuted.swiftUIColor.opacity(0.82),
-                        topPadding: projection.pinnedItems.isEmpty ? 4 : 6
+                        topPadding: projection.pinnedItems.isEmpty ? 6 : 8
                     )
 
                     ForEach(Array(projection.hostGroups.enumerated()), id: \.element.id) { hIndex, host in
@@ -634,7 +608,7 @@ public struct SidebarView: View {
                             onToggle: { onToggleHost(host.id) },
                             onNewSession: { onNewSessionForHost(host.host) }
                         )
-                        .padding(.top, hIndex == 0 ? 0 : 6)
+                        .padding(.top, hIndex == 0 ? 0 : 8)
                         .background {
                             if isHostSelected {
                                 RowScrollIntoViewAnchor(rowID: hostRowID)
@@ -643,8 +617,8 @@ public struct SidebarView: View {
                         .id(hostRowID)
 
                         if !host.isCollapsed && !host.sessions.isEmpty {
-                            VStack(alignment: .leading, spacing: 1) {
-                                ForEach(host.sessions) { session in
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(host.sessions.enumerated()), id: \.element.id) { sIndex, session in
                                     let sessRowID = "session:\(session.id)"
                                     let isSessSelected = navModel.selectedRowID == sessRowID
                                     SidebarSessionRow(
@@ -656,6 +630,7 @@ public struct SidebarView: View {
                                         onToggle: { onToggleSession(session.id) },
                                         onNewWindow: { onNewWindowForSession(session) }
                                     )
+                                    .padding(.top, sIndex == 0 ? 1 : 4)
                                     .background {
                                         if isSessSelected {
                                             RowScrollIntoViewAnchor(rowID: sessRowID)
@@ -664,10 +639,12 @@ public struct SidebarView: View {
                                     .id(sessRowID)
 
                                     if !session.isCollapsed && !session.items.isEmpty {
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            ForEach(session.items) { projected in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            ForEach(Array(session.items.enumerated()), id: \.element.id) { idx, projected in
                                                 let itemRowID = "item:\(projected.id)"
                                                 let isItemSelected = navModel.selectedRowID == itemRowID
+                                                let isLast = idx == session.items.count - 1
+                                                let nextIsSelected = !isLast && navModel.selectedRowID == "item:\(session.items[idx + 1].id)"
                                                 AgentRowView(
                                                     projected: projected,
                                                     palette: palette,
@@ -677,6 +654,7 @@ public struct SidebarView: View {
                                                     includeHost: false,
                                                     indented: true,
                                                     showSubtitle: false,
+                                                    showBottomDivider: !isLast && !nextIsSelected,
                                                     onSelect: { onSelectRow(itemRowID) },
                                                     onCommit: { onCommitItem(projected.item) }
                                                 )
@@ -687,13 +665,6 @@ public struct SidebarView: View {
                                                 }
                                                 .id(itemRowID)
                                             }
-                                        }
-                                        .overlay(alignment: .leading) {
-                                            Rectangle()
-                                                .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.35 : 0.45))
-                                                .frame(width: 1)
-                                                .padding(.leading, 15)
-                                                .padding(.vertical, 3)
                                         }
                                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                                     }
@@ -924,43 +895,62 @@ private struct SidebarHostRow: View {
 
     @State private var isHovered = false
 
+    private var isActiveAccentSelected: Bool {
+        isSelected && isSidebarFocused && !host.isHidden
+    }
+
+    private var accentUsesDarkInk: Bool {
+        let c = palette.borderFocusSidebar
+        let lum = (0.299 * Double(c.red) + 0.587 * Double(c.green) + 0.114 * Double(c.blue)) / 255.0
+        return lum > 0.62
+    }
+
+    private var activePrimaryForeground: Color {
+        accentUsesDarkInk ? Color.black.opacity(0.90) : Color.white
+    }
+
+    private var activeSecondaryForeground: Color {
+        accentUsesDarkInk ? Color.black.opacity(0.68) : Color.white.opacity(0.80)
+    }
+
     var body: some View {
         let hostTag: String = {
             if host.host.local { return "local" }
             if host.host.effectiveTransport == NekoxConfig.transportMosh { return "mosh" }
             return "ssh"
         }()
+        let activeAccent = isActiveAccentSelected
 
         HStack(spacing: 5.5) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.72))
+                .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.72))
                 .rotationEffect(.degrees(host.isCollapsed ? 0 : 90))
                 .animation(.snappy(duration: 0.20), value: host.isCollapsed)
                 .frame(width: 9, height: 9)
 
             Image(systemName: host.host.local ? "laptopcomputer" : "server.rack")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.88))
+                .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor.opacity(0.88))
                 .frame(width: 14)
 
             Circle()
                 .fill(
                     host.online
-                        ? palette.stateDone.swiftUIColor
-                        : palette.textMuted.swiftUIColor.opacity(0.45)
+                        ? (activeAccent ? (accentUsesDarkInk ? Color.black.opacity(0.72) : Color.white.opacity(0.92)) : palette.stateDone.swiftUIColor)
+                        : (activeAccent ? activeSecondaryForeground.opacity(0.55) : palette.textMuted.swiftUIColor.opacity(0.45))
                 )
                 .frame(width: 5, height: 5)
 
             Text(host.host.effectiveLabel)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
+                .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
 
             if sidebarWidth >= 245 {
                 Text(hostTag)
                     .font(.system(size: 9.5, weight: .regular))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.65))
+                    .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.65))
                     .fixedSize()
             }
 
@@ -969,11 +959,15 @@ private struct SidebarHostRow: View {
             Button(action: onNewSession) {
                 Image(systemName: "plus")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                    .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor)
                     .frame(width: 18, height: 18)
                     .background(
                         RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
+                            .fill(
+                                activeAccent
+                                    ? (accentUsesDarkInk ? Color.black.opacity(0.12) : Color.white.opacity(0.22))
+                                    : Color.primary.opacity(palette.isDark ? 0.10 : 0.07)
+                            )
                     )
             }
             .buttonStyle(.plain)
@@ -987,12 +981,12 @@ private struct SidebarHostRow: View {
             } else if host.totalItemCount > 0 {
                 Text("\(host.totalItemCount)")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.82))
+                    .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.82))
                     .fixedSize()
             } else if host.seen && !host.online {
                 Text("offline")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(palette.stateDanger.swiftUIColor.opacity(0.80))
+                    .foregroundStyle(activeAccent ? activePrimaryForeground : palette.stateDanger.swiftUIColor.opacity(0.80))
                     .fixedSize()
             }
         }
@@ -1001,27 +995,27 @@ private struct SidebarHostRow: View {
         .frame(minHeight: 28)
         .background {
             if isSelected {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                     .fill(
-                        isSidebarFocused
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.25 : 0.14)
-                            : Color.primary.opacity(palette.isDark ? 0.09 : 0.06)
+                        activeAccent
+                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.88 : 0.94)
+                            : Color.primary.opacity(palette.isDark ? 0.14 : 0.095)
                     )
             } else if isHovered {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(palette.isDark ? 0.05 : 0.038))
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.045))
             }
         }
         .overlay {
             if host.isHidden {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                     .strokeBorder(
                         isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
                         style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                     )
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
         .animation(.snappy(duration: 0.18), value: isSelected)
         .animation(.easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
@@ -1047,11 +1041,31 @@ private struct SidebarSessionRow: View {
 
     @State private var isHovered = false
 
+    private var isActiveAccentSelected: Bool {
+        isSelected && isSidebarFocused && !session.isHidden
+    }
+
+    private var accentUsesDarkInk: Bool {
+        let c = palette.borderFocusSidebar
+        let lum = (0.299 * Double(c.red) + 0.587 * Double(c.green) + 0.114 * Double(c.blue)) / 255.0
+        return lum > 0.62
+    }
+
+    private var activePrimaryForeground: Color {
+        accentUsesDarkInk ? Color.black.opacity(0.90) : Color.white
+    }
+
+    private var activeSecondaryForeground: Color {
+        accentUsesDarkInk ? Color.black.opacity(0.68) : Color.white.opacity(0.80)
+    }
+
     var body: some View {
+        let activeAccent = isActiveAccentSelected
+
         HStack(spacing: 5) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 7.5, weight: .semibold))
-                .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.65))
+                .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.65))
                 .rotationEffect(.degrees(session.isCollapsed ? 0 : 90))
                 .animation(.snappy(duration: 0.20), value: session.isCollapsed)
                 .frame(width: 9, height: 9)
@@ -1059,32 +1073,38 @@ private struct SidebarSessionRow: View {
             Image(systemName: session.isAxon ? "bolt.horizontal.fill" : "folder")
                 .font(.system(size: session.isAxon ? 9 : 9.5, weight: .medium))
                 .foregroundStyle(
-                    session.isAxon
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.90)
-                        : palette.textMuted.swiftUIColor.opacity(0.75)
+                    activeAccent
+                        ? activePrimaryForeground
+                        : (session.isAxon
+                            ? palette.borderFocusSidebar.swiftUIColor.opacity(0.90)
+                            : palette.textMuted.swiftUIColor.opacity(0.75))
                 )
 
             Text(session.name)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
             Text(session.isAxon ? "AXON" : "tmux")
                 .font(.system(size: 8, weight: session.isAxon ? .bold : .medium, design: .monospaced))
                 .foregroundStyle(
-                    session.isAxon
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : palette.textMuted.swiftUIColor.opacity(0.78)
+                    activeAccent
+                        ? activeSecondaryForeground
+                        : (session.isAxon
+                            ? palette.borderFocusSidebar.swiftUIColor
+                            : palette.textMuted.swiftUIColor.opacity(0.78))
                 )
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(
                     Capsule(style: .continuous)
                         .fill(
-                            session.isAxon
-                                ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
-                                : Color.primary.opacity(palette.isDark ? 0.07 : 0.045)
+                            activeAccent
+                                ? (accentUsesDarkInk ? Color.black.opacity(0.10) : Color.white.opacity(0.20))
+                                : (session.isAxon
+                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
+                                    : Color.primary.opacity(palette.isDark ? 0.07 : 0.045))
                         )
                 )
                 .fixedSize()
@@ -1094,11 +1114,15 @@ private struct SidebarSessionRow: View {
             Button(action: onNewWindow) {
                 Image(systemName: "plus")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                    .foregroundStyle(activeAccent ? activePrimaryForeground : palette.textSecondary.swiftUIColor)
                     .frame(width: 17, height: 17)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
+                            .fill(
+                                activeAccent
+                                    ? (accentUsesDarkInk ? Color.black.opacity(0.12) : Color.white.opacity(0.22))
+                                    : Color.primary.opacity(palette.isDark ? 0.10 : 0.07)
+                            )
                     )
             }
             .buttonStyle(.plain)
@@ -1112,7 +1136,7 @@ private struct SidebarSessionRow: View {
             } else {
                 Text("\(session.items.count)")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.70))
+                    .foregroundStyle(activeAccent ? activeSecondaryForeground : palette.textMuted.swiftUIColor.opacity(0.70))
                     .fixedSize()
             }
         }
@@ -1122,27 +1146,27 @@ private struct SidebarSessionRow: View {
         .frame(minHeight: 24)
         .background {
             if isSelected {
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
-                        isSidebarFocused
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.25 : 0.14)
-                            : Color.primary.opacity(palette.isDark ? 0.09 : 0.06)
+                        activeAccent
+                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.88 : 0.94)
+                            : Color.primary.opacity(palette.isDark ? 0.14 : 0.095)
                     )
             } else if isHovered {
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(Color.primary.opacity(palette.isDark ? 0.05 : 0.038))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.045))
             }
         }
         .overlay {
             if session.isHidden {
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(
                         isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
                         style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                     )
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .animation(.snappy(duration: 0.18), value: isSelected)
         .animation(.easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in

@@ -361,6 +361,34 @@ private final class HoverLinkPillView: NSView {
     }
 }
 
+private final class SidebarFocusDimView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.75
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    func configure(palette: NekoxThemePalette) {
+        let fill: NSColor = palette.isDark
+            ? NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: 0.36)
+            : NSColor(srgbRed: 0.46, green: 0.48, blue: 0.52, alpha: 0.24)
+        layer?.backgroundColor = fill.cgColor
+        layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.85).cgColor
+    }
+}
+
 private final class EmptyStagePlaceholderView: NSView {
     private let titleLabel = NSTextField(labelWithString: "没有打开的终端 Tab")
     private let hintLabel = NSTextField(labelWithString: "⌘T 新建本机原生终端  ·  ⌥H 返回侧栏")
@@ -406,6 +434,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         didSet {
             if oldValue != focusZone {
                 refreshTabBar()
+                updateFocusDimming(animated: true)
             }
         }
     }
@@ -434,6 +463,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
     private let stageHost = NSView()
+    private let focusDimView = SidebarFocusDimView()
     private let loadingOverlay = LoadingOverlayView()
     private let reconnectingPill = ReconnectingPillView()
     private let hoverLinkPill = HoverLinkPillView()
@@ -441,6 +471,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?
     private var overlayAnimationGeneration: UInt64 = 0
+    private var dimAnimationGeneration: UInt64 = 0
 
     private var paneContainers: [UUID: SplitPaneContainerView] = [:]
     private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
@@ -508,6 +539,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         installClickFocusMonitor()
         applyTheme()
         refreshUI()
+        updateFocusDimming(animated: false)
     }
 
     override public func viewDidLayout() {
@@ -697,6 +729,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         view.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = NSColor.clear.cgColor
+        focusDimView.configure(palette: palette)
         emptyPlaceholder.applyPalette(palette)
         for card in singlePaneCards.values {
             card.applyPalette(palette)
@@ -705,6 +738,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         hoverLinkPill.configure(url: currentHoverURL, palette: palette)
         updateActivePaneStyles()
         updateLoadingOverlay()
+        updateFocusDimming(animated: false)
         refreshTabBar()
     }
 
@@ -807,6 +841,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         stageHost.wantsLayer = true
         stageHost.layer?.masksToBounds = true
         stageHost.translatesAutoresizingMaskIntoConstraints = false
+        focusDimView.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.layer?.cornerRadius = 10
         loadingOverlay.layer?.masksToBounds = true
@@ -825,6 +860,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         view.addSubview(headerContainer)
         view.addSubview(stageHost)
+        view.addSubview(focusDimView)
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
         view.addSubview(reconnectingPill)
@@ -841,6 +877,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
             stageHost.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
             stageHost.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6),
+
+            focusDimView.topAnchor.constraint(equalTo: stageHost.topAnchor),
+            focusDimView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+            focusDimView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+            focusDimView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
 
             emptyPlaceholder.topAnchor.constraint(equalTo: stageHost.topAnchor),
             emptyPlaceholder.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
@@ -899,6 +940,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             reconnectingPill.isHidden = true
             currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
+            updateFocusDimming(animated: false)
             return
         }
 
@@ -931,7 +973,16 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 card.isHidden = true
             }
             if let root = tab.splitTree?.root {
-                if mountedTabID != tab.id || mountedLocalRoot != root {
+                let effectiveRoot: SplitNode<UUID> = {
+                    if let zoomed = tab.zoomedLocalPaneID,
+                       (tab.splitTree?.paneCount ?? 0) > 1,
+                       root.contains(zoomed)
+                    {
+                        return .leaf(zoomed)
+                    }
+                    return root
+                }()
+                if mountedTabID != tab.id || mountedLocalRoot != effectiveRoot {
                     if let oldSplit = activeSplitRootView {
                         detachedSplitForFade = oldSplit
                         activeSplitRootView = nil
@@ -942,7 +993,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         }
                     }
                     pruneOrphanPaneContainers()
-                    if let rootView = buildSplitView(from: root, in: tab) {
+                    if let rootView = buildSplitView(from: effectiveRoot, in: tab) {
                         rootView.wantsLayer = true
                         rootView.translatesAutoresizingMaskIntoConstraints = false
                         stageHost.addSubview(rootView)
@@ -966,7 +1017,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     }
                     mountedTabID = tab.id
                     mountedSlotID = nil
-                    mountedLocalRoot = root
+                    mountedLocalRoot = effectiveRoot
                     mountedTmuxRoot = nil
                 }
                 incomingStageView = activeSplitRootView
@@ -978,8 +1029,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
                     card.isHidden = true
                 }
+                let effectiveRoot: SplitNode<String> = {
+                    if let zoomed = tab.zoomedRemotePaneID, tmuxTree.root.contains(zoomed) {
+                        return .leaf(zoomed)
+                    }
+                    return tmuxTree.root
+                }()
                 let sameStructure = mountedTabID == tab.id
-                    && (mountedTmuxRoot?.hasSameStructure(as: tmuxTree.root) ?? false)
+                    && (mountedTmuxRoot?.hasSameStructure(as: effectiveRoot) ?? false)
                     && activeSplitRootView != nil
                 if !sameStructure {
                     if let oldSplit = activeSplitRootView {
@@ -992,7 +1049,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         }
                     }
                     pruneOrphanTmuxPaneContainers()
-                    if let rootView = buildTmuxSplitView(from: tmuxTree.root, in: tab) {
+                    if let rootView = buildTmuxSplitView(from: effectiveRoot, in: tab) {
                         rootView.wantsLayer = true
                         rootView.translatesAutoresizingMaskIntoConstraints = false
                         stageHost.addSubview(rootView)
@@ -1017,13 +1074,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     mountedTabID = tab.id
                     mountedSlotID = nil
                     mountedLocalRoot = nil
-                    mountedTmuxRoot = tmuxTree.root
+                    mountedTmuxRoot = effectiveRoot
                 } else if view.window?.inLiveResize != true,
+                          case .split = effectiveRoot,
                           let existingRoot = activeSplitRootView,
-                          (mountedTmuxRoot?.hasMateriallyDifferentRatios(from: tmuxTree.root, tolerance: 0.035) ?? false)
+                          (mountedTmuxRoot?.hasMateriallyDifferentRatios(from: effectiveRoot, tolerance: 0.035) ?? false)
                 {
-                    updateSplitDividerRatios(in: existingRoot, from: tmuxTree.root)
-                    mountedTmuxRoot = tmuxTree.root
+                    updateSplitDividerRatios(in: existingRoot, from: effectiveRoot)
+                    mountedTmuxRoot = effectiveRoot
                 }
                 incomingStageView = activeSplitRootView
                 updateActivePaneStyles()
@@ -1116,6 +1174,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
         updateLoadingOverlay()
+        updateFocusDimming(animated: false)
 
         if didChangeTab {
             onActiveTabChanged?(tab)
@@ -1739,6 +1798,45 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         for id in deadIDs {
             singlePaneCards.removeValue(forKey: id)
         }
+    }
+
+    private func updateFocusDimming(animated: Bool) {
+        guard isViewLoaded else { return }
+        let shouldDim = (focusZone == .sidebar) && (pool.activeTab != nil)
+        let targetDimAlpha: CGFloat = shouldDim ? 1.0 : 0.0
+        let targetStageAlpha: CGFloat = shouldDim ? 0.80 : 1.0
+
+        dimAnimationGeneration &+= 1
+        let gen = dimAnimationGeneration
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if !animated || reduceMotion {
+            focusDimView.alphaValue = targetDimAlpha
+            focusDimView.isHidden = !shouldDim
+            stageHost.alphaValue = targetStageAlpha
+            return
+        }
+
+        if shouldDim && focusDimView.isHidden {
+            focusDimView.alphaValue = 0.0
+            focusDimView.isHidden = false
+        }
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = shouldDim ? 0.18 : 0.14
+            context.timingFunction = CAMediaTimingFunction(name: shouldDim ? .easeOut : .easeIn)
+            focusDimView.animator().alphaValue = targetDimAlpha
+            stageHost.animator().alphaValue = targetStageAlpha
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.dimAnimationGeneration == gen else { return }
+                if !shouldDim {
+                    self.focusDimView.isHidden = true
+                    self.focusDimView.alphaValue = 0.0
+                    self.stageHost.alphaValue = 1.0
+                }
+            }
+        })
     }
 
     private func updateActivePaneStyles() {

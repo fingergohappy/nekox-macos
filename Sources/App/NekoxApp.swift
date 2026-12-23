@@ -66,11 +66,11 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func splitHorizontalAction(_: Any?) {
-        mainWindowController?.stageViewController.splitFocused(axis: .horizontal)
+        mainWindowController?.performSplit(axis: .horizontal)
     }
 
     @objc private func splitVerticalAction(_: Any?) {
-        mainWindowController?.stageViewController.splitFocused(axis: .vertical)
+        mainWindowController?.performSplit(axis: .vertical)
     }
 
     @objc private func closePaneOrTabAction(_: Any?) {
@@ -183,16 +183,17 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         let splitH = shellMenu.addItem(
             withTitle: L10n.s("左右分屏", "Split Horizontally"),
             action: #selector(splitHorizontalAction(_:)),
-            keyEquivalent: "d"
+            keyEquivalent: "v"
         )
+        splitH.keyEquivalentModifierMask = [.control, .option]
         splitH.target = self
         shortcutMenuItems[.splitHorizontal] = splitH
         let splitV = shellMenu.addItem(
             withTitle: L10n.s("上下分屏", "Split Vertically"),
             action: #selector(splitVerticalAction(_:)),
-            keyEquivalent: "D"
+            keyEquivalent: "s"
         )
-        splitV.keyEquivalentModifierMask = [.command, .shift]
+        splitV.keyEquivalentModifierMask = [.control, .option]
         splitV.target = self
         shortcutMenuItems[.splitVertical] = splitV
         shellMenu.addItem(.separator())

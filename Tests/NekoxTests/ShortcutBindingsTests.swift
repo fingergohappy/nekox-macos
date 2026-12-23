@@ -108,4 +108,51 @@ final class ShortcutBindingsTests: XCTestCase {
             .newLocalTab
         )
     }
+
+    func testVimSplitDefaultBindingsAndOverrideSuppression() throws {
+        let expected: [(ShortcutActionID, String)] = [
+            (.splitHorizontal, "ctrl+opt+v"),
+            (.splitVertical, "ctrl+opt+s"),
+            (.focusSplitLeft, "ctrl+opt+h"),
+            (.focusSplitDown, "ctrl+opt+j"),
+            (.focusSplitUp, "ctrl+opt+k"),
+            (.focusSplitRight, "ctrl+opt+l"),
+            (.closeSplitPane, "ctrl+opt+q"),
+            (.toggleSplitZoom, "ctrl+opt+z"),
+        ]
+        for (action, raw) in expected {
+            let shortcut = try XCTUnwrap(KeyShortcut(parsing: raw))
+            XCTAssertEqual(action.defaultBinding, shortcut, "Default mismatch for \(action.rawValue)")
+        }
+
+        let overridden = ShortcutRegistry(configMap: [
+            "split_horizontal": "cmd+opt+v",
+            "close_split_pane": "ctrl+opt+w",
+        ])
+        XCTAssertEqual(
+            overridden.toConfigMap()["split_horizontal"],
+            "opt+cmd+v"
+        )
+        XCTAssertEqual(
+            overridden.toConfigMap()["close_split_pane"],
+            "ctrl+opt+w"
+        )
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_ANSI_V, mods: [.command, .option], charsIgnoringMods: "v"), zone: .terminal, shortcuts: overridden),
+            .splitHorizontal
+        )
+        XCTAssertNil(
+            FocusRouter.route(snap(kVK_ANSI_V, mods: [.control, .option], charsIgnoringMods: "v"), zone: .terminal, shortcuts: overridden)
+        )
+        XCTAssertNil(
+            FocusRouter.route(snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), zone: .terminal, shortcuts: overridden)
+        )
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_ANSI_W, mods: [.control, .option], charsIgnoringMods: "w"), zone: .terminal, shortcuts: overridden),
+            .closeSplitPane
+        )
+        XCTAssertNil(
+            FocusRouter.route(snap(kVK_ANSI_Q, mods: [.control, .option], charsIgnoringMods: "q"), zone: .terminal, shortcuts: overridden)
+        )
+    }
 }

@@ -149,6 +149,8 @@ public final class ManagedTab: Identifiable {
     public var tmuxPaneSlots: [String: any TmuxSlotHandle] = [:]
     public var previousFocusedTmuxPaneID: String?
     public var needsPostSplitRehydrate: Bool = false
+    public var zoomedLocalPaneID: UUID?
+    public var zoomedRemotePaneID: String?
 
     public init(
         id: UUID = UUID(),
@@ -587,6 +589,7 @@ public final class TabSurfacePool {
         wireLocalSlotCallbacks(newSlot, in: tab)
         tab.localSlots[newSlot.id] = newSlot
         tab.splitTree = tree.splittingFocused(axis: axis, newPaneID: newSlot.id)
+        tab.zoomedLocalPaneID = nil
         tab.title = tab.focusedLocalSlot?.title ?? tab.title
         tab.lastAccessedTick = nextTick()
 
@@ -603,6 +606,7 @@ public final class TabSurfacePool {
               tree.root.contains(paneID)
         else { return }
         if tree.focusedPaneID != paneID {
+            tab.zoomedLocalPaneID = nil
             tab.splitTree = tree.focusing(paneID)
             tab.title = tab.focusedLocalSlot?.title ?? tab.title
             onChange?()
@@ -624,6 +628,9 @@ public final class TabSurfacePool {
         }
 
         tab.splitTree = remainingTree
+        if tab.zoomedLocalPaneID == paneID || remainingTree.paneCount <= 1 {
+            tab.zoomedLocalPaneID = nil
+        }
         tab.title = tab.focusedLocalSlot?.title ?? tab.title
         syncVisibility()
         onChange?()
@@ -732,10 +739,19 @@ public final class TabSurfacePool {
     public func activeSlot(for tab: ManagedTab) -> (any SurfaceSlotHandle)? {
         switch tab.kind {
         case .localNative:
+            if let zoomed = tab.zoomedLocalPaneID, tab.paneCount > 1, let slot = tab.localSlots[zoomed] {
+                return slot
+            }
             return tab.focusedLocalSlot
         case .committedTmux:
+            if let zoomed = tab.zoomedRemotePaneID, tab.paneCount > 1, let slot = tab.tmuxPaneSlots[zoomed] {
+                return slot
+            }
             return tab.focusedTmuxSlot
         case .preview:
+            if let zoomed = tab.zoomedRemotePaneID, tab.paneCount > 1, let slot = tab.tmuxPaneSlots[zoomed] {
+                return slot
+            }
             if let tree = tab.tmuxSplitTree, let slot = tab.tmuxPaneSlots[tree.focusedPaneID] {
                 return slot
             }
@@ -748,13 +764,22 @@ public final class TabSurfacePool {
         guard let tab = activeTab else { return [] }
         switch tab.kind {
         case .localNative:
+            if let zoomed = tab.zoomedLocalPaneID, tab.paneCount > 1, let slot = tab.localSlots[zoomed] {
+                return [slot]
+            }
             return Array(tab.localSlots.values)
         case .committedTmux:
+            if let zoomed = tab.zoomedRemotePaneID, tab.paneCount > 1, let slot = tab.tmuxPaneSlots[zoomed] {
+                return [slot]
+            }
             if !tab.tmuxPaneSlots.isEmpty {
                 return Array(tab.tmuxPaneSlots.values)
             }
             return tab.tmuxSlot.map { [$0] } ?? []
         case .preview:
+            if let zoomed = tab.zoomedRemotePaneID, tab.paneCount > 1, let slot = tab.tmuxPaneSlots[zoomed] {
+                return [slot]
+            }
             if !tab.tmuxPaneSlots.isEmpty {
                 return Array(tab.tmuxPaneSlots.values)
             }
@@ -1008,6 +1033,7 @@ public final class TabSurfacePool {
               tree.root.contains(paneID)
         else { return }
         if tree.focusedPaneID != paneID {
+            tab.zoomedRemotePaneID = nil
             tab.previousFocusedTmuxPaneID = tree.focusedPaneID
             tab.tmuxSplitTree = tree.focusing(paneID)
             if let ccSlot = tab.tmuxPaneSlots[paneID] as? TmuxCCSlot,
@@ -1159,6 +1185,7 @@ public final class TabSurfacePool {
             }
             tab.tmuxPaneSlots.removeAll()
             tab.tmuxSplitTree = nil
+            tab.zoomedRemotePaneID = nil
             tab.needsPostSplitRehydrate = false
             syncVisibility()
             onChange?()
@@ -1233,6 +1260,9 @@ public final class TabSurfacePool {
 
         tab.tmuxPaneSlots = nextSlots
         tab.tmuxSplitTree = SplitTree(root: update.layout.root, focusedPaneID: chosenFocus)
+        if let zoomed = tab.zoomedRemotePaneID, !leafSet.contains(zoomed) {
+            tab.zoomedRemotePaneID = nil
+        }
 
         let sameStructure = (previousRoot?.hasSameStructure(as: update.layout.root) ?? false) && previousPaneIDs == leafSet
         let ratioChanged = previousRoot?.hasMateriallyDifferentRatios(from: update.layout.root, tolerance: 0.03) ?? true
@@ -1310,6 +1340,7 @@ public final class TabSurfacePool {
                     }
                     tab.tmuxPaneSlots.removeAll()
                     tab.tmuxSplitTree = nil
+                    tab.zoomedRemotePaneID = nil
                     didChangeAny = true
                 }
                 continue
@@ -1373,6 +1404,9 @@ public final class TabSurfacePool {
 
             tab.tmuxPaneSlots = nextSlots
             tab.tmuxSplitTree = SplitTree(root: targetTree.root, focusedPaneID: chosenFocus)
+            if let zoomed = tab.zoomedRemotePaneID, !leafSet.contains(zoomed) {
+                tab.zoomedRemotePaneID = nil
+            }
 
             let sameStructure = (previousRoot?.hasSameStructure(as: targetTree.root) ?? false) && previousPaneIDs == leafSet
             let ratioChanged = previousRoot?.hasMateriallyDifferentRatios(from: targetTree.root, tolerance: 0.03) ?? true
@@ -1403,6 +1437,7 @@ public final class TabSurfacePool {
         }
         tab.tmuxPaneSlots.removeAll()
         tab.tmuxSplitTree = nil
+        tab.zoomedRemotePaneID = nil
         tab.tmuxLayout = nil
         tab.tmuxWindowID = nil
         tab.previousFocusedTmuxPaneID = nil
@@ -1417,6 +1452,7 @@ public final class TabSurfacePool {
         }
         tab.tmuxPaneSlots.removeAll()
         tab.tmuxSplitTree = nil
+        tab.zoomedRemotePaneID = nil
         tab.tmuxLayout = nil
         tab.tmuxWindowID = nil
         tab.previousFocusedTmuxPaneID = nil

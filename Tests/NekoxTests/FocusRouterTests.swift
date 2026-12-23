@@ -40,6 +40,14 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_RightArrow, mods: [.command, .numericPad, .function]), .nextTab),
             (snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), .splitHorizontal),
             (snap(kVK_ANSI_D, mods: [.command, .shift], charsIgnoringMods: "D"), .splitVertical),
+            (snap(kVK_ANSI_V, mods: [.control, .option], charsIgnoringMods: "v"), .splitHorizontal),
+            (snap(kVK_ANSI_S, mods: [.control, .option], charsIgnoringMods: "s"), .splitVertical),
+            (snap(kVK_ANSI_H, mods: [.control, .option], charsIgnoringMods: "h"), .focusSplitLeft),
+            (snap(kVK_ANSI_J, mods: [.control, .option], charsIgnoringMods: "j"), .focusSplitDown),
+            (snap(kVK_ANSI_K, mods: [.control, .option], charsIgnoringMods: "k"), .focusSplitUp),
+            (snap(kVK_ANSI_L, mods: [.control, .option], charsIgnoringMods: "l"), .focusSplitRight),
+            (snap(kVK_ANSI_Q, mods: [.control, .option], charsIgnoringMods: "q"), .closeSplitPane),
+            (snap(kVK_ANSI_Z, mods: [.control, .option], charsIgnoringMods: "z"), .toggleSplitZoom),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),
             (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .openSearchPalette),
             (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .openAttentionQueue),
@@ -163,15 +171,12 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertNil(FocusRouter.route(snap(kVK_F8), zone: .terminal))
         XCTAssertNil(FocusRouter.route(snap(kVK_F8, mods: [.shift]), zone: .terminal))
 
-        // Ctrl+Option+H/J/K/L and Ctrl+Option+V/S (reserved for user tmux)
+        // Unbound Ctrl+Option keys continue passing through to terminal/tmux.
         let ctrlOpt: NSEvent.ModifierFlags = [.control, .option]
         for (code, ch) in [
-            (kVK_ANSI_H, "h"),
-            (kVK_ANSI_J, "j"),
-            (kVK_ANSI_K, "k"),
-            (kVK_ANSI_L, "l"),
-            (kVK_ANSI_V, "v"),
-            (kVK_ANSI_S, "s"),
+            (kVK_ANSI_F, "f"),
+            (kVK_ANSI_G, "g"),
+            (kVK_ANSI_O, "o"),
         ] {
             XCTAssertNil(FocusRouter.route(snap(code, mods: ctrlOpt, charsIgnoringMods: ch), zone: .terminal))
         }

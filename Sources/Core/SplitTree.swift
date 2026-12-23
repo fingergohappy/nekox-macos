@@ -12,6 +12,13 @@ public enum SplitDirection: Sendable, Equatable {
     case previous
 }
 
+public enum SplitCardinalDirection: Sendable, Equatable {
+    case left
+    case right
+    case up
+    case down
+}
+
 public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable {
     case leaf(PaneID)
     case split(axis: SplitAxis, ratio: Double, first: SplitNode<PaneID>, second: SplitNode<PaneID>)
@@ -86,6 +93,34 @@ public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable
                 return (.split(axis: existingAxis, ratio: existingRatio, first: first, second: right.node), true)
             }
             return (self, false)
+        }
+    }
+
+    fileprivate func leafRects(
+        in rect: (x: Double, y: Double, w: Double, h: Double)
+    ) -> [PaneID: (x: Double, y: Double, w: Double, h: Double)] {
+        switch self {
+        case let .leaf(id):
+            return [id: rect]
+        case let .split(axis, ratio, first, second):
+            let clamped = min(max(ratio, 0.05), 0.95)
+            let firstRect: (x: Double, y: Double, w: Double, h: Double)
+            let secondRect: (x: Double, y: Double, w: Double, h: Double)
+            switch axis {
+            case .horizontal:
+                let fw = rect.w * clamped
+                firstRect = (rect.x, rect.y, fw, rect.h)
+                secondRect = (rect.x + fw, rect.y, rect.w - fw, rect.h)
+            case .vertical:
+                let fh = rect.h * clamped
+                firstRect = (rect.x, rect.y, rect.w, fh)
+                secondRect = (rect.x, rect.y + fh, rect.w, rect.h - fh)
+            }
+            var result = first.leafRects(in: firstRect)
+            for (k, v) in second.leafRects(in: secondRect) {
+                result[k] = v
+            }
+            return result
         }
     }
 
@@ -173,6 +208,62 @@ public struct SplitTree<PaneID: Hashable & Sendable>: Sendable, Equatable {
             (currentIndex - 1 + ids.count) % ids.count
         }
         return SplitTree(root: root, focusedPaneID: ids[nextIndex])
+    }
+
+    public func neighborPane(in direction: SplitCardinalDirection) -> PaneID? {
+        let rects = root.leafRects(in: (x: 0, y: 0, w: 1, h: 1))
+        guard rects.count > 1, let origin = rects[focusedPaneID] else { return nil }
+        let eps = 1e-6
+        let originCenterX = origin.x + origin.w * 0.5
+        let originCenterY = origin.y + origin.h * 0.5
+
+        var bestCandidate: (id: PaneID, gap: Double, negOverlap: Double, centerDist: Double)?
+
+        for (candidateID, rect) in rects where candidateID != focusedPaneID {
+            let gap: Double
+            let overlap: Double
+            let centerDist: Double
+
+            switch direction {
+            case .left:
+                guard rect.x + rect.w <= origin.x + eps else { continue }
+                gap = max(0, origin.x - (rect.x + rect.w))
+                overlap = min(origin.y + origin.h, rect.y + rect.h) - max(origin.y, rect.y)
+                centerDist = abs((rect.y + rect.h * 0.5) - originCenterY)
+            case .right:
+                guard rect.x >= origin.x + origin.w - eps else { continue }
+                gap = max(0, rect.x - (origin.x + origin.w))
+                overlap = min(origin.y + origin.h, rect.y + rect.h) - max(origin.y, rect.y)
+                centerDist = abs((rect.y + rect.h * 0.5) - originCenterY)
+            case .up:
+                guard rect.y + rect.h <= origin.y + eps else { continue }
+                gap = max(0, origin.y - (rect.y + rect.h))
+                overlap = min(origin.x + origin.w, rect.x + rect.w) - max(origin.x, rect.x)
+                centerDist = abs((rect.x + rect.w * 0.5) - originCenterX)
+            case .down:
+                guard rect.y >= origin.y + origin.h - eps else { continue }
+                gap = max(0, rect.y - (origin.y + origin.h))
+                overlap = min(origin.x + origin.w, rect.x + rect.w) - max(origin.x, rect.x)
+                centerDist = abs((rect.x + rect.w * 0.5) - originCenterX)
+            }
+
+            let negOverlap = -max(0, overlap)
+            let candidate = (id: candidateID, gap: gap, negOverlap: negOverlap, centerDist: centerDist)
+            if let current = bestCandidate {
+                let gapBetter = candidate.gap + eps < current.gap
+                let gapTie = abs(candidate.gap - current.gap) <= eps
+                let overlapBetter = candidate.negOverlap + eps < current.negOverlap
+                let overlapTie = abs(candidate.negOverlap - current.negOverlap) <= eps
+                let distBetter = candidate.centerDist + eps < current.centerDist
+                if gapBetter || (gapTie && (overlapBetter || (overlapTie && distBetter))) {
+                    bestCandidate = candidate
+                }
+            } else {
+                bestCandidate = candidate
+            }
+        }
+
+        return bestCandidate?.id
     }
 
     /// Closes the currently focused pane. Returns `nil` when closing the last pane.

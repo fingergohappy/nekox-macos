@@ -49,6 +49,12 @@ public enum FocusAction: Equatable, Sendable {
     case selectTab(Int) // 0-based (Cmd+1 -> 0 .. Cmd+9 -> 8)
     case splitHorizontal
     case splitVertical
+    case focusSplitLeft
+    case focusSplitDown
+    case focusSplitUp
+    case focusSplitRight
+    case closeSplitPane
+    case toggleSplitZoom
     case openSearchPalette
     case openAttentionQueue
     case openSettings
@@ -269,6 +275,19 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_LeftBracket || lowerChar == "[" { return .shrinkSidebar }
             if keyCode == kVK_ANSI_RightBracket || lowerChar == "]" { return .widenSidebar }
             if keyCode == kVK_ANSI_Equal || lowerChar == "=" { return .resetSidebarWidth }
+            return nil
+        }
+
+        // Ctrl+Option+<key> (tmux/vim-aligned split controls)
+        if mods == [.control, .option] {
+            if keyCode == kVK_ANSI_V || lowerChar == "v" { return .splitHorizontal }
+            if keyCode == kVK_ANSI_S || lowerChar == "s" { return .splitVertical }
+            if keyCode == kVK_ANSI_H || lowerChar == "h" { return .focusSplitLeft }
+            if keyCode == kVK_ANSI_J || lowerChar == "j" { return .focusSplitDown }
+            if keyCode == kVK_ANSI_K || lowerChar == "k" { return .focusSplitUp }
+            if keyCode == kVK_ANSI_L || lowerChar == "l" { return .focusSplitRight }
+            if keyCode == kVK_ANSI_Q || lowerChar == "q" { return .closeSplitPane }
+            if keyCode == kVK_ANSI_Z || lowerChar == "z" { return .toggleSplitZoom }
             return nil
         }
 

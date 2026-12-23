@@ -610,6 +610,169 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    public func performSplit(axis: SplitAxis) {
+        if let tab = tabPool.activeTab,
+           tab.kind != .localNative,
+           let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
+           let axonClient = appState.axonClient
+        {
+            let paneKey = slot.target.key
+            let cwd = slot.workingDirectory
+            Task { @MainActor [weak self] in
+                _ = try? await axonClient.splitPane(paneKey: paneKey, axis: axis == .horizontal ? .horizontal : .vertical, cwd: cwd)
+                await self?.appState.refreshNow()
+            }
+        } else if let tab = tabPool.activeTab,
+                  tab.kind != .localNative,
+                  let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+                  let conn = slot.activeCCConnection
+        {
+            let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+            let flag = axis == .horizontal ? "-h" : "-v"
+            Task {
+                await conn.runControlCommand("split-window -t \(activePaneID) \(flag) -c \"#{pane_current_path}\"")
+            }
+        } else {
+            stageViewController.splitFocused(axis: axis)
+        }
+    }
+
+    public func focusSplit(direction: SplitCardinalDirection) {
+        if focusZone == .sidebar {
+            if direction == .right {
+                focusTerminal()
+            }
+            return
+        }
+        guard focusZone == .terminal, let tab = tabPool.activeTab else { return }
+
+        if tab.kind == .localNative {
+            guard let tree = tab.splitTree, let target = tree.neighborPane(in: direction) else { return }
+            tab.zoomedLocalPaneID = nil
+            tabPool.focusLocalPane(paneID: target, in: tab.id)
+            tabPool.syncVisibility()
+            stageViewController.refreshUI()
+            stageViewController.focusActiveTerminal()
+            return
+        }
+
+        let isAxon = (tab.item?.isAxonBacked == true) || (tabPool.activeSlot(for: tab) is AxonTerminalSlot)
+        if isAxon {
+            guard let tree = tab.tmuxSplitTree, let target = tree.neighborPane(in: direction) else { return }
+            tab.zoomedRemotePaneID = nil
+            tabPool.focusTmuxPane(paneID: target, in: tab.id)
+            tabPool.syncVisibility()
+            stageViewController.refreshUI()
+            stageViewController.focusActiveTerminal()
+            syncSidebarSelectionToActiveTab()
+            return
+        }
+
+        let tmuxDirection: TmuxPaneDirection = switch direction {
+        case .left: .left
+        case .right: .right
+        case .up: .up
+        case .down: .down
+        }
+        if let layout = tab.tmuxLayout, let tree = tab.tmuxSplitTree, tree.paneCount > 1 {
+            guard let target = TmuxLayoutParser.neighborPane(from: tree.focusedPaneID, direction: tmuxDirection, in: layout) else {
+                return
+            }
+            tab.zoomedRemotePaneID = nil
+            tabPool.focusTmuxPane(paneID: target, in: tab.id)
+            tabPool.syncVisibility()
+            stageViewController.refreshUI()
+            stageViewController.focusActiveTerminal()
+            syncSidebarSelectionToActiveTab()
+            return
+        }
+        if let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot, let conn = slot.activeCCConnection {
+            let flag: String = switch tmuxDirection {
+            case .left: "-L"
+            case .right: "-R"
+            case .up: "-U"
+            case .down: "-D"
+            }
+            Task { await conn.runControlCommand("select-pane \(flag)") }
+        }
+    }
+
+    public func closeActiveSplitPane() {
+        clearOverlayState()
+        guard let tab = tabPool.activeTab else { return }
+        tab.zoomedLocalPaneID = nil
+        tab.zoomedRemotePaneID = nil
+
+        if tab.kind == .localNative {
+            stageViewController.closeFocusedPaneOrTab()
+            if tabPool.activeTab == nil && focusZone == .terminal {
+                focusSidebar()
+            }
+            refreshAllChrome()
+            return
+        }
+
+        if tab.paneCount > 1 {
+            if let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
+               let axonClient = appState.axonClient
+            {
+                let paneKey = slot.target.key
+                Task { @MainActor [weak self] in
+                    try? await axonClient.closeSplitPane(paneKey: paneKey)
+                    await self?.appState.refreshNow()
+                }
+                return
+            }
+            if let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+               let conn = slot.activeCCConnection
+            {
+                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+                guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
+                Task {
+                    await conn.runControlCommand("kill-pane -t \(activePaneID)")
+                }
+                return
+            }
+        }
+
+        // Single remote pane: safely close the local Tab viewer without killing the remote agent/session.
+        stageViewController.closeFocusedPaneOrTab()
+        if tabPool.activeTab == nil && focusZone == .terminal {
+            focusSidebar()
+        } else {
+            syncSidebarSelectionToActiveTab()
+            refreshAllChrome()
+        }
+    }
+
+    public func toggleActiveSplitZoom() {
+        guard focusZone == .terminal, let tab = tabPool.activeTab else { return }
+        if tab.kind == .localNative {
+            guard let tree = tab.splitTree, tree.paneCount > 1 else { return }
+            tab.zoomedLocalPaneID = (tab.zoomedLocalPaneID == nil) ? tree.focusedPaneID : nil
+            tabPool.syncVisibility()
+            stageViewController.refreshUI()
+            stageViewController.focusActiveTerminal()
+            return
+        }
+        if let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+           let conn = slot.activeCCConnection
+        {
+            let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+            guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
+            Task {
+                await conn.runControlCommand("resize-pane -t \(activePaneID) -Z")
+            }
+            return
+        }
+        if let tree = tab.tmuxSplitTree, tree.paneCount > 1 {
+            tab.zoomedRemotePaneID = (tab.zoomedRemotePaneID == nil) ? tree.focusedPaneID : nil
+            tabPool.syncVisibility()
+            stageViewController.refreshUI()
+            stageViewController.focusActiveTerminal()
+        }
+    }
+
     public func closeFocusedPaneOrTab() {
         if let tab = tabPool.activeTab,
            tab.kind != .localNative,
@@ -619,8 +782,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                let axonClient = appState.axonClient
             {
                 let paneKey = slot.target.key
-                Task {
+                Task { @MainActor [weak self] in
                     try? await axonClient.closeSplitPane(paneKey: paneKey)
+                    await self?.appState.refreshNow()
                 }
                 return
             }
@@ -636,6 +800,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         stageViewController.closeFocusedPaneOrTab()
+        if tabPool.activeTab == nil && focusZone == .terminal {
+            focusSidebar()
+        }
         refreshAllChrome()
     }
 
@@ -1765,53 +1932,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             syncSidebarSelectionToActiveTab()
             focusTerminal()
         case .splitHorizontal:
-            if let tab = tabPool.activeTab,
-               tab.kind != .localNative,
-               let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
-               let axonClient = appState.axonClient
-            {
-                let paneKey = slot.target.key
-                let cwd = slot.workingDirectory
-                Task { @MainActor [weak self] in
-                    _ = try? await axonClient.splitPane(paneKey: paneKey, axis: .horizontal, cwd: cwd)
-                    await self?.appState.refreshNow()
-                }
-            } else if let tab = tabPool.activeTab,
-               tab.kind != .localNative,
-               let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
-               let conn = slot.activeCCConnection
-            {
-                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
-                Task {
-                    await conn.runControlCommand("split-window -t \(activePaneID) -h -c \"#{pane_current_path}\"")
-                }
-            } else {
-                stageViewController.splitFocused(axis: .horizontal)
-            }
+            performSplit(axis: .horizontal)
         case .splitVertical:
-            if let tab = tabPool.activeTab,
-               tab.kind != .localNative,
-               let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
-               let axonClient = appState.axonClient
-            {
-                let paneKey = slot.target.key
-                let cwd = slot.workingDirectory
-                Task { @MainActor [weak self] in
-                    _ = try? await axonClient.splitPane(paneKey: paneKey, axis: .vertical, cwd: cwd)
-                    await self?.appState.refreshNow()
-                }
-            } else if let tab = tabPool.activeTab,
-               tab.kind != .localNative,
-               let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
-               let conn = slot.activeCCConnection
-            {
-                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
-                Task {
-                    await conn.runControlCommand("split-window -t \(activePaneID) -v -c \"#{pane_current_path}\"")
-                }
-            } else {
-                stageViewController.splitFocused(axis: .vertical)
-            }
+            performSplit(axis: .vertical)
+        case .focusSplitLeft:
+            focusSplit(direction: .left)
+        case .focusSplitDown:
+            focusSplit(direction: .down)
+        case .focusSplitUp:
+            focusSplit(direction: .up)
+        case .focusSplitRight:
+            focusSplit(direction: .right)
+        case .closeSplitPane:
+            closeActiveSplitPane()
+        case .toggleSplitZoom:
+            toggleActiveSplitZoom()
         case .openSearchPalette:
             openSearchPalette()
         case .openAttentionQueue:

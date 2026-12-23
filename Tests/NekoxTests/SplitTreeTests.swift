@@ -68,4 +68,54 @@ final class SplitTreeTests: XCTestCase {
         // Closing final pane returns nil so the tab closes.
         XCTAssertNil(withoutC?.closingFocused())
     }
+
+    func testNeighborPaneGeometry() {
+        // Single pane has no neighbors.
+        let single = SplitTree(rootPaneID: "only")
+        XCTAssertNil(single.neighborPane(in: .left))
+        XCTAssertNil(single.neighborPane(in: .right))
+        XCTAssertNil(single.neighborPane(in: .up))
+        XCTAssertNil(single.neighborPane(in: .down))
+
+        // 2-pane horizontal: [ a | b ]
+        let horiz = SplitTree(rootPaneID: "a")
+            .splittingFocused(axis: .horizontal, newPaneID: "b")
+        XCTAssertEqual(horiz.neighborPane(in: .left), "a")
+        XCTAssertNil(horiz.neighborPane(in: .right))
+        XCTAssertNil(horiz.neighborPane(in: .up))
+        XCTAssertNil(horiz.neighborPane(in: .down))
+        XCTAssertEqual(horiz.focusing("a").neighborPane(in: .right), "b")
+
+        // 2-pane vertical: [ a / b ]
+        let vert = SplitTree(rootPaneID: "a")
+            .splittingFocused(axis: .vertical, newPaneID: "b")
+        XCTAssertEqual(vert.neighborPane(in: .up), "a")
+        XCTAssertNil(vert.neighborPane(in: .down))
+        XCTAssertEqual(vert.focusing("a").neighborPane(in: .down), "b")
+
+        // Nested 3-pane: [ a | (b / c) ]
+        let three = SplitTree(rootPaneID: "a")
+            .splittingFocused(axis: .horizontal, newPaneID: "b")
+            .splittingFocused(axis: .vertical, newPaneID: "c")
+        XCTAssertEqual(three.focusing("c").neighborPane(in: .up), "b")
+        XCTAssertEqual(three.focusing("c").neighborPane(in: .left), "a")
+        XCTAssertEqual(three.focusing("b").neighborPane(in: .down), "c")
+        XCTAssertEqual(three.focusing("b").neighborPane(in: .left), "a")
+        XCTAssertNotNil(three.focusing("a").neighborPane(in: .right))
+
+        // 4-pane grid: [ (a / c) | (b / d) ]
+        let four = SplitTree(rootPaneID: "a")
+            .splittingFocused(axis: .horizontal, newPaneID: "b")
+            .splittingFocused(axis: .vertical, newPaneID: "d")
+            .focusing("a")
+            .splittingFocused(axis: .vertical, newPaneID: "c")
+        XCTAssertEqual(four.focusing("a").neighborPane(in: .right), "b")
+        XCTAssertEqual(four.focusing("a").neighborPane(in: .down), "c")
+        XCTAssertEqual(four.focusing("c").neighborPane(in: .right), "d")
+        XCTAssertEqual(four.focusing("c").neighborPane(in: .up), "a")
+        XCTAssertEqual(four.focusing("d").neighborPane(in: .left), "c")
+        XCTAssertEqual(four.focusing("d").neighborPane(in: .up), "b")
+        XCTAssertEqual(four.focusing("b").neighborPane(in: .left), "a")
+        XCTAssertEqual(four.focusing("b").neighborPane(in: .down), "d")
+    }
 }
