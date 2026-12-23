@@ -884,6 +884,28 @@ public actor TmuxCCConnection {
         setWindowSize(windowID: winID, columns: columns, rows: rows)
     }
 
+    /// Sends `refresh-client -C` and awaits tmux's `%begin ... %end` acknowledgment.
+    public func setPaneViewportSizeAndWait(paneID: String, columns: Int, rows: Int) async {
+        let cols = max(2, columns)
+        let rws = max(2, rows)
+        let validWinID = paneToWindowID[paneID].flatMap { DiscoveryScripts.isValidWindowID($0) ? $0 : nil }
+        let key = validWinID ?? "__client__"
+
+        pendingResizeTasks[key]?.cancel()
+        pendingResizeTasks.removeValue(forKey: key)
+        lastWindowSizes[key] = (cols, rws)
+
+        guard transport != nil, state == .connected else { return }
+
+        lastResizeSentAt[key] = .now
+        lastSentWindowSizes[key] = (cols, rws)
+        lastSentSplitSpecs.removeValue(forKey: key)
+
+        let cmd = validWinID.map { "refresh-client -C \($0):\(cols)x\(rws)" }
+            ?? "refresh-client -C \(cols)x\(rws)"
+        _ = try? await sendCommand(cmd, timeout: 1.0)
+    }
+
     public func setWindowSize(windowID: String?, columns: Int, rows: Int) {
         let cols = max(2, columns)
         let rws = max(2, rows)

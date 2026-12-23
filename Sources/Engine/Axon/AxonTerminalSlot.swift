@@ -29,6 +29,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     public private(set) var lastViewportSize: (columns: Int, rows: Int) = (80, 24)
     private var serverConfirmedSize: (columns: Int, rows: Int)?
+    private var outputSequence: UInt64 = 0
+    private var lastOutputAt: ContinuousClock.Instant?
+    private var isSyncingSplitViewport = false
     public private(set) var leaseMachine = AxonLeaseStateMachine()
 
     private let endpoint: AxonEndpoint
@@ -166,6 +169,69 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func syncViewportNow() {
         terminalView.fitToSize()
         syncViewportToServerIfNeeded(immediate: true)
+    }
+
+    public func syncViewportNowAndWait(onSettled: (@MainActor () -> Void)? = nil) {
+        guard !didTerminate else {
+            onSettled?()
+            return
+        }
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        isSyncingSplitViewport = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isSyncingSplitViewport = false
+                onSettled?()
+            }
+            try? await Task.sleep(for: .milliseconds(16))
+            if self.isLoading || !self.leaseMachine.canSendInteractive {
+                for _ in 0 ..< 18 {
+                    if self.didTerminate { return }
+                    if !self.isLoading && self.leaseMachine.canSendInteractive {
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+            }
+            guard !self.didTerminate else { return }
+            self.terminalView.fitToSize()
+            self.resizeDebounceTask?.cancel()
+            self.resizeDebounceTask = nil
+            let beforeSeq = self.outputSequence
+            if self.leaseMachine.canSendInteractive,
+               let active = self.transport,
+               self.lastViewportSize.columns >= 2,
+               self.lastViewportSize.rows >= 2
+            {
+                let targetSize = self.lastViewportSize
+                self.serverConfirmedSize = targetSize
+                let streamID = self.leaseMachine.activeStreamID
+                try? await active.send(AxonTermFrame(
+                    streamID: streamID,
+                    payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
+                ))
+                let waitStart = ContinuousClock.now
+                while !self.didTerminate {
+                    let now = ContinuousClock.now
+                    if waitStart.duration(to: now) >= .milliseconds(900) {
+                        break
+                    }
+                    if self.outputSequence > beforeSeq {
+                        if let last = self.lastOutputAt, last.duration(to: now) >= .milliseconds(110) {
+                            break
+                        }
+                    } else if waitStart.duration(to: now) >= .milliseconds(220) {
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                if !self.didTerminate {
+                    try? await Task.sleep(for: .milliseconds(32))
+                }
+            }
+        }
     }
 
     public func focus(in window: NSWindow?) {
@@ -408,6 +474,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             }
             return
         }
+        if isSyncingSplitViewport {
+            return
+        }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
@@ -445,12 +514,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             }
         case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
             // Feed the entire DEC 2026 synchronized snapshot atomically; never replay stale buffers.
+            outputSequence &+= 1
+            lastOutputAt = .now
             memorySession?.receive(rawBytes)
             serverConfirmedSize = (Int(cols), Int(rows))
             setLoading(false)
             terminalView.fitToSize()
             syncViewportToServerIfNeeded()
         case let .output(bytes):
+            outputSequence &+= 1
+            lastOutputAt = .now
             memorySession?.receive(bytes)
             if isLoading {
                 setLoading(false)

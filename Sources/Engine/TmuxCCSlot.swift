@@ -11,6 +11,8 @@ private final class CCSlotIOBridge: @unchecked Sendable {
     private var paneID: String = ""
     private var lastColumns: Int = 0
     private var lastRows: Int = 0
+    private var outputSeq: UInt64 = 0
+    private var lastOutputAt: ContinuousClock.Instant?
     private var pendingInput = Data()
     private var queryFilter = TerminalQueryResponseFilter()
     private var flushWorkItem: DispatchWorkItem?
@@ -102,6 +104,19 @@ private final class CCSlotIOBridge: @unchecked Sendable {
             (connection, paneID, lastColumns, lastRows)
         }
     }
+
+    func recordOutput() {
+        lock.withLock {
+            outputSeq &+= 1
+            lastOutputAt = .now
+        }
+    }
+
+    func outputSnapshot() -> (seq: UInt64, lastOutputAt: ContinuousClock.Instant?) {
+        lock.withLock {
+            (outputSeq, lastOutputAt)
+        }
+    }
 }
 
 /// Single-pane terminal slot backed by a shared `TmuxCCConnection` (Control Mode),
@@ -156,6 +171,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
     private var lifecycleTask: Task<Void, Never>?
     private var resizeDebounceTask: Task<Void, Never>?
+    private var isSyncingSplitViewport = false
     private var didStart = false
     private var didTerminate = false
     private var isVisibleNow = false
@@ -344,8 +360,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         terminalView.fitToSize()
     }
 
-    /// Immediately flushes the current view's cell grid to tmux (bypassing live-resize debounce),
-    /// waits for SIGWINCH reflow, and triggers an atomic DEC 2026 repaint before invoking `onSettled`.
+    /// Immediately flushes the current view's cell grid to tmux, awaits tmux's ACK, waits for
+    /// PTY SIGWINCH output quiescence, and performs an atomic DEC 2026 repaint before `onSettled`.
     public func syncViewportNowAndRehydrate(onSettled: (@MainActor () -> Void)? = nil) {
         guard !didTerminate, fallbackSlot == nil else {
             onSettled?()
@@ -357,36 +373,53 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
-        terminalView.fitToSize()
+        isSyncingSplitViewport = true
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                self.isSyncingSplitViewport = false
+                onSettled?()
+            }
+            // Wait 1 runloop frame so NSSplitView divider positions finish settling.
+            try? await Task.sleep(for: .milliseconds(16))
             if self.ioBridge.snapshot().connection == nil || self.isLoading {
                 for _ in 0 ..< 18 {
-                    if self.didTerminate {
-                        onSettled?()
-                        return
-                    }
+                    if self.didTerminate { return }
                     if !self.isLoading && self.ioBridge.snapshot().connection != nil {
                         break
                     }
                     try? await Task.sleep(for: .milliseconds(25))
                 }
             }
-            guard !self.didTerminate else {
-                onSettled?()
-                return
-            }
+            guard !self.didTerminate else { return }
             self.terminalView.fitToSize()
+            self.resizeDebounceTask?.cancel()
+            self.resizeDebounceTask = nil
             let snap = self.ioBridge.snapshot()
             if let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 {
-                await conn.setPaneViewportSize(paneID: snap.paneID, columns: snap.columns, rows: snap.rows)
-                try? await Task.sleep(for: .milliseconds(180))
+                let beforeSeq = self.ioBridge.outputSnapshot().seq
+                await conn.setPaneViewportSizeAndWait(paneID: snap.paneID, columns: snap.columns, rows: snap.rows)
+                let waitStart = ContinuousClock.now
+                while !self.didTerminate {
+                    let now = ContinuousClock.now
+                    if waitStart.duration(to: now) >= .milliseconds(900) {
+                        break
+                    }
+                    let out = self.ioBridge.outputSnapshot()
+                    if out.seq > beforeSeq {
+                        if let last = out.lastOutputAt, last.duration(to: now) >= .milliseconds(110) {
+                            break
+                        }
+                    } else if waitStart.duration(to: now) >= .milliseconds(220) {
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
                 if !self.didTerminate {
                     await self.rehydrate()
                     try? await Task.sleep(for: .milliseconds(32))
                 }
             }
-            onSettled?()
         }
     }
 
@@ -477,7 +510,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                     if !snap.paneID.isEmpty {
                         self.onViewportSizeChange?(snap.paneID, cols, rows)
                     }
-                    guard self.managesWindowSize, let conn = snap.connection, !snap.paneID.isEmpty else { return }
+                    guard self.managesWindowSize, !self.isSyncingSplitViewport, let conn = snap.connection, !snap.paneID.isEmpty else { return }
                     self.resizeDebounceTask?.cancel()
                     self.resizeDebounceTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(for: .milliseconds(120))
@@ -525,11 +558,13 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             : nil
 
         do {
+            let bridge = ioBridge
             let token = try await conn.subscribe(
                 paneID: paneID,
                 hydrate: true,
                 initialViewport: initialViewport,
-                onOutput: { [weak session] data in
+                onOutput: { [weak session, bridge] data in
+                    bridge.recordOutput()
                     session?.receive(data)
                 },
                 onPauseChange: { [weak self] paused in

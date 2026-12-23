@@ -13,6 +13,7 @@ private final class ReflowCurtainView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.zPosition = 50
         isHidden = true
     }
 
@@ -30,6 +31,7 @@ private final class ReflowCurtainView: NSView {
         wantsLayer = true
         layer?.removeAnimation(forKey: "nekox.reflow.curtain")
         layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        layer?.zPosition = 50
         layer?.opacity = 1.0
         alphaValue = 1.0
         isHidden = false
@@ -83,6 +85,8 @@ private final class SplitPaneContainerView: NSView {
         layer?.borderWidth = 0.75
 
         contentView.removeFromSuperview()
+        contentView.wantsLayer = true
+        contentView.layer?.zPosition = 0
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
         reflowCurtain.translatesAutoresizingMaskIntoConstraints = false
@@ -161,6 +165,8 @@ private final class SinglePaneCardView: NSView {
         layer?.borderWidth = 0.75
 
         contentView.removeFromSuperview()
+        contentView.wantsLayer = true
+        contentView.layer?.zPosition = 0
         contentView.frame = CGRect(origin: .zero, size: frame.size)
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
@@ -1117,12 +1123,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     if stageHost.bounds.width > 10 {
                         applySplitDividerPositions(in: rootView)
                     }
+                    let skipExtraFit = didChangeSameTabLayout
                     DispatchQueue.main.async { [weak self, weak rootView] in
                         guard let self, let rootView, rootView.superview === self.stageHost else { return }
                         self.applySplitDividerPositions(in: rootView)
                         self.pool.syncVisibility()
-                        for slot in self.pool.activeSurfaceSlots() {
-                            slot.fitToSize()
+                        if !skipExtraFit {
+                            for slot in self.pool.activeSurfaceSlots() {
+                                slot.fitToSize()
+                            }
                         }
                         if self.focusZone == .terminal {
                             self.focusActiveTerminal()
@@ -1861,7 +1870,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         // Safety fallback so a pane can never remain covered if a remote connection stalls.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await Task.sleep(for: .milliseconds(1200))
             revealOnce()
         }
 
@@ -1870,20 +1879,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 revealOnce()
             }
         } else if let axonSlot = slot as? AxonTerminalSlot {
-            axonSlot.syncViewportNow()
-            Task { @MainActor [weak axonSlot] in
-                guard let axonSlot else {
-                    revealOnce()
-                    return
-                }
-                if axonSlot.isLoading {
-                    for _ in 0 ..< 16 {
-                        if !axonSlot.isLoading { break }
-                        try? await Task.sleep(for: .milliseconds(25))
-                    }
-                }
-                axonSlot.syncViewportNow()
-                try? await Task.sleep(for: .milliseconds(180))
+            axonSlot.syncViewportNowAndWait {
                 revealOnce()
             }
         } else if let localSlot = slot as? LocalTerminalSlot {
