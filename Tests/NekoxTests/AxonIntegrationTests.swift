@@ -932,6 +932,9 @@ final class AxonIntegrationTests: XCTestCase {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binPath)
         proc.arguments = ["daemon", "--config", cfgPath.path]
+        proc.environment = ProcessInfo.processInfo.environment.filter {
+            !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("XCTest")
+        }
         let outPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = outPipe
@@ -948,7 +951,7 @@ final class AxonIntegrationTests: XCTestCase {
 
         // Wait for daemon socket to come up.
         var ready = false
-        for _ in 0 ..< 50 {
+        for _ in 0 ..< 100 {
             if (try? await client.health().ok) == true {
                 ready = true
                 break

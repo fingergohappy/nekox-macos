@@ -157,19 +157,23 @@ public final class SettingsViewModel {
     }
 }
 
-private struct SidebarVisualEffectView: NSViewRepresentable {
+private struct SettingsVisualEffectView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var state: NSVisualEffectView.State = .active
+
     func makeNSView(context _: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
         return view
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context _: Context) {
-        nsView.material = .sidebar
-        nsView.blendingMode = .behindWindow
-        nsView.state = .followsWindowActiveState
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = state
     }
 }
 
@@ -231,6 +235,7 @@ public struct SettingsView: View {
     public let onOpenConfigFile: () -> Void
     public let onRevealConfigFile: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var captureMonitor = ShortcutCaptureMonitor()
 
     private static let debounceChoices: [(ms: Int, label: String)] = [
@@ -264,7 +269,12 @@ public struct SettingsView: View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 196)
-                .background(SidebarVisualEffectView())
+                .background {
+                    ZStack {
+                        SettingsVisualEffectView(material: .hudWindow)
+                        (colorScheme == .dark ? Color.white.opacity(0.03) : Color.white.opacity(0.22))
+                    }
+                }
 
             Divider()
 
@@ -277,7 +287,7 @@ public struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(SettingsVisualEffectView(material: .underWindowBackground))
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 640, minHeight: 460)
@@ -361,29 +371,7 @@ public struct SettingsView: View {
                     model.statusMessage = nil
                     model.errorMessage = nil
                 } label: {
-                    HStack(spacing: 9) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                                .fill(tab.badgeColor)
-                            Image(systemName: tab.symbolName)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(width: 22, height: 22)
-
-                        Text(tab.localizedTitle)
-                            .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .fill(isSelected ? Color.accentColor : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                    settingsTabRowLabel(tab: tab, isSelected: isSelected)
                 }
                 .buttonStyle(.plain)
             }
@@ -393,6 +381,55 @@ public struct SettingsView: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 12)
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private func settingsTabRowLabel(tab: SettingsTab, isSelected: Bool) -> some View {
+        let rowContent = HStack(spacing: 9) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                    .fill(tab.badgeColor)
+                Image(systemName: tab.symbolName)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 22, height: 22)
+
+            Text(tab.localizedTitle)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(settingsTabTextColor(isSelected: isSelected))
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5.5)
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+        if isSelected {
+            if #available(macOS 26.0, *) {
+                rowContent
+                    .glassEffect(
+                        .regular.tint(Color.accentColor.opacity(0.18)).interactive(),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+            } else {
+                rowContent
+                    .background(
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .fill(Color.accentColor)
+                    )
+            }
+        } else {
+            rowContent
+        }
+    }
+
+    private func settingsTabTextColor(isSelected: Bool) -> Color {
+        guard isSelected else { return .primary }
+        if #available(macOS 26.0, *) {
+            return .primary
+        }
+        return .white
     }
 
     // MARK: - Detail Pane
@@ -449,7 +486,7 @@ public struct SettingsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+        .background(.ultraThinMaterial)
     }
 
     // MARK: - Appearance Sections
@@ -1293,9 +1330,11 @@ public final class SettingsWindowController: NSWindowController {
         window.title = L10n.s("Nekox 设置", "Nekox Settings")
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 640, height: 460)
-        window.backgroundColor = .windowBackgroundColor
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.setContentSize(initialSize)
 
         let rootView = SettingsView(
@@ -1306,6 +1345,7 @@ public final class SettingsWindowController: NSWindowController {
             onRevealConfigFile: onRevealConfigFile
         )
         let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = []
         hosting.safeAreaRegions = []
         window.contentView = hosting
 
