@@ -174,6 +174,11 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertTrue(nav.selectItem(key: "local:%2"))
         XCTAssertEqual(nav.selectedRowID, "item:local:%2")
         XCTAssertFalse(nav.selectItem(key: "local:%2"))
+
+        // Preserves PINNED selection when activating a pinned item (never jumps down to WORKSPACES).
+        _ = nav.selectRow(id: "pin:linux:%10")
+        XCTAssertFalse(nav.selectItem(key: "linux:%10"))
+        XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
     }
 
     func testEnterLAndTBehaviorOnNodesAndItems() {

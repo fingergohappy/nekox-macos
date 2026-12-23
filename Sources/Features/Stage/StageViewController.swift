@@ -349,6 +349,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
     private var singlePaneCards: [UUID: SinglePaneCardView] = [:]
     private var activeSplitRootView: NSView?
+    private var fadingOutSplitView: NSView?
+    private var currentActiveStageView: NSView?
+    private var transitionGeneration: UInt64 = 0
     private var mountedSlotID: UUID?
     private var mountedTabID: UUID?
     private var mountedLocalRoot: SplitNode<UUID>?
@@ -518,6 +521,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         loadingDelayTask = nil
         reconnectingDelayTask?.cancel()
         reconnectingDelayTask = nil
+        transitionGeneration &+= 1
+        fadingOutSplitView?.removeFromSuperview()
+        fadingOutSplitView = nil
+        currentActiveStageView = nil
         pool.terminateAll()
         activeSplitRootView?.removeFromSuperview()
         activeSplitRootView = nil
@@ -717,8 +724,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             loadingDelayTask = nil
             reconnectingDelayTask?.cancel()
             reconnectingDelayTask = nil
+            transitionGeneration &+= 1
+            fadingOutSplitView?.removeFromSuperview()
+            fadingOutSplitView = nil
             activeSplitRootView?.removeFromSuperview()
             activeSplitRootView = nil
+            currentActiveStageView = nil
             for card in singlePaneCards.values {
                 card.isHidden = true
             }
@@ -743,6 +754,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         emptyPlaceholder.isHidden = true
 
+        let previousStageView = currentActiveStageView
+        let previousSplitView = activeSplitRootView
+        var incomingStageView: NSView?
+        var detachedSplitForFade: NSView?
+
         switch tab.kind {
         case .localNative:
             for card in singlePaneCards.values {
@@ -750,8 +766,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
             if let root = tab.splitTree?.root {
                 if mountedTabID != tab.id || mountedLocalRoot != root {
-                    activeSplitRootView?.removeFromSuperview()
-                    activeSplitRootView = nil
+                    if let oldSplit = activeSplitRootView {
+                        detachedSplitForFade = oldSplit
+                        activeSplitRootView = nil
+                    }
                     for slotID in tab.localSlots.keys {
                         if let stale = singlePaneCards.removeValue(forKey: slotID) {
                             stale.removeFromSuperview()
@@ -759,6 +777,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     }
                     pruneOrphanPaneContainers()
                     if let rootView = buildSplitView(from: root, in: tab) {
+                        rootView.wantsLayer = true
                         rootView.translatesAutoresizingMaskIntoConstraints = false
                         stageHost.addSubview(rootView)
                         NSLayoutConstraint.activate([
@@ -784,6 +803,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     mountedLocalRoot = root
                     mountedTmuxRoot = nil
                 }
+                incomingStageView = activeSplitRootView
                 updateActivePaneStyles()
             }
 
@@ -796,8 +816,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     && (mountedTmuxRoot?.hasSameStructure(as: tmuxTree.root) ?? false)
                     && activeSplitRootView != nil
                 if !sameStructure {
-                    activeSplitRootView?.removeFromSuperview()
-                    activeSplitRootView = nil
+                    if let oldSplit = activeSplitRootView {
+                        detachedSplitForFade = oldSplit
+                        activeSplitRootView = nil
+                    }
                     for slot in tab.tmuxPaneSlots.values {
                         if let stale = singlePaneCards.removeValue(forKey: slot.id) {
                             stale.removeFromSuperview()
@@ -805,6 +827,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     }
                     pruneOrphanTmuxPaneContainers()
                     if let rootView = buildTmuxSplitView(from: tmuxTree.root, in: tab) {
+                        rootView.wantsLayer = true
                         rootView.translatesAutoresizingMaskIntoConstraints = false
                         stageHost.addSubview(rootView)
                         NSLayoutConstraint.activate([
@@ -836,15 +859,20 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     updateSplitDividerRatios(in: existingRoot, from: tmuxTree.root)
                     mountedTmuxRoot = tmuxTree.root
                 }
+                incomingStageView = activeSplitRootView
                 updateActivePaneStyles()
             } else {
-                activeSplitRootView?.removeFromSuperview()
-                activeSplitRootView = nil
+                if let oldSplit = activeSplitRootView {
+                    detachedSplitForFade = oldSplit
+                    activeSplitRootView = nil
+                }
                 guard let slot = pool.activeSlot(for: tab), let contentView = slot.nsView else {
+                    detachedSplitForFade?.removeFromSuperview()
                     for card in singlePaneCards.values {
                         card.isHidden = true
                     }
                     pruneOrphanSinglePaneCards()
+                    currentActiveStageView = nil
                     mountedTabID = tab.id
                     mountedSlotID = nil
                     mountedLocalRoot = nil
@@ -890,6 +918,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     card = created
                 }
                 card.isHidden = false
+                incomingStageView = card
                 pruneOrphanSinglePaneCards()
                 mountedTabID = tab.id
                 mountedSlotID = slot.id
@@ -897,6 +926,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 mountedTmuxRoot = nil
             }
         }
+
+        applyStageTransition(
+            from: previousStageView,
+            to: incomingStageView,
+            previousWasSplit: previousStageView != nil && previousStageView === previousSplitView,
+            detachedSplit: detachedSplitForFade
+        )
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
         updateLoadingOverlay()
@@ -907,6 +943,88 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         if focusTerminal {
             focusActiveTerminal()
+        }
+    }
+
+    private func applyStageTransition(
+        from previousView: NSView?,
+        to incomingView: NSView?,
+        previousWasSplit: Bool,
+        detachedSplit: NSView?
+    ) {
+        currentActiveStageView = incomingView
+
+        if let prevFade = fadingOutSplitView, prevFade !== detachedSplit {
+            prevFade.removeFromSuperview()
+            fadingOutSplitView = nil
+        }
+
+        guard let incomingView else {
+            detachedSplit?.removeFromSuperview()
+            return
+        }
+
+        incomingView.wantsLayer = true
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard let previousView,
+              previousView !== incomingView,
+              previousView.superview === stageHost,
+              !reduceMotion
+        else {
+            detachedSplit?.removeFromSuperview()
+            transitionGeneration &+= 1
+            incomingView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+            incomingView.layer?.opacity = 1.0
+            incomingView.layer?.zPosition = 1
+            return
+        }
+
+        transitionGeneration &+= 1
+        let gen = transitionGeneration
+
+        // Keep previous view visible underneath during crossfade (GPU-only zPosition, never re-parents Metal view).
+        previousView.wantsLayer = true
+        previousView.isHidden = false
+        previousView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+        previousView.layer?.opacity = 1.0
+        previousView.layer?.zPosition = 1
+
+        if previousWasSplit {
+            fadingOutSplitView = detachedSplit ?? previousView
+        } else {
+            detachedSplit?.removeFromSuperview()
+        }
+
+        incomingView.isHidden = false
+        incomingView.layer?.removeAnimation(forKey: "nekox.stage.fade")
+        incomingView.layer?.zPosition = 2
+        incomingView.layer?.opacity = 1.0
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.0
+        fade.toValue = 1.0
+        fade.duration = 0.14
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        incomingView.layer?.add(fade, forKey: "nekox.stage.fade")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self, weak previousView, weak incomingView] in
+            guard let self, self.transitionGeneration == gen else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            incomingView?.layer?.zPosition = 1
+            if let previousView {
+                previousView.layer?.zPosition = 0
+                previousView.layer?.opacity = 1.0
+                if previousWasSplit {
+                    previousView.removeFromSuperview()
+                    if self.fadingOutSplitView === previousView {
+                        self.fadingOutSplitView = nil
+                    }
+                } else if previousView !== self.currentActiveStageView {
+                    previousView.isHidden = true
+                }
+            }
+            CATransaction.commit()
         }
     }
 

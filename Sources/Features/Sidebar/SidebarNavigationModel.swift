@@ -99,15 +99,31 @@ public final class SidebarNavigationModel {
         }
     }
 
-    /// Highlights the row matching `itemKey` (preferring its tree row when expanded) without triggering preview.
+    /// Highlights the row matching `itemKey` without triggering preview.
+    /// Keeps the current row if it already targets `key` (so activating a `PINNED` row never jumps to `WORKSPACES`).
     @discardableResult
     public func selectItem(key: String) -> Bool {
-        let match = rows.first(where: { row in
-            if case let .treeItem(p, _, _) = row {
-                return p.item.key == key
-            }
+        if selectedItem?.key == key {
             return false
-        }) ?? rows.first(where: { $0.agentItem?.key == key })
+        }
+        let currentlyPinned: Bool = {
+            if case .pinnedItem = selectedRow { return true }
+            return false
+        }()
+        let pinnedMatch: SidebarRow? = currentlyPinned
+            ? rows.first(where: {
+                if case let .pinnedItem(p) = $0 { return p.item.key == key }
+                return false
+            })
+            : nil
+        let match = pinnedMatch
+            ?? rows.first(where: { row in
+                if case let .treeItem(p, _, _) = row {
+                    return p.item.key == key
+                }
+                return false
+            })
+            ?? rows.first(where: { $0.agentItem?.key == key })
         guard let match, selectedRowID != match.id else { return false }
         selectedRowID = match.id
         return true
@@ -564,7 +580,7 @@ public final class SidebarNavigationModel {
             try? appState.hiddenStore.save()
         }
         sync(with: appState.projection)
-        if let row = rows.first(where: { $0.agentItem?.key == key }) {
+        if selectedItem?.key != key, let row = rows.first(where: { $0.agentItem?.key == key }) {
             selectedRowID = row.id
         }
         return found
