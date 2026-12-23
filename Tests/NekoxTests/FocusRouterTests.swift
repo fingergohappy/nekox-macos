@@ -52,6 +52,7 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_B, mods: [.control, .option], charsIgnoringMods: "b"), .undockSplitPane),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),
             (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .openSearchPalette),
+            (snap(kVK_ANSI_F, mods: [.command, .shift], charsIgnoringMods: "F"), .openGlobalSearch),
             (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .openAttentionQueue),
             (snap(kVK_ANSI_Comma, mods: [.command], charsIgnoringMods: ","), .openSettings),
             (snap(kVK_ANSI_Q, mods: [.command], charsIgnoringMods: "q"), .quitApp),
@@ -209,7 +210,7 @@ final class FocusRouterTests: XCTestCase {
     }
 
     func testTextInputOverlayPassesTypingAndIMERespectsMarkedText() {
-        let textOverlays: [OverlayKind] = [.search, .renameAgent, .renameWindow, .newSession, .newWindow]
+        let textOverlays: [OverlayKind] = [.search, .globalSearch, .renameAgent, .renameWindow, .newSession, .newWindow]
         for kind in textOverlays {
             // Ordinary typing & Chinese IME characters pass through 100%.
             XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, mods: [], charsIgnoringMods: "j", chars: "j"), zone: .overlay(kind)))
@@ -236,12 +237,16 @@ final class FocusRouterTests: XCTestCase {
             )
         }
 
-        // Search overlay specifically handles navigation keys.
+        // Search & Global Search overlays specifically handle navigation keys.
         XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.search)), .overlayMoveUp)
         XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.search)), .overlayMoveDown)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control], charsIgnoringMods: "k"), zone: .overlay(.search)), .overlayMoveUp)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control], charsIgnoringMods: "j"), zone: .overlay(.search)), .overlayMoveDown)
         XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.search)), .overlaySearchNextAttention)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.globalSearch)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.globalSearch)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control], charsIgnoringMods: "k"), zone: .overlay(.globalSearch)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control], charsIgnoringMods: "j"), zone: .overlay(.globalSearch)), .overlayMoveDown)
 
         // Non-search text prompts leave arrows/Ctrl+J/Ctrl+K untouched; Tab toggles backend only on .newSession.
         for kind in [OverlayKind.renameAgent, .renameWindow, .newSession, .newWindow] {

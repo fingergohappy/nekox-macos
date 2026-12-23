@@ -32,6 +32,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case focusTerminal = "focus_terminal"
     case toggleZenMode = "toggle_zen"
     case openSearchPalette = "quick_jump"
+    case openGlobalSearch = "global_search"
     case openAttentionQueue = "attention_queue"
     case shrinkSidebar = "shrink_sidebar"
     case widenSidebar = "widen_sidebar"
@@ -60,6 +61,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: "聚焦终端"
         case .toggleZenMode: "切换侧边栏（禅模式）"
         case .openSearchPalette: "快速跳转"
+        case .openGlobalSearch: "跨节点全局搜索"
         case .openAttentionQueue: "待处理 Agent 浮动框"
         case .shrinkSidebar: "收窄侧边栏"
         case .widenSidebar: "加宽侧边栏"
@@ -89,6 +91,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: L10n.s("聚焦终端", "Focus Terminal")
         case .toggleZenMode: L10n.s("切换侧边栏（禅模式）", "Toggle Sidebar (Zen Mode)")
         case .openSearchPalette: L10n.s("快速跳转", "Quick Jump")
+        case .openGlobalSearch: L10n.s("跨节点全局搜索", "Cluster Global Search")
         case .openAttentionQueue: L10n.s("待处理 Agent 浮动框", "Pending Agents Queue")
         case .shrinkSidebar: L10n.s("收窄侧边栏", "Narrow Sidebar")
         case .widenSidebar: L10n.s("加宽侧边栏", "Widen Sidebar")
@@ -113,7 +116,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var category: ShortcutCategory {
         switch self {
-        case .focusSidebar, .focusTerminal, .toggleZenMode, .openSearchPalette, .openAttentionQueue,
+        case .focusSidebar, .focusTerminal, .toggleZenMode, .openSearchPalette, .openGlobalSearch, .openAttentionQueue,
              .shrinkSidebar, .widenSidebar, .resetSidebarWidth:
             .windowFocus
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
@@ -136,6 +139,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_B), command: true)
         case .openSearchPalette:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_K), command: true)
+        case .openGlobalSearch:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_F), command: true, shift: true)
         case .openAttentionQueue:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_J), command: true)
         case .shrinkSidebar:
@@ -183,6 +188,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: .focusTerminal
         case .toggleZenMode: .toggleZenMode
         case .openSearchPalette: .openSearchPalette
+        case .openGlobalSearch: .openGlobalSearch
         case .openAttentionQueue: .openAttentionQueue
         case .shrinkSidebar: .shrinkSidebar
         case .widenSidebar: .widenSidebar

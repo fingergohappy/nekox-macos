@@ -113,6 +113,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.openSearchPalette()
     }
 
+    @objc private func openGlobalSearchAction(_: Any?) {
+        mainWindowController?.openGlobalSearch()
+    }
+
     @objc private func openAttentionQueueAction(_: Any?) {
         mainWindowController?.toggleAttentionQueue()
     }
@@ -264,6 +268,14 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         quickJump.keyEquivalentModifierMask = [.command]
         quickJump.target = self
         shortcutMenuItems[.openSearchPalette] = quickJump
+        let globalSearch = viewMenu.addItem(
+            withTitle: L10n.s("跨节点全局搜索", "Cluster Global Search"),
+            action: #selector(openGlobalSearchAction(_:)),
+            keyEquivalent: "f"
+        )
+        globalSearch.keyEquivalentModifierMask = [.command, .shift]
+        globalSearch.target = self
+        shortcutMenuItems[.openGlobalSearch] = globalSearch
         let pendingQueue = viewMenu.addItem(
             withTitle: L10n.s("待处理 Agent", "Pending Agents"),
             action: #selector(openAttentionQueueAction(_:)),

@@ -30,6 +30,53 @@ public actor AxonControlClient {
         return segment.addingPercentEncoding(withAllowedCharacters: allowed) ?? segment
     }
 
+    /// Strict RFC 3986 query value encoder so `+` is always percent-encoded as `%2B`
+    /// (axum::Query treats unescaped `+` as a space).
+    public static func escapeQueryValue(_ value: String) -> String {
+        var allowed = CharacterSet()
+        allowed.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    public static func buildSearchPathAndQuery(_ query: AxonSearchQuery) -> String {
+        let clampedContext = min(max(query.context, 0), 5)
+        let clampedLimit = min(max(query.limit, 1), 200)
+        var pairs: [(String, String)] = [
+            ("q", query.q),
+            ("scope", query.scope.rawValue),
+            ("regex", query.regex ? "true" : "false"),
+            ("caseSensitive", query.caseSensitive ? "true" : "false"),
+            ("context", String(clampedContext)),
+            ("limit", String(clampedLimit)),
+            ("includeClosed", query.includeClosed ? "true" : "false"),
+        ]
+        if let host = query.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
+            pairs.append(("host", host))
+        }
+        let encoded = pairs
+            .map { "\(escapeQueryValue($0.0))=\(escapeQueryValue($0.1))" }
+            .joined(separator: "&")
+        return "/v1/search?\(encoded)"
+    }
+
+    public static func extractServerErrorMessage(from error: Error) -> String {
+        if case let AxonTransportError.httpStatus(code, body) = error {
+            let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = trimmed.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = (obj["error"] as? String) ?? (obj["message"] as? String),
+               !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                return msg.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !trimmed.isEmpty {
+                return "HTTP \(code): \(trimmed)"
+            }
+            return "HTTP \(code)"
+        }
+        return error.localizedDescription
+    }
+
     // MARK: - HTTP Transport Dispatch
 
     private func request(
@@ -118,6 +165,10 @@ public actor AxonControlClient {
         projector.replace(with: topology)
         emitProjection()
         return topology
+    }
+
+    public func search(_ query: AxonSearchQuery) async throws -> AxonSearchResponse {
+        try await getJSON(AxonSearchResponse.self, pathAndQuery: Self.buildSearchPathAndQuery(query))
     }
 
     public func fetchEvents(afterSeq: Int64, limit: Int = 200) async throws -> AxonEventsResponse {

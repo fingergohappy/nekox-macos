@@ -96,6 +96,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private enum ActiveOverlay {
         case search(SearchPaletteModel)
+        case globalSearch(GlobalSearchModel)
         case pullPane(PullPaneModel)
         case attentionQueue(AttentionQueueModel)
         case agentLauncher(AgentLauncherModel)
@@ -108,6 +109,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         @MainActor var kind: OverlayKind {
             switch self {
             case .search: .search
+            case .globalSearch: .globalSearch
             case .pullPane: .pullPane
             case .attentionQueue: .attentionQueue
             case .agentLauncher: .agentLauncher
@@ -1050,6 +1052,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentOverlay(.search(model))
     }
 
+    public func openGlobalSearch() {
+        if case let .globalSearch(model) = activeOverlay {
+            model.focusTrigger &+= 1
+            return
+        }
+        let axonClient = appState.axonClient
+        let model = GlobalSearchModel(
+            availableHosts: makeGlobalSearchHostOptions(),
+            isAxonAvailable: axonClient != nil,
+            searchExecutor: axonClient.map { client in
+                { @Sendable query in
+                    try await client.search(query)
+                }
+            }
+        )
+        presentOverlay(.globalSearch(model))
+    }
+
+    private func makeGlobalSearchHostOptions() -> [GlobalSearchHostOption] {
+        if !appState.axonSnapshots.isEmpty {
+            return appState.axonSnapshots.map { snap in
+                GlobalSearchHostOption(
+                    id: snap.host.id,
+                    label: snap.host.label.isEmpty ? snap.host.id : snap.host.label,
+                    online: snap.online
+                )
+            }
+        }
+        return appState.config.hosts.map { host in
+            GlobalSearchHostOption(
+                id: host.id,
+                label: host.label.isEmpty ? host.id : host.label,
+                online: false
+            )
+        }
+    }
+
     public func toggleAttentionQueue() {
         if case .attentionQueue = activeOverlay {
             dismissOverlay()
@@ -1367,6 +1406,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             activeOverlay = nil
             syncWindowAndChromeTheme()
         }
+        if case let .globalSearch(model) = activeOverlay {
+            model.cancel()
+        }
         killPreviewTask?.cancel()
         killPreviewTask = nil
         activeOverlay = nil
@@ -1430,6 +1472,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 includeHidden: appState.peekHidden,
                 showBareShells: appState.showBareShells
             )
+        case let .globalSearch(model):
+            model.updateAvailableHosts(makeGlobalSearchHostOptions())
         case let .pullPane(model):
             let excluded = tabPool.activeTab.map { tabPool.dockedItemKeys(in: $0) } ?? []
             model.updateCandidates(makePullPaneCandidates(excluding: excluded))
@@ -1456,6 +1500,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onSelectItem: { [weak self] item in
                         self?.commitSearchItem(item)
+                    },
+                    onOpenGlobalSearch: appState.axonClient != nil ? { [weak self] in
+                        self?.openGlobalSearch()
+                    } : nil,
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .globalSearch(model):
+            stageViewController.setOverlayView(AnyView(
+                GlobalSearchOverlayView(
+                    model: model,
+                    palette: palette,
+                    onSelectHit: { [weak self] hit in
+                        self?.commitGlobalSearchHit(hit, model: model)
                     },
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
@@ -1633,6 +1693,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         clearOverlayState()
         _ = sidebarNav.selectItem(key: item.key, appState: appState, persist: true)
         handleSidebarCommand(.commitAndFocus(item))
+    }
+
+    private func commitGlobalSearchHit(_ hit: AxonSearchHit, model: GlobalSearchModel) {
+        if hit.active, let paneKey = hit.paneKey, !paneKey.isEmpty {
+            for snap in appState.snapshots {
+                if let item = snap.items.first(where: { $0.key == paneKey }) {
+                    commitSearchItem(item)
+                    return
+                }
+            }
+            model.noticeMessage = L10n.s(
+                "该 Pane（\(paneKey)）当前不在在线拓扑中",
+                "Pane \(paneKey) is no longer in the live topology"
+            )
+            return
+        }
+        if !hit.active {
+            model.noticeMessage = L10n.s(
+                "这是已关闭的历史会话，暂不支持直接跳转到终端",
+                "This hit belongs to a closed historical session and cannot be focused"
+            )
+        } else {
+            model.noticeMessage = L10n.s(
+                "该结果没有关联的活跃 Pane，无法直接跳转",
+                "This result has no live pane to jump to"
+            )
+        }
     }
 
     private func openKillConfirmForSelection() {
@@ -2063,6 +2150,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             undockActiveSplitPane()
         case .openSearchPalette:
             openSearchPalette()
+        case .openGlobalSearch:
+            openGlobalSearch()
         case .openAttentionQueue:
             toggleAttentionQueue()
         case .openSettings:
@@ -2188,6 +2277,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if let item = model.selectedItem() {
                     commitSearchItem(item)
                 }
+            case let .globalSearch(model):
+                if let hit = model.selectedHit() {
+                    commitGlobalSearchHit(hit, model: model)
+                }
             case let .pullPane(model):
                 if let item = model.selectedItem() {
                     confirmPullPane(item, position: model.position)
@@ -2228,6 +2321,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             switch activeOverlay {
             case let .search(model):
                 model.moveUp()
+            case let .globalSearch(model):
+                model.moveUp()
             case let .pullPane(model):
                 model.moveUp()
             case let .attentionQueue(model):
@@ -2245,6 +2340,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let activeOverlay else { break }
             switch activeOverlay {
             case let .search(model):
+                model.moveDown()
+            case let .globalSearch(model):
                 model.moveDown()
             case let .pullPane(model):
                 model.moveDown()

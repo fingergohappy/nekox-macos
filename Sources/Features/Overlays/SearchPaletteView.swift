@@ -265,17 +265,20 @@ public struct SearchPaletteView: View {
     @Bindable public var model: SearchPaletteModel
     public let palette: NekoxThemePalette
     public let onSelectItem: (AgentItem) -> Void
+    public let onOpenGlobalSearch: (() -> Void)?
     public let onDismiss: () -> Void
 
     public init(
         model: SearchPaletteModel,
         palette: NekoxThemePalette,
         onSelectItem: @escaping (AgentItem) -> Void,
+        onOpenGlobalSearch: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.model = model
         self.palette = palette
         self.onSelectItem = onSelectItem
+        self.onOpenGlobalSearch = onOpenGlobalSearch
         self.onDismiss = onDismiss
     }
 
@@ -477,6 +480,17 @@ public struct SearchPaletteView: View {
                 Text("下一待办")
                     .font(.system(size: 10.5))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
+            }
+            if let onOpenGlobalSearch {
+                Button(action: onOpenGlobalSearch) {
+                    HStack(spacing: 4) {
+                        OverlayKeycap("⇧⌘F", palette: palette, tint: palette.borderFocusSidebar.swiftUIColor)
+                        Text("全局搜索")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                    }
+                }
+                .buttonStyle(.plain)
             }
             Spacer(minLength: 8)
             HStack(spacing: 4) {

@@ -1395,3 +1395,322 @@ public struct AxonTopologyProjector: Sendable {
         return result
     }
 }
+
+// MARK: - Cross-Node Global Search (/v1/search)
+
+public enum AxonSearchScope: String, CaseIterable, Identifiable, Codable, Sendable, Equatable, Hashable {
+    case all
+    case screen
+    case timeline
+    case meta
+
+    public var id: String { rawValue }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .all: L10n.s("全部", "All")
+        case .screen: L10n.s("屏幕", "Screen")
+        case .timeline: L10n.s("对话", "Chat")
+        case .meta: L10n.s("元数据", "Meta")
+        }
+    }
+}
+
+public enum AxonSearchHitKind: String, Codable, Sendable, Equatable, Hashable {
+    case meta
+    case screen
+    case timeline
+
+    @MainActor
+    public var badgeTitle: String {
+        switch self {
+        case .meta: L10n.s("元数据", "Meta")
+        case .screen: L10n.s("屏幕", "Screen")
+        case .timeline: L10n.s("对话", "Chat")
+        }
+    }
+}
+
+public struct AxonSearchQuery: Sendable, Equatable {
+    public var q: String
+    public var scope: AxonSearchScope
+    public var host: String?
+    public var regex: Bool
+    public var caseSensitive: Bool
+    public var context: Int
+    public var limit: Int
+    public var includeClosed: Bool
+
+    public init(
+        q: String,
+        scope: AxonSearchScope = .all,
+        host: String? = nil,
+        regex: Bool = false,
+        caseSensitive: Bool = false,
+        context: Int = 1,
+        limit: Int = 50,
+        includeClosed: Bool = false
+    ) {
+        self.q = q
+        self.scope = scope
+        self.host = host
+        self.regex = regex
+        self.caseSensitive = caseSensitive
+        self.context = context
+        self.limit = limit
+        self.includeClosed = includeClosed
+    }
+}
+
+public struct AxonSearchHit: Codable, Sendable, Equatable, Identifiable {
+    public var kind: AxonSearchHitKind
+    public var hostId: String
+    public var paneKey: String?
+    public var sessionId: String
+    public var workspaceSession: String
+    public var windowName: String
+    public var displayName: String
+    public var cwd: String
+    public var active: Bool
+    public var lineNumber: Int
+    public var snippet: String
+    /// Half-open UTF-8 byte range `[matchStart, matchEnd)` inside `snippet`.
+    public var matchStart: Int
+    public var matchEnd: Int
+    public var before: [String]
+    public var after: [String]
+    public var itemId: String
+    public var itemType: String
+    public var timestamp: String?
+
+    public var id: String {
+        "\(kind.rawValue)|\(hostId)|\(paneKey ?? "")|\(sessionId)|\(lineNumber)|\(itemId)|\(matchStart)-\(matchEnd)|\(snippet)"
+    }
+
+    public var primaryTitle: String {
+        if !displayName.isEmpty { return displayName }
+        if !windowName.isEmpty { return windowName }
+        if !workspaceSession.isEmpty { return workspaceSession }
+        if let paneKey, !paneKey.isEmpty { return paneKey }
+        return hostId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case hostId
+        case paneKey
+        case sessionId
+        case workspaceSession
+        case windowName
+        case displayName
+        case cwd
+        case active
+        case lineNumber
+        case snippet
+        case matchStart
+        case matchEnd
+        case before
+        case after
+        case itemId
+        case itemType
+        case timestamp
+    }
+
+    public init(
+        kind: AxonSearchHitKind,
+        hostId: String,
+        paneKey: String? = nil,
+        sessionId: String = "",
+        workspaceSession: String = "",
+        windowName: String = "",
+        displayName: String = "",
+        cwd: String = "",
+        active: Bool = true,
+        lineNumber: Int = 0,
+        snippet: String = "",
+        matchStart: Int = 0,
+        matchEnd: Int = 0,
+        before: [String] = [],
+        after: [String] = [],
+        itemId: String = "",
+        itemType: String = "",
+        timestamp: String? = nil
+    ) {
+        self.kind = kind
+        self.hostId = hostId
+        self.paneKey = paneKey
+        self.sessionId = sessionId
+        self.workspaceSession = workspaceSession
+        self.windowName = windowName
+        self.displayName = displayName
+        self.cwd = cwd
+        self.active = active
+        self.lineNumber = lineNumber
+        self.snippet = snippet
+        self.matchStart = matchStart
+        self.matchEnd = matchEnd
+        self.before = before
+        self.after = after
+        self.itemId = itemId
+        self.itemType = itemType
+        self.timestamp = timestamp
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try c.decodeIfPresent(AxonSearchHitKind.self, forKey: .kind) ?? .meta
+        self.hostId = try c.decodeIfPresent(String.self, forKey: .hostId) ?? ""
+        self.paneKey = try c.decodeIfPresent(String.self, forKey: .paneKey)
+        self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.workspaceSession = try c.decodeIfPresent(String.self, forKey: .workspaceSession) ?? ""
+        self.windowName = try c.decodeIfPresent(String.self, forKey: .windowName) ?? ""
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        self.active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+        self.lineNumber = try c.decodeIfPresent(Int.self, forKey: .lineNumber) ?? 0
+        self.snippet = try c.decodeIfPresent(String.self, forKey: .snippet) ?? ""
+        self.matchStart = try c.decodeIfPresent(Int.self, forKey: .matchStart) ?? 0
+        self.matchEnd = try c.decodeIfPresent(Int.self, forKey: .matchEnd) ?? 0
+        self.before = try c.decodeIfPresent([String].self, forKey: .before) ?? []
+        self.after = try c.decodeIfPresent([String].self, forKey: .after) ?? []
+        self.itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
+        self.itemType = try c.decodeIfPresent(String.self, forKey: .itemType) ?? ""
+        self.timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp)
+    }
+}
+
+public struct AxonSearchHostStatus: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { hostId }
+    public var hostId: String
+    public var online: Bool
+    public var truncated: Bool
+    public var error: String
+
+    private enum CodingKeys: String, CodingKey {
+        case hostId
+        case online
+        case truncated
+        case error
+    }
+
+    public init(hostId: String, online: Bool, truncated: Bool = false, error: String = "") {
+        self.hostId = hostId
+        self.online = online
+        self.truncated = truncated
+        self.error = error
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.hostId = try c.decodeIfPresent(String.self, forKey: .hostId) ?? ""
+        self.online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        self.truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        self.error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+public struct AxonSearchResponse: Codable, Sendable, Equatable {
+    public var query: String
+    public var hits: [AxonSearchHit]
+    public var truncated: Bool
+    public var hosts: [AxonSearchHostStatus]
+
+    private enum CodingKeys: String, CodingKey {
+        case query
+        case hits
+        case truncated
+        case hosts
+    }
+
+    public init(
+        query: String = "",
+        hits: [AxonSearchHit] = [],
+        truncated: Bool = false,
+        hosts: [AxonSearchHostStatus] = []
+    ) {
+        self.query = query
+        self.hits = hits
+        self.truncated = truncated
+        self.hosts = hosts
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.query = try c.decodeIfPresent(String.self, forKey: .query) ?? ""
+        self.hits = try c.decodeIfPresent([AxonSearchHit].self, forKey: .hits) ?? []
+        self.truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        self.hosts = try c.decodeIfPresent([AxonSearchHostStatus].self, forKey: .hosts) ?? []
+    }
+}
+
+public struct AxonSnippetParts: Sendable, Equatable {
+    public let prefix: String
+    public let match: String
+    public let suffix: String
+
+    public init(prefix: String, match: String, suffix: String) {
+        self.prefix = prefix
+        self.match = match
+        self.suffix = suffix
+    }
+}
+
+public enum AxonSearchHighlighter: Sendable {
+    /// Splits `snippet` using a half-open UTF-8 byte range `[matchStart, matchEnd)`.
+    /// Safely clamps out-of-bounds or mid-codepoint offsets and leaves empty ranges unhighlighted.
+    public static func splitUTF8ByteRange(
+        in snippet: String,
+        matchStart: Int,
+        matchEnd: Int
+    ) -> AxonSnippetParts {
+        let utf8 = snippet.utf8
+        let total = utf8.count
+        let clampedStart = min(max(matchStart, 0), total)
+        let clampedEnd = min(max(matchEnd, 0), total)
+        guard clampedStart < clampedEnd else {
+            return AxonSnippetParts(prefix: snippet, match: "", suffix: "")
+        }
+
+        let rawStart = utf8.index(utf8.startIndex, offsetBy: clampedStart)
+        let rawEnd = utf8.index(utf8.startIndex, offsetBy: clampedEnd)
+        if let startIdx = String.Index(rawStart, within: snippet),
+           let endIdx = String.Index(rawEnd, within: snippet),
+           startIdx < endIdx
+        {
+            return AxonSnippetParts(
+                prefix: String(snippet[..<startIdx]),
+                match: String(snippet[startIdx..<endIdx]),
+                suffix: String(snippet[endIdx...])
+            )
+        }
+
+        // Defensive fallback for malformed mid-UTF-8-sequence byte offsets.
+        var byteOffset = 0
+        var startIdx = snippet.startIndex
+        var endIdx = snippet.endIndex
+        var foundStart = false
+        for idx in snippet.indices {
+            let nextIdx = snippet.index(after: idx)
+            let charByteCount = snippet[idx..<nextIdx].utf8.count
+            let charEndOffset = byteOffset + charByteCount
+            if !foundStart && charEndOffset > clampedStart {
+                startIdx = idx
+                foundStart = true
+            }
+            if charEndOffset >= clampedEnd {
+                endIdx = nextIdx
+                break
+            }
+            byteOffset = charEndOffset
+        }
+        guard foundStart, startIdx < endIdx else {
+            return AxonSnippetParts(prefix: snippet, match: "", suffix: "")
+        }
+        return AxonSnippetParts(
+            prefix: String(snippet[..<startIdx]),
+            match: String(snippet[startIdx..<endIdx]),
+            suffix: String(snippet[endIdx...])
+        )
+    }
+}

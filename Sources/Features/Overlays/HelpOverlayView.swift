@@ -42,6 +42,7 @@ public struct HelpOverlayView: View {
             VStack(alignment: .leading, spacing: 14) {
                 section("全局热键（任意焦点生效）", rows: [
                     ("⌘K / ⌘P", "快速模糊跳转面板"),
+                    ("⇧⌘F", "Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）"),
                     ("⌘,", "打开设置（主题 / 通用 / 主机）"),
                     ("⌘E", "切换侧边栏 / 终端焦点"),
                     ("⌥H / ⌃⇧H", "聚焦左侧边栏"),

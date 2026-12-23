@@ -1148,6 +1148,194 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p3")
     }
 
+    func testSearchResponseDecodingIncludingOmittedOptionalFields() throws {
+        let json = """
+        {
+          "query": "中文",
+          "hits": [
+            {
+              "kind": "screen",
+              "hostId": "node-a",
+              "paneKey": "node-a:p-1",
+              "workspaceSession": "demo",
+              "windowName": "win1",
+              "displayName": "agent-one",
+              "cwd": "/tmp/demo",
+              "active": true,
+              "lineNumber": 42,
+              "snippet": "找中文",
+              "matchStart": 3,
+              "matchEnd": 9,
+              "before": ["prev line"],
+              "after": ["next line"]
+            },
+            {
+              "kind": "timeline",
+              "hostId": "node-b",
+              "sessionId": "node-b:s-9",
+              "workspaceSession": "chat",
+              "windowName": "claude",
+              "displayName": "reviewer",
+              "cwd": "/tmp/chat",
+              "active": false,
+              "lineNumber": 0,
+              "snippet": "历史中文消息",
+              "matchStart": 6,
+              "matchEnd": 12,
+              "itemId": "item-1",
+              "itemType": "message",
+              "timestamp": "2026-12-23T16:50:00Z"
+            },
+            {
+              "kind": "meta",
+              "hostId": "node-a",
+              "workspaceSession": "ops",
+              "windowName": "logs",
+              "displayName": "ops-pane",
+              "cwd": "/tmp",
+              "active": true,
+              "lineNumber": 0,
+              "snippet": "title: 中文",
+              "matchStart": 7,
+              "matchEnd": 13
+            }
+          ],
+          "truncated": true,
+          "hosts": [
+            { "hostId": "node-a", "online": true, "truncated": true, "error": "" },
+            { "hostId": "node-b", "online": false, "truncated": false, "error": "offline" }
+          ]
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(AxonSearchResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.query, "中文")
+        XCTAssertTrue(decoded.truncated)
+        XCTAssertEqual(decoded.hits.count, 3)
+        XCTAssertEqual(decoded.hosts.count, 2)
+        XCTAssertFalse(decoded.hosts[1].online)
+        XCTAssertEqual(decoded.hosts[1].error, "offline")
+
+        let screen = decoded.hits[0]
+        XCTAssertEqual(screen.kind, .screen)
+        XCTAssertEqual(screen.paneKey, "node-a:p-1")
+        XCTAssertEqual(screen.sessionId, "")
+        XCTAssertEqual(screen.before, ["prev line"])
+        XCTAssertEqual(screen.after, ["next line"])
+        XCTAssertNil(screen.timestamp)
+
+        let timeline = decoded.hits[1]
+        XCTAssertEqual(timeline.kind, .timeline)
+        XCTAssertNil(timeline.paneKey)
+        XCTAssertFalse(timeline.active)
+        XCTAssertEqual(timeline.itemId, "item-1")
+        XCTAssertEqual(timeline.itemType, "message")
+        XCTAssertEqual(timeline.timestamp, "2026-12-23T16:50:00Z")
+        XCTAssertEqual(timeline.before, [])
+        XCTAssertEqual(timeline.after, [])
+
+        let meta = decoded.hits[2]
+        XCTAssertEqual(meta.kind, .meta)
+        XCTAssertNil(meta.paneKey)
+        XCTAssertEqual(meta.sessionId, "")
+        XCTAssertEqual(meta.itemId, "")
+        XCTAssertEqual(meta.before, [])
+        XCTAssertEqual(meta.after, [])
+    }
+
+    func testSearchSnippetUTF8ByteOffsetHighlighting() {
+        // ASCII
+        let ascii = AxonSearchHighlighter.splitUTF8ByteRange(in: "hello world", matchStart: 6, matchEnd: 11)
+        XCTAssertEqual(ascii, AxonSnippetParts(prefix: "hello ", match: "world", suffix: ""))
+
+        // Chinese multibyte ("找" = 3 bytes, "中文" = 6 bytes)
+        let zh = AxonSearchHighlighter.splitUTF8ByteRange(in: "找中文", matchStart: 3, matchEnd: 9)
+        XCTAssertEqual(zh, AxonSnippetParts(prefix: "找", match: "中文", suffix: ""))
+
+        // Emoji + Chinese ("🚀" = 4 bytes, "你好" = 6 bytes, "!" = 1 byte)
+        let emoji = AxonSearchHighlighter.splitUTF8ByteRange(in: "🚀你好!", matchStart: 4, matchEnd: 10)
+        XCTAssertEqual(emoji, AxonSnippetParts(prefix: "🚀", match: "你好", suffix: "!"))
+
+        // Empty range must not highlight anything
+        let empty = AxonSearchHighlighter.splitUTF8ByteRange(in: "abc", matchStart: 2, matchEnd: 2)
+        XCTAssertEqual(empty, AxonSnippetParts(prefix: "abc", match: "", suffix: ""))
+
+        // Inverted or out-of-bounds offsets must stay safe
+        let inverted = AxonSearchHighlighter.splitUTF8ByteRange(in: "abc", matchStart: 3, matchEnd: 1)
+        XCTAssertEqual(inverted, AxonSnippetParts(prefix: "abc", match: "", suffix: ""))
+        let clamped = AxonSearchHighlighter.splitUTF8ByteRange(in: "abc", matchStart: -5, matchEnd: 99)
+        XCTAssertEqual(clamped, AxonSnippetParts(prefix: "", match: "abc", suffix: ""))
+
+        // Mid-UTF-8-codepoint offset must safely expand without crashing
+        let mid = AxonSearchHighlighter.splitUTF8ByteRange(in: "🚀你好", matchStart: 2, matchEnd: 5)
+        XCTAssertEqual(mid.prefix + mid.match + mid.suffix, "🚀你好")
+        XCTAssertFalse(mid.match.isEmpty)
+    }
+
+    func testSearchQueryEncodingEscapesPlusAndClampsParameters() {
+        let plusQuery = AxonControlClient.buildSearchPathAndQuery(
+            AxonSearchQuery(q: "C++", scope: .screen, host: "node-a", regex: true, caseSensitive: true, context: 9, limit: 500, includeClosed: true)
+        )
+        XCTAssertTrue(plusQuery.hasPrefix("/v1/search?"))
+        XCTAssertTrue(plusQuery.contains("q=C%2B%2B"))
+        XCTAssertFalse(plusQuery.contains("q=C++"))
+        XCTAssertTrue(plusQuery.contains("scope=screen"))
+        XCTAssertTrue(plusQuery.contains("host=node-a"))
+        XCTAssertTrue(plusQuery.contains("regex=true"))
+        XCTAssertTrue(plusQuery.contains("caseSensitive=true"))
+        XCTAssertTrue(plusQuery.contains("context=5"))
+        XCTAssertTrue(plusQuery.contains("limit=200"))
+        XCTAssertTrue(plusQuery.contains("includeClosed=true"))
+
+        let regexPlus = AxonControlClient.buildSearchPathAndQuery(
+            AxonSearchQuery(q: "a+b & 中文", context: -3, limit: 0)
+        )
+        XCTAssertTrue(regexPlus.contains("q=a%2Bb%20%26%20%E4%B8%AD%E6%96%87"))
+        XCTAssertTrue(regexPlus.contains("context=0"))
+        XCTAssertTrue(regexPlus.contains("limit=1"))
+        XCTAssertFalse(regexPlus.contains("host="))
+
+        let extracted = AxonControlClient.extractServerErrorMessage(
+            from: AxonTransportError.httpStatus(code: 400, body: "{\"error\":\"invalid or oversized regex\"}")
+        )
+        XCTAssertEqual(extracted, "invalid or oversized regex")
+    }
+
+    @MainActor
+    func testGlobalSearchModelDebouncesAndCancelsStaleRequests() async throws {
+        let model = GlobalSearchModel(
+            availableHosts: [GlobalSearchHostOption(id: "node-a", label: "node-a", online: true)],
+            isAxonAvailable: true,
+            debounceNanoseconds: 25_000_000
+        ) { req in
+            if req.q == "slow" {
+                try await Task.sleep(for: .milliseconds(160))
+                return AxonSearchResponse(
+                    query: "slow",
+                    hits: [AxonSearchHit(kind: .meta, hostId: "node-a", snippet: "stale")],
+                    truncated: false,
+                    hosts: [AxonSearchHostStatus(hostId: "node-a", online: true)]
+                )
+            }
+            return AxonSearchResponse(
+                query: req.q,
+                hits: [AxonSearchHit(kind: .screen, hostId: "node-a", paneKey: "node-a:p-1", snippet: "fresh")],
+                truncated: false,
+                hosts: [AxonSearchHostStatus(hostId: "node-a", online: true)]
+            )
+        }
+
+        model.updateQuery("slow")
+        try await Task.sleep(for: .milliseconds(55))
+        model.updateQuery("fast")
+        try await Task.sleep(for: .milliseconds(260))
+
+        XCTAssertEqual(model.hits.count, 1)
+        XCTAssertEqual(model.hits[0].snippet, "fresh")
+        XCTAssertFalse(model.isSearching)
+        XCTAssertTrue(model.hasSearched)
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",
