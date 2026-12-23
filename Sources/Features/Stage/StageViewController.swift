@@ -488,9 +488,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var isSettlingPendingReveal: Bool = false
     private var mountedSlotID: UUID?
     private var mountedTabID: UUID?
+    private var mountedItemKey: String?
     private var mountedLocalRoot: SplitNode<UUID>?
     private var mountedTmuxRoot: SplitNode<String>?
     private var mountedDockedRoot: SplitNode<UUID>?
+    private var pendingColdEntranceAfterLoading = false
     private var wasLoadingOverlayVisible = false
     private var loadingDelayTask: Task<Void, Never>?
     private var reconnectingDelayTask: Task<Void, Never>?
@@ -940,10 +942,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
             pruneOrphanSinglePaneCards()
             mountedTabID = nil
+            mountedItemKey = nil
             mountedSlotID = nil
             mountedLocalRoot = nil
             mountedTmuxRoot = nil
             mountedDockedRoot = nil
+            pendingColdEntranceAfterLoading = false
             emptyPlaceholder.isHidden = false
             loadingOverlay.isHidden = true
             reconnectingPill.isHidden = true
@@ -953,6 +957,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
 
         let didChangeTab = (mountedTabID != tab.id)
+        let didChangeItemKey = (mountedItemKey != tab.itemKey)
         if didChangeTab {
             lastFittedStageSize = .zero
             currentHoverURL = nil
@@ -1019,7 +1024,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         guard let self, let rootView, rootView.superview === self.stageHost else { return }
                         self.applySplitDividerPositions(in: rootView)
                         self.pool.syncVisibility()
-                        self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+                        for slot in self.pool.activeSurfaceSlots() {
+                            slot.fitToSize()
+                            (slot as? TmuxCCSlot)?.syncViewportNowAndRehydrate()
+                        }
                         if self.focusZone == .terminal {
                             self.focusActiveTerminal()
                         } else {
@@ -1253,14 +1261,25 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 card.isHidden = false
                 incomingStageView = card
                 pruneOrphanSinglePaneCards()
+                let wasDockedSplit = (mountedDockedRoot != nil)
                 mountedTabID = tab.id
                 mountedSlotID = slot.id
                 mountedLocalRoot = nil
                 mountedTmuxRoot = nil
                 mountedDockedRoot = nil
+                if wasDockedSplit, let ccSlot = slot as? TmuxCCSlot {
+                    DispatchQueue.main.async { [weak self, weak ccSlot] in
+                        guard let self, let ccSlot else { return }
+                        self.pool.syncVisibility()
+                        ccSlot.fitToSize()
+                        ccSlot.syncViewportNowAndRehydrate()
+                    }
+                }
             }
         }
         }
+
+        mountedItemKey = tab.itemKey
 
         let isIncomingLoading: Bool = {
             if tab.kind != .localNative, let mountedSlotID,
@@ -1278,7 +1297,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             detachedSplit: detachedSplitForFade,
             isIncomingLoading: isIncomingLoading,
             incomingSlotID: mountedSlotID,
-            direction: transitionDirection
+            direction: transitionDirection,
+            itemKeyChanged: didChangeItemKey
         )
 
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
@@ -1316,12 +1336,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         detachedSplit: NSView?,
         isIncomingLoading: Bool,
         incomingSlotID: UUID?,
-        direction: Int
+        direction: Int,
+        itemKeyChanged: Bool
     ) {
         currentActiveStageView = incomingView
 
         guard let incomingView else {
             cancelPendingReveal()
+            pendingColdEntranceAfterLoading = false
             if let prevOut = transitioningOutView {
                 prevOut.layer?.removeAnimation(forKey: "nekox.stage.transition")
                 prevOut.layer?.opacity = 1.0
@@ -1340,9 +1362,17 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             return
         }
 
-        // CRITICAL: Redundant renderActiveTab calls for the already-active view (e.g. pool.onChange + explicit call
-        // in activateTab/commitTmuxItem) MUST NOT cancel an in-flight transition or hide transitioningOutView.
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        // Same view reused (e.g. redundant pool.onChange OR same-host warm preview slot switching panes).
         if incomingView === previousView && incomingView !== pendingRevealView {
+            if itemKeyChanged && !reduceMotion {
+                if isIncomingLoading {
+                    pendingColdEntranceAfterLoading = true
+                } else {
+                    runEntranceAnimation(on: incomingView, direction: 0, fromOpacity: 0.15, offset: -8.0, duration: 0.20)
+                }
+            }
             return
         }
 
@@ -1371,6 +1401,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         pendingRevealDirection = 0
         pendingRevealSlotID = nil
         isSettlingPendingReveal = false
+        pendingColdEntranceAfterLoading = false
 
         if let hiddenCold = previousHiddenCold, hiddenCold !== incomingView {
             hiddenCold.layer?.removeAnimation(forKey: "nekox.stage.transition")
@@ -1403,12 +1434,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
 
         incomingView.wantsLayer = true
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        guard let effectivePreviousView,
-              effectivePreviousView !== incomingView,
-              effectivePreviousView.superview === stageHost,
-              !reduceMotion
-        else {
+        guard !reduceMotion else {
             detachedSplit?.removeFromSuperview()
             transitionGeneration &+= 1
             transitioningOutView = nil
@@ -1416,6 +1442,40 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             incomingView.layer?.opacity = 1.0
             incomingView.layer?.transform = CATransform3DIdentity
             incomingView.layer?.zPosition = 1
+            return
+        }
+
+        // First tab opened from empty stage: animate entrance cleanly instead of snapping in.
+        guard let effectivePreviousView,
+              effectivePreviousView !== incomingView,
+              effectivePreviousView.superview === stageHost
+        else {
+            detachedSplit?.removeFromSuperview()
+            if isIncomingLoading {
+                transitionGeneration &+= 1
+                let gen = transitionGeneration
+                incomingView.isHidden = false
+                incomingView.layer?.removeAnimation(forKey: "nekox.stage.transition")
+                incomingView.layer?.transform = CATransform3DIdentity
+                incomingView.layer?.zPosition = 2
+                incomingView.layer?.opacity = 0.0
+
+                pendingRevealView = incomingView
+                pendingRevealPreviousView = nil
+                pendingRevealPreviousWasSplit = false
+                pendingRevealDirection = direction
+                pendingRevealSlotID = incomingSlotID
+                pendingColdEntranceAfterLoading = true
+
+                pendingRevealTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled, let self, self.transitionGeneration == gen else { return }
+                    self.pendingRevealTask = nil
+                    self.revealPendingIncomingView(animated: false)
+                }
+            } else {
+                runEntranceAnimation(on: incomingView, direction: direction)
+            }
             return
         }
 
@@ -1449,12 +1509,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             pendingRevealDirection = direction
             pendingRevealSlotID = incomingSlotID
 
-            // Safety fallback: reveal loading overlay if cold handshake exceeds 300ms.
+            // Safety fallback: if cold handshake exceeds 300ms, show the loading overlay immediately
+            // and play the entrance animation once the real hydrated terminal frame arrives.
             pendingRevealTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled, let self, self.transitionGeneration == gen else { return }
                 self.pendingRevealTask = nil
-                self.revealPendingIncomingView(animated: true)
+                self.pendingColdEntranceAfterLoading = true
+                self.revealPendingIncomingView(animated: false)
             }
             return
         }
@@ -1507,11 +1569,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         pendingRevealSlotID = nil
         isSettlingPendingReveal = false
 
-        guard animated,
-              let previousView,
-              previousView !== incomingView,
-              previousView.superview === stageHost
-        else {
+        guard animated else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             incomingView.layer?.opacity = 1.0
@@ -1535,6 +1593,29 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             return
         }
 
+        if previousView == nil {
+            pendingColdEntranceAfterLoading = false
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            runEntranceAnimation(on: incomingView, direction: direction)
+            CATransaction.commit()
+            return
+        }
+
+        guard let previousView,
+              previousView !== incomingView,
+              previousView.superview === stageHost
+        else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            incomingView.layer?.opacity = 1.0
+            incomingView.layer?.transform = CATransform3DIdentity
+            incomingView.layer?.zPosition = 1
+            transitioningOutView = nil
+            CATransaction.commit()
+            return
+        }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         runCrossfade(
@@ -1545,6 +1626,63 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             direction: direction
         )
         CATransaction.commit()
+    }
+
+    private func runEntranceAnimation(
+        on incomingView: NSView,
+        direction: Int,
+        fromOpacity: Float = 0.0,
+        offset: CGFloat = -12.0,
+        duration: CFTimeInterval = 0.24
+    ) {
+        transitionGeneration &+= 1
+        let gen = transitionGeneration
+        transitioningOutView = nil
+
+        incomingView.wantsLayer = true
+        incomingView.isHidden = false
+        incomingView.layer?.removeAnimation(forKey: "nekox.stage.transition")
+        incomingView.layer?.transform = CATransform3DIdentity
+        incomingView.layer?.zPosition = 2
+        incomingView.layer?.opacity = 1.0
+
+        let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+
+        let inFade = CABasicAnimation(keyPath: "opacity")
+        inFade.fromValue = fromOpacity
+        inFade.toValue = 1.0
+
+        let inMove: CABasicAnimation = {
+            if direction != 0 {
+                let anim = CABasicAnimation(keyPath: "transform.translation.x")
+                anim.fromValue = direction > 0 ? 24.0 : -24.0
+                anim.toValue = 0.0
+                return anim
+            } else {
+                let anim = CABasicAnimation(keyPath: "transform.translation.y")
+                anim.fromValue = offset
+                anim.toValue = 0.0
+                return anim
+            }
+        }()
+
+        let inGroup = CAAnimationGroup()
+        inGroup.animations = [inFade, inMove]
+        inGroup.duration = duration
+        inGroup.timingFunction = timing
+        incomingView.layer?.add(inGroup, forKey: "nekox.stage.transition")
+
+        let cleanupMs = Int((duration * 1000.0).rounded()) + 16
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(cleanupMs)) { [weak self, weak incomingView] in
+            guard let self, self.transitionGeneration == gen else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            incomingView?.layer?.removeAnimation(forKey: "nekox.stage.transition")
+            incomingView?.layer?.opacity = 1.0
+            incomingView?.layer?.transform = CATransform3DIdentity
+            incomingView?.layer?.zPosition = 1
+            CATransaction.commit()
+        }
     }
 
     private func runCrossfade(
@@ -1723,6 +1861,24 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             reconnectingDelayTask?.cancel()
             reconnectingDelayTask = nil
             reconnectingPill.configure(palette: palette, visible: false)
+        }
+
+        if (finishedLoading || pendingColdEntranceAfterLoading) && !isLoading {
+            pendingColdEntranceAfterLoading = false
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+               let activeTabID = pool.activeTab?.id,
+               pendingRevealView == nil
+            {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(32))
+                    guard let self,
+                          self.pool.activeTab?.id == activeTabID,
+                          self.pendingRevealView == nil,
+                          let view = self.currentActiveStageView
+                    else { return }
+                    self.runEntranceAnimation(on: view, direction: 0)
+                }
+            }
         }
 
         if finishedLoading && focusZone == .terminal {

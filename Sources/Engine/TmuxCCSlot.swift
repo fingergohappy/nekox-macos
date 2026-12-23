@@ -344,6 +344,28 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         terminalView.fitToSize()
     }
 
+    /// Immediately flushes the current view's cell grid to tmux (bypassing live-resize debounce)
+    /// and triggers an atomic DEC 2026 repaint once the TUI has handled SIGWINCH.
+    public func syncViewportNowAndRehydrate() {
+        guard !didTerminate, fallbackSlot == nil, managesWindowSize else { return }
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        terminalView.fitToSize()
+        let snap = ioBridge.snapshot()
+        guard let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 else {
+            return
+        }
+        let cols = snap.columns
+        let rows = snap.rows
+        let paneID = snap.paneID
+        Task { @MainActor [weak self] in
+            await conn.setPaneViewportSize(paneID: paneID, columns: cols, rows: rows)
+            try? await Task.sleep(for: .milliseconds(140))
+            guard let self, !self.didTerminate else { return }
+            await self.rehydrate()
+        }
+    }
+
     public func focus(in window: NSWindow?) {
         guard let window else { return }
         terminalView.fitToSize()

@@ -535,4 +535,62 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(model.results.count, 1)
         XCTAssertEqual(model.selectedItem()?.key, "mini:%2")
     }
+
+    func testDockPanePassesEstimatedHalfViewportToNewSlot() throws {
+        var capturedInitialViewports: [(columns: Int, rows: Int)?] = []
+        final class ViewportAwareFactory: TabSurfaceSlotFactory {
+            weak var pool: TabSurfacePool?
+            let onCreate: ((columns: Int, rows: Int)?) -> Void
+            init(onCreate: @escaping ((columns: Int, rows: Int)?) -> Void) {
+                self.onCreate = onCreate
+            }
+            func makeLocalSlot(workingDirectory: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                MockSurfaceSlot(
+                    kind: .localNative,
+                    title: initialTitle,
+                    workingDirectory: workingDirectory,
+                    target: AgentItem(key: "local:%0", pane: PaneInfo(hostID: "local", local: true, paneID: "%0"), provider: .shell, state: .idle, displayName: initialTitle)
+                )
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                onCreate(pool?.lastKnownSinglePaneViewport)
+                return MockSurfaceSlot(kind: .remoteTmux, title: item.displayName, workingDirectory: item.pane.cwd, deckID: deckID, target: item)
+            }
+        }
+
+        let factory = ViewportAwareFactory { capturedInitialViewports.append($0) }
+        let pool = TabSurfacePool(slotFactory: factory)
+        factory.pool = pool
+
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let primaryAxon = AgentItem(
+            key: "mini:p-1",
+            pane: PaneInfo(hostID: "mini", hostLabel: "mini", paneID: "p-1", session: "work", backendKind: .native),
+            provider: .agy,
+            state: .idle,
+            displayName: "primary"
+        )
+        let realSlot = AxonTerminalSlot(
+            deckID: "d1",
+            target: primaryAxon,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused.sock"),
+            initialViewport: (columns: 160, rows: 40)
+        )
+        defer { realSlot.terminate() }
+
+        let tab = pool.commit(item: primaryAxon, activate: true)
+        tab.tmuxSlot = realSlot
+        XCTAssertEqual(pool.lastKnownSinglePaneViewport?.columns, 160)
+        XCTAssertEqual(pool.lastKnownSinglePaneViewport?.rows, 40)
+
+        let secondItem = makeItem(hostID: "linux", paneID: "%2", title: "right")
+        _ = pool.dockPane(item: secondItem, position: .right, in: tab.id)
+        XCTAssertEqual(capturedInitialViewports.last??.columns, 80)
+        XCTAssertEqual(capturedInitialViewports.last??.rows, 40)
+
+        let thirdItem = makeItem(hostID: "linux", paneID: "%3", title: "bottom")
+        _ = pool.dockPane(item: thirdItem, position: .bottom, in: tab.id)
+        XCTAssertNil(pool.lastKnownSinglePaneViewport)
+    }
 }

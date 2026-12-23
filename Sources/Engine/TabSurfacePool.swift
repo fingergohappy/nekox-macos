@@ -252,6 +252,8 @@ public final class TabSurfacePool {
     private var previewHostAccessTicks: [String: UInt64] = [:]
     @ObservationIgnored
     private var layoutObservers: [UUID: (connection: TmuxCCConnection, observerID: UUID)] = [:]
+    @ObservationIgnored
+    private var pendingDockedViewportOverride: (columns: Int, rows: Int)?
 
     public init(
         slotFactory: any TabSurfaceSlotFactory,
@@ -271,6 +273,9 @@ public final class TabSurfacePool {
     }
 
     public var lastKnownSinglePaneViewport: (columns: Int, rows: Int)? {
+        if let override = pendingDockedViewportOverride {
+            return override
+        }
         if let active = activeTab, active.paneCount == 1, let slot = activeSlot(for: active) {
             if let axon = slot as? AxonTerminalSlot, axon.lastViewportSize.columns >= 2, axon.lastViewportSize.rows >= 2 {
                 return axon.lastViewportSize
@@ -738,7 +743,6 @@ public final class TabSurfacePool {
                     tab.dockedPrimarySlotID = tab.tmuxSlot?.id ?? focusedUUID
                 } else if let primary = tab.tmuxSlot {
                     if let ccSlot = primary as? TmuxCCSlot {
-                        ccSlot.managesWindowSize = false
                         ccSlot.onViewportSizeChange = nil
                     }
                     tab.dockedSlots = [primary.id: primary]
@@ -753,10 +757,18 @@ public final class TabSurfacePool {
         }
 
         guard let currentTree = tab.dockedSplitTree else { return nil }
+        if let baseVP = lastKnownSinglePaneViewport, baseVP.columns >= 4, baseVP.rows >= 4 {
+            switch position.axis {
+            case .horizontal:
+                pendingDockedViewportOverride = (columns: max(20, baseVP.columns / 2), rows: baseVP.rows)
+            case .vertical:
+                pendingDockedViewportOverride = (columns: baseVP.columns, rows: max(8, baseVP.rows / 2))
+            }
+        }
+        defer { pendingDockedViewportOverride = nil }
         let deckID = "dock_\(tab.id.uuidString.prefix(6).lowercased())_\(UUID().uuidString.prefix(4).lowercased())"
         let pulled = slotFactory.makeTmuxSlot(item: item, deckID: deckID)
         if let ccSlot = pulled as? TmuxCCSlot {
-            ccSlot.managesWindowSize = false
             ccSlot.onViewportSizeChange = nil
         }
         wireTmuxSlotCallbacks(pulled)
