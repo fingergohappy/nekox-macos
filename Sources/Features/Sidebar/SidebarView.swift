@@ -604,43 +604,10 @@ public struct SidebarView: View {
                         }
                     }
                 } else {
-                    if !projection.unreadItems.isEmpty {
-                        sectionHeader(
-                            title: L10n.s("未读", "UNREAD"),
-                            icon: "bell.badge.fill",
-                            meta: "\(projection.unreadItems.count)",
-                            color: palette.stateWaiting.swiftUIColor.opacity(0.92),
-                            topPadding: projection.pinnedItems.isEmpty ? 4 : 6
-                        )
-                        ForEach(projection.unreadItems) { projected in
-                            let rowID = "unread:\(projected.id)"
-                            let isSelected = navModel.selectedRowID == rowID
-                            AgentRowView(
-                                projected: projected,
-                                palette: palette,
-                                isSelected: isSelected,
-                                isSidebarFocused: isSidebarFocused,
-                                sidebarWidth: sidebarWidth,
-                                includeHost: true,
-                                indented: false,
-                                showSubtitle: true,
-                                onSelect: { onSelectRow(rowID) },
-                                onCommit: { onCommitItem(projected.item) }
-                            )
-                            .background {
-                                if isSelected {
-                                    RowScrollIntoViewAnchor(rowID: rowID)
-                                }
-                            }
-                            .id(rowID)
-                        }
-                        sectionDivider
-                    }
-
                     sectionHeader(
                         title: L10n.s("工作区", "WORKSPACES"),
                         color: palette.textMuted.swiftUIColor.opacity(0.82),
-                        topPadding: projection.pinnedItems.isEmpty && projection.unreadItems.isEmpty ? 4 : 6
+                        topPadding: projection.pinnedItems.isEmpty ? 4 : 6
                     )
 
                     ForEach(Array(projection.hostGroups.enumerated()), id: \.element.id) { hIndex, host in

@@ -61,12 +61,18 @@ final class AppStateTests: XCTestCase {
         try state.togglePinned(key: "linux:%10", persist: false)
         let proj = state.projection
 
+        // Pinned mirrors at the top while staying in place inside WORKSPACES.
         XCTAssertEqual(proj.pinnedItems.map(\.id), ["linux:%10"])
         XCTAssertEqual(proj.unreadItems.map(\.id), ["local:%1", "linux:%11"])
         XCTAssertTrue(proj.hasWaitingUnread)
         XCTAssertEqual(proj.attentionCount, 2)
-        // Bare shell stays in host tree.
-        XCTAssertEqual(proj.hostGroups[0].sessions[0].items.map(\.id), ["local:%2"])
+        // Workspaces stay complete and stable with in-place markers.
+        XCTAssertEqual(proj.hostGroups[0].sessions[0].items.map(\.id), ["local:%1", "local:%2"])
+        XCTAssertTrue(proj.hostGroups[0].sessions[0].items[0].isUnread)
+        XCTAssertFalse(proj.hostGroups[0].sessions[0].items[1].isUnread)
+        XCTAssertEqual(proj.hostGroups[1].sessions[0].items.map(\.id), ["linux:%10", "linux:%11"])
+        XCTAssertTrue(proj.hostGroups[1].sessions[0].items[0].isPinned)
+        XCTAssertTrue(proj.hostGroups[1].sessions[0].items[1].isUnread)
     }
 
     func testShowBareShellsAndStatusFilterAndSearch() {
@@ -80,8 +86,8 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%1"])
 
         state.filter = .idle
-        // Unread done item ("linux:%11") is hoisted above the host tree ("local:%2").
-        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["linux:%11", "local:%2"])
+        // Stable workspace order: local:%2 precedes linux:%11.
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%2", "linux:%11"])
 
         state.filter = .all
         state.searchQuery = "approval"
@@ -107,8 +113,8 @@ final class AppStateTests: XCTestCase {
         let localGroup = try XCTUnwrap(peekProj.hostGroups.first { $0.id == "local" })
         let appSession = try XCTUnwrap(localGroup.sessions.first { $0.name == "app" })
         XCTAssertFalse(appSession.isCollapsed)
-        XCTAssertEqual(appSession.items.first?.id, "local:%2")
-        XCTAssertEqual(appSession.items.first?.hiddenReason, .pane)
+        let hiddenItem = try XCTUnwrap(appSession.items.first { $0.id == "local:%2" })
+        XCTAssertEqual(hiddenItem.hiddenReason, .pane)
     }
 
     func testGroupingByStatusOrdersByPriority() {

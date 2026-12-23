@@ -71,7 +71,7 @@ public struct HelpOverlayView: View {
                     ("g / G", "跳到顶部 / 底部"),
                     ("↵ / l / →", "固化独立 Tab 并聚焦终端"),
                     ("t", "后台打开独立 Tab"),
-                    ("Space / z / ←", "折叠 / 展开节点"),
+                    ("Space / z / h / ←", "折叠 / 展开节点"),
                     ("Z", "全部折叠 / 展开会话"),
                     ("Tab", "跳下一个待办 Agent"),
                     ("1..9", "直达第 1..9 个可见项"),
@@ -82,7 +82,7 @@ public struct HelpOverlayView: View {
 
                 section("运维与隐藏", rows: [
                     ("/", "打开快速模糊搜索"),
-                    ("h / u", "隐藏（偷看下取消）/ 撤销"),
+                    ("⇧X / u", "隐藏（偷看下取消）/ 撤销"),
                     ("H / v", "偷看隐藏项 / 隐藏规则管理"),
                     ("r / R", "重命名显示名 / tmux window"),
                     ("n / N", "新建 window / session"),

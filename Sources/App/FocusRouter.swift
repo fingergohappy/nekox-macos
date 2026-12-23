@@ -509,6 +509,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_N || lowerChar == "n" { return .sidebarNewSession }
             if keyCode == kVK_ANSI_A || lowerChar == "a" { return .sidebarNewAgent }
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .sidebarKillPane }
+            if keyCode == kVK_ANSI_X || lowerChar == "x" { return .sidebarHideOrUnhide }
             if keyCode == kVK_ANSI_M || lowerChar == "m" { return .sidebarToggleMute }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .sidebarOpenThemePicker }
             if keyCode == kVK_ANSI_Slash || lowerChar == "?" || lowerChar == "/" { return .sidebarToggleHelp }
@@ -542,7 +543,7 @@ public final class FocusRouter {
         case kVK_ANSI_F: return .sidebarCycleHostFilter
         case kVK_ANSI_O: return .sidebarToggleGrouping
         case kVK_ANSI_Slash: return .sidebarOpenSearch
-        case kVK_ANSI_H: return .sidebarHideOrUnhide
+        case kVK_ANSI_H: return .sidebarLeft
         case kVK_ANSI_U: return .sidebarUndoHide
         case kVK_ANSI_V: return .sidebarOpenHiddenManager
         case kVK_ANSI_R: return .sidebarRenameDisplayName
@@ -578,7 +579,7 @@ public final class FocusRouter {
             case "f": return .sidebarCycleHostFilter
             case "o": return .sidebarToggleGrouping
             case "/": return .sidebarOpenSearch
-            case "h": return .sidebarHideOrUnhide
+            case "h": return .sidebarLeft
             case "u": return .sidebarUndoHide
             case "v": return .sidebarOpenHiddenManager
             case "r": return .sidebarRenameDisplayName

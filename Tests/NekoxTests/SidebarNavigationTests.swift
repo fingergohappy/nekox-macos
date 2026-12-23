@@ -81,38 +81,37 @@ final class SidebarNavigationTests: XCTestCase {
         nav.sync(with: state.projection)
 
         // Expected visual order:
-        // pinned: linux:%10
-        // unread: local:%1 (waiting)
-        // host: local -> session: local:api -> item: local:%2
-        // host: linux -> session: linux:work -> item: linux:%11
+        // pinned mirror: linux:%10
+        // host: local -> session: local:api -> item: local:%1 (waiting, in place), item: local:%2
+        // host: linux -> session: linux:work -> item: linux:%10 (pinned, in place), item: linux:%11
         XCTAssertEqual(nav.rows.map(\.id), [
             "pin:linux:%10",
-            "unread:local:%1",
             "host:local",
             "session:local:api",
+            "item:local:%1",
             "item:local:%2",
             "host:linux",
             "session:linux:work",
+            "item:linux:%10",
             "item:linux:%11",
         ])
         XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
 
-        // Move down into unread -> returns preview
+        // Move down visits host:local, session:local:api, then item:local:%1
         let cmd1 = nav.moveDown()
-        XCTAssertEqual(nav.selectedRowID, "unread:local:%1")
-        if case let .preview(item) = cmd1 {
-            XCTAssertEqual(item.key, "local:%1")
-        } else {
-            XCTFail("Expected preview command, got \(cmd1)")
-        }
-
-        // Move down visits host:local, session:local:api, then item:local:%2
-        let cmd2 = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "host:local")
-        XCTAssertEqual(cmd2, .stateChanged)
+        XCTAssertEqual(cmd1, .stateChanged)
 
         XCTAssertEqual(nav.moveDown(), .stateChanged)
         XCTAssertEqual(nav.selectedRowID, "session:local:api")
+
+        let cmd2 = nav.moveDown()
+        XCTAssertEqual(nav.selectedRowID, "item:local:%1")
+        if case let .preview(item) = cmd2 {
+            XCTAssertEqual(item.key, "local:%1")
+        } else {
+            XCTFail("Expected preview command, got \(cmd2)")
+        }
 
         let cmd3 = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "item:local:%2")
@@ -122,11 +121,18 @@ final class SidebarNavigationTests: XCTestCase {
             XCTFail("Expected preview command, got \(cmd3)")
         }
 
-        // Move down visits host:linux, session:linux:work, then item:linux:%11
+        // Move down visits host:linux, session:linux:work, item:linux:%10, then item:linux:%11
         XCTAssertEqual(nav.moveDown(), .stateChanged)
         XCTAssertEqual(nav.selectedRowID, "host:linux")
         XCTAssertEqual(nav.moveDown(), .stateChanged)
         XCTAssertEqual(nav.selectedRowID, "session:linux:work")
+        let cmd3b = nav.moveDown()
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%10")
+        if case let .preview(item) = cmd3b {
+            XCTAssertEqual(item.key, "linux:%10")
+        } else {
+            XCTFail("Expected preview command, got \(cmd3b)")
+        }
 
         let cmd4 = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
@@ -141,17 +147,19 @@ final class SidebarNavigationTests: XCTestCase {
 
         // Move up traverses session/host headers in reverse
         nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%10")
+        nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "session:linux:work")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "host:linux")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "item:local:%2")
         nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "item:local:%1")
+        nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "session:local:api")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "host:local")
-        nav.moveUp()
-        XCTAssertEqual(nav.selectedRowID, "unread:local:%1")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
         XCTAssertEqual(nav.moveUp(), .none)
@@ -263,12 +271,12 @@ final class SidebarNavigationTests: XCTestCase {
             XCTFail("Expected jump to pinned waiting item")
         }
 
-        // Next Tab cycles to unread waiting item local:%1
+        // Next Tab cycles to waiting item local:%1 in place (skipping duplicate item:linux:%10)
         let secondJump = nav.handleJumpNextAttention(appState: state, persist: false)
         if case let .preview(item) = secondJump {
             XCTAssertEqual(item.key, "local:%1")
         } else {
-            XCTFail("Expected jump to unread waiting item")
+            XCTFail("Expected jump to waiting item local:%1")
         }
 
         // Test auto-expanding a collapsed host/session containing a done/waiting item (e.g. hidden-peek or status transition)
@@ -321,7 +329,8 @@ final class SidebarNavigationTests: XCTestCase {
         _ = nav.applyFilter(.waiting, appState: state)
         XCTAssertEqual(nav.rows.compactMap(\.agentItem).map(\.key), ["local:%1"])
         _ = nav.applyFilter(.running, appState: state)
-        XCTAssertEqual(nav.rows.compactMap(\.agentItem).map(\.key), ["linux:%10"])
+        // Pinned running item appears as both top PINNED mirror and in-place WORKSPACES row.
+        XCTAssertEqual(nav.rows.map(\.id).filter { $0.hasSuffix(":linux:%10") }, ["pin:linux:%10", "item:linux:%10"])
         _ = nav.applyFilter(.idle, appState: state)
         XCTAssertEqual(Set(nav.rows.compactMap(\.agentItem).map(\.key)), ["local:%2", "linux:%11"])
         _ = nav.applyFilter(.all, appState: state)

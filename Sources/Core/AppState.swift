@@ -369,19 +369,50 @@ public final class AppState {
             }
         }
 
+        let isUnreadEntry: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> Bool = { entry in
+            entry.hiddenReason == nil && (entry.item.state == .waiting || entry.item.state == .done || entry.item.unreadDone)
+        }
+
         var pinnedItems: [ProjectedItem] = []
-        var unpinned: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
+        var pinnedKeys = Set<String>()
+        var unreadRaw: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
+        var hasWaitingUnread = false
         for entry in decorated {
-            if hiddenStore.isPinned(entry.item.key) {
+            let isPinned = hiddenStore.isPinned(entry.item.key)
+            let isUnread = isUnreadEntry(entry)
+            if isPinned {
+                pinnedKeys.insert(entry.item.key)
                 pinnedItems.append(ProjectedItem(
                     item: entry.item,
                     hiddenReason: entry.hiddenReason,
                     isPinned: true,
-                    isUnread: false
+                    isUnread: isUnread
                 ))
-            } else {
-                unpinned.append(entry)
             }
+            if isUnread {
+                unreadRaw.append(entry)
+                if entry.item.state == .waiting {
+                    hasWaitingUnread = true
+                }
+            }
+        }
+        unreadRaw.sort { $0.item.state.priority < $1.item.state.priority }
+        let unreadItems = unreadRaw.map {
+            ProjectedItem(
+                item: $0.item,
+                hiddenReason: $0.hiddenReason,
+                isPinned: pinnedKeys.contains($0.item.key),
+                isUnread: true
+            )
+        }
+
+        let allFiltered = decorated.map { entry in
+            ProjectedItem(
+                item: entry.item,
+                hiddenReason: entry.hiddenReason,
+                isPinned: pinnedKeys.contains(entry.item.key),
+                isUnread: isUnreadEntry(entry)
+            )
         }
 
         if groupingMode == .byStatus {
@@ -390,7 +421,7 @@ public final class AppState {
             var currentState: AgentState?
             var currentItems: [ProjectedItem] = []
 
-            for entry in unpinned {
+            for entry in decorated {
                 if currentState != entry.item.state {
                     if let state = currentState, !currentItems.isEmpty {
                         groups.append(StatusGroup(state: state, items: currentItems))
@@ -401,8 +432,8 @@ public final class AppState {
                 let projected = ProjectedItem(
                     item: entry.item,
                     hiddenReason: entry.hiddenReason,
-                    isPinned: false,
-                    isUnread: false
+                    isPinned: pinnedKeys.contains(entry.item.key),
+                    isUnread: isUnreadEntry(entry)
                 )
                 currentItems.append(projected)
                 visible.append(projected)
@@ -413,39 +444,20 @@ public final class AppState {
 
             return SidebarProjection(
                 allItems: allItems,
-                filteredItems: visible,
+                filteredItems: allFiltered,
                 visibleItems: visible,
                 pinnedItems: pinnedItems,
-                unreadItems: [],
+                unreadItems: unreadItems,
                 hostGroups: [],
                 statusGroups: groups,
-                hasWaitingUnread: false,
+                hasWaitingUnread: hasWaitingUnread,
                 hiddenItemCount: hiddenItemCount
             )
         }
 
-        // GroupingMode.byHost: hoist non-hidden waiting/done items into UNREAD above the tree.
-        var unreadRaw: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
-        var treeRaw: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
-        var hasWaitingUnread = false
-        for entry in unpinned {
-            if entry.hiddenReason == nil && (entry.item.state == .waiting || entry.item.state == .done || entry.item.unreadDone) {
-                unreadRaw.append(entry)
-                if entry.item.state == .waiting {
-                    hasWaitingUnread = true
-                }
-            } else {
-                treeRaw.append(entry)
-            }
-        }
-        unreadRaw.sort { $0.item.state.priority < $1.item.state.priority }
-
-        let unreadItems = unreadRaw.map {
-            ProjectedItem(item: $0.item, hiddenReason: $0.hiddenReason, isPinned: false, isUnread: true)
-        }
-
+        // GroupingMode.byHost: keep pinned and unread items in place inside WORKSPACES so the tree never jumps.
         var byHost: [String: [(item: AgentItem, hiddenReason: HiddenRuleKind?)]] = [:]
-        for entry in treeRaw {
+        for entry in decorated {
             byHost[entry.item.pane.hostID, default: []].append(entry)
         }
 
@@ -455,9 +467,8 @@ public final class AppState {
         }
 
         var hostGroups: [HostGroup] = []
-        var visible: [ProjectedItem] = []
-        visible.append(contentsOf: pinnedItems)
-        visible.append(contentsOf: unreadItems)
+        var visible: [ProjectedItem] = pinnedItems
+        var visibleIDs = Set(pinnedItems.map(\.id))
 
         var orderedHosts = config.hosts
         var knownHostIDs = Set(config.hosts.map(\.id))
@@ -537,7 +548,12 @@ public final class AppState {
                     && hiddenStore.isSessionCollapsed(sessionID)
 
                 let projectedItems = bucket.entries.map {
-                    ProjectedItem(item: $0.item, hiddenReason: $0.hiddenReason, isPinned: false, isUnread: false)
+                    ProjectedItem(
+                        item: $0.item,
+                        hiddenReason: $0.hiddenReason,
+                        isPinned: pinnedKeys.contains($0.item.key),
+                        isUnread: isUnreadEntry($0)
+                    )
                 }
                 let group = SessionGroup(
                     hostID: host.id,
@@ -553,7 +569,9 @@ public final class AppState {
                 )
                 sessionGroups.append(group)
                 if !hostCollapsed && !sessCollapsed {
-                    visible.append(contentsOf: projectedItems)
+                    for projected in projectedItems where visibleIDs.insert(projected.id).inserted {
+                        visible.append(projected)
+                    }
                 }
             }
 
@@ -572,17 +590,9 @@ public final class AppState {
             ))
         }
 
-        var filteredOrdered: [ProjectedItem] = []
-        filteredOrdered.reserveCapacity(decorated.count)
-        filteredOrdered.append(contentsOf: pinnedItems)
-        filteredOrdered.append(contentsOf: unreadItems)
-        filteredOrdered.append(contentsOf: treeRaw.map {
-            ProjectedItem(item: $0.item, hiddenReason: $0.hiddenReason, isPinned: false, isUnread: false)
-        })
-
         return SidebarProjection(
             allItems: allItems,
-            filteredItems: filteredOrdered,
+            filteredItems: allFiltered,
             visibleItems: visible,
             pinnedItems: pinnedItems,
             unreadItems: unreadItems,

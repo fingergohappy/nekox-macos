@@ -126,9 +126,6 @@ public final class SidebarNavigationModel {
             }
             return result
         }
-        for p in projection.unreadItems {
-            result.append(.unreadItem(p))
-        }
         for host in projection.hostGroups {
             result.append(.host(host))
             guard !host.isCollapsed else { continue }
@@ -354,29 +351,33 @@ public final class SidebarNavigationModel {
     public func handleJumpNextAttention(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         let projection = appState.projection
         var candidates: [(rowID: String, item: AgentItem, expandHostID: String?, expandSessionID: String?)] = []
+        var seenKeys = Set<String>()
 
         for p in projection.pinnedItems where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
-            candidates.append(("pin:\(p.id)", p.item, nil, nil))
-        }
-        for p in projection.unreadItems {
-            candidates.append(("unread:\(p.id)", p.item, nil, nil))
+            if seenKeys.insert(p.item.key).inserted {
+                candidates.append(("pin:\(p.id)", p.item, nil, nil))
+            }
         }
         if !projection.statusGroups.isEmpty {
             for group in projection.statusGroups {
                 for p in group.items where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
-                    candidates.append(("sitem:\(p.id)", p.item, nil, nil))
+                    if seenKeys.insert(p.item.key).inserted {
+                        candidates.append(("sitem:\(p.id)", p.item, nil, nil))
+                    }
                 }
             }
         } else {
             for host in projection.hostGroups {
                 for session in host.sessions {
                     for p in session.items where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
-                        candidates.append((
-                            "item:\(p.id)",
-                            p.item,
-                            host.isCollapsed ? host.id : nil,
-                            session.isCollapsed ? session.id : nil
-                        ))
+                        if seenKeys.insert(p.item.key).inserted {
+                            candidates.append((
+                                "item:\(p.id)",
+                                p.item,
+                                host.isCollapsed ? host.id : nil,
+                                session.isCollapsed ? session.id : nil
+                            ))
+                        }
                     }
                 }
             }

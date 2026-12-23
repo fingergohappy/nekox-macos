@@ -160,7 +160,7 @@ public struct AgentRowView: View {
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(item.displayName.isEmpty ? item.pane.windowName : item.displayName)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : (isAgent ? .medium : .regular)))
+                    .font(.system(size: 12.5, weight: (isSelected || projected.isUnread) ? .semibold : (isAgent ? .medium : .regular)))
                     .foregroundStyle(isAgent || isSelected ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -181,6 +181,13 @@ public struct AgentRowView: View {
             .layoutPriority(0)
 
             HStack(spacing: 5) {
+                if indented && projected.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(0.78))
+                        .fixedSize()
+                }
+
                 if item.state != .idle || item.unreadDone {
                     let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
                     AgentStatusGlyph(state: glyphState, palette: palette, size: 12)
