@@ -154,6 +154,10 @@ public struct SidebarView: View {
     }
 
     private var sidebarTintOverlay: Color {
+        if #available(macOS 26.0, *) {
+            // Keep the system floating Liquid Glass sidebar untinted and crystal clear.
+            return .clear
+        }
         let c = palette.bgSidebar
         let chroma = Int(max(c.red, max(c.green, c.blue))) - Int(min(c.red, min(c.green, c.blue)))
         if chroma <= 18 {
@@ -315,106 +319,18 @@ public struct SidebarView: View {
         let isBackendFiltered = appState.backendFilter != .all
 
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                HStack(spacing: 2) {
-                    segmentedFilterButton(label: "Agent", active: isAgentActive) {
-                        if appState.filter != .all {
-                            onFilterChange(.all)
-                        }
-                        if appState.showBareShells {
-                            onToggleBareShells()
-                        }
-                    }
-                    segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
-                        if !appState.showBareShells {
-                            onToggleBareShells()
-                        }
-                        onFilterChange(.all)
-                    }
-                    segmentedFilterButton(
-                        label: L10n.s("活跃", "Active"),
-                        count: activeCount > 0 ? activeCount : nil,
-                        countColor: palette.stateRunning.swiftUIColor,
-                        active: isActiveFilter
-                    ) {
-                        onFilterChange(.active)
-                    }
-                }
-                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: primaryFilterKey)
-                .padding(2)
-                .frame(maxWidth: .infinity)
-                .frame(height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
-                )
-
-                if showBackendStrip {
-                    Menu {
-                        Button {
-                            onBackendFilterChange(.all)
-                        } label: {
-                            HStack {
-                                Text(L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"))
-                                if appState.backendFilter == .all {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                        Button {
-                            onBackendFilterChange(.axon)
-                        } label: {
-                            HStack {
-                                Text(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"))
-                                if appState.backendFilter == .axon {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                        Button {
-                            onBackendFilterChange(.tmux)
-                        } label: {
-                            HStack {
-                                Text(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"))
-                                if appState.backendFilter == .tmux {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: appState.backendFilter == .axon ? "bolt.horizontal.fill" : "line.3.horizontal.decrease")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text(backendLabel)
-                                .font(.system(size: 10.5, weight: isBackendFiltered ? .semibold : .medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 7, weight: .semibold))
-                                .opacity(0.65)
-                        }
-                        .foregroundStyle(
-                            isBackendFiltered
-                                ? palette.borderFocusSidebar.swiftUIColor
-                                : palette.textSecondary.swiftUIColor
-                        )
-                        .padding(.horizontal, 7)
-                        .frame(height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(
-                                    isBackendFiltered
-                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
-                                        : Color.primary.opacity(palette.isDark ? 0.08 : 0.045)
-                                )
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help(L10n.s("筛选后端来源 (AXON / tmux)", "Filter backend (AXON / tmux)"))
-                }
-            }
+            filterControlsRow(
+                activeCount: activeCount,
+                showBackendStrip: showBackendStrip,
+                axonCount: axonCount,
+                tmuxCount: tmuxCount,
+                isAgentActive: isAgentActive,
+                isAllActive: isAllActive,
+                isActiveFilter: isActiveFilter,
+                primaryFilterKey: primaryFilterKey,
+                backendLabel: backendLabel,
+                isBackendFiltered: isBackendFiltered
+            )
 
             if !appState.hostFilter.isEmpty || appState.peekHidden {
                 HStack(spacing: 5) {
@@ -465,6 +381,144 @@ public struct SidebarView: View {
         .padding(.bottom, 7)
     }
 
+    @ViewBuilder
+    private func filterControlsRow(
+        activeCount: Int,
+        showBackendStrip: Bool,
+        axonCount: Int,
+        tmuxCount: Int,
+        isAgentActive: Bool,
+        isAllActive: Bool,
+        isActiveFilter: Bool,
+        primaryFilterKey: String,
+        backendLabel: String,
+        isBackendFiltered: Bool
+    ) -> some View {
+        let content = HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                segmentedFilterButton(label: "Agent", active: isAgentActive) {
+                    if appState.filter != .all {
+                        onFilterChange(.all)
+                    }
+                    if appState.showBareShells {
+                        onToggleBareShells()
+                    }
+                }
+                segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
+                    if !appState.showBareShells {
+                        onToggleBareShells()
+                    }
+                    onFilterChange(.all)
+                }
+                segmentedFilterButton(
+                    label: L10n.s("活跃", "Active"),
+                    count: activeCount > 0 ? activeCount : nil,
+                    countColor: palette.stateRunning.swiftUIColor,
+                    active: isActiveFilter
+                ) {
+                    onFilterChange(.active)
+                }
+            }
+            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: primaryFilterKey)
+            .padding(2)
+            .frame(maxWidth: .infinity)
+            .frame(height: 26)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
+            )
+
+            if showBackendStrip {
+                Menu {
+                    Button {
+                        onBackendFilterChange(.all)
+                    } label: {
+                        HStack {
+                            Text(L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"))
+                            if appState.backendFilter == .all {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    Button {
+                        onBackendFilterChange(.axon)
+                    } label: {
+                        HStack {
+                            Text(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"))
+                            if appState.backendFilter == .axon {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    Button {
+                        onBackendFilterChange(.tmux)
+                    } label: {
+                        HStack {
+                            Text(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"))
+                            if appState.backendFilter == .tmux {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                } label: {
+                    backendMenuLabel(label: backendLabel, isFiltered: isBackendFiltered)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(L10n.s("筛选后端来源 (AXON / tmux)", "Filter backend (AXON / tmux)"))
+            }
+        }
+
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 6) {
+                content
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func backendMenuLabel(label: String, isFiltered: Bool) -> some View {
+        let inner = HStack(spacing: 3.5) {
+            Image(systemName: appState.backendFilter == .axon ? "bolt.horizontal.fill" : "line.3.horizontal.decrease")
+                .font(.system(size: 9, weight: .semibold))
+            Text(label)
+                .font(.system(size: 10.5, weight: isFiltered ? .semibold : .medium))
+                .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 7, weight: .semibold))
+                .opacity(0.65)
+        }
+        .foregroundStyle(
+            isFiltered
+                ? palette.borderFocusSidebar.swiftUIColor
+                : palette.textSecondary.swiftUIColor
+        )
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+        if #available(macOS 26.0, *) {
+            inner.glassEffect(
+                isFiltered
+                    ? .regular.tint(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12)).interactive()
+                    : .regular.interactive(),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+        } else {
+            inner.background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isFiltered
+                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
+                            : Color.primary.opacity(palette.isDark ? 0.08 : 0.045)
+                    )
+            )
+        }
+    }
+
     private func segmentedFilterButton(
         label: String,
         count: Int? = nil,
@@ -490,25 +544,32 @@ public struct SidebarView: View {
             .background(
                 Group {
                     if active {
-                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                            .fill(
-                                palette.isDark
-                                    ? Color.white.opacity(0.15)
-                                    : Color.white.opacity(0.96)
-                            )
-                            .shadow(
-                                color: palette.isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.085),
-                                radius: 2,
-                                x: 0,
-                                y: 0.8
-                            )
-                            .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
+                        if #available(macOS 26.0, *) {
+                            Capsule(style: .continuous)
+                                .fill(Color.clear)
+                                .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
+                                .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
+                        } else {
+                            Capsule(style: .continuous)
+                                .fill(
+                                    palette.isDark
+                                        ? Color.white.opacity(0.15)
+                                        : Color.white.opacity(0.96)
+                                )
+                                .shadow(
+                                    color: palette.isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.085),
+                                    radius: 2,
+                                    x: 0,
+                                    y: 0.8
+                                )
+                                .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
+                        }
                     } else {
                         Color.clear
                     }
                 }
             )
-            .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -976,64 +1037,20 @@ private struct SidebarHostRow: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
         .frame(minHeight: 28)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-            if isSelected {
-                if raised {
-                    shape.fill(
-                        LinearGradient(
-                            colors: palette.isDark
-                                ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
-                                : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                } else {
-                    shape.fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.065))
-                }
-            } else if isHovered {
-                shape.fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
-            }
-        }
-        .overlay {
-            let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-            if host.isHidden {
-                shape.strokeBorder(
-                    isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
-                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
-                )
-            } else if raised {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: palette.isDark
-                            ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
-                            : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1.0
-                )
-            } else if isSelected {
-                shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.08 : 0.05), lineWidth: 0.5)
-            }
-        }
-        .shadow(
-            color: raised ? Color.black.opacity(palette.isDark ? 0.42 : 0.08) : .clear,
-            radius: palette.isDark ? 2 : 1.5,
-            x: 0,
-            y: palette.isDark ? 1 : 0.75
+        .modifier(
+            LiquidGlassSelectionModifier(
+                isRaisedGlass: raised,
+                isSelected: isSelected,
+                isHidden: host.isHidden,
+                isHovered: isHovered,
+                palette: palette,
+                cornerRadius: 9,
+                reduceMotion: reduceMotion
+            )
         )
-        .shadow(
-            color: raised ? Color.black.opacity(palette.isDark ? 0.32 : 0.085) : .clear,
-            radius: palette.isDark ? 8 : 7,
-            x: 0,
-            y: palette.isDark ? 3.5 : 3
-        )
-        .scaleEffect(raised && !reduceMotion ? 1.008 : 1.0)
         .zIndex(raised ? 1 : 0)
-        .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isSelected)
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isSelected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
@@ -1138,64 +1155,20 @@ private struct SidebarSessionRow: View {
         .padding(.trailing, 7)
         .padding(.vertical, 3)
         .frame(minHeight: 24)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            if isSelected {
-                if raised {
-                    shape.fill(
-                        LinearGradient(
-                            colors: palette.isDark
-                                ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
-                                : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                } else {
-                    shape.fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.065))
-                }
-            } else if isHovered {
-                shape.fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
-            }
-        }
-        .overlay {
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            if session.isHidden {
-                shape.strokeBorder(
-                    isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
-                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
-                )
-            } else if raised {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: palette.isDark
-                            ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
-                            : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1.0
-                )
-            } else if isSelected {
-                shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.08 : 0.05), lineWidth: 0.5)
-            }
-        }
-        .shadow(
-            color: raised ? Color.black.opacity(palette.isDark ? 0.42 : 0.08) : .clear,
-            radius: palette.isDark ? 2 : 1.5,
-            x: 0,
-            y: palette.isDark ? 1 : 0.75
+        .modifier(
+            LiquidGlassSelectionModifier(
+                isRaisedGlass: raised,
+                isSelected: isSelected,
+                isHidden: session.isHidden,
+                isHovered: isHovered,
+                palette: palette,
+                cornerRadius: 9,
+                reduceMotion: reduceMotion
+            )
         )
-        .shadow(
-            color: raised ? Color.black.opacity(palette.isDark ? 0.32 : 0.085) : .clear,
-            radius: palette.isDark ? 8 : 7,
-            x: 0,
-            y: palette.isDark ? 3.5 : 3
-        )
-        .scaleEffect(raised && !reduceMotion ? 1.008 : 1.0)
         .zIndex(raised ? 1 : 0)
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isSelected)
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isSelected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {

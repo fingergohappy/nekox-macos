@@ -3,15 +3,6 @@ import Foundation
 import GhosttyTerminal
 import SwiftUI
 
-private final class NekoxSplitView: NSSplitView {
-    var dividerColorOverride: NSColor = NSColor.separatorColor.withAlphaComponent(0.55) {
-        didSet { needsDisplay = true }
-    }
-
-    override var dividerColor: NSColor { dividerColorOverride }
-    override var dividerThickness: CGFloat { 1.0 }
-}
-
 private final class SidebarContainerViewController: NSViewController {
     private var hostingView: NSHostingView<SidebarView>?
 
@@ -28,50 +19,43 @@ private final class SidebarContainerViewController: NSViewController {
         host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
 
-        let effect = NSVisualEffectView()
-        effect.material = .hudWindow
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.translatesAutoresizingMaskIntoConstraints = false
+        if #available(macOS 26.0, *) {
+            // Native macOS 26+ floating Liquid Glass sidebar is provided directly by
+            // NSSplitViewItem(sidebarWithViewController:). Do not wrap in NSVisualEffectView.
+            view.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.topAnchor.constraint(equalTo: view.topAnchor),
+                host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        } else {
+            let effect = NSVisualEffectView()
+            effect.material = .sidebar
+            effect.blendingMode = .behindWindow
+            effect.state = .followsWindowActiveState
+            effect.translatesAutoresizingMaskIntoConstraints = false
 
-        effect.addSubview(host)
-        view.addSubview(effect)
-        NSLayoutConstraint.activate([
-            effect.topAnchor.constraint(equalTo: view.topAnchor),
-            effect.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            effect.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            effect.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            effect.addSubview(host)
+            view.addSubview(effect)
+            NSLayoutConstraint.activate([
+                effect.topAnchor.constraint(equalTo: view.topAnchor),
+                effect.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                effect.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                effect.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            host.topAnchor.constraint(equalTo: effect.topAnchor),
-            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
-        ])
+                host.topAnchor.constraint(equalTo: effect.topAnchor),
+                host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+                host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            ])
+        }
         hostingView = host
     }
 }
 
 private final class NekoxSplitViewController: NSSplitViewController {
     var onDividerDidMove: ((CGFloat) -> Void)?
-    var dividerColorOverride: NSColor = NSColor.separatorColor.withAlphaComponent(0.55) {
-        didSet {
-            (splitView as? NekoxSplitView)?.dividerColorOverride = dividerColorOverride
-            splitView.needsDisplay = true
-        }
-    }
-
-    override func loadView() {
-        let customSplit = NekoxSplitView()
-        customSplit.isVertical = true
-        customSplit.dividerStyle = .thin
-        self.splitView = customSplit
-        super.loadView()
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        splitView.dividerStyle = .thin
-    }
 
     override func splitViewDidResizeSubviews(_ notification: Notification) {
         super.splitViewDidResizeSubviews(notification)
@@ -204,10 +188,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         poolBox.pool = pool
         let stage = StageViewController(pool: pool, themeRegistry: registry)
 
-        let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
         sidebarItem.minimumThickness = Self.minSidebarWidth
         sidebarItem.maximumThickness = Self.maxSidebarWidth
         sidebarItem.canCollapse = true
+        sidebarItem.allowsFullHeightLayout = true
         sidebarItem.holdingPriority = .defaultLow
 
         let stageItem = NSSplitViewItem(viewController: stage)
@@ -236,9 +221,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .unifiedCompact
         window.isMovableByWindowBackground = false
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        splitViewController.dividerColorOverride = NSColor.separatorColor.withAlphaComponent(registry.activePalette.isDark ? 0.36 : 0.24)
+        window.isOpaque = true
+        window.backgroundColor = registry.activePalette.bgHeader.nsColor
         window.contentMinSize = minSize
         window.contentViewController = splitViewController
         window.setContentSize(defaultSize)
@@ -860,8 +844,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
-        window?.backgroundColor = .clear
-        splitViewController.dividerColorOverride = NSColor.separatorColor.withAlphaComponent(themeRegistry.activePalette.isDark ? 0.36 : 0.24)
+        window?.backgroundColor = themeRegistry.activePalette.bgHeader.nsColor
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
@@ -2318,8 +2301,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
-                window?.backgroundColor = .clear
-                self.splitViewController.dividerColorOverride = NSColor.separatorColor.withAlphaComponent(self.themeRegistry.activePalette.isDark ? 0.36 : 0.24)
+                window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
                 self.stageViewController.applyTheme()
                 self.refreshSidebar()
             }

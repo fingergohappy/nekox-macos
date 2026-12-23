@@ -243,21 +243,17 @@ public struct AgentRowView: View {
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 5.5)
         .frame(minHeight: subtitle.isEmpty ? 31 : 40)
-        .background(rowBackground)
-        .overlay(rowBorder)
-        .shadow(
-            color: raised ? Color.black.opacity(palette.isDark ? 0.42 : 0.08) : .clear,
-            radius: palette.isDark ? 2 : 1.5,
-            x: 0,
-            y: palette.isDark ? 1 : 0.75
+        .modifier(
+            LiquidGlassSelectionModifier(
+                isRaisedGlass: raised,
+                isSelected: isSelected,
+                isHidden: projected.isHidden,
+                isHovered: isHovered,
+                palette: palette,
+                cornerRadius: 10,
+                reduceMotion: reduceMotion
+            )
         )
-        .shadow(
-            color: raised ? Color.black.opacity(palette.isDark ? 0.32 : 0.085) : .clear,
-            radius: palette.isDark ? 8 : 7,
-            x: 0,
-            y: palette.isDark ? 3.5 : 3
-        )
-        .scaleEffect(raised && !reduceMotion ? 1.008 : 1.0)
         .zIndex(raised ? 1 : 0)
         .overlay(alignment: .bottom) {
             if showBottomDivider && !isSelected && !isHovered {
@@ -268,8 +264,8 @@ public struct AgentRowView: View {
                     .padding(.trailing, 8)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isSelected)
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isSelected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
@@ -279,65 +275,96 @@ public struct AgentRowView: View {
         .onTapGesture(count: 2, perform: onCommit)
         .onTapGesture(count: 1, perform: onSelect)
     }
+}
 
-    @ViewBuilder
-    private var rowBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        if isSelected {
-            if isSidebarFocused && !projected.isHidden {
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: palette.isDark
-                                ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
-                                : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+struct LiquidGlassSelectionModifier: ViewModifier {
+    let isRaisedGlass: Bool
+    let isSelected: Bool
+    let isHidden: Bool
+    let isHovered: Bool
+    let palette: NekoxThemePalette
+    let cornerRadius: CGFloat
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if isHidden {
+            content
+                .background {
+                    if isSelected {
+                        shape.fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
+                    } else if isHovered {
+                        shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.04))
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(
+                        isSelected
+                            ? palette.stateWaiting.swiftUIColor.opacity(0.55)
+                            : palette.borderSubtle.swiftUIColor,
+                        style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                     )
-            } else {
-                shape
-                    .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.065))
-            }
-        } else if isHovered {
-            shape
-                .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
-        } else {
-            Color.clear
-        }
-    }
-
-    @ViewBuilder
-    private var rowBorder: some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        if projected.isHidden {
-            shape
-                .strokeBorder(
-                    isSelected
-                        ? palette.stateWaiting.swiftUIColor.opacity(0.55)
-                        : palette.borderSubtle.swiftUIColor,
-                    style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
                 )
         } else if isRaisedGlass {
-            shape
-                .strokeBorder(
-                    LinearGradient(
-                        colors: palette.isDark
-                            ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
-                            : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1.0
-                )
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(
+                        .regular
+                            .tint(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
+                            .interactive(),
+                        in: shape
+                    )
+            } else {
+                content
+                    .background(
+                        shape.fill(
+                            LinearGradient(
+                                colors: palette.isDark
+                                    ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
+                                    : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    )
+                    .overlay(
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: palette.isDark
+                                    ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
+                                    : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 1.0
+                        )
+                    )
+                    .shadow(
+                        color: Color.black.opacity(palette.isDark ? 0.42 : 0.08),
+                        radius: palette.isDark ? 2 : 1.5,
+                        x: 0,
+                        y: palette.isDark ? 1 : 0.75
+                    )
+                    .shadow(
+                        color: Color.black.opacity(palette.isDark ? 0.32 : 0.085),
+                        radius: palette.isDark ? 8 : 7,
+                        x: 0,
+                        y: palette.isDark ? 3.5 : 3
+                    )
+                    .scaleEffect(reduceMotion ? 1.0 : 1.008)
+            }
         } else if isSelected {
-            shape
-                .strokeBorder(
-                    Color.primary.opacity(palette.isDark ? 0.08 : 0.05),
-                    lineWidth: 0.5
+            content
+                .background(
+                    shape.fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
+                )
+        } else if isHovered {
+            content
+                .background(
+                    shape.fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
                 )
         } else {
-            EmptyView()
+            content
         }
     }
 }

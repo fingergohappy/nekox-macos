@@ -210,14 +210,7 @@ public struct TabBarView: View {
                     }
                     .padding(.horizontal, 2)
                     .frame(height: 28)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.65), lineWidth: 0.5)
-                    )
+                    .modifier(ToolbarCapsuleGlassModifier(palette: palette))
                 }
             }
             .padding(.trailing, 10)
@@ -368,25 +361,18 @@ private struct TabChipView: View {
         .padding(.trailing, 7)
         .frame(minWidth: 96, maxWidth: 204)
         .frame(height: 28)
-        .background(backgroundShape)
-        .overlay(borderShape)
-        .shadow(
-            color: tab.isActive && isTerminalFocused
-                ? Color.black.opacity(palette.isDark ? 0.36 : 0.07)
-                : Color.clear,
-            radius: 1.5,
-            x: 0,
-            y: 0.75
+        .modifier(
+            ActiveTabGlassModifier(
+                isActive: tab.isActive,
+                isTerminalFocused: isTerminalFocused,
+                isHovered: isHovered,
+                isPreview: tab.kind == .preview,
+                isChromaticTheme: isChromaticTheme,
+                palette: palette,
+                activeTabNamespace: activeTabNamespace
+            )
         )
-        .shadow(
-            color: tab.isActive && isTerminalFocused
-                ? Color.black.opacity(palette.isDark ? 0.26 : 0.07)
-                : Color.clear,
-            radius: 5,
-            x: 0,
-            y: 2
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .animation(.easeOut(duration: 0.20), value: tab.isActive)
         .animation(.easeOut(duration: 0.16), value: isTerminalFocused)
         .onTapGesture(perform: onSelect)
@@ -444,80 +430,116 @@ private struct TabChipView: View {
         let chroma = Int(max(c.red, max(c.green, c.blue))) - Int(min(c.red, min(c.green, c.blue)))
         return chroma > 18
     }
+}
 
-    @ViewBuilder
-    private var backgroundShape: some View {
-        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-        if tab.isActive {
-            if isTerminalFocused {
-                if isChromaticTheme {
-                    shape
-                        .fill(
-                            palette.bgTerminal.swiftUIColor.opacity(tab.kind == .preview ? 0.76 : 1.0)
-                        )
-                        .overlay(
-                            shape.fill(
-                                LinearGradient(
-                                    colors: palette.isDark
-                                        ? [Color.white.opacity(0.10), Color.clear]
-                                        : [Color.white.opacity(0.35), Color.clear],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        )
-                        .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
-                } else {
-                    shape
-                        .fill(
-                            LinearGradient(
-                                colors: palette.isDark
-                                    ? [Color.white.opacity(0.15), Color.white.opacity(0.09)]
-                                    : [Color.white.opacity(0.98), Color.white.opacity(0.86)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
-                }
-            } else {
-                shape
-                    .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.055))
-                    .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+private struct ToolbarCapsuleGlassModifier: ViewModifier {
+    let palette: NekoxThemePalette
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 4) {
+                content
+                    .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
             }
-        } else if isHovered {
-            shape
-                .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.055 : 0.04))
         } else {
-            Color.clear
+            content
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.65), lineWidth: 0.5)
+                )
         }
     }
+}
 
-    @ViewBuilder
-    private var borderShape: some View {
-        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-        if tab.isActive {
+private struct ActiveTabGlassModifier: ViewModifier {
+    let isActive: Bool
+    let isTerminalFocused: Bool
+    let isHovered: Bool
+    let isPreview: Bool
+    let isChromaticTheme: Bool
+    let palette: NekoxThemePalette
+    let activeTabNamespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        if isActive {
             if isTerminalFocused {
-                shape
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: palette.isDark
-                                ? [Color.white.opacity(0.28), Color.white.opacity(0.08), Color.black.opacity(0.28)]
-                                : [Color.white.opacity(0.98), Color.white.opacity(0.50), Color.black.opacity(0.10)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1.0
-                    )
+                if #available(macOS 26.0, *) {
+                    content
+                        .glassEffect(.regular.interactive(), in: shape)
+                        .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+                } else {
+                    content
+                        .background {
+                            if isChromaticTheme {
+                                shape
+                                    .fill(palette.bgTerminal.swiftUIColor.opacity(isPreview ? 0.76 : 1.0))
+                                    .overlay(
+                                        shape.fill(
+                                            LinearGradient(
+                                                colors: palette.isDark
+                                                    ? [Color.white.opacity(0.10), Color.clear]
+                                                    : [Color.white.opacity(0.35), Color.clear],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            )
+                                        )
+                                    )
+                                    .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+                            } else {
+                                shape
+                                    .fill(
+                                        LinearGradient(
+                                            colors: palette.isDark
+                                                ? [Color.white.opacity(0.15), Color.white.opacity(0.09)]
+                                                : [Color.white.opacity(0.98), Color.white.opacity(0.86)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+                            }
+                        }
+                        .overlay(
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: palette.isDark
+                                        ? [Color.white.opacity(0.28), Color.white.opacity(0.08), Color.black.opacity(0.28)]
+                                        : [Color.white.opacity(0.98), Color.white.opacity(0.50), Color.black.opacity(0.10)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1.0
+                            )
+                        )
+                        .shadow(color: Color.black.opacity(palette.isDark ? 0.36 : 0.07), radius: 1.5, x: 0, y: 0.75)
+                        .shadow(color: Color.black.opacity(palette.isDark ? 0.26 : 0.07), radius: 5, x: 0, y: 2)
+                }
             } else {
-                shape
-                    .strokeBorder(
-                        palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.45 : 0.55),
-                        lineWidth: 0.5
+                content
+                    .background(
+                        shape
+                            .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.055))
+                            .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
+                    )
+                    .overlay(
+                        shape.strokeBorder(
+                            palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.45 : 0.55),
+                            lineWidth: 0.5
+                        )
                     )
             }
+        } else if isHovered {
+            content
+                .background(
+                    shape.fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.055 : 0.04))
+                )
         } else {
-            EmptyView()
+            content
         }
     }
 }
