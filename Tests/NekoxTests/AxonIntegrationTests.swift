@@ -1,0 +1,401 @@
+import Foundation
+import GhosttyTerminal
+@testable import Nekox
+import XCTest
+
+final class AxonIntegrationTests: XCTestCase {
+    func testSplitTreeUsesKindDiscriminatorAndClampsRatio() throws {
+        let json = """
+        {
+          "root": {
+            "kind": "split",
+            "axis": "horizontal",
+            "ratio": 0.99,
+            "first": { "kind": "leaf", "paneId": "p-1" },
+            "second": { "kind": "leaf", "paneId": "p-2" }
+          },
+          "focusedPaneId": "p-2"
+        }
+        """
+        let decoded = try JSONDecoder().decode(AxonSplitTree.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.focusedPaneId, "p-2")
+        XCTAssertEqual(decoded.paneIDs, ["p-1", "p-2"])
+
+        let local = decoded.toSplitTree()
+        XCTAssertEqual(local.focusedPaneID, "p-2")
+        if case let .split(axis, ratio, first, second) = local.root {
+            XCTAssertEqual(axis, .horizontal)
+            XCTAssertEqual(ratio, 0.85, accuracy: 0.0001)
+            XCTAssertEqual(first, .leaf("p-1"))
+            XCTAssertEqual(second, .leaf("p-2"))
+        } else {
+            XCTFail("expected split node")
+        }
+
+        // Re-encode must keep `"kind"`, never `"type"`
+        let reencoded = try JSONEncoder().encode(decoded)
+        let text = String(decoding: reencoded, as: UTF8.self)
+        XCTAssertTrue(text.contains("\"kind\":\"split\""))
+        XCTAssertTrue(text.contains("\"kind\":\"leaf\""))
+        XCTAssertFalse(text.contains("\"type\""))
+    }
+
+    func testStrictWriteRequestWireEncoding() throws {
+        let interruptEsc = String(decoding: try JSONEncoder().encode(AxonInterruptRequest(kind: .esc)), as: UTF8.self)
+        XCTAssertEqual(interruptEsc, "{\"kind\":\"esc\"}")
+
+        let interruptCtrlC = String(decoding: try JSONEncoder().encode(AxonInterruptRequest(kind: .ctrlC)), as: UTF8.self)
+        XCTAssertEqual(interruptCtrlC, "{\"kind\":\"ctrl_c\"}")
+
+        let killReq = String(decoding: try JSONEncoder().encode(AxonKillPaneRequest(killTree: true)), as: UTF8.self)
+        XCTAssertEqual(killReq, "{\"killTree\":true}")
+
+        let createSession = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(AxonCreateSessionRequest(name: "dev"))
+        ) as? [String: Any]
+        XCTAssertEqual(Set(createSession.map { Array($0.keys) } ?? []), ["name"])
+    }
+
+    func testTermFrameRoundTripAndValidation() throws {
+        let snapshotBytes = Data("\u{1B}[?2026h\u{1B}[2Jhello\u{1B}[?2026l".utf8)
+        let frames: [AxonTermFrame] = [
+            AxonTermFrame(streamID: 1, payload: .subscribe(AxonSubscribePayload(paneKey: "node:p-1", cols: 80, rows: 24, isOwner: true))),
+            AxonTermFrame(streamID: 2, payload: .unsubscribe),
+            AxonTermFrame(streamID: 3, payload: .pause),
+            AxonTermFrame(streamID: 4, payload: .resume),
+            AxonTermFrame(streamID: 5, payload: .resize(cols: 120, rows: 40)),
+            AxonTermFrame(streamID: 6, payload: .input(Data([0x1B]))), // standalone Esc preserved
+            AxonTermFrame(
+                flags: AxonTermFrame.flagSyncFrame | AxonTermFrame.flagCursorVisible,
+                streamID: 7,
+                payload: .hydrateSnapshot(cursorX: 5, cursorY: 0, cols: 80, rows: 24, rawBytes: snapshotBytes)
+            ),
+            AxonTermFrame(streamID: 8, payload: .output(Data("\u{1B}_Ga=T,f=100;AAAA\u{1B}\\".utf8))),
+            AxonTermFrame(streamID: 9, payload: .streamState(AxonStreamState(state: .connected, paneKey: "node:p-1", instanceId: "i-1", leaseGranted: true, leaseGen: 3))),
+            AxonTermFrame(streamID: 10, payload: .error(AxonStreamError(code: "lease_required", message: "lease lost"))),
+        ]
+
+        for frame in frames {
+            let encoded = try frame.encode()
+            XCTAssertEqual(encoded[0], 1)
+            let decoded = try AxonTermFrame.decode(encoded)
+            XCTAssertEqual(decoded, frame)
+        }
+
+        // Validation guards
+        XCTAssertThrowsError(try AxonTermFrame(streamID: 0, payload: .pause).encode())
+        XCTAssertThrowsError(try AxonTermFrame(flags: AxonTermFrame.flagAltScreen, streamID: 1, payload: .output(Data("x".utf8))).encode())
+        XCTAssertThrowsError(try AxonTermFrame(
+            flags: AxonTermFrame.flagSyncFrame,
+            streamID: 1,
+            payload: .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 80, rows: 24, rawBytes: Data("no-dec-2026".utf8))
+        ).encode())
+        XCTAssertThrowsError(try AxonTermFrame(
+            flags: 0,
+            streamID: 1,
+            payload: .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 80, rows: 24, rawBytes: snapshotBytes)
+        ).encode())
+        XCTAssertThrowsError(try AxonTermFrame.decodeHeader(Data([1, 0x03, 0, 0])))
+    }
+
+    func testLeaseStateMachineInvariants() {
+        var lease = AxonLeaseStateMachine()
+        XCTAssertFalse(lease.canSendInteractive)
+
+        lease.beginSubscription(streamID: 1)
+        XCTAssertFalse(lease.canSendInteractive)
+
+        // Connected without leaseGranted must not allow writes
+        lease.apply(state: AxonStreamState(state: .connected, leaseGranted: false, leaseGen: 0), streamID: 1)
+        XCTAssertFalse(lease.canSendInteractive)
+
+        // Stale streamID must be ignored
+        lease.apply(state: AxonStreamState(state: .connected, leaseGranted: true, leaseGen: 2), streamID: 99)
+        XCTAssertFalse(lease.canSendInteractive)
+
+        // Matching streamID with grant enables interactive writes
+        lease.apply(state: AxonStreamState(state: .connected, leaseGranted: true, leaseGen: 2), streamID: 1)
+        XCTAssertTrue(lease.canSendInteractive)
+
+        // Pause immediately revokes write permission
+        lease.markPaused()
+        XCTAssertFalse(lease.canSendInteractive)
+
+        // Resume keeps permission revoked until server sends a fresh grant
+        lease.markResumed()
+        XCTAssertFalse(lease.canSendInteractive)
+
+        lease.apply(state: AxonStreamState(state: .connected, leaseGranted: true, leaseGen: 3), streamID: 1)
+        XCTAssertTrue(lease.canSendInteractive)
+
+        // lease_required error immediately revokes
+        lease.applyError(AxonStreamError(code: "lease_required", message: "revoked"), streamID: 1)
+        XCTAssertFalse(lease.canSendInteractive)
+    }
+
+    func testTopologyProjectorPreservesOfflineAndIncompleteHosts() throws {
+        var projector = AxonTopologyProjector()
+        let hostA = AxonHostSummary(id: "alpha", label: "Alpha", os: "macos", online: true, snapshotComplete: true)
+        let hostB = AxonHostSummary(id: "beta", label: "Beta", os: "linux", online: true, snapshotComplete: false)
+        let paneA = AxonPaneSummary(
+            key: "alpha:p-1",
+            backend: .native,
+            paneId: "p-1",
+            session: "work",
+            windowId: "w-1",
+            provider: .claude,
+            state: .done,
+            unreadDone: true,
+            doneRev: 2,
+            readThrough: 1,
+            displayName: "lead"
+        )
+        let paneB = AxonPaneSummary(
+            key: "beta:p-9",
+            backend: .native,
+            paneId: "p-9",
+            session: "ops",
+            windowId: "w-9",
+            provider: .codex,
+            state: .running
+        )
+        projector.replace(with: AxonTopologyResponse(
+            latestSeq: 5,
+            cursors: ["alpha": AxonCursorEntry(logEpoch: 1, seq: 5)],
+            hosts: [hostA, hostB],
+            sessions: [AxonSessionSummary(hostId: "alpha", sessionId: "s-1", name: "work", windowCount: 1)],
+            windows: [AxonWindowSummary(
+                hostId: "alpha",
+                sessionId: "s-1",
+                windowId: "w-1",
+                windowIndex: 0,
+                windowName: "lead",
+                splitTree: AxonSplitTree(root: .leaf(paneId: "p-1"), focusedPaneId: "p-1"),
+                activePaneId: "p-1"
+            )],
+            panes: [paneA, paneB]
+        ))
+
+        let initialSnaps = projector.makeSnapshots()
+        XCTAssertEqual(initialSnaps.count, 2)
+        XCTAssertTrue(initialSnaps[0].online)
+        // Incomplete snapshot MUST project as offline so tabs are preserved.
+        XCTAssertFalse(initialSnaps[1].online)
+
+        // Trying to remove paneB while hostB is incomplete must be ignored.
+        let removeDeltaPayload = Data("{\"upsertedPanes\":[],\"removedPaneKeys\":[\"beta:p-9\"],\"reason\":\"test\"}".utf8)
+        projector.apply(AxonEventEnvelope(seq: 6, ts: "2026-12-22T00:00:00Z", type: "topology.delta", payload: AxonJSONValue(rawData: removeDeltaPayload)))
+        XCTAssertNotNil(projector.panesByKey["beta:p-9"])
+
+        // Marking alpha:p-1 read flips unreadDone and transitions done -> idle
+        let readPayload = Data("{\"paneKey\":\"alpha:p-1\",\"unreadDone\":false,\"readAt\":\"2026-12-22T00:00:01Z\"}".utf8)
+        projector.apply(AxonEventEnvelope(seq: 7, ts: "2026-12-22T00:00:01Z", type: "pane.read", payload: AxonJSONValue(rawData: readPayload)))
+        XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.unreadDone, false)
+        XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.state, .idle)
+
+        // Meta update applies displayName and pinned
+        let metaPayload = Data("{\"paneKey\":\"alpha:p-1\",\"displayName\":\"renamed\",\"pinned\":true,\"windowName\":\"lead2\",\"session\":\"work\"}".utf8)
+        projector.apply(AxonEventEnvelope(seq: 8, ts: "2026-12-22T00:00:02Z", type: "pane.meta", payload: AxonJSONValue(rawData: metaPayload)))
+        XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.displayName, "renamed")
+        XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.pinned, true)
+        XCTAssertEqual(projector.latestSeq, 8)
+    }
+
+    func testConfigStoreAxonFieldsRoundTripAndStayOptional() throws {
+        var base = NekoxConfig.defaults(hostname: "mac")
+        let baseTOML = ConfigStore.serialize(base, hostname: "mac")
+        XCTAssertFalse(baseTOML.contains("axon_socket_path"))
+        XCTAssertFalse(baseTOML.contains("axon_url"))
+        let parsedBase = try ConfigStore.parse(tomlString: baseTOML, hostname: "mac")
+        XCTAssertFalse(parsedBase.isAxonConfigured)
+
+        base.axonSocketPath = "~/.local/state/axon/axon.sock"
+        base.axonURL = "https://example.test:7420"
+        base.axonToken = "tok-test"
+        base.axonDeviceID = "mac-1"
+        let axonTOML = ConfigStore.serialize(base, hostname: "mac")
+        let parsedAxon = try ConfigStore.parse(tomlString: axonTOML, hostname: "mac")
+        XCTAssertTrue(parsedAxon.isAxonConfigured)
+        XCTAssertEqual(parsedAxon.axonSocketPath, "~/.local/state/axon/axon.sock")
+        XCTAssertEqual(parsedAxon.axonURL, "https://example.test:7420")
+        XCTAssertEqual(parsedAxon.axonToken, "tok-test")
+        XCTAssertEqual(parsedAxon.axonDeviceID, "mac-1")
+    }
+
+    @MainActor
+    func testLiveFactoryRoutesNativeToAxonAndTmuxToControlMode() {
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let ccManager = TmuxCCSessionManager()
+        let endpoint = AxonEndpoint.unixSocket(path: "/tmp/nonexistent-axon.sock")
+        let factory = LiveTabSurfaceSlotFactory(
+            controller: controller,
+            ccSessionManager: ccManager,
+            axonEndpointProvider: { endpoint }
+        )
+
+        let axonItem = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "work", backendKind: .native),
+            provider: .claude,
+            state: .running,
+            displayName: "axon-pane"
+        )
+        let tmuxItem = AgentItem(
+            key: "alpha:%1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "%1", session: "work", backendKind: .tmux),
+            provider: .claude,
+            state: .running,
+            displayName: "tmux-pane"
+        )
+
+        let axonSlot = factory.makeTmuxSlot(item: axonItem, deckID: "d1")
+        XCTAssertTrue(axonSlot is AxonTerminalSlot)
+        XCTAssertEqual(axonSlot.kind, .axonNative)
+        axonSlot.terminate()
+
+        let tmuxSlot = factory.makeTmuxSlot(item: tmuxItem, deckID: "d2")
+        XCTAssertTrue(tmuxSlot is TmuxCCSlot)
+        XCTAssertEqual(tmuxSlot.kind, .remoteTmux)
+        tmuxSlot.terminate()
+    }
+
+    func testRealAxonDaemonEndToEndOverUDS() async throws {
+        guard let binPath = ProcessInfo.processInfo.environment["AXON_TEST_BIN"],
+              !binPath.isEmpty,
+              FileManager.default.isExecutableFile(atPath: binPath)
+        else {
+            throw XCTSkip("AXON_TEST_BIN not set")
+        }
+
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("nx-axon-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let sockPath = tempDir.appendingPathComponent("axon.sock").path
+        let dbPath = tempDir.appendingPathComponent("axon.db").path
+        let cfgPath = tempDir.appendingPathComponent("config.toml")
+        let cfg = """
+        node_id = "mac-e2e"
+        listen = "127.0.0.1:0"
+        unix_socket = "\(sockPath)"
+        db_path = "\(dbPath)"
+        auth_token = ""
+        cluster_secret = ""
+        hook_secret = ""
+        """
+        try cfg.write(to: cfgPath, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cfgPath.path)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binPath)
+        proc.arguments = ["daemon", "--config", cfgPath.path]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = outPipe
+        try proc.run()
+        defer {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
+            }
+        }
+
+        let endpoint = AxonEndpoint.unixSocket(path: sockPath)
+        let client = AxonControlClient(endpoint: endpoint)
+
+        // Wait for daemon socket to come up.
+        var ready = false
+        for _ in 0 ..< 50 {
+            if (try? await client.health().ok) == true {
+                ready = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(ready, "isolated axon daemon failed to become ready")
+
+        let created = try await client.createSession(hostID: "mac-e2e", name: "e2e", windowName: "main", command: "/bin/sh -i")
+        XCTAssertTrue(created.paneKey.hasPrefix("mac-e2e:"))
+
+        let topo = try await client.fetchTopology()
+        XCTAssertTrue(topo.panes.contains(where: { $0.key == created.paneKey }))
+
+        let procs = try await client.fetchPaneProcesses(paneKey: created.paneKey)
+        XCTAssertGreaterThan(procs.panePid, 0)
+
+        try await client.patchPane(paneKey: created.paneKey, displayName: "e2e-renamed", pinned: true)
+        try await client.markPaneRead(paneKey: created.paneKey)
+        try await client.interruptPane(paneKey: created.paneKey, kind: .esc)
+
+        // Exercise split + closeSplit
+        let splitPane = try await client.splitPane(paneKey: created.paneKey, axis: .horizontal, command: "/bin/sh -i")
+        try await client.closeSplitPane(paneKey: splitPane.paneKey)
+
+        // Exercise binary Data Plane over UDS Upgrade: axon-term
+        let transport = AxonUnixTermTransport(socketPath: sockPath)
+        try await transport.connect()
+        defer { transport.close() }
+
+        let streamID: UInt32 = 1
+        try await transport.send(AxonTermFrame(
+            streamID: streamID,
+            payload: .subscribe(AxonSubscribePayload(paneKey: created.paneKey, cols: 80, rows: 24, isOwner: true))
+        ))
+
+        var gotLease = false
+        var gotSnapshot = false
+        for _ in 0 ..< 10 {
+            let frame = try await transport.receive()
+            switch frame.payload {
+            case let .streamState(state):
+                if state.state == .connected && state.leaseGranted == true && (state.leaseGen ?? 0) > 0 {
+                    gotLease = true
+                }
+            case .hydrateSnapshot:
+                gotSnapshot = true
+            default:
+                break
+            }
+            if gotLease && gotSnapshot { break }
+        }
+        XCTAssertTrue(gotLease, "did not receive lease grant on Subscribe")
+        XCTAssertTrue(gotSnapshot, "did not receive DEC 2026 HydrateSnapshot on Subscribe")
+
+        // Send marker command + standalone Esc byte
+        let marker = "NEKOX_AXON_E2E_OK"
+        try await transport.send(AxonTermFrame(streamID: streamID, payload: .input(Data("echo \(marker)\n".utf8))))
+        try await transport.send(AxonTermFrame(streamID: streamID, payload: .input(Data([0x1B]))))
+
+        var captured = Data()
+        for _ in 0 ..< 25 {
+            let frame = try await transport.receive()
+            if case let .output(bytes) = frame.payload {
+                captured.append(bytes)
+                if String(decoding: captured, as: UTF8.self).contains(marker) {
+                    break
+                }
+            }
+        }
+        XCTAssertTrue(String(decoding: captured, as: UTF8.self).contains(marker), "missing E2E echo marker in Output stream")
+
+        // Verify Pause -> Resume yields a fresh HydrateSnapshot
+        try await transport.send(AxonTermFrame(streamID: streamID, payload: .pause))
+        try await transport.send(AxonTermFrame(streamID: streamID, payload: .resume))
+        var gotResumeSnapshot = false
+        for _ in 0 ..< 12 {
+            let frame = try await transport.receive()
+            if case .hydrateSnapshot = frame.payload {
+                gotResumeSnapshot = true
+                break
+            }
+        }
+        XCTAssertTrue(gotResumeSnapshot, "did not receive fresh HydrateSnapshot after Resume")
+
+        let peekText = try await client.peekPane(paneKey: created.paneKey, lines: 20, ansi: false)
+        XCTAssertTrue(peekText.contains(marker))
+
+        try await transport.send(AxonTermFrame(streamID: streamID, payload: .unsubscribe))
+        try await client.killPane(paneKey: created.paneKey, killTree: true)
+    }
+}

@@ -5,6 +5,7 @@ import GhosttyTerminal
 public enum TerminalBackendKind: String, Sendable, Equatable {
     case localNative
     case remoteTmux
+    case axonNative
 }
 
 @MainActor

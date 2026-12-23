@@ -1,0 +1,426 @@
+import AppKit
+import Foundation
+import GhosttyTerminal
+
+/// Single-pane terminal slot backed by `axon`'s binary `/v1/ws/term` data plane
+/// (Unix domain socket `Upgrade: axon-term` locally, WSS remotely).
+@MainActor
+public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateReporting {
+    public let id: UUID
+    public let kind: TerminalBackendKind = .axonNative
+    public let deckID: String
+    public private(set) var target: AgentItem
+    public private(set) var title: String
+    public private(set) var workingDirectory: String?
+    public private(set) var isLoading: Bool = true
+    public private(set) var connectionState: CCConnectionState = .disconnected
+    public let terminalView: TerminalView
+    public var nsView: NSView? { terminalView }
+    public var isRunning: Bool { !didTerminate }
+
+    public var onTitleChange: ((String) -> Void)?
+    public var onWorkingDirectoryChange: ((String) -> Void)?
+    public var onFocusChange: ((Bool) -> Void)?
+    public var onExit: ((Int32) -> Void)?
+    public var onLoadingChange: ((Bool) -> Void)?
+    public var onHoverLinkChange: ((String?) -> Void)?
+    public var onConnectionStateChange: ((CCConnectionState) -> Void)?
+    public var onViewportSizeChange: ((String, Int, Int) -> Void)?
+
+    public private(set) var lastViewportSize: (columns: Int, rows: Int) = (80, 24)
+    public private(set) var leaseMachine = AxonLeaseStateMachine()
+
+    private let endpoint: AxonEndpoint
+    private let transportFactory: @Sendable (AxonEndpoint) -> any AxonTermTransport
+    private let isOwner: Bool
+    private var transport: (any AxonTermTransport)?
+    private var memorySession: InMemoryTerminalSession?
+    private var receiveTask: Task<Void, Never>?
+    private var connectTask: Task<Void, Never>?
+    private var nextStreamID: UInt32 = 0
+    private var didStart = false
+    private var didTerminate = false
+    private var isVisibleNow = false
+
+    public init(
+        id: UUID = UUID(),
+        deckID: String = "",
+        target: AgentItem,
+        controller: TerminalController,
+        endpoint: AxonEndpoint,
+        isOwner: Bool = true,
+        transportFactory: @escaping @Sendable (AxonEndpoint) -> any AxonTermTransport = makeAxonTermTransport
+    ) {
+        self.id = id
+        self.deckID = deckID
+        self.target = target
+        let initialTitle = target.displayName.isEmpty ? target.pane.windowName : target.displayName
+        self.title = initialTitle.isEmpty ? target.pane.paneID : initialTitle
+        self.workingDirectory = target.pane.cwd.isEmpty ? nil : target.pane.cwd
+        self.endpoint = endpoint
+        self.isOwner = isOwner
+        self.transportFactory = transportFactory
+        self.terminalView = TerminalView(frame: .zero)
+        super.init()
+
+        terminalView.delegate = self
+        terminalView.controller = controller
+        terminalView.setAccessibilityIdentifier("nekox.axon.\(id.uuidString)")
+        terminalView.setAccessibilityLabel("Axon Terminal \(self.title)")
+    }
+
+    // MARK: - Lifecycle
+
+    public func start() throws {
+        guard !didStart, !didTerminate else { return }
+        didStart = true
+        setLoading(true)
+        setConnectionState(.reconnecting)
+        configureInMemorySession()
+
+        connectTask = Task { @MainActor [weak self] in
+            await self?.connectAndSubscribe(to: self?.target)
+        }
+    }
+
+    public func switchTarget(to item: AgentItem) async {
+        guard !didTerminate else { return }
+        let sameKey = (target.key == item.key)
+        updateMetadata(from: item)
+
+        if !didStart {
+            try? start()
+            return
+        }
+        if sameKey && leaseMachine.activeStreamID != 0 {
+            if isVisibleNow && leaseMachine.isPaused {
+                await resumeStream()
+            }
+            return
+        }
+
+        // Unsubscribe previous stream before allocating a fresh monotonic non-zero streamID.
+        if let active = transport, leaseMachine.activeStreamID != 0 {
+            let oldID = leaseMachine.activeStreamID
+            leaseMachine.markDisconnected()
+            try? await active.send(AxonTermFrame(streamID: oldID, payload: .unsubscribe))
+        }
+
+        setLoading(true)
+        if transport == nil {
+            await connectAndSubscribe(to: item)
+        } else {
+            await sendSubscribe(for: item)
+        }
+    }
+
+    public func updateMetadata(from item: AgentItem) {
+        target = item
+        let nextTitle = item.displayName.isEmpty ? item.pane.windowName : item.displayName
+        if !nextTitle.isEmpty && nextTitle != title {
+            title = nextTitle
+            terminalView.setAccessibilityLabel("Axon Terminal \(nextTitle)")
+            onTitleChange?(nextTitle)
+        }
+        let nextCwd = item.pane.cwd.isEmpty ? nil : item.pane.cwd
+        if nextCwd != workingDirectory {
+            workingDirectory = nextCwd
+            if let nextCwd {
+                onWorkingDirectoryChange?(nextCwd)
+            }
+        }
+    }
+
+    public func setVisible(_ visible: Bool) {
+        let changed = (isVisibleNow != visible)
+        isVisibleNow = visible
+        terminalView.setSurfaceVisible(visible)
+        if visible {
+            terminalView.fitToSize()
+            if changed && leaseMachine.isPaused {
+                Task { @MainActor [weak self] in
+                    await self?.resumeStream()
+                }
+            }
+        } else if changed && leaseMachine.activeStreamID != 0 && !leaseMachine.isPaused {
+            Task { @MainActor [weak self] in
+                await self?.pauseStream()
+            }
+        }
+    }
+
+    public func fitToSize() {
+        terminalView.fitToSize()
+    }
+
+    public func focus(in window: NSWindow?) {
+        guard let window else { return }
+        terminalView.fitToSize()
+        if !terminalView.acquireProgrammaticFocus() {
+            window.makeFirstResponder(terminalView)
+        }
+        if leaseMachine.isPaused {
+            Task { @MainActor [weak self] in
+                await self?.resumeStream()
+            }
+        }
+    }
+
+    public func sendInput(_ data: Data) {
+        guard !didTerminate, !data.isEmpty else { return }
+        // Never queue or replay input without an active server-granted lease.
+        guard leaseMachine.canSendInteractive, let active = transport else { return }
+        let streamID = leaseMachine.activeStreamID
+        Task {
+            try? await active.send(AxonTermFrame(streamID: streamID, payload: .input(data)))
+        }
+    }
+
+    public func terminate() {
+        guard !didTerminate else { return }
+        didTerminate = true
+        connectTask?.cancel()
+        connectTask = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        terminalView.setSurfaceVisible(false)
+
+        let active = transport
+        let streamID = leaseMachine.activeStreamID
+        transport = nil
+        memorySession = nil
+        leaseMachine.markDisconnected()
+        setConnectionState(.disconnected)
+
+        if let active {
+            Task.detached(priority: .utility) {
+                if streamID != 0 {
+                    try? await active.send(AxonTermFrame(streamID: streamID, payload: .unsubscribe))
+                }
+                active.close()
+            }
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    private func allocateStreamID() -> UInt32 {
+        nextStreamID &+= 1
+        if nextStreamID == 0 {
+            nextStreamID = 1
+        }
+        return nextStreamID
+    }
+
+    private func configureInMemorySession() {
+        guard memorySession == nil else { return }
+        let session = InMemoryTerminalSession(
+            write: { [weak self] data in
+                Task { @MainActor [weak self] in
+                    self?.sendInput(data)
+                }
+            },
+            resize: { [weak self] viewport in
+                let cols = min(max(Int(viewport.columns), 1), Int(AxonTermFrame.maxCols))
+                let rows = min(max(Int(viewport.rows), 1), Int(AxonTermFrame.maxRows))
+                Task { @MainActor [weak self] in
+                    guard let self, !self.didTerminate else { return }
+                    self.lastViewportSize = (cols, rows)
+                    self.onViewportSizeChange?(self.target.pane.paneID, cols, rows)
+                    guard self.leaseMachine.canSendInteractive, let active = self.transport else { return }
+                    let streamID = self.leaseMachine.activeStreamID
+                    try? await active.send(AxonTermFrame(
+                        streamID: streamID,
+                        payload: .resize(cols: UInt16(cols), rows: UInt16(rows))
+                    ))
+                }
+            }
+        )
+        self.memorySession = session
+        terminalView.configuration = TerminalSurfaceOptions(
+            backend: .inMemory(session),
+            workingDirectory: nil,
+            context: .split
+        )
+        terminalView.fitToSize()
+    }
+
+    private func connectAndSubscribe(to item: AgentItem?) async {
+        guard !didTerminate, let item else { return }
+        var backoffMs: UInt64 = 250
+        while !didTerminate && !Task.isCancelled {
+            let conn = transportFactory(endpoint)
+            do {
+                try await conn.connect()
+                guard !didTerminate else {
+                    conn.close()
+                    return
+                }
+                transport = conn
+                nextStreamID = 0
+                await sendSubscribe(for: item)
+                backoffMs = 250
+                await runReceiveLoop(on: conn)
+                if didTerminate || leaseMachine.streamStatus == .exited {
+                    return
+                }
+            } catch {
+                conn.close()
+                if didTerminate || Task.isCancelled { return }
+            }
+            transport = nil
+            leaseMachine.markDisconnected()
+            setConnectionState(.reconnecting)
+            do {
+                try await Task.sleep(for: .milliseconds(backoffMs))
+            } catch {
+                return
+            }
+            backoffMs = min(backoffMs * 2, 4000)
+        }
+    }
+
+    private func sendSubscribe(for item: AgentItem) async {
+        guard let active = transport, !didTerminate else { return }
+        let streamID = allocateStreamID()
+        let cols = UInt16(min(max(lastViewportSize.columns, 1), Int(AxonTermFrame.maxCols)))
+        let rows = UInt16(min(max(lastViewportSize.rows, 1), Int(AxonTermFrame.maxRows)))
+        leaseMachine.beginSubscription(streamID: streamID)
+        let sub = AxonSubscribePayload(
+            paneKey: item.key,
+            cols: cols,
+            rows: rows,
+            isOwner: isOwner
+        )
+        do {
+            try await active.send(AxonTermFrame(streamID: streamID, payload: .subscribe(sub)))
+        } catch {
+            leaseMachine.markDisconnected()
+            setConnectionState(.reconnecting)
+        }
+    }
+
+    private func pauseStream() async {
+        guard let active = transport, leaseMachine.activeStreamID != 0, !leaseMachine.isPaused else { return }
+        let streamID = leaseMachine.activeStreamID
+        leaseMachine.markPaused()
+        try? await active.send(AxonTermFrame(streamID: streamID, payload: .pause))
+    }
+
+    private func resumeStream() async {
+        guard let active = transport, leaseMachine.activeStreamID != 0, leaseMachine.isPaused else { return }
+        let streamID = leaseMachine.activeStreamID
+        leaseMachine.markResumed()
+        setConnectionState(.reconnecting)
+        try? await active.send(AxonTermFrame(streamID: streamID, payload: .resume))
+    }
+
+    private func runReceiveLoop(on conn: any AxonTermTransport) async {
+        while !didTerminate && !Task.isCancelled {
+            do {
+                let frame = try await conn.receive()
+                guard !didTerminate else { return }
+                handleIncomingFrame(frame)
+                if leaseMachine.streamStatus == .exited {
+                    conn.close()
+                    transport = nil
+                    return
+                }
+            } catch {
+                conn.close()
+                if !didTerminate && !Task.isCancelled {
+                    leaseMachine.markDisconnected()
+                    setConnectionState(.reconnecting)
+                }
+                return
+            }
+        }
+    }
+
+    private func handleIncomingFrame(_ frame: AxonTermFrame) {
+        guard frame.streamID == leaseMachine.activeStreamID else { return }
+        switch frame.payload {
+        case let .streamState(state):
+            leaseMachine.apply(state: state, streamID: frame.streamID)
+            switch state.state {
+            case .connected:
+                setConnectionState(.connected)
+            case .reconnecting:
+                setConnectionState(.reconnecting)
+            case .exited:
+                setLoading(false)
+                setConnectionState(.disconnected)
+                leaseMachine.markExited()
+                onExit?(0)
+            }
+        case let .hydrateSnapshot(_, _, _, _, rawBytes):
+            // Feed the entire DEC 2026 synchronized snapshot atomically; never replay stale buffers.
+            memorySession?.receive(rawBytes)
+            setLoading(false)
+        case let .output(bytes):
+            memorySession?.receive(bytes)
+            if isLoading {
+                setLoading(false)
+            }
+        case let .error(err):
+            leaseMachine.applyError(err, streamID: frame.streamID)
+            setLoading(false)
+            NSLog("Nekox axon stream error (%@): %@ - %@", target.key, err.code, err.message)
+        default:
+            break
+        }
+    }
+
+    private func setLoading(_ loading: Bool) {
+        guard isLoading != loading else { return }
+        isLoading = loading
+        onLoadingChange?(loading)
+    }
+
+    private func setConnectionState(_ newState: CCConnectionState) {
+        guard connectionState != newState else { return }
+        connectionState = newState
+        onConnectionStateChange?(newState)
+    }
+}
+
+// MARK: - TerminalSurfaceViewDelegate
+
+extension AxonTerminalSlot:
+    TerminalSurfaceTitleDelegate,
+    TerminalSurfacePwdDelegate,
+    TerminalSurfaceFocusDelegate,
+    TerminalSurfaceCloseDelegate,
+    TerminalSurfaceOpenURLDelegate,
+    TerminalSurfaceHoverLinkDelegate
+{
+    public func terminalDidChangeTitle(_ newTitle: String) {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != title else { return }
+        title = trimmed
+        onTitleChange?(trimmed)
+    }
+
+    public func terminalDidChangeWorkingDirectory(_ path: String) {
+        guard !path.isEmpty, path != workingDirectory else { return }
+        workingDirectory = path
+        onWorkingDirectoryChange?(path)
+    }
+
+    public func terminalDidChangeFocus(_ focused: Bool) {
+        onFocusChange?(focused)
+    }
+
+    public func terminalDidClose(processAlive _: Bool) {
+        guard !didTerminate else { return }
+        onExit?(0)
+    }
+
+    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
+        NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: target.pane.backendKind == .local)
+    }
+
+    public func terminalDidUpdateHoverLink(_ url: String?) {
+        onHoverLinkChange?(url)
+    }
+}

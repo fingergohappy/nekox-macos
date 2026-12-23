@@ -93,11 +93,20 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var disableNotifications: Bool
     public var siligodURL: String
     public var siligodToken: String
+    public var axonSocketPath: String
+    public var axonURL: String
+    public var axonToken: String
+    public var axonDeviceID: String
     public var theme: String
     public var themeCustom: [String: String]
     public var shortcuts: [String: String]
     public var agentPresets: [AgentPreset]
     public var language: String
+
+    public var isAxonConfigured: Bool {
+        !axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !axonURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     public init(
         hosts: [HostConfig] = [],
@@ -109,6 +118,10 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         disableNotifications: Bool = false,
         siligodURL: String = "",
         siligodToken: String = "",
+        axonSocketPath: String = "",
+        axonURL: String = "",
+        axonToken: String = "",
+        axonDeviceID: String = "",
         theme: String = defaultTheme,
         themeCustom: [String: String] = [:],
         shortcuts: [String: String] = [:],
@@ -124,6 +137,10 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.disableNotifications = disableNotifications
         self.siligodURL = siligodURL
         self.siligodToken = siligodToken
+        self.axonSocketPath = axonSocketPath
+        self.axonURL = axonURL
+        self.axonToken = axonToken
+        self.axonDeviceID = axonDeviceID
         self.theme = theme
         self.themeCustom = themeCustom
         self.shortcuts = shortcuts
@@ -249,6 +266,10 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
 
         siligodURL = siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
         siligodToken = siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        axonSocketPath = axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        axonURL = axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        axonToken = axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        axonDeviceID = axonDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if hosts.isEmpty {
             hosts = Self.defaults(hostname: hostname).hosts
@@ -334,6 +355,12 @@ public enum AgentState: String, Sendable, Equatable, Hashable, CaseIterable, Cod
     }
 }
 
+public enum PaneBackendKind: String, Sendable, Equatable, Hashable, Codable {
+    case tmux
+    case native
+    case local
+}
+
 public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var hostID: String
     public var hostLabel: String
@@ -356,6 +383,10 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var hookState: String
     public var hookStateTS: Int64
     public var hookMsg: String
+    public var backendKind: PaneBackendKind
+    public var windowID: String
+    public var sessionID: String
+    public var doneRev: UInt64
 
     public init(
         hostID: String = "",
@@ -378,7 +409,11 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         title: String = "",
         hookState: String = "",
         hookStateTS: Int64 = 0,
-        hookMsg: String = ""
+        hookMsg: String = "",
+        backendKind: PaneBackendKind = .tmux,
+        windowID: String = "",
+        sessionID: String = "",
+        doneRev: UInt64 = 0
     ) {
         self.hostID = hostID
         self.hostLabel = hostLabel
@@ -401,6 +436,10 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         self.hookState = hookState
         self.hookStateTS = hookStateTS
         self.hookMsg = hookMsg
+        self.backendKind = backendKind
+        self.windowID = windowID
+        self.sessionID = sessionID
+        self.doneRev = doneRev
     }
 
     public var hostConfig: HostConfig {
@@ -443,6 +482,10 @@ public struct ProcNode: Sendable, Equatable, Hashable {
 
 public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var id: String { key }
+
+    public var isAxonBacked: Bool {
+        pane.backendKind != .tmux
+    }
 
     public var key: String
     public var pane: PaneInfo

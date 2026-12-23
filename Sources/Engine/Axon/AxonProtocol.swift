@@ -1,0 +1,1386 @@
+import Foundation
+
+// MARK: - Shared Enums & Routing Keys
+
+public enum AxonPaneBackend: String, Codable, Sendable, Equatable, Hashable {
+    case native
+    case local
+}
+
+public enum AxonSplitAxis: String, Codable, Sendable, Equatable, Hashable {
+    case horizontal
+    case vertical
+
+    public var toLocalAxis: SplitAxis {
+        switch self {
+        case .horizontal: .horizontal
+        case .vertical: .vertical
+        }
+    }
+
+    public static func from(_ axis: SplitAxis) -> AxonSplitAxis {
+        switch axis {
+        case .horizontal: .horizontal
+        case .vertical: .vertical
+        }
+    }
+}
+
+public struct AxonPaneRect: Codable, Sendable, Equatable, Hashable {
+    public var paneId: String
+    public var x: UInt16
+    public var y: UInt16
+    public var width: UInt16
+    public var height: UInt16
+
+    public init(paneId: String, x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
+        self.paneId = paneId
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+// MARK: - SplitTree (`kind` discriminator matching crates/axon-proto/src/layout.rs)
+
+public indirect enum AxonSplitNode: Sendable, Equatable {
+    case leaf(paneId: String)
+    case split(axis: AxonSplitAxis, ratio: Double, first: AxonSplitNode, second: AxonSplitNode)
+
+    public static func clampRatio(_ value: Double) -> Double {
+        if value.isNaN { return 0.5 }
+        return min(max(value, 0.15), 0.85)
+    }
+
+    public func toSplitNode() -> SplitNode<String> {
+        switch self {
+        case let .leaf(paneId):
+            return .leaf(paneId)
+        case let .split(axis, ratio, first, second):
+            return .split(
+                axis: axis.toLocalAxis,
+                ratio: Self.clampRatio(ratio),
+                first: first.toSplitNode(),
+                second: second.toSplitNode()
+            )
+        }
+    }
+
+    public var paneIDs: [String] {
+        switch self {
+        case let .leaf(paneId):
+            return [paneId]
+        case let .split(_, _, first, second):
+            return first.paneIDs + second.paneIDs
+        }
+    }
+}
+
+extension AxonSplitNode: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case paneId
+        case axis
+        case ratio
+        case first
+        case second
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        switch kind {
+        case "leaf":
+            let paneId = try container.decode(String.self, forKey: .paneId)
+            self = .leaf(paneId: paneId)
+        case "split":
+            let axis = try container.decode(AxonSplitAxis.self, forKey: .axis)
+            let ratio = try container.decode(Double.self, forKey: .ratio)
+            let first = try container.decode(AxonSplitNode.self, forKey: .first)
+            let second = try container.decode(AxonSplitNode.self, forKey: .second)
+            self = .split(
+                axis: axis,
+                ratio: Self.clampRatio(ratio),
+                first: first,
+                second: second
+            )
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: container,
+                debugDescription: "unknown SplitNode kind: \(kind)"
+            )
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .leaf(paneId):
+            try container.encode("leaf", forKey: .kind)
+            try container.encode(paneId, forKey: .paneId)
+        case let .split(axis, ratio, first, second):
+            try container.encode("split", forKey: .kind)
+            try container.encode(axis, forKey: .axis)
+            try container.encode(Self.clampRatio(ratio), forKey: .ratio)
+            try container.encode(first, forKey: .first)
+            try container.encode(second, forKey: .second)
+        }
+    }
+}
+
+public struct AxonSplitTree: Codable, Sendable, Equatable {
+    public var root: AxonSplitNode
+    public var focusedPaneId: String
+
+    public init(root: AxonSplitNode, focusedPaneId: String) {
+        self.root = root
+        self.focusedPaneId = focusedPaneId
+    }
+
+    public func toSplitTree() -> SplitTree<String> {
+        SplitTree(root: root.toSplitNode(), focusedPaneID: focusedPaneId)
+    }
+
+    public var paneIDs: [String] {
+        root.paneIDs
+    }
+}
+
+// MARK: - Health, Cursors, Topology & Events
+
+public struct AxonHealthResponse: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var version: String
+    public var protocolVersion: Int64
+    public var latestSeq: Int64
+
+    public init(ok: Bool, version: String, protocolVersion: Int64, latestSeq: Int64) {
+        self.ok = ok
+        self.version = version
+        self.protocolVersion = protocolVersion
+        self.latestSeq = latestSeq
+    }
+}
+
+public struct AxonCursorEntry: Codable, Sendable, Equatable {
+    public var logEpoch: UInt64
+    public var seq: Int64
+
+    public init(logEpoch: UInt64, seq: Int64) {
+        self.logEpoch = logEpoch
+        self.seq = seq
+    }
+}
+
+public struct AxonHostSummary: Codable, Sendable, Equatable {
+    public var id: String
+    public var label: String
+    public var os: String
+    public var online: Bool
+    public var snapshotComplete: Bool
+    public var snapshotRev: UInt64
+    public var logEpoch: UInt64
+    public var latestSeq: Int64
+    public var rttMs: UInt64
+    public var error: String
+    public var bootId: String
+    public var updatedAt: String
+
+    public init(
+        id: String,
+        label: String = "",
+        os: String = "",
+        online: Bool = false,
+        snapshotComplete: Bool = false,
+        snapshotRev: UInt64 = 0,
+        logEpoch: UInt64 = 0,
+        latestSeq: Int64 = 0,
+        rttMs: UInt64 = 0,
+        error: String = "",
+        bootId: String = "",
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.label = label
+        self.os = os
+        self.online = online
+        self.snapshotComplete = snapshotComplete
+        self.snapshotRev = snapshotRev
+        self.logEpoch = logEpoch
+        self.latestSeq = latestSeq
+        self.rttMs = rttMs
+        self.error = error
+        self.bootId = bootId
+        self.updatedAt = updatedAt
+    }
+
+    public var isTrustworthyOnline: Bool {
+        online && snapshotComplete
+    }
+}
+
+public struct AxonSessionSummary: Codable, Sendable, Equatable {
+    public var hostId: String
+    public var sessionId: String
+    public var name: String
+    public var windowCount: UInt32
+
+    public init(hostId: String, sessionId: String, name: String, windowCount: UInt32 = 0) {
+        self.hostId = hostId
+        self.sessionId = sessionId
+        self.name = name
+        self.windowCount = windowCount
+    }
+}
+
+public struct AxonWindowSummary: Codable, Sendable, Equatable {
+    public var hostId: String
+    public var sessionId: String
+    public var windowId: String
+    public var windowIndex: UInt32
+    public var windowName: String
+    public var splitTree: AxonSplitTree
+    public var paneRects: [AxonPaneRect]
+    public var activePaneId: String
+    public var windowWidth: UInt16
+    public var windowHeight: UInt16
+
+    public init(
+        hostId: String,
+        sessionId: String,
+        windowId: String,
+        windowIndex: UInt32,
+        windowName: String,
+        splitTree: AxonSplitTree,
+        paneRects: [AxonPaneRect] = [],
+        activePaneId: String,
+        windowWidth: UInt16 = 0,
+        windowHeight: UInt16 = 0
+    ) {
+        self.hostId = hostId
+        self.sessionId = sessionId
+        self.windowId = windowId
+        self.windowIndex = windowIndex
+        self.windowName = windowName
+        self.splitTree = splitTree
+        self.paneRects = paneRects
+        self.activePaneId = activePaneId
+        self.windowWidth = windowWidth
+        self.windowHeight = windowHeight
+    }
+}
+
+public struct AxonPaneSummary: Codable, Sendable, Equatable {
+    public var key: String
+    public var backend: AxonPaneBackend
+    public var paneId: String
+    public var instanceId: String?
+    public var session: String
+    public var windowId: String
+    public var windowIndex: UInt32
+    public var windowName: String
+    public var paneIndex: UInt32
+    public var windowPaneCount: UInt32
+    public var panePid: UInt32
+    public var paneTty: String
+    public var fgCommand: String
+    public var cwd: String
+    public var title: String
+    public var provider: AgentProvider
+    public var state: AgentState
+    public var unreadDone: Bool
+    public var doneRev: UInt64
+    public var readThrough: UInt64
+    public var hookMsg: String
+    public var displayName: String
+    public var dirName: String
+    public var summary: String
+    public var ctxPct: Int32
+    public var modelId: String
+    public var modelLabel: String
+    public var quotaText: String
+    public var quotaPct: Int32
+    public var pinned: Bool
+    public var attached: Bool
+
+    public init(
+        key: String,
+        backend: AxonPaneBackend = .native,
+        paneId: String,
+        instanceId: String? = nil,
+        session: String,
+        windowId: String,
+        windowIndex: UInt32 = 0,
+        windowName: String = "",
+        paneIndex: UInt32 = 0,
+        windowPaneCount: UInt32 = 1,
+        panePid: UInt32 = 0,
+        paneTty: String = "",
+        fgCommand: String = "",
+        cwd: String = "",
+        title: String = "",
+        provider: AgentProvider = .shell,
+        state: AgentState = .idle,
+        unreadDone: Bool = false,
+        doneRev: UInt64 = 0,
+        readThrough: UInt64 = 0,
+        hookMsg: String = "",
+        displayName: String = "",
+        dirName: String = "",
+        summary: String = "",
+        ctxPct: Int32 = -1,
+        modelId: String = "",
+        modelLabel: String = "",
+        quotaText: String = "",
+        quotaPct: Int32 = -1,
+        pinned: Bool = false,
+        attached: Bool = false
+    ) {
+        self.key = key
+        self.backend = backend
+        self.paneId = paneId
+        self.instanceId = instanceId
+        self.session = session
+        self.windowId = windowId
+        self.windowIndex = windowIndex
+        self.windowName = windowName
+        self.paneIndex = paneIndex
+        self.windowPaneCount = windowPaneCount
+        self.panePid = panePid
+        self.paneTty = paneTty
+        self.fgCommand = fgCommand
+        self.cwd = cwd
+        self.title = title
+        self.provider = provider
+        self.state = state
+        self.unreadDone = unreadDone
+        self.doneRev = doneRev
+        self.readThrough = readThrough
+        self.hookMsg = hookMsg
+        self.displayName = displayName
+        self.dirName = dirName
+        self.summary = summary
+        self.ctxPct = ctxPct
+        self.modelId = modelId
+        self.modelLabel = modelLabel
+        self.quotaText = quotaText
+        self.quotaPct = quotaPct
+        self.pinned = pinned
+        self.attached = attached
+    }
+
+    public var hostID: String {
+        guard let idx = key.firstIndex(of: ":") else { return key }
+        return String(key[..<idx])
+    }
+
+    public func toAgentItem(hostLabel: String, sessionID: String = "") -> AgentItem {
+        let resolvedHostID = hostID
+        let backendKind: PaneBackendKind = backend == .local ? .local : .native
+        let resolvedDisplayName = !displayName.isEmpty
+            ? displayName
+            : (!windowName.isEmpty ? windowName : (!dirName.isEmpty ? dirName : paneId))
+        let resolvedDirName = !dirName.isEmpty ? dirName : DiscoveryEngine.dirBasename(cwd)
+        let paneInfo = PaneInfo(
+            hostID: resolvedHostID,
+            hostLabel: hostLabel.isEmpty ? resolvedHostID : hostLabel,
+            local: backend == .local,
+            ssh: "",
+            transport: NekoxConfig.defaultTransport,
+            tmuxBin: "",
+            controlMode: false,
+            paneID: paneId,
+            session: session,
+            windowIndex: Int(windowIndex),
+            windowName: windowName,
+            paneIndex: Int(paneIndex),
+            windowPaneCount: max(1, Int(windowPaneCount)),
+            panePID: Int(panePid),
+            paneTTY: paneTty,
+            fgCommand: fgCommand,
+            cwd: cwd,
+            title: title,
+            hookState: state.rawValue,
+            hookStateTS: 0,
+            hookMsg: hookMsg,
+            backendKind: backendKind,
+            windowID: windowId,
+            sessionID: sessionID,
+            doneRev: doneRev
+        )
+        return AgentItem(
+            key: key,
+            pane: paneInfo,
+            provider: provider,
+            state: state,
+            unreadDone: unreadDone,
+            displayName: resolvedDisplayName,
+            dirName: resolvedDirName,
+            summary: summary,
+            ctxPct: Int(ctxPct),
+            screenHash: ""
+        )
+    }
+}
+
+public struct AxonTopologyResponse: Codable, Sendable, Equatable {
+    public var latestSeq: Int64
+    public var cursors: [String: AxonCursorEntry]
+    public var hosts: [AxonHostSummary]
+    public var sessions: [AxonSessionSummary]
+    public var windows: [AxonWindowSummary]
+    public var panes: [AxonPaneSummary]
+
+    public init(
+        latestSeq: Int64 = 0,
+        cursors: [String: AxonCursorEntry] = [:],
+        hosts: [AxonHostSummary] = [],
+        sessions: [AxonSessionSummary] = [],
+        windows: [AxonWindowSummary] = [],
+        panes: [AxonPaneSummary] = []
+    ) {
+        self.latestSeq = latestSeq
+        self.cursors = cursors
+        self.hosts = hosts
+        self.sessions = sessions
+        self.windows = windows
+        self.panes = panes
+    }
+}
+
+public struct AxonJSONValue: Codable, Sendable, Equatable {
+    public let data: Data
+
+    public init(rawData: Data) {
+        self.data = rawData
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        let raw = try Self.decodeAny(single: single)
+        self.data = (try? JSONSerialization.data(withJSONObject: raw, options: [.fragmentsAllowed])) ?? Data("{}".utf8)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var single = encoder.singleValueContainer()
+        if let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
+            try Self.encodeAny(obj, into: &single)
+        } else {
+            try single.encodeNil()
+        }
+    }
+
+    public func decode<T: Decodable>(_ type: T.Type) throws -> T {
+        try JSONDecoder().decode(type, from: data)
+    }
+
+    private struct DynamicKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+        init?(stringValue: String) { self.stringValue = stringValue; self.intValue = nil }
+        init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
+    }
+
+    private static func decodeAny(single: SingleValueDecodingContainer) throws -> Any {
+        if single.decodeNil() { return NSNull() }
+        if let b = try? single.decode(Bool.self) { return b }
+        if let i = try? single.decode(Int64.self) { return i }
+        if let d = try? single.decode(Double.self) { return d }
+        if let s = try? single.decode(String.self) { return s }
+        if let arr = try? single.decode([AxonJSONValue].self) {
+            return arr.map { (try? JSONSerialization.jsonObject(with: $0.data, options: [.fragmentsAllowed])) ?? NSNull() }
+        }
+        if let dict = try? single.decode([String: AxonJSONValue].self) {
+            var out: [String: Any] = [:]
+            for (k, v) in dict {
+                out[k] = (try? JSONSerialization.jsonObject(with: v.data, options: [.fragmentsAllowed])) ?? NSNull()
+            }
+            return out
+        }
+        return NSNull()
+    }
+
+    private static func encodeAny(_ value: Any, into single: inout SingleValueEncodingContainer) throws {
+        if value is NSNull {
+            try single.encodeNil()
+        } else if let n = value as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                try single.encode(n.boolValue)
+            } else if n.doubleValue.rounded() == n.doubleValue && abs(n.doubleValue) < Double(Int64.max) {
+                try single.encode(n.int64Value)
+            } else {
+                try single.encode(n.doubleValue)
+            }
+        } else if let s = value as? String {
+            try single.encode(s)
+        } else if let arr = value as? [Any] {
+            let wrapped = arr.compactMap { elem -> AxonJSONValue? in
+                guard let d = try? JSONSerialization.data(withJSONObject: elem, options: [.fragmentsAllowed]) else { return nil }
+                return AxonJSONValue(rawData: d)
+            }
+            try single.encode(wrapped)
+        } else if let dict = value as? [String: Any] {
+            var wrapped: [String: AxonJSONValue] = [:]
+            for (k, v) in dict {
+                if let d = try? JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed]) {
+                    wrapped[k] = AxonJSONValue(rawData: d)
+                }
+            }
+            try single.encode(wrapped)
+        } else {
+            try single.encodeNil()
+        }
+    }
+}
+
+public struct AxonEventEnvelope: Codable, Sendable, Equatable {
+    public var seq: Int64
+    public var ts: String
+    public var type: String
+    public var sessionId: String?
+    public var payload: AxonJSONValue
+
+    public init(seq: Int64, ts: String, type: String, sessionId: String? = nil, payload: AxonJSONValue) {
+        self.seq = seq
+        self.ts = ts
+        self.type = type
+        self.sessionId = sessionId
+        self.payload = payload
+    }
+}
+
+public struct AxonEventsResponse: Codable, Sendable, Equatable {
+    public var events: [AxonEventEnvelope]
+    public var latestSeq: Int64
+    public var minRetainedSeq: Int64
+    public var hasMore: Bool
+    public var resyncRequired: Bool
+}
+
+// MARK: - WebSocket Event Payloads
+
+public struct AxonHostStatusEvent: Codable, Sendable, Equatable {
+    public var hostId: String
+    public var online: Bool
+    public var snapshotComplete: Bool
+    public var rttMs: UInt64
+    public var error: String
+    public var bootId: String
+}
+
+public struct AxonTopologyDeltaEvent: Codable, Sendable, Equatable {
+    public var upsertedPanes: [AxonPaneSummary]
+    public var removedPaneKeys: [String]
+    public var reason: String
+}
+
+public struct AxonPaneStateEvent: Codable, Sendable, Equatable {
+    public var paneKey: String
+    public var provider: AgentProvider
+    public var state: AgentState
+    public var unreadDone: Bool
+    public var hookMsg: String
+    public var updatedAt: String
+}
+
+public struct AxonPaneLayoutEvent: Codable, Sendable, Equatable {
+    public var hostId: String
+    public var windowId: String
+    public var splitTree: AxonSplitTree
+    public var paneRects: [AxonPaneRect]
+    public var activePaneId: String
+    public var windowWidth: UInt16
+    public var windowHeight: UInt16
+}
+
+public struct AxonPaneExitedEvent: Codable, Sendable, Equatable {
+    public var paneKey: String
+    public var exitCode: Int32?
+    public var reason: String
+}
+
+public struct AxonPaneReadEvent: Codable, Sendable, Equatable {
+    public var paneKey: String
+    public var unreadDone: Bool
+    public var readAt: String
+}
+
+public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
+    public var paneKey: String
+    public var displayName: String
+    public var pinned: Bool
+    public var windowName: String
+    public var session: String
+}
+
+// MARK: - Strict Control RPC Requests (matching serde deny_unknown_fields)
+
+public struct AxonCreateSessionRequest: Encodable, Sendable, Equatable {
+    public var name: String
+    public var command: String?
+    public var cwd: String?
+    public var windowName: String?
+
+    public init(name: String, windowName: String? = nil, command: String? = nil, cwd: String? = nil) {
+        self.name = name
+        self.windowName = windowName
+        self.command = command
+        self.cwd = cwd
+    }
+}
+
+public struct AxonCreateWindowRequest: Encodable, Sendable, Equatable {
+    public var name: String?
+    public var command: String?
+    public var cwd: String?
+
+    public init(name: String? = nil, command: String? = nil, cwd: String? = nil) {
+        self.name = name
+        self.command = command
+        self.cwd = cwd
+    }
+}
+
+public struct AxonRenameSessionRequest: Encodable, Sendable, Equatable {
+    public var name: String
+
+    public init(name: String) {
+        self.name = name
+    }
+}
+
+public struct AxonPatchPaneRequest: Encodable, Sendable, Equatable {
+    public var windowName: String?
+    public var displayName: String?
+    public var pinned: Bool?
+
+    public init(windowName: String? = nil, displayName: String? = nil, pinned: Bool? = nil) {
+        self.windowName = windowName
+        self.displayName = displayName
+        self.pinned = pinned
+    }
+}
+
+public struct AxonSplitPaneRequest: Encodable, Sendable, Equatable {
+    public var axis: AxonSplitAxis
+    public var command: String?
+    public var cwd: String?
+
+    public init(axis: AxonSplitAxis, command: String? = nil, cwd: String? = nil) {
+        self.axis = axis
+        self.command = command
+        self.cwd = cwd
+    }
+}
+
+public enum AxonInterruptKind: String, Codable, Sendable, Equatable {
+    case esc = "esc"
+    case ctrlC = "ctrl_c"
+}
+
+public struct AxonInterruptRequest: Codable, Sendable, Equatable {
+    public var kind: AxonInterruptKind
+
+    public init(kind: AxonInterruptKind) {
+        self.kind = kind
+    }
+}
+
+public struct AxonKillPaneRequest: Codable, Sendable, Equatable {
+    public var killTree: Bool
+
+    public init(killTree: Bool = true) {
+        self.killTree = killTree
+    }
+}
+
+public struct AxonReadPaneRequest: Encodable, Sendable, Equatable {
+    public var readThrough: UInt64?
+
+    public init(readThrough: UInt64? = nil) {
+        self.readThrough = readThrough
+    }
+}
+
+public struct AxonPeekResponse: Codable, Sendable, Equatable {
+    public var text: String
+}
+
+public struct AxonPaneProcess: Codable, Sendable, Equatable {
+    public var pid: UInt32
+    public var ppid: UInt32
+    public var stat: String
+    public var comm: String
+    public var args: String
+
+    public func toProcNode(tty: String) -> ProcNode {
+        ProcNode(pid: Int(pid), ppid: Int(ppid), stat: stat, tty: tty, comm: comm, args: args)
+    }
+}
+
+public struct AxonProcessesResponse: Codable, Sendable, Equatable {
+    public var panePid: UInt32
+    public var paneTty: String
+    public var processes: [AxonPaneProcess]
+}
+
+public struct AxonSpawnedPaneResponse: Codable, Sendable, Equatable {
+    public var paneKey: String
+    public var instanceId: String?
+    public var sessionId: String?
+    public var windowId: String?
+    public var childPid: UInt32?
+    public var lifecycleState: String?
+}
+
+// MARK: - 12-byte Big-Endian Binary Terminal Frame Codec (/v1/ws/term)
+
+public enum AxonTermFrameError: Error, LocalizedError, Equatable, Sendable {
+    case truncatedHeader
+    case unsupportedVersion(UInt8)
+    case unknownType(UInt8)
+    case invalidStreamID
+    case unsupportedFlags(UInt16)
+    case payloadTooLarge
+    case lengthMismatch(declared: UInt32, actual: Int)
+    case invalidLength(UInt8)
+    case invalidDimensions(cols: UInt16, rows: UInt16)
+    case invalidCursor
+    case invalidSnapshot
+    case invalidJSON(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .truncatedHeader: "truncated terminal frame header"
+        case let .unsupportedVersion(v): "unsupported terminal frame version \(v)"
+        case let .unknownType(t): String(format: "unknown terminal frame type 0x%02x", t)
+        case .invalidStreamID: "terminal stream ID must be nonzero"
+        case let .unsupportedFlags(f): String(format: "unsupported terminal frame flags 0x%04x", f)
+        case .payloadTooLarge: "terminal payload exceeds 4 MiB"
+        case let .lengthMismatch(d, a): "declared payload length \(d) differs from actual \(a)"
+        case let .invalidLength(t): String(format: "invalid payload length for frame type 0x%02x", t)
+        case let .invalidDimensions(c, r): "invalid terminal dimensions \(c)x\(r)"
+        case .invalidCursor: "snapshot cursor is outside terminal dimensions"
+        case .invalidSnapshot: "snapshot requires a single DEC 2026 synchronized output interval"
+        case let .invalidJSON(msg): "invalid terminal control frame JSON: \(msg)"
+        }
+    }
+}
+
+public enum AxonStreamStatus: String, Codable, Sendable, Equatable {
+    case connected
+    case reconnecting
+    case exited
+}
+
+public struct AxonSubscribePayload: Codable, Sendable, Equatable {
+    public var paneKey: String
+    public var cols: UInt16
+    public var rows: UInt16
+    public var isOwner: Bool
+
+    public init(paneKey: String, cols: UInt16, rows: UInt16, isOwner: Bool) {
+        self.paneKey = paneKey
+        self.cols = cols
+        self.rows = rows
+        self.isOwner = isOwner
+    }
+}
+
+public struct AxonStreamState: Codable, Sendable, Equatable {
+    public var state: AxonStreamStatus
+    public var paneKey: String?
+    public var instanceId: String?
+    public var leaseGranted: Bool?
+    public var leaseGen: UInt64?
+    public var reason: String?
+
+    public init(
+        state: AxonStreamStatus,
+        paneKey: String? = nil,
+        instanceId: String? = nil,
+        leaseGranted: Bool? = nil,
+        leaseGen: UInt64? = nil,
+        reason: String? = nil
+    ) {
+        self.state = state
+        self.paneKey = paneKey
+        self.instanceId = instanceId
+        self.leaseGranted = leaseGranted
+        self.leaseGen = leaseGen
+        self.reason = reason
+    }
+}
+
+public struct AxonStreamError: Codable, Sendable, Equatable {
+    public var code: String
+    public var message: String
+
+    public init(code: String, message: String) {
+        self.code = code
+        self.message = message
+    }
+}
+
+public struct AxonTermFrameHeader: Sendable, Equatable {
+    public let version: UInt8
+    public let frameType: UInt8
+    public let flags: UInt16
+    public let streamID: UInt32
+    public let payloadLength: UInt32
+}
+
+public enum AxonTermPayload: Sendable, Equatable {
+    case subscribe(AxonSubscribePayload)
+    case unsubscribe
+    case pause
+    case resume
+    case resize(cols: UInt16, rows: UInt16)
+    case input(Data)
+    case hydrateSnapshot(cursorX: UInt16, cursorY: UInt16, cols: UInt16, rows: UInt16, rawBytes: Data)
+    case output(Data)
+    case streamState(AxonStreamState)
+    case error(AxonStreamError)
+}
+
+public struct AxonTermFrame: Sendable, Equatable {
+    public static let version: UInt8 = 1
+    public static let headerLength = 12
+    public static let maxPayloadLength = 4 * 1024 * 1024
+    public static let maxCols: UInt16 = 512
+    public static let maxRows: UInt16 = 512
+    public static let maxCells = 262_144
+
+    public static let flagSyncFrame: UInt16 = 0x01
+    public static let flagAltScreen: UInt16 = 0x02
+    public static let flagCursorVisible: UInt16 = 0x04
+    public static let flagZstdCompressed: UInt16 = 0x08
+
+    public static let typeSubscribe: UInt8 = 0x01
+    public static let typeUnsubscribe: UInt8 = 0x02
+    public static let typePause: UInt8 = 0x03
+    public static let typeResume: UInt8 = 0x04
+    public static let typeResize: UInt8 = 0x05
+    public static let typeInput: UInt8 = 0x06
+    public static let typeHydrateSnapshot: UInt8 = 0x10
+    public static let typeOutput: UInt8 = 0x11
+    public static let typeStreamState: UInt8 = 0x12
+    public static let typeError: UInt8 = 0x13
+
+    private static let dec2026Start = Data("\u{1B}[?2026h".utf8)
+    private static let dec2026End = Data("\u{1B}[?2026l".utf8)
+
+    public var flags: UInt16
+    public var streamID: UInt32
+    public var payload: AxonTermPayload
+
+    public init(flags: UInt16 = 0, streamID: UInt32, payload: AxonTermPayload) {
+        self.flags = flags
+        self.streamID = streamID
+        self.payload = payload
+    }
+
+    public func encode() throws -> Data {
+        let isSnapshot: Bool = {
+            if case .hydrateSnapshot = payload { return true }
+            return false
+        }()
+        try Self.validateHeader(streamID: streamID, flags: flags, isSnapshot: isSnapshot)
+
+        let frameType: UInt8
+        var body = Data()
+
+        switch payload {
+        case let .subscribe(sub):
+            try Self.validateDimensions(cols: sub.cols, rows: sub.rows)
+            frameType = Self.typeSubscribe
+            body = try JSONEncoder().encode(sub)
+        case .unsubscribe:
+            frameType = Self.typeUnsubscribe
+        case .pause:
+            frameType = Self.typePause
+        case .resume:
+            frameType = Self.typeResume
+        case let .resize(cols, rows):
+            try Self.validateDimensions(cols: cols, rows: rows)
+            frameType = Self.typeResize
+            body.reserveCapacity(4)
+            Self.appendBE(cols, to: &body)
+            Self.appendBE(rows, to: &body)
+        case let .input(data):
+            frameType = Self.typeInput
+            body = data
+        case let .hydrateSnapshot(cursorX, cursorY, cols, rows, rawBytes):
+            try Self.validateSnapshot(cursorX: cursorX, cursorY: cursorY, cols: cols, rows: rows, rawBytes: rawBytes)
+            frameType = Self.typeHydrateSnapshot
+            body.reserveCapacity(8 + rawBytes.count)
+            Self.appendBE(cursorX, to: &body)
+            Self.appendBE(cursorY, to: &body)
+            Self.appendBE(cols, to: &body)
+            Self.appendBE(rows, to: &body)
+            body.append(rawBytes)
+        case let .output(data):
+            frameType = Self.typeOutput
+            body = data
+        case let .streamState(state):
+            frameType = Self.typeStreamState
+            body = try JSONEncoder().encode(state)
+        case let .error(err):
+            frameType = Self.typeError
+            body = try JSONEncoder().encode(err)
+        }
+
+        guard body.count <= Self.maxPayloadLength else {
+            throw AxonTermFrameError.payloadTooLarge
+        }
+
+        var out = Data()
+        out.reserveCapacity(Self.headerLength + body.count)
+        out.append(Self.version)
+        out.append(frameType)
+        Self.appendBE(flags, to: &out)
+        Self.appendBE(streamID, to: &out)
+        Self.appendBE(UInt32(body.count), to: &out)
+        out.append(body)
+        return out
+    }
+
+    public static func decodeHeader(_ header: Data) throws -> AxonTermFrameHeader {
+        guard header.count >= headerLength else {
+            throw AxonTermFrameError.truncatedHeader
+        }
+        let base = header.startIndex
+        let ver = header[base]
+        guard ver == version else {
+            throw AxonTermFrameError.unsupportedVersion(ver)
+        }
+        let frameType = header[base + 1]
+        let flags = readUInt16BE(header, at: base + 2)
+        let streamID = readUInt32BE(header, at: base + 4)
+        let payloadLen = readUInt32BE(header, at: base + 8)
+        try validateHeader(streamID: streamID, flags: flags, isSnapshot: frameType == typeHydrateSnapshot)
+        guard Int(payloadLen) <= maxPayloadLength else {
+            throw AxonTermFrameError.payloadTooLarge
+        }
+
+        let validLength: Bool
+        switch frameType {
+        case typeUnsubscribe, typePause, typeResume:
+            validLength = payloadLen == 0
+        case typeResize:
+            validLength = payloadLen == 4
+        case typeHydrateSnapshot:
+            validLength = payloadLen >= 8
+        case typeSubscribe, typeStreamState, typeError, typeInput, typeOutput:
+            validLength = true
+        default:
+            throw AxonTermFrameError.unknownType(frameType)
+        }
+        guard validLength else {
+            throw AxonTermFrameError.invalidLength(frameType)
+        }
+        return AxonTermFrameHeader(
+            version: ver,
+            frameType: frameType,
+            flags: flags,
+            streamID: streamID,
+            payloadLength: payloadLen
+        )
+    }
+
+    public static func decode(_ data: Data) throws -> AxonTermFrame {
+        guard data.count >= headerLength else {
+            throw AxonTermFrameError.truncatedHeader
+        }
+        let headerSlice = data.prefix(headerLength)
+        let header = try decodeHeader(headerSlice)
+        let body = data.dropFirst(headerLength)
+        guard body.count == Int(header.payloadLength) else {
+            throw AxonTermFrameError.lengthMismatch(declared: header.payloadLength, actual: body.count)
+        }
+
+        let base = body.startIndex
+        let payload: AxonTermPayload
+        switch header.frameType {
+        case typeSubscribe:
+            let sub = try decodeJSON(AxonSubscribePayload.self, from: Data(body))
+            try validateDimensions(cols: sub.cols, rows: sub.rows)
+            payload = .subscribe(sub)
+        case typeUnsubscribe:
+            payload = .unsubscribe
+        case typePause:
+            payload = .pause
+        case typeResume:
+            payload = .resume
+        case typeResize:
+            let cols = readUInt16BE(body, at: base)
+            let rows = readUInt16BE(body, at: base + 2)
+            try validateDimensions(cols: cols, rows: rows)
+            payload = .resize(cols: cols, rows: rows)
+        case typeInput:
+            payload = .input(Data(body))
+        case typeHydrateSnapshot:
+            let cx = readUInt16BE(body, at: base)
+            let cy = readUInt16BE(body, at: base + 2)
+            let cols = readUInt16BE(body, at: base + 4)
+            let rows = readUInt16BE(body, at: base + 6)
+            let raw = Data(body.dropFirst(8))
+            try validateSnapshot(cursorX: cx, cursorY: cy, cols: cols, rows: rows, rawBytes: raw)
+            payload = .hydrateSnapshot(cursorX: cx, cursorY: cy, cols: cols, rows: rows, rawBytes: raw)
+        case typeOutput:
+            payload = .output(Data(body))
+        case typeStreamState:
+            payload = .streamState(try decodeJSON(AxonStreamState.self, from: Data(body)))
+        case typeError:
+            payload = .error(try decodeJSON(AxonStreamError.self, from: Data(body)))
+        default:
+            throw AxonTermFrameError.unknownType(header.frameType)
+        }
+
+        return AxonTermFrame(flags: header.flags, streamID: header.streamID, payload: payload)
+    }
+
+    private static func validateHeader(streamID: UInt32, flags: UInt16, isSnapshot: Bool) throws {
+        guard streamID != 0 else {
+            throw AxonTermFrameError.invalidStreamID
+        }
+        let allowedSnapshotFlags = flagSyncFrame | flagAltScreen | flagCursorVisible
+        if isSnapshot {
+            guard (flags & flagSyncFrame) != 0, (flags & ~allowedSnapshotFlags) == 0 else {
+                throw AxonTermFrameError.unsupportedFlags(flags)
+            }
+        } else {
+            guard flags == 0 else {
+                throw AxonTermFrameError.unsupportedFlags(flags)
+            }
+        }
+    }
+
+    private static func validateDimensions(cols: UInt16, rows: UInt16) throws {
+        guard (1 ... maxCols).contains(cols),
+              (1 ... maxRows).contains(rows),
+              Int(cols) * Int(rows) <= maxCells
+        else {
+            throw AxonTermFrameError.invalidDimensions(cols: cols, rows: rows)
+        }
+    }
+
+    private static func validateSnapshot(
+        cursorX: UInt16,
+        cursorY: UInt16,
+        cols: UInt16,
+        rows: UInt16,
+        rawBytes: Data
+    ) throws {
+        try validateDimensions(cols: cols, rows: rows)
+        guard cursorX <= cols, cursorY < rows else {
+            throw AxonTermFrameError.invalidCursor
+        }
+        guard rawBytes.count <= maxPayloadLength - 8 else {
+            throw AxonTermFrameError.payloadTooLarge
+        }
+        guard rawBytes.starts(with: dec2026Start),
+              rawBytes.count >= dec2026Start.count + dec2026End.count,
+              rawBytes.suffix(dec2026End.count) == dec2026End
+        else {
+            throw AxonTermFrameError.invalidSnapshot
+        }
+        let middle = rawBytes.dropFirst(dec2026Start.count).dropLast(dec2026End.count)
+        if middle.range(of: dec2026Start) != nil || middle.range(of: dec2026End) != nil {
+            throw AxonTermFrameError.invalidSnapshot
+        }
+    }
+
+    private static func decodeJSON<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let trimmed = data.drop(while: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D })
+        guard trimmed.first == UInt8(ascii: "{") else {
+            throw AxonTermFrameError.invalidJSON("expected JSON object")
+        }
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw AxonTermFrameError.invalidJSON(String(describing: error))
+        }
+    }
+
+    private static func appendBE(_ value: UInt16, to data: inout Data) {
+        var be = value.bigEndian
+        withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendBE(_ value: UInt32, to data: inout Data) {
+        var be = value.bigEndian
+        withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+    }
+
+    private static func readUInt16BE(_ data: Data, at index: Data.Index) -> UInt16 {
+        (UInt16(data[index]) << 8) | UInt16(data[index + 1])
+    }
+
+    private static func readUInt32BE(_ data: Data, at index: Data.Index) -> UInt32 {
+        (UInt32(data[index]) << 24)
+            | (UInt32(data[index + 1]) << 16)
+            | (UInt32(data[index + 2]) << 8)
+            | UInt32(data[index + 3])
+    }
+}
+
+// MARK: - Lease State Machine (No writes before grant; zero replay)
+
+public struct AxonLeaseStateMachine: Sendable, Equatable {
+    public private(set) var streamStatus: AxonStreamStatus = .reconnecting
+    public private(set) var leaseGranted: Bool = false
+    public private(set) var leaseGen: UInt64 = 0
+    public private(set) var activeStreamID: UInt32 = 0
+    public private(set) var isPaused: Bool = false
+
+    public init() {}
+
+    public var canSendInteractive: Bool {
+        !isPaused && activeStreamID != 0 && streamStatus == .connected && leaseGranted && leaseGen > 0
+    }
+
+    public mutating func beginSubscription(streamID: UInt32) {
+        activeStreamID = streamID
+        streamStatus = .reconnecting
+        leaseGranted = false
+        leaseGen = 0
+        isPaused = false
+    }
+
+    public mutating func apply(state: AxonStreamState, streamID: UInt32) {
+        guard streamID == activeStreamID else { return }
+        streamStatus = state.state
+        if state.state == .connected, state.leaseGranted == true, let gen = state.leaseGen, gen > 0 {
+            leaseGranted = true
+            leaseGen = gen
+        } else {
+            leaseGranted = false
+            leaseGen = 0
+        }
+    }
+
+    public mutating func applyError(_ error: AxonStreamError, streamID: UInt32) {
+        guard streamID == activeStreamID else { return }
+        if error.code == "lease_required" {
+            leaseGranted = false
+            leaseGen = 0
+        }
+    }
+
+    public mutating func markPaused() {
+        isPaused = true
+        leaseGranted = false
+        leaseGen = 0
+    }
+
+    public mutating func markResumed() {
+        isPaused = false
+        leaseGranted = false
+        leaseGen = 0
+        streamStatus = .reconnecting
+    }
+
+    public mutating func markDisconnected() {
+        streamStatus = .reconnecting
+        leaseGranted = false
+        leaseGen = 0
+        activeStreamID = 0
+    }
+
+    public mutating func markExited() {
+        streamStatus = .exited
+        leaseGranted = false
+        leaseGen = 0
+        activeStreamID = 0
+    }
+}
+
+// MARK: - Topology Snapshot & Delta Projector
+
+public struct AxonTopologyProjector: Sendable {
+    public private(set) var latestSeq: Int64 = 0
+    public private(set) var hostsByID: [String: AxonHostSummary] = [:]
+    public private(set) var hostOrder: [String] = []
+    public private(set) var sessionsByKey: [String: AxonSessionSummary] = [:]
+    public private(set) var windowsByKey: [String: AxonWindowSummary] = [:]
+    public private(set) var panesByKey: [String: AxonPaneSummary] = [:]
+
+    public init() {}
+
+    public mutating func replace(with topology: AxonTopologyResponse) {
+        latestSeq = topology.latestSeq
+        hostsByID.removeAll(keepingCapacity: true)
+        hostOrder.removeAll(keepingCapacity: true)
+        for host in topology.hosts {
+            if hostsByID[host.id] == nil {
+                hostOrder.append(host.id)
+            }
+            hostsByID[host.id] = host
+        }
+        sessionsByKey.removeAll(keepingCapacity: true)
+        for session in topology.sessions {
+            sessionsByKey["\(session.hostId):\(session.name)"] = session
+        }
+        windowsByKey.removeAll(keepingCapacity: true)
+        for window in topology.windows {
+            windowsByKey["\(window.hostId):\(window.windowId)"] = window
+        }
+        panesByKey.removeAll(keepingCapacity: true)
+        for pane in topology.panes {
+            panesByKey[pane.key] = pane
+        }
+    }
+
+    /// Applies an ordered event envelope. Returns `true` if a full topology resync is required.
+    @discardableResult
+    public mutating func apply(_ event: AxonEventEnvelope) -> Bool {
+        if event.seq > latestSeq {
+            latestSeq = event.seq
+        }
+        switch event.type {
+        case "resync.required":
+            return true
+        case "host.status":
+            guard let payload = try? event.payload.decode(AxonHostStatusEvent.self) else { return false }
+            if var host = hostsByID[payload.hostId] {
+                host.online = payload.online
+                host.snapshotComplete = payload.snapshotComplete
+                host.rttMs = payload.rttMs
+                host.error = payload.error
+                host.bootId = payload.bootId
+                host.updatedAt = event.ts
+                hostsByID[payload.hostId] = host
+            } else {
+                hostOrder.append(payload.hostId)
+                hostsByID[payload.hostId] = AxonHostSummary(
+                    id: payload.hostId,
+                    label: payload.hostId,
+                    online: payload.online,
+                    snapshotComplete: payload.snapshotComplete,
+                    rttMs: payload.rttMs,
+                    error: payload.error,
+                    bootId: payload.bootId,
+                    updatedAt: event.ts
+                )
+            }
+        case "topology.delta":
+            guard let payload = try? event.payload.decode(AxonTopologyDeltaEvent.self) else { return false }
+            for pane in payload.upsertedPanes {
+                panesByKey[pane.key] = pane
+            }
+            for removedKey in payload.removedPaneKeys {
+                let hostID = removedKey.firstIndex(of: ":").map { String(removedKey[..<$0]) } ?? removedKey
+                // Never drop panes for an offline or incomplete host snapshot.
+                if let host = hostsByID[hostID], host.isTrustworthyOnline {
+                    panesByKey.removeValue(forKey: removedKey)
+                }
+            }
+        case "pane.state":
+            guard let payload = try? event.payload.decode(AxonPaneStateEvent.self),
+                  var pane = panesByKey[payload.paneKey]
+            else { return false }
+            pane.provider = payload.provider
+            pane.state = payload.state
+            pane.unreadDone = payload.unreadDone
+            pane.hookMsg = payload.hookMsg
+            panesByKey[payload.paneKey] = pane
+        case "pane.layout":
+            guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return false }
+            let winKey = "\(payload.hostId):\(payload.windowId)"
+            let existing = windowsByKey[winKey]
+            windowsByKey[winKey] = AxonWindowSummary(
+                hostId: payload.hostId,
+                sessionId: existing?.sessionId ?? "",
+                windowId: payload.windowId,
+                windowIndex: existing?.windowIndex ?? 0,
+                windowName: existing?.windowName ?? "",
+                splitTree: payload.splitTree,
+                paneRects: payload.paneRects,
+                activePaneId: payload.activePaneId,
+                windowWidth: payload.windowWidth,
+                windowHeight: payload.windowHeight
+            )
+            let count = UInt32(max(1, payload.splitTree.paneIDs.count))
+            for (k, var pane) in panesByKey where pane.hostID == payload.hostId && pane.windowId == payload.windowId {
+                pane.windowPaneCount = count
+                panesByKey[k] = pane
+            }
+        case "pane.exited":
+            guard let payload = try? event.payload.decode(AxonPaneExitedEvent.self) else { return false }
+            panesByKey.removeValue(forKey: payload.paneKey)
+        case "pane.read":
+            guard let payload = try? event.payload.decode(AxonPaneReadEvent.self),
+                  var pane = panesByKey[payload.paneKey]
+            else { return false }
+            pane.unreadDone = payload.unreadDone
+            if !payload.unreadDone {
+                pane.readThrough = pane.doneRev
+                if pane.state == .done {
+                    pane.state = .idle
+                }
+            }
+            panesByKey[payload.paneKey] = pane
+        case "pane.meta":
+            guard let payload = try? event.payload.decode(AxonPaneMetaEvent.self),
+                  var pane = panesByKey[payload.paneKey]
+            else { return false }
+            pane.displayName = payload.displayName
+            pane.pinned = payload.pinned
+            pane.windowName = payload.windowName
+            pane.session = payload.session
+            panesByKey[payload.paneKey] = pane
+        default:
+            break
+        }
+        return false
+    }
+
+    public func makeSnapshots() -> [HostSnapshot] {
+        var panesByHost: [String: [AxonPaneSummary]] = [:]
+        for pane in panesByKey.values {
+            panesByHost[pane.hostID, default: []].append(pane)
+        }
+
+        var result: [HostSnapshot] = []
+        result.reserveCapacity(hostOrder.count)
+
+        for hostID in hostOrder {
+            guard let host = hostsByID[hostID] else { continue }
+            let hostLabel = host.label.isEmpty ? host.id : host.label
+            let hostConfig = HostConfig(
+                id: host.id,
+                label: hostLabel,
+                local: false,
+                ssh: "",
+                transport: NekoxConfig.defaultTransport,
+                tmuxBin: "",
+                controlMode: false
+            )
+            let items = (panesByHost[hostID] ?? [])
+                .sorted { lhs, rhs in
+                    if lhs.session != rhs.session { return lhs.session < rhs.session }
+                    if lhs.windowIndex != rhs.windowIndex { return lhs.windowIndex < rhs.windowIndex }
+                    if lhs.paneIndex != rhs.paneIndex { return lhs.paneIndex < rhs.paneIndex }
+                    return lhs.paneId < rhs.paneId
+                }
+                .map { pane in
+                    let sessionID = sessionsByKey["\(host.id):\(pane.session)"]?.sessionId
+                        ?? windowsByKey["\(host.id):\(pane.windowId)"]?.sessionId
+                        ?? ""
+                    return pane.toAgentItem(hostLabel: hostLabel, sessionID: sessionID)
+                }
+
+            // Treat incomplete snapshots identically to offline so tabs are preserved.
+            result.append(HostSnapshot(
+                host: hostConfig,
+                online: host.isTrustworthyOnline,
+                error: host.error,
+                items: items
+            ))
+        }
+        return result
+    }
+}

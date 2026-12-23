@@ -96,6 +96,18 @@ public struct ConfigStore: Sendable {
         if let siligodToken = try optionalString(table, key: "siligod_token") {
             config.siligodToken = siligodToken
         }
+        if let axonSocketPath = try optionalString(table, key: "axon_socket_path") {
+            config.axonSocketPath = axonSocketPath
+        }
+        if let axonURL = try optionalString(table, key: "axon_url") {
+            config.axonURL = axonURL
+        }
+        if let axonToken = try optionalString(table, key: "axon_token") {
+            config.axonToken = axonToken
+        }
+        if let axonDeviceID = try optionalString(table, key: "axon_device_id") {
+            config.axonDeviceID = axonDeviceID
+        }
         if let language = try optionalString(table, key: "language") {
             config.language = language
         }
@@ -211,6 +223,18 @@ public struct ConfigStore: Sendable {
         }
         if !normalized.siligodToken.isEmpty {
             lines.append("siligod_token = \(tomlQuote(normalized.siligodToken))")
+        }
+        if !normalized.axonSocketPath.isEmpty {
+            lines.append("axon_socket_path = \(tomlQuote(normalized.axonSocketPath))")
+        }
+        if !normalized.axonURL.isEmpty {
+            lines.append("axon_url = \(tomlQuote(normalized.axonURL))")
+        }
+        if !normalized.axonToken.isEmpty {
+            lines.append("axon_token = \(tomlQuote(normalized.axonToken))")
+        }
+        if !normalized.axonDeviceID.isEmpty {
+            lines.append("axon_device_id = \(tomlQuote(normalized.axonDeviceID))")
         }
         if normalized.language != AppLanguage.system.rawValue {
             lines.append("language = \(tomlQuote(normalized.language))")

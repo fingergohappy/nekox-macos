@@ -90,8 +90,12 @@ public final class AppState {
     public var config: NekoxConfig
     public var hiddenStore: HiddenStore
     public let discoveryEngine: DiscoveryEngine
+    public var axonClient: AxonControlClient?
 
     public var snapshots: [HostSnapshot] = []
+    public private(set) var tmuxSnapshots: [HostSnapshot] = []
+    public private(set) var axonSnapshots: [HostSnapshot] = []
+    public private(set) var axonWindowsByKey: [String: AxonWindowSummary] = [:]
     public var filter: SidebarFilter = .all
     public var groupingMode: GroupingMode = .byHost
     public var hostFilter: String = ""
@@ -121,13 +125,52 @@ public final class AppState {
     public init(
         config: NekoxConfig = .defaults(),
         hiddenStore: HiddenStore = HiddenStore(),
-        discoveryEngine: DiscoveryEngine? = nil
+        discoveryEngine: DiscoveryEngine? = nil,
+        axonClient: AxonControlClient? = nil
     ) {
         self.config = config
         self.hiddenStore = hiddenStore
         self.showBareShells = config.showBareShells
         self.notificationsMuted = config.disableNotifications
         self.discoveryEngine = discoveryEngine ?? DiscoveryEngine(controlDir: config.sshControlDir)
+        if let axonClient {
+            self.axonClient = axonClient
+        } else if let endpoint = AxonEndpoint.fromConfig(config) {
+            self.axonClient = AxonControlClient(endpoint: endpoint)
+        } else {
+            self.axonClient = nil
+        }
+        if let client = self.axonClient {
+            Task { @MainActor [weak self, client] in
+                await client.setOnUpdate { [weak self] nextSnapshots, nextWindows in
+                    Task { @MainActor [weak self] in
+                        self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
+                    }
+                }
+            }
+        }
+    }
+
+    public func applyAxonUpdate(snapshots nextAxon: [HostSnapshot], windows: [String: AxonWindowSummary]) {
+        axonSnapshots = nextAxon
+        axonWindowsByKey = windows
+        rebuildMergedSnapshots()
+    }
+
+    public func isAxonHost(_ hostID: String) -> Bool {
+        axonSnapshots.contains(where: { $0.host.id == hostID })
+    }
+
+    private func rebuildMergedSnapshots() {
+        var merged = tmuxSnapshots
+        let axonHostIDs = Set(axonSnapshots.map { $0.host.id })
+        if !axonHostIDs.isEmpty {
+            merged.removeAll { axonHostIDs.contains($0.host.id) }
+            merged.append(contentsOf: axonSnapshots)
+        }
+        snapshots = merged
+        lastUpdatedAt = Date()
+        onSnapshotsUpdated?(merged)
     }
 
     public func updateSiliGoMatches(_ matches: [String: SiliGoMatchedSession]) {
@@ -301,7 +344,14 @@ public final class AppState {
         visible.append(contentsOf: pinnedItems)
         visible.append(contentsOf: unreadItems)
 
-        for host in config.hosts {
+        var orderedHosts = config.hosts
+        var knownHostIDs = Set(config.hosts.map(\.id))
+        for snap in axonSnapshots where !knownHostIDs.contains(snap.host.id) {
+            orderedHosts.append(snap.host)
+            knownHostIDs.insert(snap.host.id)
+        }
+
+        for host in orderedHosts {
             if !hostFilter.isEmpty && host.id != hostFilter {
                 continue
             }
@@ -429,14 +479,21 @@ public final class AppState {
         isPolling = true
         defer { isPolling = false }
 
+        if let axonClient {
+            _ = try? await axonClient.fetchTopology()
+        }
         let result = await discoveryEngine.pollAll(hosts: config.hosts, activeKey: activeKey)
-        snapshots = result
-        lastUpdatedAt = Date()
-        onSnapshotsUpdated?(result)
+        tmuxSnapshots = result
+        rebuildMergedSnapshots()
     }
 
     public func startPollingLoop() {
         stopPollingLoop()
+        if let axonClient {
+            Task {
+                await axonClient.startEventStream()
+            }
+        }
         pollLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
@@ -454,10 +511,42 @@ public final class AppState {
     public func stopPollingLoop() {
         pollLoopTask?.cancel()
         pollLoopTask = nil
+        if let axonClient {
+            Task {
+                await axonClient.stopEventStream()
+            }
+        }
     }
 
     public func markRead(key: String) async {
+        let isAxonItem = axonSnapshots.contains { snap in
+            snap.items.contains(where: { $0.key == key })
+        }
+        if isAxonItem, let axonClient {
+            let doneRev = axonSnapshots
+                .flatMap(\.items)
+                .first(where: { $0.key == key })?.pane.doneRev
+            try? await axonClient.markPaneRead(paneKey: key, readThrough: doneRev)
+            for sIdx in axonSnapshots.indices {
+                for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
+                    axonSnapshots[sIdx].items[iIdx].unreadDone = false
+                    if axonSnapshots[sIdx].items[iIdx].state == .done {
+                        axonSnapshots[sIdx].items[iIdx].state = .idle
+                    }
+                }
+            }
+            rebuildMergedSnapshots()
+            return
+        }
         await discoveryEngine.markRead(key: key)
+        for sIdx in tmuxSnapshots.indices {
+            for iIdx in tmuxSnapshots[sIdx].items.indices where tmuxSnapshots[sIdx].items[iIdx].key == key {
+                tmuxSnapshots[sIdx].items[iIdx].unreadDone = false
+                if tmuxSnapshots[sIdx].items[iIdx].state == .done {
+                    tmuxSnapshots[sIdx].items[iIdx].state = .idle
+                }
+            }
+        }
         for sIdx in snapshots.indices {
             for iIdx in snapshots[sIdx].items.indices where snapshots[sIdx].items[iIdx].key == key {
                 snapshots[sIdx].items[iIdx].unreadDone = false

@@ -34,19 +34,22 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
     private let scriptRunner: any ScriptRunning
     private let ccSessionManager: TmuxCCSessionManager?
     private let hostConfigProvider: (@MainActor (String) -> HostConfig?)?
+    private let axonEndpointProvider: (@MainActor () -> AxonEndpoint?)?
 
     public init(
         controller: TerminalController,
         controlDir: String = NekoxConfig.defaultSSHControlDir,
         scriptRunner: any ScriptRunning = ShellRunner(),
         ccSessionManager: TmuxCCSessionManager? = nil,
-        hostConfigProvider: (@MainActor (String) -> HostConfig?)? = nil
+        hostConfigProvider: (@MainActor (String) -> HostConfig?)? = nil,
+        axonEndpointProvider: (@MainActor () -> AxonEndpoint?)? = nil
     ) {
         self.controller = controller
         self.controlDir = controlDir
         self.scriptRunner = scriptRunner
         self.ccSessionManager = ccSessionManager
         self.hostConfigProvider = hostConfigProvider
+        self.axonEndpointProvider = axonEndpointProvider
     }
 
     public static func shouldUseControlMode(host: HostConfig, tmuxVersion: (major: Int, minor: Int)?) -> Bool {
@@ -87,6 +90,14 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
     }
 
     public func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+        if item.isAxonBacked, let endpoint = axonEndpointProvider?() {
+            return AxonTerminalSlot(
+                deckID: deckID,
+                target: item,
+                controller: controller,
+                endpoint: endpoint
+            )
+        }
         let resolvedHost = hostConfigProvider?(item.pane.hostID) ?? item.pane.hostConfig
         if let ccSessionManager, prefersControlMode(for: item) {
             return TmuxCCSlot(

@@ -210,6 +210,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             ccSessionManager: ccManager,
             hostConfigProvider: { [weak state] hostID in
                 state?.config.hosts.first(where: { $0.id == hostID })
+            },
+            axonEndpointProvider: { [weak state] in
+                guard let state else { return nil }
+                return AxonEndpoint.fromConfig(state.config)
             }
         )
         let pool = TabSurfacePool(
@@ -560,16 +564,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public func closeFocusedPaneOrTab() {
         if let tab = tabPool.activeTab,
            tab.kind != .localNative,
-           tab.paneCount > 1,
-           let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
-           let conn = slot.activeCCConnection
+           tab.paneCount > 1
         {
-            let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
-            guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
-            Task {
-                await conn.runControlCommand("kill-pane -t \(activePaneID)")
+            if let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
+               let axonClient = appState.axonClient
+            {
+                let paneKey = slot.target.key
+                Task {
+                    try? await axonClient.closeSplitPane(paneKey: paneKey)
+                }
+                return
             }
-            return
+            if let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
+               let conn = slot.activeCCConnection
+            {
+                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
+                guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
+                Task {
+                    await conn.runControlCommand("kill-pane -t \(activePaneID)")
+                }
+                return
+            }
         }
         stageViewController.closeFocusedPaneOrTab()
         refreshAllChrome()
@@ -812,14 +827,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         Task { @MainActor [weak self, weak model] in
             guard let self else { return }
             do {
-                let createdPane = try await self.appState.discoveryEngine.createWindow(
-                    host: targetHost,
-                    sessionName: targetSession,
-                    windowName: winName,
-                    cwd: targetCwd,
-                    command: preset.command
-                )
-                let createdKey = "\(targetHost.id):\(createdPane.paneID)"
+                let createdKey: String
+                if self.appState.isAxonHost(targetHost.id), let axonClient = self.appState.axonClient {
+                    if let sessionID = await axonClient.resolveSessionID(hostID: targetHost.id, sessionName: targetSession) {
+                        let created = try await axonClient.createWindow(
+                            hostID: targetHost.id,
+                            sessionID: sessionID,
+                            name: winName,
+                            command: preset.command,
+                            cwd: targetCwd.isEmpty ? nil : targetCwd
+                        )
+                        createdKey = created.paneKey
+                    } else {
+                        let created = try await axonClient.createSession(
+                            hostID: targetHost.id,
+                            name: targetSession,
+                            windowName: winName,
+                            command: preset.command,
+                            cwd: targetCwd.isEmpty ? nil : targetCwd
+                        )
+                        createdKey = created.paneKey
+                    }
+                } else {
+                    let createdPane = try await self.appState.discoveryEngine.createWindow(
+                        host: targetHost,
+                        sessionName: targetSession,
+                        windowName: winName,
+                        cwd: targetCwd,
+                        command: preset.command
+                    )
+                    createdKey = "\(targetHost.id):\(createdPane.paneID)"
+                }
                 let stillActive: Bool = {
                     if case let .agentLauncher(current) = self.activeOverlay, let model {
                         return current === model
@@ -1236,19 +1274,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask = Task { @MainActor [weak self, weak model] in
             guard let self, let model else { return }
             do {
-                let snap = try await self.appState.discoveryEngine.fetchPaneProcessSnapshot(
-                    host: host,
-                    paneID: item.pane.paneID
-                )
-                guard !Task.isCancelled else { return }
-                let resolvedPID = snap.panePID > 0 ? snap.panePID : item.pane.panePID
-                let resolvedTTY = snap.paneTTY.isEmpty ? item.pane.paneTTY : snap.paneTTY
-                model.preview = ProcessTreePreview.build(
-                    panePID: resolvedPID,
-                    paneTTY: resolvedTTY,
-                    nodes: snap.processTree,
-                    fallbackCommand: item.pane.fgCommand
-                )
+                if item.isAxonBacked, let axonClient = self.appState.axonClient {
+                    let resp = try await axonClient.fetchPaneProcesses(paneKey: item.key)
+                    guard !Task.isCancelled else { return }
+                    let nodes = resp.processes.map { $0.toProcNode(tty: resp.paneTty) }
+                    model.preview = ProcessTreePreview.build(
+                        panePID: Int(resp.panePid),
+                        paneTTY: resp.paneTty,
+                        nodes: nodes,
+                        fallbackCommand: item.pane.fgCommand
+                    )
+                } else {
+                    let snap = try await self.appState.discoveryEngine.fetchPaneProcessSnapshot(
+                        host: host,
+                        paneID: item.pane.paneID
+                    )
+                    guard !Task.isCancelled else { return }
+                    let resolvedPID = snap.panePID > 0 ? snap.panePID : item.pane.panePID
+                    let resolvedTTY = snap.paneTTY.isEmpty ? item.pane.paneTTY : snap.paneTTY
+                    model.preview = ProcessTreePreview.build(
+                        panePID: resolvedPID,
+                        paneTTY: resolvedTTY,
+                        nodes: snap.processTree,
+                        fallbackCommand: item.pane.fgCommand
+                    )
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 if item.pane.panePID > 0 {
@@ -1268,6 +1318,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard !model.isExecuting else { return }
         model.isExecuting = true
         model.errorMessage = nil
+        let targetItem = model.item
         let targetKey = model.item.key
         let paneID = model.item.pane.paneID
         let host = model.host
@@ -1275,7 +1326,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         Task { @MainActor [weak self, weak model] in
             guard let self else { return }
             do {
-                try await self.appState.discoveryEngine.killPane(host: host, paneID: paneID)
+                if targetItem.isAxonBacked, let axonClient = self.appState.axonClient {
+                    try await axonClient.killPane(paneKey: targetKey, killTree: true)
+                } else {
+                    try await self.appState.discoveryEngine.killPane(host: host, paneID: paneID)
+                }
                 self.stageViewController.closeTabs(matchingItemKey: targetKey)
                 self.clearOverlayState()
                 self.focusSidebar()
@@ -1364,6 +1419,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 try appState.setCustomName(trimmed.isEmpty ? nil : trimmed, for: item.key, persist: true)
                 sidebarNav.sync(with: appState.projection)
                 tabPool.syncSnapshots(appState.snapshots, hiddenStore: appState.hiddenStore)
+                if item.isAxonBacked, let axonClient = appState.axonClient {
+                    let paneKey = item.key
+                    let newDisplay = trimmed
+                    Task.detached(priority: .utility) {
+                        try? await axonClient.patchPane(paneKey: paneKey, displayName: newDisplay)
+                    }
+                }
                 if siligoClient.isConfigured, !trimmed.isEmpty, let match = appState.siligoMatches[item.key] {
                     var updatedMatch = match
                     updatedMatch.shortTitle = trimmed
@@ -1391,11 +1453,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor [weak self, weak model] in
                 guard let self else { return }
                 do {
-                    try await self.appState.discoveryEngine.renameSession(
-                        host: host,
-                        oldName: oldName,
-                        newName: trimmed
-                    )
+                    if self.appState.isAxonHost(host.id), let axonClient = self.appState.axonClient,
+                       let sessionID = await axonClient.resolveSessionID(hostID: host.id, sessionName: oldName)
+                    {
+                        try await axonClient.renameSession(hostID: host.id, sessionID: sessionID, newName: trimmed)
+                    } else {
+                        try await self.appState.discoveryEngine.renameSession(
+                            host: host,
+                            oldName: oldName,
+                            newName: trimmed
+                        )
+                    }
                     self.dismissOverlay()
                     await self.appState.refreshNow()
                 } catch {
@@ -1413,11 +1481,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor [weak self, weak model] in
                 guard let self else { return }
                 do {
-                    try await self.appState.discoveryEngine.renameWindow(
-                        host: host,
-                        paneID: item.pane.paneID,
-                        newName: trimmed
-                    )
+                    if item.isAxonBacked, let axonClient = self.appState.axonClient {
+                        try await axonClient.patchPane(paneKey: item.key, windowName: trimmed)
+                    } else {
+                        try await self.appState.discoveryEngine.renameWindow(
+                            host: host,
+                            paneID: item.pane.paneID,
+                            newName: trimmed
+                        )
+                    }
                     self.dismissOverlay()
                     await self.appState.refreshNow()
                 } catch {
@@ -1432,13 +1504,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor [weak self, weak model] in
                 guard let self else { return }
                 do {
-                    let createdPane = try await self.appState.discoveryEngine.createWindow(
-                        host: host,
-                        sessionName: sessionName,
-                        windowName: finalWindow,
-                        cwd: cwd
-                    )
-                    let createdKey = "\(host.id):\(createdPane.paneID)"
+                    let createdKey: String
+                    if self.appState.isAxonHost(host.id), let axonClient = self.appState.axonClient,
+                       let sessionID = await axonClient.resolveSessionID(hostID: host.id, sessionName: sessionName)
+                    {
+                        let created = try await axonClient.createWindow(
+                            hostID: host.id,
+                            sessionID: sessionID,
+                            name: finalWindow,
+                            cwd: cwd.isEmpty ? nil : cwd
+                        )
+                        createdKey = created.paneKey
+                    } else {
+                        let createdPane = try await self.appState.discoveryEngine.createWindow(
+                            host: host,
+                            sessionName: sessionName,
+                            windowName: finalWindow,
+                            cwd: cwd
+                        )
+                        createdKey = "\(host.id):\(createdPane.paneID)"
+                    }
                     self.clearOverlayState()
                     await self.appState.refreshNow()
                     if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
@@ -1458,12 +1543,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor [weak self, weak model] in
                 guard let self else { return }
                 do {
-                    let createdPane = try await self.appState.discoveryEngine.createSession(
-                        host: host,
-                        sessionName: finalSession,
-                        windowName: "shell"
-                    )
-                    let createdKey = "\(host.id):\(createdPane.paneID)"
+                    let createdKey: String
+                    if self.appState.isAxonHost(host.id), let axonClient = self.appState.axonClient {
+                        let created = try await axonClient.createSession(
+                            hostID: host.id,
+                            name: finalSession,
+                            windowName: "shell"
+                        )
+                        createdKey = created.paneKey
+                    } else {
+                        let createdPane = try await self.appState.discoveryEngine.createSession(
+                            host: host,
+                            sessionName: finalSession,
+                            windowName: "shell"
+                        )
+                        createdKey = "\(host.id):\(createdPane.paneID)"
+                    }
                     self.clearOverlayState()
                     await self.appState.refreshNow()
                     if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
@@ -1649,10 +1744,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             openAgentLauncher()
         case .sidebarSendEscape:
             if let item = targetItemForOps() {
-                let host = resolveHostConfig(for: item)
-                let paneID = item.pane.paneID
-                Task { @MainActor [weak self] in
-                    try? await self?.appState.discoveryEngine.sendEscape(host: host, paneID: paneID)
+                if item.isAxonBacked, let axonClient = appState.axonClient {
+                    let paneKey = item.key
+                    Task {
+                        try? await axonClient.interruptPane(paneKey: paneKey, kind: .esc)
+                    }
+                } else {
+                    let host = resolveHostConfig(for: item)
+                    let paneID = item.pane.paneID
+                    Task { @MainActor [weak self] in
+                        try? await self?.appState.discoveryEngine.sendEscape(host: host, paneID: paneID)
+                    }
                 }
             }
         case .sidebarKillPane:
