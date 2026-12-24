@@ -58,7 +58,7 @@ public struct AgentStatusGlyph: View {
             switch state {
             case .waiting:
                 Circle()
-                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.16))
+                    .fill(palette.stateDanger.swiftUIColor.opacity(palette.isDark ? 0.26 : 0.17))
                     .frame(width: size, height: size)
                     .scaleEffect(reduceMotion ? 1.0 : (pulseExpanded ? 1.28 : 0.92))
                     .opacity(reduceMotion ? 1.0 : (pulseExpanded ? 0.35 : 0.95))
@@ -72,7 +72,7 @@ public struct AgentStatusGlyph: View {
                         pulseExpanded = false
                     }
                 Circle()
-                    .fill(palette.stateWaiting.swiftUIColor)
+                    .fill(palette.stateDanger.swiftUIColor)
                     .frame(width: max(5.5, size * 0.58), height: max(5.5, size * 0.58))
             case .running:
                 ChrysanthemumSpinnerView(
@@ -233,7 +233,7 @@ public struct AgentRowView: View {
                         .font(.system(size: 10.5, weight: .regular))
                         .foregroundStyle(
                             item.state == .waiting
-                                ? palette.stateWaiting.swiftUIColor
+                                ? palette.stateDanger.swiftUIColor
                                 : palette.textSecondary.swiftUIColor
                         )
                         .lineLimit(1)

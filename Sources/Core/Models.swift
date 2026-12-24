@@ -571,17 +571,27 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         pane.backendKind != .tmux
     }
 
-    /// True when the agent requires user attention (waiting, done, or unread completion while idle).
-    /// A currently running agent is always classified as Working, never Pending.
-    public var needsAttention: Bool {
+    /// True when the agent is explicitly blocked waiting for user confirmation/input (Yes/No, permission, selection).
+    public var isWaitingForConfirmation: Bool {
+        state == .waiting
+    }
+
+    /// True when the agent finished work with an unread completion (excluding `.waiting` and `.running`).
+    public var isUnreadCompletion: Bool {
         switch state {
-        case .running:
-            false
-        case .waiting, .done:
+        case .done:
             true
         case .idle:
             unreadDone
+        case .running, .waiting:
+            false
         }
+    }
+
+    /// True when the agent requires user attention (waiting, done, or unread completion while idle).
+    /// A currently running agent is always classified as Working, never Pending.
+    public var needsAttention: Bool {
+        isWaitingForConfirmation || isUnreadCompletion
     }
 
     public var key: String
@@ -675,6 +685,7 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
     case active
     case attention
     case waiting
+    case unread
     case running
     case idle
 
@@ -688,6 +699,8 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
             state == .waiting || state == .done || (state == .idle && unreadDone)
         case .waiting:
             state == .waiting
+        case .unread:
+            state == .done || (state == .idle && unreadDone)
         case .running:
             state == .running
         case .idle:

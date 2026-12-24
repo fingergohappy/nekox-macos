@@ -253,10 +253,35 @@ final class AppStateTests: XCTestCase {
         state.filter = .shells
         XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%2"])
 
+        // .waiting returns only confirmation-needed items.
+        state.filter = .waiting
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%1"])
+
+        // .unread returns only completed unread items (excludes waiting, running, and idle).
+        state.filter = .unread
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["linux:%11"])
+
         // .attention returns waiting + done/unreadDone (excludes running and idle).
         state.showBareShells = true
         state.filter = .attention
         XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%1", "linux:%11"])
+
+        // Verify split classification helpers on AgentItem.
+        let waitingItem = state.snapshots[0].items[0]
+        let unreadDoneItem = state.snapshots[1].items[1]
+        let idleWithUnread = AgentItem(
+            key: "local:%99",
+            pane: PaneInfo(hostID: "local", hostLabel: "mac", local: true, paneID: "%99", session: "app", windowName: "idle-unread"),
+            provider: .claude,
+            state: .idle,
+            unreadDone: true
+        )
+        XCTAssertTrue(waitingItem.isWaitingForConfirmation)
+        XCTAssertFalse(waitingItem.isUnreadCompletion)
+        XCTAssertFalse(unreadDoneItem.isWaitingForConfirmation)
+        XCTAssertTrue(unreadDoneItem.isUnreadCompletion)
+        XCTAssertFalse(idleWithUnread.isWaitingForConfirmation)
+        XCTAssertTrue(idleWithUnread.isUnreadCompletion)
 
         // .running returns only running items.
         state.filter = .running
@@ -317,11 +342,14 @@ final class AppStateTests: XCTestCase {
             hiddenStore: state.hiddenStore,
             isMuted: state.notificationsMuted
         )
+        XCTAssertEqual(summary.waitingItems.map(\.key), ["local:%1"])
+        XCTAssertEqual(summary.unreadItems.map(\.key), ["linux:%11"])
         XCTAssertEqual(summary.pendingItems.map(\.key), ["local:%1", "linux:%11"])
         XCTAssertEqual(summary.workingItems.map(\.key), ["linux:%10"])
-        XCTAssertEqual(summary.badgeText, "2")
+        XCTAssertEqual(summary.badgeText, "1")
         XCTAssertTrue(summary.isMuted)
-        XCTAssertTrue(summary.tooltip.contains("2 Unread"))
+        XCTAssertTrue(summary.tooltip.contains("1 Confirm"))
+        XCTAssertTrue(summary.tooltip.contains("1 Unread"))
         XCTAssertTrue(summary.tooltip.contains("1 Working"))
         XCTAssertTrue(summary.tooltip.contains("Muted"))
 
@@ -333,9 +361,13 @@ final class AppStateTests: XCTestCase {
             hiddenStore: state.hiddenStore,
             isMuted: false
         )
+        XCTAssertTrue(filtered.waitingItems.isEmpty)
+        XCTAssertEqual(filtered.unreadItems.map(\.key), ["linux:%11"])
         XCTAssertEqual(filtered.pendingItems.map(\.key), ["linux:%11"])
         XCTAssertTrue(filtered.workingItems.isEmpty)
         XCTAssertEqual(filtered.badgeText, "1")
+        XCTAssertTrue(filtered.tooltip.contains("1 Unread"))
+        XCTAssertFalse(filtered.tooltip.contains("Confirm"))
         XCTAssertFalse(filtered.isMuted)
     }
 
@@ -350,6 +382,8 @@ final class AppStateTests: XCTestCase {
             unreadDone: true,
             displayName: "claude"
         )
+        XCTAssertFalse(runningWithStaleUnread.isWaitingForConfirmation)
+        XCTAssertFalse(runningWithStaleUnread.isUnreadCompletion)
         XCTAssertFalse(runningWithStaleUnread.needsAttention)
         state.snapshots = [HostSnapshot(host: host, online: true, items: [runningWithStaleUnread])]
 
@@ -358,9 +392,15 @@ final class AppStateTests: XCTestCase {
             hiddenStore: state.hiddenStore,
             isMuted: false
         )
+        XCTAssertTrue(summary.waitingItems.isEmpty)
+        XCTAssertTrue(summary.unreadItems.isEmpty)
         XCTAssertTrue(summary.pendingItems.isEmpty)
         XCTAssertEqual(summary.workingItems.map(\.key), ["local:%9"])
 
+        state.filter = .waiting
+        XCTAssertTrue(state.projection.filteredItems.isEmpty)
+        state.filter = .unread
+        XCTAssertTrue(state.projection.filteredItems.isEmpty)
         state.filter = .attention
         XCTAssertTrue(state.projection.filteredItems.isEmpty)
         state.filter = .running

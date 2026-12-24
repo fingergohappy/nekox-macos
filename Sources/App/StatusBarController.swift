@@ -30,32 +30,40 @@ public struct StatusBarAgentEntry: Equatable, Sendable, Identifiable {
 }
 
 public struct StatusBarSummary: Equatable, Sendable {
-    public let pendingItems: [StatusBarAgentEntry]
+    public let waitingItems: [StatusBarAgentEntry]
+    public let unreadItems: [StatusBarAgentEntry]
     public let workingItems: [StatusBarAgentEntry]
     public let isMuted: Bool
 
     public init(
-        pendingItems: [StatusBarAgentEntry] = [],
+        waitingItems: [StatusBarAgentEntry] = [],
+        unreadItems: [StatusBarAgentEntry] = [],
         workingItems: [StatusBarAgentEntry] = [],
         isMuted: Bool = false
     ) {
-        self.pendingItems = pendingItems
+        self.waitingItems = waitingItems
+        self.unreadItems = unreadItems
         self.workingItems = workingItems
         self.isMuted = isMuted
     }
 
+    public var pendingItems: [StatusBarAgentEntry] { waitingItems + unreadItems }
+    public var waitingCount: Int { waitingItems.count }
+    public var unreadCount: Int { unreadItems.count }
     public var pendingCount: Int { pendingItems.count }
     public var workingCount: Int { workingItems.count }
 
     public var badgeText: String {
-        if pendingCount > 0 { return "\(pendingCount)" }
+        if waitingCount > 0 { return "\(waitingCount)" }
+        if unreadCount > 0 { return "\(unreadCount)" }
         if workingCount > 0 { return "\(workingCount)" }
         return ""
     }
 
     public var tooltip: String {
         var parts: [String] = []
-        if pendingCount > 0 { parts.append("\(pendingCount) Unread") }
+        if waitingCount > 0 { parts.append("\(waitingCount) Confirm") }
+        if unreadCount > 0 { parts.append("\(unreadCount) Unread") }
         if workingCount > 0 { parts.append("\(workingCount) Working") }
         let status = parts.isEmpty ? "All Clear" : parts.joined(separator: " · ")
         return isMuted ? "Nekox · \(status) (Muted)" : "Nekox · \(status)"
@@ -64,7 +72,8 @@ public struct StatusBarSummary: Equatable, Sendable {
     @MainActor
     public var localizedTooltip: String {
         var parts: [String] = []
-        if pendingCount > 0 { parts.append("\(pendingCount) \(L10n.s("未读", "Unread"))") }
+        if waitingCount > 0 { parts.append("\(waitingCount) \(L10n.s("待确认", "Confirm"))") }
+        if unreadCount > 0 { parts.append("\(unreadCount) \(L10n.s("未读", "Unread"))") }
         if workingCount > 0 { parts.append("\(workingCount) \(L10n.s("运行中", "Working"))") }
         let status = parts.isEmpty ? L10n.s("全部已读", "All Clear") : parts.joined(separator: " · ")
         return isMuted ? "Nekox · \(status) (\(L10n.s("已静音", "Muted")))" : "Nekox · \(status)"
@@ -223,7 +232,8 @@ public final class StatusBarController: NSObject {
         hiddenStore: HiddenStore,
         isMuted: Bool
     ) -> StatusBarSummary {
-        var pending: [StatusBarAgentEntry] = []
+        var waiting: [StatusBarAgentEntry] = []
+        var unread: [StatusBarAgentEntry] = []
         var working: [StatusBarAgentEntry] = []
 
         for item in projection.allItems {
@@ -245,30 +255,27 @@ public final class StatusBarController: NSObject {
 
             if item.state == .running {
                 working.append(entry)
-            } else if item.needsAttention {
-                pending.append(entry)
+            } else if item.isWaitingForConfirmation {
+                waiting.append(entry)
+            } else if item.isUnreadCompletion {
+                unread.append(entry)
             }
         }
 
-        pending.sort { lhs, rhs in
-            if lhs.state.priority != rhs.state.priority {
-                return lhs.state.priority < rhs.state.priority
-            }
+        let sortByHostAndName: (StatusBarAgentEntry, StatusBarAgentEntry) -> Bool = { lhs, rhs in
             if lhs.hostLabel != rhs.hostLabel {
                 return lhs.hostLabel < rhs.hostLabel
             }
             return lhs.displayName < rhs.displayName
         }
 
-        working.sort { lhs, rhs in
-            if lhs.hostLabel != rhs.hostLabel {
-                return lhs.hostLabel < rhs.hostLabel
-            }
-            return lhs.displayName < rhs.displayName
-        }
+        waiting.sort(by: sortByHostAndName)
+        unread.sort(by: sortByHostAndName)
+        working.sort(by: sortByHostAndName)
 
         return StatusBarSummary(
-            pendingItems: pending,
+            waitingItems: waiting,
+            unreadItems: unread,
             workingItems: working,
             isMuted: isMuted
         )
@@ -279,18 +286,37 @@ public final class StatusBarController: NSObject {
         guard let button = statusItem?.button else { return }
         button.toolTip = summary.localizedTooltip
 
-        if summary.pendingCount > 0 {
+        if summary.waitingCount > 0 {
             let attr = NSMutableAttributedString(string: " ")
             attr.append(NSAttributedString(
                 string: "●",
                 attributes: [
-                    .foregroundColor: NSColor.systemOrange,
+                    .foregroundColor: NSColor.systemRed,
                     .font: NSFont.systemFont(ofSize: 7.5, weight: .bold),
                     .baselineOffset: 1.5,
                 ]
             ))
             attr.append(NSAttributedString(
-                string: " \(summary.pendingCount)",
+                string: " \(summary.waitingCount)",
+                attributes: [
+                    .foregroundColor: NSColor.labelColor,
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+                    .baselineOffset: 0.5,
+                ]
+            ))
+            button.attributedTitle = attr
+        } else if summary.unreadCount > 0 {
+            let attr = NSMutableAttributedString(string: " ")
+            attr.append(NSAttributedString(
+                string: "●",
+                attributes: [
+                    .foregroundColor: NSColor.systemGreen,
+                    .font: NSFont.systemFont(ofSize: 7.5, weight: .bold),
+                    .baselineOffset: 1.5,
+                ]
+            ))
+            attr.append(NSAttributedString(
+                string: " \(summary.unreadCount)",
                 attributes: [
                     .foregroundColor: NSColor.labelColor,
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
@@ -371,18 +397,29 @@ private struct StatusBarPopoverView: View {
             header
             Divider().opacity(0.45)
 
-            if summary.pendingItems.isEmpty && summary.workingItems.isEmpty {
+            if summary.waitingItems.isEmpty && summary.unreadItems.isEmpty && summary.workingItems.isEmpty {
                 emptyState
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 10) {
-                        if !summary.pendingItems.isEmpty {
+                        if !summary.waitingItems.isEmpty {
+                            sectionBlock(
+                                title: L10n.s("待确认", "Confirm"),
+                                count: summary.waitingCount,
+                                tint: palette.stateDanger.swiftUIColor,
+                                items: summary.waitingItems,
+                                actionTitle: summary.waitingCount > 4 ? L10n.s("查看全部", "Queue") : nil,
+                                onSectionAction: onOpenAttentionQueue
+                            )
+                        }
+
+                        if !summary.unreadItems.isEmpty {
                             sectionBlock(
                                 title: L10n.s("未读", "Unread"),
-                                count: summary.pendingCount,
-                                tint: palette.stateWaiting.swiftUIColor,
-                                items: summary.pendingItems,
-                                actionTitle: summary.pendingCount > 4 ? L10n.s("查看全部", "Queue") : nil,
+                                count: summary.unreadCount,
+                                tint: palette.stateDone.swiftUIColor,
+                                items: summary.unreadItems,
+                                actionTitle: summary.waitingItems.isEmpty && summary.unreadCount > 4 ? L10n.s("查看全部", "Queue") : nil,
                                 onSectionAction: onOpenAttentionQueue
                             )
                         }
@@ -435,8 +472,11 @@ private struct StatusBarPopoverView: View {
                 .tracking(-0.2)
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
-            if summary.pendingCount > 0 {
-                statusBadgePill(count: summary.pendingCount, color: palette.stateWaiting.swiftUIColor)
+            if summary.waitingCount > 0 {
+                statusBadgePill(count: summary.waitingCount, color: palette.stateDanger.swiftUIColor)
+            }
+            if summary.unreadCount > 0 {
+                statusBadgePill(count: summary.unreadCount, color: palette.stateDone.swiftUIColor)
             }
             if summary.workingCount > 0 {
                 statusBadgePill(count: summary.workingCount, color: palette.stateRunning.swiftUIColor)
@@ -662,7 +702,7 @@ private struct StatusBarPopoverRow: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(
                                 entry.state == .waiting
-                                    ? palette.stateWaiting.swiftUIColor
+                                    ? palette.stateDanger.swiftUIColor
                                     : palette.textSecondary.swiftUIColor
                             )
                             .lineLimit(1)

@@ -786,7 +786,7 @@ private final class NotificationToastView: NSView {
         bodyLabel.textColor = palette.textSecondary.nsColor
         closeButton.contentTintColor = palette.textSecondary.nsColor
         if let reason = currentEvent?.reason {
-            let dotColor = reason == .waiting ? palette.stateWaiting.nsColor : palette.stateDone.nsColor
+            let dotColor = reason == .waiting ? palette.stateDanger.nsColor : palette.stateDone.nsColor
             statusDot.layer?.backgroundColor = dotColor.cgColor
         }
     }

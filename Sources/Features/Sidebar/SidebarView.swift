@@ -257,7 +257,8 @@ public struct SidebarView: View {
                 && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
         }
         let totalTabCount = scopedForCounts.count
-        let attentionTabCount = scopedForCounts.filter(\.needsAttention).count
+        let waitingTabCount = scopedForCounts.filter(\.isWaitingForConfirmation).count
+        let unreadTabCount = scopedForCounts.filter(\.isUnreadCompletion).count
         let workingTabCount = scopedForCounts.filter {
             $0.state == .running
         }.count
@@ -287,7 +288,8 @@ public struct SidebarView: View {
             .padding(.bottom, 6)
             filterStrip(
                 totalCount: totalTabCount,
-                attentionCount: attentionTabCount,
+                waitingCount: waitingTabCount,
+                unreadCount: unreadTabCount,
                 workingCount: workingTabCount
             )
             .padding(.bottom, 4)
@@ -418,7 +420,8 @@ public struct SidebarView: View {
 
     private func filterStrip(
         totalCount: Int,
-        attentionCount: Int,
+        waitingCount: Int,
+        unreadCount: Int,
         workingCount: Int
     ) -> some View {
         let isShellActive = appState.filter == .shells
@@ -427,7 +430,8 @@ public struct SidebarView: View {
         let kindKey = isShellActive ? "shell" : (isAgentKindActive ? "agent" : "all")
 
         let isStatusAllActive = appState.filter == .all
-        let isPendingActive = appState.filter == .attention || appState.filter == .waiting
+        let isWaitingActive = appState.filter == .waiting
+        let isUnreadActive = appState.filter == .unread || appState.filter == .attention
         let isWorkingActive = appState.filter == .running
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -441,10 +445,12 @@ public struct SidebarView: View {
             if !isShellActive {
                 statusFilterRow(
                     totalCount: totalCount,
-                    attentionCount: attentionCount,
+                    waitingCount: waitingCount,
+                    unreadCount: unreadCount,
                     workingCount: workingCount,
                     isAllActive: isStatusAllActive,
-                    isPendingActive: isPendingActive,
+                    isWaitingActive: isWaitingActive,
+                    isUnreadActive: isUnreadActive,
                     isWorkingActive: isWorkingActive
                 )
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
@@ -615,13 +621,15 @@ public struct SidebarView: View {
 
     private func statusFilterRow(
         totalCount: Int,
-        attentionCount: Int,
+        waitingCount: Int,
+        unreadCount: Int,
         workingCount: Int,
         isAllActive: Bool,
-        isPendingActive: Bool,
+        isWaitingActive: Bool,
+        isUnreadActive: Bool,
         isWorkingActive: Bool
     ) -> some View {
-        let statusKey = isPendingActive ? "pending" : (isWorkingActive ? "working" : "all")
+        let statusKey = isWaitingActive ? "waiting" : (isUnreadActive ? "unread" : (isWorkingActive ? "working" : "all"))
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 statusFilterTab(
@@ -629,25 +637,38 @@ public struct SidebarView: View {
                     active: isAllActive,
                     accent: palette.borderFocusSidebar.swiftUIColor,
                     showsDot: false,
-                    count: totalCount > 0 ? totalCount : nil
+                    count: totalCount > 0 ? totalCount : nil,
+                    emphasizeAccent: false
                 ) {
                     onFilterChange(.all)
                 }
                 statusFilterTab(
-                    label: L10n.s("未读", "Unread"),
-                    active: isPendingActive,
-                    accent: palette.stateWaiting.swiftUIColor,
-                    showsDot: attentionCount > 0 || isPendingActive,
-                    count: attentionCount > 0 ? attentionCount : nil
+                    label: L10n.s("待确认", "Confirm"),
+                    active: isWaitingActive,
+                    accent: palette.stateDanger.swiftUIColor,
+                    showsDot: waitingCount > 0 || isWaitingActive,
+                    count: waitingCount > 0 ? waitingCount : nil,
+                    emphasizeAccent: waitingCount > 0
                 ) {
-                    onFilterChange(.attention)
+                    onFilterChange(.waiting)
                 }
                 statusFilterTab(
-                    label: L10n.s("运行中", "Working"),
+                    label: L10n.s("未读", "Unread"),
+                    active: isUnreadActive,
+                    accent: palette.stateDone.swiftUIColor,
+                    showsDot: unreadCount > 0 || isUnreadActive,
+                    count: unreadCount > 0 ? unreadCount : nil,
+                    emphasizeAccent: false
+                ) {
+                    onFilterChange(.unread)
+                }
+                statusFilterTab(
+                    label: L10n.s("运行", "Working"),
                     active: isWorkingActive,
                     accent: palette.stateRunning.swiftUIColor,
                     showsDot: workingCount > 0 || isWorkingActive,
-                    count: workingCount > 0 ? workingCount : nil
+                    count: workingCount > 0 ? workingCount : nil,
+                    emphasizeAccent: false
                 ) {
                     onFilterChange(.running)
                 }
@@ -666,31 +687,36 @@ public struct SidebarView: View {
         accent: Color,
         showsDot: Bool,
         count: Int?,
+        emphasizeAccent: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 3.5) {
+            HStack(spacing: 3) {
                 if showsDot {
                     Circle()
                         .fill(accent)
                         .frame(width: 4.5, height: 4.5)
                 }
                 Text(label)
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                    .font(.system(size: 10.5, weight: (active || emphasizeAccent) ? .semibold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.88)
+                    .minimumScaleFactor(0.80)
                     .foregroundStyle(
-                        active
-                            ? palette.textPrimary.swiftUIColor
-                            : palette.textSecondary.swiftUIColor.opacity(0.82)
+                        emphasizeAccent
+                            ? accent
+                            : (active
+                                ? palette.textPrimary.swiftUIColor
+                                : palette.textSecondary.swiftUIColor.opacity(0.82))
                     )
                 if let count {
                     Text("\(count)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .font(.system(size: 9.5, weight: emphasizeAccent ? .bold : .medium, design: .monospaced))
                         .foregroundStyle(
-                            active
-                                ? palette.textSecondary.swiftUIColor
-                                : palette.textMuted.swiftUIColor.opacity(0.88)
+                            emphasizeAccent
+                                ? accent
+                                : (active
+                                    ? palette.textSecondary.swiftUIColor
+                                    : palette.textMuted.swiftUIColor.opacity(0.88))
                         )
                         .contentTransition(.numericText())
                         .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
@@ -704,7 +730,7 @@ public struct SidebarView: View {
                     Capsule(style: .continuous)
                         .fill(accent)
                         .frame(height: 2)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 6)
                         .matchedGeometryEffect(id: "statusFilterUnderline", in: statusFilterNS)
                 }
             }
@@ -1140,7 +1166,7 @@ public struct SidebarView: View {
 
     private func statusSectionColor(_ state: AgentState) -> Color {
         switch state {
-        case .waiting: palette.stateWaiting.swiftUIColor
+        case .waiting: palette.stateDanger.swiftUIColor
         case .running: palette.stateRunning.swiftUIColor
         case .done: palette.stateDone.swiftUIColor
         case .idle: palette.textMuted.swiftUIColor
