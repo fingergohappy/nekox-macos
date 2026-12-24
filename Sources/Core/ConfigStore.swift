@@ -90,6 +90,12 @@ public struct ConfigStore: Sendable {
         if let disableNotifications = try optionalBool(table, key: "disable_notifications") {
             config.disableNotifications = disableNotifications
         }
+        if let muteMobilePush = try optionalBool(table, key: "mute_mobile_push_when_desktop_active") {
+            config.muteMobilePushWhenDesktopActive = muteMobilePush
+        }
+        if let idleSec = try optionalInt(table, key: "desktop_idle_threshold_sec") {
+            config.desktopIdleThresholdSec = idleSec
+        }
         if let siligodURL = try optionalString(table, key: "siligod_url") {
             config.siligodURL = siligodURL
         }
@@ -229,6 +235,12 @@ public struct ConfigStore: Sendable {
 
         if normalized.disableNotifications {
             lines.append("disable_notifications = true")
+        }
+        if !normalized.muteMobilePushWhenDesktopActive {
+            lines.append("mute_mobile_push_when_desktop_active = false")
+        }
+        if normalized.desktopIdleThresholdSec != NekoxConfig.defaultDesktopIdleThresholdSec {
+            lines.append("desktop_idle_threshold_sec = \(normalized.desktopIdleThresholdSec)")
         }
         if !normalized.siligodURL.isEmpty {
             lines.append("siligod_url = \(tomlQuote(normalized.siligodURL))")

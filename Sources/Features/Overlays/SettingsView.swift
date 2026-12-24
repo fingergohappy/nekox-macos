@@ -1489,6 +1489,46 @@ public struct SettingsView: View {
                 }
             }
 
+            Toggle(
+                isOn: Binding(
+                    get: { model.config.muteMobilePushWhenDesktopActive },
+                    set: { enabled in
+                        onUpdateConfig { $0.muteMobilePushWhenDesktopActive = enabled }
+                        model.statusMessage = enabled
+                            ? L10n.s("已开启电脑活跃时自动暂停手机推送", "Mobile push auto-pause enabled")
+                            : L10n.s("已关闭电脑活跃时暂停手机推送", "Mobile push auto-pause disabled")
+                    }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.s("在电脑旁自动暂停手机推送", "Pause Mobile Push While Using This Mac"))
+                    Text(L10n.s(
+                        "键鼠活跃时向 Axon 续约在座状态，跳过普通完成推送；待确认（waiting）延迟 20 秒未处理再补推",
+                        "Reports HID activity to Axon to suppress routine mobile done pushes; waiting confirmations fall back after 20s"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            if model.config.muteMobilePushWhenDesktopActive {
+                Picker(
+                    L10n.s("判定离开空闲阈值", "Idle Timeout"),
+                    selection: Binding(
+                        get: { model.config.desktopIdleThresholdSec },
+                        set: { value in
+                            onUpdateConfig { $0.desktopIdleThresholdSec = value }
+                        }
+                    )
+                ) {
+                    Text(L10n.s("30 秒", "30s")).tag(30)
+                    Text(L10n.s("1 分钟", "1 min")).tag(60)
+                    Text(L10n.s("2 分钟", "2 min")).tag(120)
+                    Text(L10n.s("5 分钟", "5 min")).tag(300)
+                }
+                .pickerStyle(.menu)
+            }
+
             LabeledContent(L10n.s("系统通知权限", "macOS Permission")) {
                 HStack(spacing: 6) {
                     Circle()

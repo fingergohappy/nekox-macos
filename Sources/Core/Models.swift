@@ -145,6 +145,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public static let defaultFollowDebounceMs = 450
     public static let minFollowDebounceMs = 50
     public static let maxFollowDebounceMs = 3000
+    public static let defaultDesktopIdleThresholdSec = 60
+    public static let minDesktopIdleThresholdSec = 15
+    public static let maxDesktopIdleThresholdSec = 600
     public static let defaultSSHControlDir = "/tmp"
     public static let defaultTmuxBin = "tmux"
     public static let defaultTransport = "ssh"
@@ -159,6 +162,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var followDebounceMs: Int
     public var sshControlDir: String
     public var disableNotifications: Bool
+    public var muteMobilePushWhenDesktopActive: Bool
+    public var desktopIdleThresholdSec: Int
     public var siligodURL: String
     public var siligodToken: String
     public var axonSocketPath: String
@@ -188,6 +193,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         followDebounceMs: Int = defaultFollowDebounceMs,
         sshControlDir: String = defaultSSHControlDir,
         disableNotifications: Bool = false,
+        muteMobilePushWhenDesktopActive: Bool = true,
+        desktopIdleThresholdSec: Int = defaultDesktopIdleThresholdSec,
         siligodURL: String = "",
         siligodToken: String = "",
         axonSocketPath: String = "",
@@ -211,6 +218,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.followDebounceMs = followDebounceMs
         self.sshControlDir = sshControlDir
         self.disableNotifications = disableNotifications
+        self.muteMobilePushWhenDesktopActive = muteMobilePushWhenDesktopActive
+        self.desktopIdleThresholdSec = desktopIdleThresholdSec
         self.siligodURL = siligodURL
         self.siligodToken = siligodToken
         self.axonSocketPath = axonSocketPath
@@ -288,6 +297,16 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         }
         if followDebounceMs > Self.maxFollowDebounceMs {
             followDebounceMs = Self.maxFollowDebounceMs
+        }
+
+        if desktopIdleThresholdSec <= 0 {
+            desktopIdleThresholdSec = Self.defaultDesktopIdleThresholdSec
+        }
+        if desktopIdleThresholdSec < Self.minDesktopIdleThresholdSec {
+            desktopIdleThresholdSec = Self.minDesktopIdleThresholdSec
+        }
+        if desktopIdleThresholdSec > Self.maxDesktopIdleThresholdSec {
+            desktopIdleThresholdSec = Self.maxDesktopIdleThresholdSec
         }
 
         sshControlDir = sshControlDir.trimmingCharacters(in: .whitespacesAndNewlines)

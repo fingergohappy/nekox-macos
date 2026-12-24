@@ -2359,3 +2359,53 @@ public enum AxonHistoryResumeValidator: Sendable {
             || (b >= 0x61 && b <= 0x7A)
     }
 }
+
+// MARK: - Desktop Presence Lease (POST/GET /v1/presence)
+
+public struct AxonPresenceRequest: Codable, Sendable, Equatable {
+    public var clientId: String
+    public var client: String
+    public var hostId: String
+    public var active: Bool
+    public var idleSec: Int
+    public var ttlSec: Int
+
+    public init(
+        clientId: String,
+        client: String = "nekox-macos",
+        hostId: String,
+        active: Bool,
+        idleSec: Int,
+        ttlSec: Int = 45
+    ) {
+        self.clientId = clientId
+        self.client = client
+        self.hostId = hostId
+        self.active = active
+        self.idleSec = max(0, idleSec)
+        self.ttlSec = min(max(ttlSec, 10), 120)
+    }
+}
+
+public struct AxonPresenceResponse: Codable, Sendable, Equatable {
+    public var desktopActive: Bool
+    public var activeClients: Int
+    public var expiresAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case desktopActive, activeClients, expiresAt
+    }
+
+    public init(desktopActive: Bool, activeClients: Int = 0, expiresAt: String? = nil) {
+        self.desktopActive = desktopActive
+        self.activeClients = activeClients
+        self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.desktopActive = try c.decodeIfPresent(Bool.self, forKey: .desktopActive) ?? false
+        self.activeClients = try c.decodeIfPresent(Int.self, forKey: .activeClients) ?? 0
+        self.expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
+    }
+}

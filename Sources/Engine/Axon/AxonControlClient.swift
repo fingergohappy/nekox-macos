@@ -264,6 +264,11 @@ public actor AxonControlClient {
         return projector.dispatchEdges
     }
 
+    public func updatePresence(_ req: AxonPresenceRequest) async throws -> AxonPresenceResponse {
+        let data = try await sendJSON(method: "POST", pathAndQuery: "/v1/presence", body: req)
+        return try JSONDecoder().decode(AxonPresenceResponse.self, from: data)
+    }
+
     public func patchPane(
         paneKey: String,
         windowName: String? = nil,

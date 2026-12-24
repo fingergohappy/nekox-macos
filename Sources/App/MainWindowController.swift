@@ -62,6 +62,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let focusRouter: FocusRouter
     public let siligoClient: SiliGoClient
     public let notificationManager = NotificationManager()
+    public let desktopPresenceReporter = DesktopPresenceReporter()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
     public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
     public var onLanguageDidChange: (() -> Void)?
@@ -503,6 +504,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusSidebar()
         activeFocusRouter?.start()
         notificationManager.start()
+        desktopPresenceReporter.configure(
+            enabled: appState.config.muteMobilePushWhenDesktopActive,
+            idleThresholdSec: appState.config.desktopIdleThresholdSec,
+            hostID: appState.resolveLocalAxonHostID() ?? "mac",
+            axonClient: appState.axonClient
+        )
+        desktopPresenceReporter.start()
         if startPolling {
             appState.startPollingLoop()
         }
@@ -1078,6 +1086,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         appState.stopPollingLoop()
         appState.cancelPendingPreview()
+        desktopPresenceReporter.stopAndRevoke()
         stageViewController.terminateAll()
         let ccManager = ccSessionManager
         Task.detached(priority: .utility) {
@@ -1395,6 +1404,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         self.appState.notificationsMuted = self.appState.config.disableNotifications
                         self.notificationManager.setMuted(self.appState.notificationsMuted)
                     }
+                    self.desktopPresenceReporter.configure(
+                        enabled: self.appState.config.muteMobilePushWhenDesktopActive,
+                        idleThresholdSec: self.appState.config.desktopIdleThresholdSec,
+                        hostID: self.appState.resolveLocalAxonHostID() ?? "mac",
+                        axonClient: self.appState.axonClient
+                    )
                     var reboundAny = false
                     for host in self.appState.config.hosts where beforeModes[host.id] != host.effectiveControlMode {
                         self.tabPool.rebindHost(hostID: host.id)
