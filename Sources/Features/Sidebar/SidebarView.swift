@@ -193,6 +193,7 @@ public struct SidebarView: View {
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
                 && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
         }
+        let totalTabCount = scopedForCounts.count
         let attentionTabCount = scopedForCounts.filter {
             $0.state == .waiting || $0.state == .done || $0.unreadDone
         }.count
@@ -224,6 +225,7 @@ public struct SidebarView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
             filterStrip(
+                totalCount: totalTabCount,
                 attentionCount: attentionTabCount,
                 workingCount: workingTabCount
             )
@@ -376,6 +378,7 @@ public struct SidebarView: View {
     }
 
     private func filterStrip(
+        totalCount: Int,
         attentionCount: Int,
         workingCount: Int
     ) -> some View {
@@ -398,6 +401,7 @@ public struct SidebarView: View {
 
             if !isShellActive {
                 statusFilterRow(
+                    totalCount: totalCount,
                     attentionCount: attentionCount,
                     workingCount: workingCount,
                     isAllActive: isStatusAllActive,
@@ -428,11 +432,12 @@ public struct SidebarView: View {
                         .buttonStyle(.plain)
                     }
                     if !appState.hostFilter.isEmpty {
-                        let hostLabel = appState.config.hosts.first(where: { $0.id == appState.hostFilter })?.effectiveLabel
-                            ?? appState.hostFilter
+                        let matchedHost = appState.config.hosts.first(where: { $0.id == appState.hostFilter })
+                        let hostLabel = matchedHost?.effectiveLabel ?? appState.hostFilter
+                        let hostSymbol = matchedHost.map { HostIconStyle.resolve(for: $0).symbolName } ?? "pc"
                         Button(action: onCycleHostFilter) {
                             HStack(spacing: 4) {
-                                Image(systemName: "server.rack")
+                                Image(systemName: hostSymbol)
                                     .font(.system(size: 9.5, weight: .medium))
                                 Text(hostLabel)
                                     .font(.system(size: 10, weight: .medium))
@@ -570,6 +575,7 @@ public struct SidebarView: View {
     }
 
     private func statusFilterRow(
+        totalCount: Int,
         attentionCount: Int,
         workingCount: Int,
         isAllActive: Bool,
@@ -582,7 +588,8 @@ public struct SidebarView: View {
                 active: isAllActive,
                 accent: palette.borderFocusSidebar.swiftUIColor,
                 showsDot: false,
-                count: nil
+                count: totalCount > 0 ? totalCount : nil,
+                countTint: isAllActive ? nil : palette.textSecondary.swiftUIColor
             ) {
                 onFilterChange(.all)
             }
@@ -615,6 +622,7 @@ public struct SidebarView: View {
         accent: Color,
         showsDot: Bool,
         count: Int?,
+        countTint: Color? = nil,
         action: @escaping () -> Void
     ) -> some View {
         let chipShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -637,9 +645,11 @@ public struct SidebarView: View {
                     Text("\(count)")
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(
-                            active && palette.isDark
-                                ? palette.textPrimary.swiftUIColor.opacity(0.92)
-                                : accent.opacity(0.92)
+                            countTint ?? (
+                                active && palette.isDark
+                                    ? palette.textPrimary.swiftUIColor.opacity(0.92)
+                                    : accent.opacity(0.92)
+                            )
                         )
                         .contentTransition(.numericText())
                         .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
@@ -1122,6 +1132,65 @@ private struct SidebarWindowDragArea: NSViewRepresentable {
     }
 }
 
+private enum HostIconStyle {
+    case macMini
+    case macStudio
+    case laptop
+    case desktop
+    case linuxServer
+    case remoteServer
+
+    static func resolve(for host: HostConfig) -> HostIconStyle {
+        let haystack = "\(host.id) \(host.label) \(host.siligoMachineID)".lowercased()
+        if haystack.contains("macmini") || haystack.contains("mini") {
+            return .macMini
+        }
+        if haystack.contains("studio") {
+            return .macStudio
+        }
+        if haystack.contains("mbp") || haystack.contains("mba") || haystack.contains("macbook") || haystack.contains("laptop") {
+            return .laptop
+        }
+        if haystack.contains("imac") || haystack.contains("desktop") {
+            return .desktop
+        }
+        if haystack.contains("fedora") || haystack.contains("ubuntu") || haystack.contains("debian")
+            || haystack.contains("linux") || haystack.contains("arch") || haystack.contains("nixos")
+        {
+            return .linuxServer
+        }
+        return host.local ? .laptop : .remoteServer
+    }
+
+    var symbolName: String {
+        switch self {
+        case .macMini: "macmini.fill"
+        case .macStudio: "macstudio.fill"
+        case .laptop: "laptopcomputer"
+        case .desktop: "desktopcomputer"
+        case .linuxServer: "cpu.fill"
+        case .remoteServer: "pc"
+        }
+    }
+
+    func tintColor(palette: NekoxThemePalette) -> Color {
+        switch self {
+        case .macMini:
+            palette.borderFocusSidebar.swiftUIColor
+        case .macStudio:
+            Color(red: 0.36, green: 0.39, blue: 0.88)
+        case .laptop:
+            Color(red: 0.08, green: 0.56, blue: 0.62)
+        case .desktop:
+            Color(red: 0.20, green: 0.45, blue: 0.85)
+        case .linuxServer:
+            Color(red: 0.48, green: 0.35, blue: 0.86)
+        case .remoteServer:
+            Color(red: 0.16, green: 0.58, blue: 0.48)
+        }
+    }
+}
+
 private struct SidebarHostRow: View {
     let host: HostGroup
     let palette: NekoxThemePalette
@@ -1145,30 +1214,37 @@ private struct SidebarHostRow: View {
             if host.host.effectiveTransport == NekoxConfig.transportMosh { return "mosh" }
             return "ssh"
         }()
+        let iconStyle = HostIconStyle.resolve(for: host.host)
+        let iconTint = iconStyle.tintColor(palette: palette)
+        let iconBadgeShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         let raised = isRaisedGlass
 
         HStack(spacing: 7) {
             ZStack(alignment: .bottomTrailing) {
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                iconBadgeShape
                     .fill(
-                        palette.isDark
-                            ? Color.white.opacity(0.09)
-                            : Color.white.opacity(0.86)
+                        LinearGradient(
+                            colors: [
+                                iconTint.opacity(palette.isDark ? 0.24 : 0.14),
+                                iconTint.opacity(palette.isDark ? 0.12 : 0.06),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        iconBadgeShape
                             .strokeBorder(
-                                palette.isDark
-                                    ? Color.white.opacity(0.10)
-                                    : Color.black.opacity(0.06),
-                                lineWidth: 0.5
+                                iconTint.opacity(palette.isDark ? 0.38 : 0.24),
+                                lineWidth: 0.6
                             )
                     )
-                    .frame(width: 20, height: 20)
+                    .frame(width: 22, height: 22)
                     .overlay {
-                        Image(systemName: host.host.local ? "laptopcomputer" : "server.rack")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.92))
+                        Image(systemName: iconStyle.symbolName)
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.isDark ? iconTint.opacity(0.95) : iconTint)
                     }
 
                 Circle()
@@ -1187,7 +1263,7 @@ private struct SidebarHostRow: View {
                     )
                     .offset(x: 1.5, y: 1.5)
             }
-            .frame(width: 21, height: 21)
+            .frame(width: 23, height: 23)
 
             Text(host.host.effectiveLabel)
                 .font(.system(size: 12, weight: .semibold))
