@@ -124,6 +124,21 @@ public final class SettingsViewModel {
         self.activeSelection = activeSelection
     }
 
+    public var activePreviewPalette: NekoxThemePalette {
+        switch activeSelection {
+        case .auto:
+            let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? ThemePresets.crispDark : ThemePresets.crispLight
+        case let .preset(id):
+            return ThemePresets.preset(id: id) ?? ThemePresets.githubLight
+        case let .ghostty(name):
+            if let def = allCommunityThemes.first(where: { $0.name == name }) {
+                return NekoxThemePalette.fromGhosttyTheme(def)
+            }
+            return ThemePresets.githubLight
+        }
+    }
+
     public static func isDarkTheme(_ theme: GhosttyThemeDefinition) -> Bool {
         theme.isDark
     }
@@ -525,6 +540,97 @@ public struct SettingsView: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 4)
+        }
+
+        Section(L10n.s("终端聚焦荧光", "Terminal Focus Glow")) {
+            Toggle(
+                isOn: Binding(
+                    get: { model.config.terminalFocusGlow },
+                    set: { newValue in
+                        onUpdateConfig { $0.terminalFocusGlow = newValue }
+                        model.statusMessage = newValue
+                            ? L10n.s("已开启终端聚焦荧光边框", "Terminal focus glow enabled")
+                            : L10n.s("已关闭荧光效果（保留细边框）", "Terminal focus glow disabled")
+                    }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.s("开启荧光边框", "Enable Fluorescent Focus Border"))
+                    Text(L10n.s("聚焦终端或分屏时显示细荧光描边与柔和光晕", "Show a thin glowing halo around the focused terminal or split pane"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if model.config.terminalFocusGlow {
+                let activePalette = model.activePreviewPalette
+                let currentGlowValue = model.config.terminalFocusGlowColor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+                HStack(spacing: 10) {
+                    ForEach(TerminalGlowPreset.allCases) { preset in
+                        let isSelected = currentGlowValue == preset.rawValue
+                        let swatchColor = preset.swatchHex(palette: activePalette).swiftUIColor
+                        Button {
+                            onUpdateConfig { $0.terminalFocusGlowColor = preset.rawValue }
+                            model.statusMessage = L10n.s("荧光色已切换为：\(preset.localizedTitle)", "Glow color set to \(preset.localizedTitle)")
+                        } label: {
+                            VStack(spacing: 4) {
+                                ZStack {
+                                    Circle()
+                                        .fill(swatchColor)
+                                        .frame(width: 22, height: 22)
+                                        .shadow(
+                                            color: swatchColor.opacity(isSelected ? 0.85 : 0.35),
+                                            radius: isSelected ? 6 : 2.5,
+                                            x: 0,
+                                            y: 0
+                                        )
+                                    if isSelected {
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.85), lineWidth: 1.5)
+                                            .frame(width: 28, height: 28)
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(width: 30, height: 30)
+
+                                Text(preset.localizedTitle)
+                                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? .primary : .secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                ColorPicker(
+                    L10n.s("自定义荧光色", "Custom Glow Color"),
+                    selection: Binding(
+                        get: {
+                            TerminalGlowPreset.resolveThemeColor(
+                                for: model.config.terminalFocusGlowColor,
+                                palette: activePalette
+                            ).swiftUIColor
+                        },
+                        set: { newColor in
+                            guard let srgb = NSColor(newColor).usingColorSpace(.sRGB) else { return }
+                            let r = Int(round(max(0, min(1, srgb.redComponent)) * 255))
+                            let g = Int(round(max(0, min(1, srgb.greenComponent)) * 255))
+                            let b = Int(round(max(0, min(1, srgb.blueComponent)) * 255))
+                            let hex = String(format: "#%02X%02X%02X", r, g, b)
+                            onUpdateConfig { $0.terminalFocusGlowColor = hex }
+                            model.statusMessage = L10n.s("自定义荧光色：\(hex)", "Custom glow color: \(hex)")
+                        }
+                    ),
+                    supportsOpacity: false
+                )
+            }
         }
 
         Section("精选主题") {

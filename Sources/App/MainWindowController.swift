@@ -173,6 +173,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         poolBox.pool = pool
         let stage = StageViewController(pool: pool, themeRegistry: registry)
+        stage.applyTerminalGlowConfig(enabled: config.terminalFocusGlow, color: config.terminalFocusGlowColor)
 
         let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
         sidebarItem.minimumThickness = Self.minSidebarWidth
@@ -1320,6 +1321,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         self.onLanguageDidChange?()
                     }
                     self.appState.showBareShells = self.appState.config.showBareShells
+                    self.stageViewController.applyTerminalGlowConfig(
+                        enabled: self.appState.config.terminalFocusGlow,
+                        color: self.appState.config.terminalFocusGlowColor
+                    )
                     if self.appState.notificationsMuted != self.appState.config.disableNotifications {
                         self.appState.notificationsMuted = self.appState.config.disableNotifications
                         self.notificationManager.setMuted(self.appState.notificationsMuted)

@@ -98,7 +98,8 @@ private func applyNeonCardStyle(
     outerLayer: CALayer?,
     clipLayer: CALayer?,
     borderLayer: CAShapeLayer,
-    isGlowing: Bool,
+    isFocused: Bool,
+    glowEnabled: Bool,
     isDark: Bool,
     accentColor: NSColor,
     subtleBorderColor: NSColor,
@@ -114,19 +115,25 @@ private func applyNeonCardStyle(
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if isGlowing {
+    if isFocused && glowEnabled {
         let brightCore = accentColor.blended(withFraction: isDark ? 0.30 : 0.16, of: .white) ?? accentColor
         borderLayer.lineWidth = 1.0
         borderLayer.strokeColor = brightCore.withAlphaComponent(0.95).cgColor
         borderLayer.shadowColor = accentColor.cgColor
         borderLayer.shadowOffset = .zero
-        borderLayer.shadowRadius = isDark ? 5.5 : 3.5
-        borderLayer.shadowOpacity = isDark ? 0.92 : 0.65
+        borderLayer.shadowRadius = isDark ? 5.5 : 3.8
+        borderLayer.shadowOpacity = isDark ? 0.92 : 0.68
 
         outerLayer?.shadowColor = accentColor.cgColor
         outerLayer?.shadowOffset = .zero
-        outerLayer?.shadowRadius = isDark ? 8.5 : 6.0
-        outerLayer?.shadowOpacity = isDark ? 0.72 : 0.52
+        outerLayer?.shadowRadius = isDark ? 8.5 : 6.5
+        outerLayer?.shadowOpacity = isDark ? 0.72 : 0.56
+    } else if isFocused {
+        borderLayer.lineWidth = 1.25
+        borderLayer.strokeColor = accentColor.withAlphaComponent(isDark ? 0.80 : 0.72).cgColor
+        borderLayer.shadowOpacity = 0
+
+        outerLayer?.shadowOpacity = 0
     } else {
         borderLayer.lineWidth = 0.75
         borderLayer.strokeColor = subtleBorderColor.withAlphaComponent(0.65).cgColor
@@ -219,6 +226,7 @@ private final class SplitPaneContainerView: NSView {
         isFocused: Bool,
         showsSplitBorder: Bool,
         isSidebarFocused: Bool,
+        glowEnabled: Bool,
         isDark: Bool,
         accentColor: NSColor,
         subtleBorderColor: NSColor,
@@ -226,19 +234,20 @@ private final class SplitPaneContainerView: NSView {
         animated _: Bool = false
     ) {
         contentView.alphaValue = 1.0
-        let shouldGlow: Bool
+        let paneFocused: Bool
         if isSidebarFocused {
-            shouldGlow = false
+            paneFocused = false
         } else if showsSplitBorder {
-            shouldGlow = isFocused
+            paneFocused = isFocused
         } else {
-            shouldGlow = true
+            paneFocused = true
         }
         applyNeonCardStyle(
             outerLayer: layer,
             clipLayer: clipView.layer,
             borderLayer: neonBorderLayer,
-            isGlowing: shouldGlow,
+            isFocused: paneFocused,
+            glowEnabled: glowEnabled,
             isDark: isDark,
             accentColor: accentColor,
             subtleBorderColor: subtleBorderColor,
@@ -324,6 +333,8 @@ private final class SinglePaneCardView: NSView {
         palette: NekoxThemePalette,
         isTerminalFocused: Bool,
         isSidebarFocused _: Bool,
+        glowEnabled: Bool,
+        accentColor: NSColor,
         animated _: Bool = false
     ) {
         contentView.alphaValue = 1.0
@@ -331,9 +342,10 @@ private final class SinglePaneCardView: NSView {
             outerLayer: layer,
             clipLayer: clipView.layer,
             borderLayer: neonBorderLayer,
-            isGlowing: isTerminalFocused,
+            isFocused: isTerminalFocused,
+            glowEnabled: glowEnabled,
             isDark: palette.isDark,
-            accentColor: palette.borderFocusTerminal.nsColor,
+            accentColor: accentColor,
             subtleBorderColor: palette.borderSubtle.nsColor,
             backgroundColor: palette.bgTerminal.nsColor
         )
@@ -832,6 +844,21 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var lastFittedStageSize: CGSize = .zero
     private var currentHoverURL: String?
     private nonisolated(unsafe) var clickMonitor: Any?
+    public private(set) var terminalFocusGlowEnabled: Bool = true
+    public private(set) var terminalFocusGlowColor: String = NekoxConfig.defaultTerminalFocusGlowColor
+
+    public func applyTerminalGlowConfig(enabled: Bool, color: String) {
+        terminalFocusGlowEnabled = enabled
+        terminalFocusGlowColor = color
+        updateActivePaneStyles(animated: false)
+    }
+
+    private func resolvedTerminalFocusAccent(for palette: NekoxThemePalette) -> NSColor {
+        if terminalFocusGlowEnabled {
+            return TerminalGlowPreset.resolveThemeColor(for: terminalFocusGlowColor, palette: palette).nsColor
+        }
+        return palette.borderFocusTerminal.nsColor
+    }
 
     public init(pool: TabSurfacePool, themeRegistry: ThemeRegistry) {
         self.pool = pool
@@ -1586,6 +1613,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         palette: themeRegistry.activePalette,
                         isTerminalFocused: focusZone == .terminal,
                         isSidebarFocused: focusZone == .sidebar,
+                        glowEnabled: terminalFocusGlowEnabled,
+                        accentColor: resolvedTerminalFocusAccent(for: themeRegistry.activePalette),
                         animated: false
                     )
                     card.isHidden = false
@@ -1601,6 +1630,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         palette: themeRegistry.activePalette,
                         isTerminalFocused: focusZone == .terminal,
                         isSidebarFocused: focusZone == .sidebar,
+                        glowEnabled: terminalFocusGlowEnabled,
+                        accentColor: resolvedTerminalFocusAccent(for: themeRegistry.activePalette),
                         animated: false
                     )
                     created.translatesAutoresizingMaskIntoConstraints = false
@@ -2893,12 +2924,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         let palette = themeRegistry.activePalette
         let isTerminalFocused = (focusZone == .terminal)
         let isSidebarFocused = (focusZone == .sidebar)
+        let accentColor = resolvedTerminalFocusAccent(for: palette)
 
         for card in singlePaneCards.values {
             card.applyStyle(
                 palette: palette,
                 isTerminalFocused: isTerminalFocused,
                 isSidebarFocused: isSidebarFocused,
+                glowEnabled: terminalFocusGlowEnabled,
+                accentColor: accentColor,
                 animated: animated
             )
         }
@@ -2912,8 +2946,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     isFocused: paneID == focusedID,
                     showsSplitBorder: showsSplitBorder,
                     isSidebarFocused: isSidebarFocused,
+                    glowEnabled: terminalFocusGlowEnabled,
                     isDark: palette.isDark,
-                    accentColor: palette.borderFocusTerminal.nsColor,
+                    accentColor: accentColor,
                     subtleBorderColor: palette.borderSubtle.nsColor,
                     backgroundColor: palette.bgTerminal.nsColor,
                     animated: animated
@@ -2927,8 +2962,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     isFocused: paneID == focusedID,
                     showsSplitBorder: showsSplitBorder,
                     isSidebarFocused: isSidebarFocused,
+                    glowEnabled: terminalFocusGlowEnabled,
                     isDark: palette.isDark,
-                    accentColor: palette.borderFocusTerminal.nsColor,
+                    accentColor: accentColor,
                     subtleBorderColor: palette.borderSubtle.nsColor,
                     backgroundColor: palette.bgTerminal.nsColor,
                     animated: animated
@@ -2942,8 +2978,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     isFocused: paneID == focusedID,
                     showsSplitBorder: showsSplitBorder,
                     isSidebarFocused: isSidebarFocused,
+                    glowEnabled: terminalFocusGlowEnabled,
                     isDark: palette.isDark,
-                    accentColor: palette.borderFocusTerminal.nsColor,
+                    accentColor: accentColor,
                     subtleBorderColor: palette.borderSubtle.nsColor,
                     backgroundColor: palette.bgTerminal.nsColor,
                     animated: animated

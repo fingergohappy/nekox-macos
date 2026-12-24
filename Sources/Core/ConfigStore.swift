@@ -117,6 +117,12 @@ public struct ConfigStore: Sendable {
         if let language = try optionalString(table, key: "language") {
             config.language = language
         }
+        if let glowEnabled = try optionalBool(table, key: "terminal_focus_glow") {
+            config.terminalFocusGlow = glowEnabled
+        }
+        if let glowColor = try optionalString(table, key: "terminal_focus_glow_color") {
+            config.terminalFocusGlowColor = glowColor
+        }
 
         // Support both `theme = "preset"` and `[theme]` table (`preset`/`name` + `[theme.custom]`),
         // as well as `[theme_custom]` alongside a top-level `theme` string.
@@ -250,6 +256,12 @@ public struct ConfigStore: Sendable {
         }
         if normalized.language != AppLanguage.system.rawValue {
             lines.append("language = \(tomlQuote(normalized.language))")
+        }
+        if !normalized.terminalFocusGlow {
+            lines.append("terminal_focus_glow = false")
+        }
+        if normalized.terminalFocusGlowColor != NekoxConfig.defaultTerminalFocusGlowColor {
+            lines.append("terminal_focus_glow_color = \(tomlQuote(normalized.terminalFocusGlowColor))")
         }
 
         if !normalized.themeCustom.isEmpty {

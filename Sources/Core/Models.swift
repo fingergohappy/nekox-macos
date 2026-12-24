@@ -69,6 +69,73 @@ public struct AgentPreset: Sendable, Equatable, Hashable, Identifiable, Codable 
     }
 }
 
+public enum TerminalGlowPreset: String, CaseIterable, Identifiable, Sendable, Codable {
+    case phosphorGreen = "phosphor-green"
+    case cyan = "cyan"
+    case blue = "blue"
+    case amber = "amber"
+    case violet = "violet"
+    case pink = "pink"
+    case theme = "theme"
+
+    public var id: String { rawValue }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .phosphorGreen: L10n.s("磷绿", "Phosphor")
+        case .cyan: L10n.s("电光青", "Cyan")
+        case .blue: L10n.s("霓虹蓝", "Blue")
+        case .amber: L10n.s("琥珀", "Amber")
+        case .violet: L10n.s("赛博紫", "Violet")
+        case .pink: L10n.s("激光粉", "Pink")
+        case .theme: L10n.s("主题", "Theme")
+        }
+    }
+
+    public func swatchHex(palette: NekoxThemePalette) -> ThemeColorHex {
+        switch self {
+        case .phosphorGreen: ThemeColorHex("#00DC72")
+        case .cyan: ThemeColorHex("#00C8E6")
+        case .blue: ThemeColorHex("#2B8BFF")
+        case .amber: ThemeColorHex("#F5A623")
+        case .violet: ThemeColorHex("#9366FF")
+        case .pink: ThemeColorHex("#F44E9C")
+        case .theme: palette.borderFocusTerminal
+        }
+    }
+
+    public func glowHex(palette: NekoxThemePalette) -> ThemeColorHex {
+        switch self {
+        case .phosphorGreen:
+            palette.isDark ? ThemeColorHex("#00FF85") : ThemeColorHex("#10C469")
+        case .cyan:
+            palette.isDark ? ThemeColorHex("#22E5FF") : ThemeColorHex("#00B8D9")
+        case .blue:
+            palette.isDark ? ThemeColorHex("#3B9EFF") : ThemeColorHex("#1D7AFC")
+        case .amber:
+            palette.isDark ? ThemeColorHex("#FFB82E") : ThemeColorHex("#E59400")
+        case .violet:
+            palette.isDark ? ThemeColorHex("#A78BFA") : ThemeColorHex("#8B5CF6")
+        case .pink:
+            palette.isDark ? ThemeColorHex("#FF5CA8") : ThemeColorHex("#EC4899")
+        case .theme:
+            palette.borderFocusTerminal
+        }
+    }
+
+    public static func resolveThemeColor(for configValue: String, palette: NekoxThemePalette) -> ThemeColorHex {
+        let trimmed = configValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let preset = TerminalGlowPreset(rawValue: trimmed.lowercased()) {
+            return preset.glowHex(palette: palette)
+        }
+        if let custom = ThemeColorHex(parsing: trimmed) {
+            return custom
+        }
+        return TerminalGlowPreset.phosphorGreen.glowHex(palette: palette)
+    }
+}
+
 public struct NekoxConfig: Sendable, Equatable, Codable {
     public static let defaultPollIntervalMs = 1500
     public static let minPollIntervalMs = 500
@@ -83,6 +150,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public static let defaultTransport = "ssh"
     public static let transportMosh = "mosh"
     public static let defaultTheme = "auto"
+    public static let defaultTerminalFocusGlowColor = TerminalGlowPreset.phosphorGreen.rawValue
 
     public var hosts: [HostConfig]
     public var pollIntervalMs: Int
@@ -100,6 +168,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var axonQuicAddr: String
     public var axonPreferQuic: Bool
     public var theme: String
+    public var terminalFocusGlow: Bool
+    public var terminalFocusGlowColor: String
     public var themeCustom: [String: String]
     public var shortcuts: [String: String]
     public var agentPresets: [AgentPreset]
@@ -127,6 +197,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         axonQuicAddr: String = "",
         axonPreferQuic: Bool = true,
         theme: String = defaultTheme,
+        terminalFocusGlow: Bool = true,
+        terminalFocusGlowColor: String = defaultTerminalFocusGlowColor,
         themeCustom: [String: String] = [:],
         shortcuts: [String: String] = [:],
         agentPresets: [AgentPreset] = [],
@@ -148,6 +220,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.axonQuicAddr = axonQuicAddr
         self.axonPreferQuic = axonPreferQuic
         self.theme = theme
+        self.terminalFocusGlow = terminalFocusGlow
+        self.terminalFocusGlowColor = terminalFocusGlowColor
         self.themeCustom = themeCustom
         self.shortcuts = shortcuts
         self.agentPresets = agentPresets
@@ -225,6 +299,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         if theme.isEmpty {
             theme = Self.defaultTheme
         }
+
+        let trimmedGlow = terminalFocusGlowColor.trimmingCharacters(in: .whitespacesAndNewlines)
+        terminalFocusGlowColor = trimmedGlow.isEmpty ? Self.defaultTerminalFocusGlowColor : trimmedGlow
 
         let trimmedLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
         language = AppLanguage(rawValue: trimmedLang)?.rawValue ?? AppLanguage.system.rawValue

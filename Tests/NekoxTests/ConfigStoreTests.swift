@@ -210,4 +210,40 @@ final class ConfigStoreTests: XCTestCase {
         let reparsed = try ConfigStore.parse(tomlString: serialized, hostname: "host")
         XCTAssertEqual(reparsed, cfg)
     }
+
+    func testTerminalFocusGlowConfigRoundTripAndColorResolution() throws {
+        let base = NekoxConfig.defaults(hostname: "mac")
+        XCTAssertTrue(base.terminalFocusGlow)
+        XCTAssertEqual(base.terminalFocusGlowColor, "phosphor-green")
+        let baseTOML = ConfigStore.serialize(base, hostname: "mac")
+        XCTAssertFalse(baseTOML.contains("terminal_focus_glow"))
+
+        var custom = base
+        custom.terminalFocusGlow = false
+        custom.terminalFocusGlowColor = "amber"
+        let customTOML = ConfigStore.serialize(custom, hostname: "mac")
+        XCTAssertTrue(customTOML.contains("terminal_focus_glow = false"))
+        XCTAssertTrue(customTOML.contains("terminal_focus_glow_color = \"amber\""))
+        let reparsed = try ConfigStore.parse(tomlString: customTOML, hostname: "mac")
+        XCTAssertFalse(reparsed.terminalFocusGlow)
+        XCTAssertEqual(reparsed.terminalFocusGlowColor, "amber")
+
+        var hexCfg = base
+        hexCfg.terminalFocusGlowColor = "#00ff88"
+        let hexTOML = ConfigStore.serialize(hexCfg, hostname: "mac")
+        let reparsedHex = try ConfigStore.parse(tomlString: hexTOML, hostname: "mac")
+        XCTAssertEqual(reparsedHex.terminalFocusGlowColor, "#00ff88")
+        XCTAssertEqual(
+            TerminalGlowPreset.resolveThemeColor(for: "#00ff88", palette: ThemePresets.githubLight).rawValue,
+            "#00FF88"
+        )
+        XCTAssertEqual(
+            TerminalGlowPreset.resolveThemeColor(for: "phosphor-green", palette: ThemePresets.githubLight).rawValue,
+            "#10C469"
+        )
+        XCTAssertEqual(
+            TerminalGlowPreset.resolveThemeColor(for: "phosphor-green", palette: ThemePresets.githubDark).rawValue,
+            "#00FF85"
+        )
+    }
 }
