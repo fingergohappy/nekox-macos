@@ -302,4 +302,44 @@ final class ThemePresetsTests: XCTestCase {
         XCTAssertTrue(registry.activePalette.isDark)
         XCTAssertEqual(registry.activePalette.id, "catppuccin-mocha")
     }
+
+    @MainActor
+    func testCustomAdaptiveLightDarkPairingRoundTripsAndSwitches() {
+        let forward = ThemeRegistry.resolveSelection(from: "light:catppuccin-latte,dark:tokyo-night")
+        XCTAssertEqual(forward, .customAdaptive(light: "catppuccin-latte", dark: "tokyo-night"))
+        XCTAssertEqual(forward.configValue, "light:catppuccin-latte,dark:tokyo-night")
+        XCTAssertTrue(forward.isAdaptive)
+
+        let reversed = ThemeRegistry.resolveSelection(from: "dark:tokyo-night, light:catppuccin-latte")
+        XCTAssertEqual(reversed, forward)
+
+        let registry = ThemeRegistry(themeName: forward.configValue, systemIsDark: false)
+        XCTAssertNil(registry.preferredNSAppearance)
+        XCTAssertEqual(registry.mode, .auto)
+        XCTAssertEqual(registry.activePalette.id, "catppuccin-latte")
+        XCTAssertFalse(registry.activePalette.isDark)
+
+        registry.updateSystemIsDark(true)
+        XCTAssertEqual(registry.activePalette.id, "tokyo-night")
+        XCTAssertTrue(registry.activePalette.isDark)
+
+        let fromSingleLight = ThemeSelection.preset("github-light").settingDark(.preset("gruvbox-dark"))
+        XCTAssertEqual(fromSingleLight, .customAdaptive(light: "github-light", dark: "gruvbox-dark"))
+
+        let fromSingleDark = ThemeSelection.preset("tokyo-night").settingLight(.preset("catppuccin-latte"))
+        XCTAssertEqual(fromSingleDark, .customAdaptive(light: "catppuccin-latte", dark: "tokyo-night"))
+
+        let keepDark = fromSingleLight.settingLight(.preset("catppuccin-latte"))
+        XCTAssertEqual(keepDark, .customAdaptive(light: "catppuccin-latte", dark: "gruvbox-dark"))
+
+        let keepLight = fromSingleLight.settingDark(.preset("rose-pine"))
+        XCTAssertEqual(keepLight, .customAdaptive(light: "github-light", dark: "rose-pine"))
+
+        let lightPalette = ThemeRegistry.palette(for: forward, systemIsDark: false)
+        let darkPalette = ThemeRegistry.palette(for: forward, systemIsDark: true)
+        XCTAssertNotEqual(lightPalette.bgTerminal, darkPalette.bgTerminal)
+        let dualTerminal = registry.terminalTheme
+        XCTAssertNotNil(dualTerminal.light)
+        XCTAssertNotNil(dualTerminal.dark)
+    }
 }

@@ -43,6 +43,9 @@ public final class ThemePickerModel {
             case let .adaptive(id):
                 let resolved = ThemeRegistry.palette(for: .adaptive(id), systemIsDark: systemIsDark)
                 return presets.firstIndex { $0.id == resolved.id } ?? 0
+            case .customAdaptive:
+                let resolved = ThemeRegistry.palette(for: originalSelection, systemIsDark: systemIsDark)
+                return presets.firstIndex { $0.id == resolved.id } ?? 0
             case let .ghostty(name):
                 if let idx = communityThemes.firstIndex(where: { $0.name == name }) {
                     return min(idx, 0)

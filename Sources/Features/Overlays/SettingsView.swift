@@ -72,12 +72,39 @@ public enum CommunityThemeToneFilter: String, CaseIterable, Identifiable, Sendab
     }
 }
 
+public enum ThemeAssignTarget: String, CaseIterable, Identifiable, Sendable {
+    case single
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .single: L10n.s("锁定单主题", "Single Theme")
+        case .light: L10n.s("☀️ 浅色模式", "☀️ Light Mode")
+        case .dark: L10n.s("🌙 深色模式", "🌙 Dark Mode")
+        }
+    }
+
+    @MainActor
+    public var shortTitle: String {
+        switch self {
+        case .single: L10n.s("单主题", "Single")
+        case .light: L10n.s("☀️ 浅色用", "☀️ Light")
+        case .dark: L10n.s("🌙 深色用", "🌙 Dark")
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class SettingsViewModel {
     public var selectedTab: SettingsTab
     public var config: NekoxConfig
     public var activeSelection: ThemeSelection
+    public var themeAssignTarget: ThemeAssignTarget = .single
     public var themeSearchQuery: String = ""
     public var themeToneFilter: CommunityThemeToneFilter = .all
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
@@ -565,40 +592,211 @@ public struct SettingsView: View {
 
     // MARK: - Appearance Sections
 
+    private func applyPickedTheme(_ picked: ThemeSelection, displayName: String) {
+        switch model.themeAssignTarget {
+        case .single:
+            onSelectTheme(picked)
+            model.statusMessage = L10n.s("已应用固定主题：\(displayName)", "Applied fixed theme: \(displayName)")
+        case .light:
+            let next = model.activeSelection.settingLight(picked)
+            onSelectTheme(next)
+            model.statusMessage = L10n.s(
+                "已将浅色模式设为：\(displayName)（跟随系统浅深色自动切换）",
+                "Set Light Mode theme to \(displayName) (follows system appearance)"
+            )
+        case .dark:
+            let next = model.activeSelection.settingDark(picked)
+            onSelectTheme(next)
+            model.statusMessage = L10n.s(
+                "已将深色模式设为：\(displayName)（跟随系统浅深色自动切换）",
+                "Set Dark Mode theme to \(displayName) (follows system appearance)"
+            )
+        }
+    }
+
+    private func assignThemeToLight(_ picked: ThemeSelection, displayName: String) {
+        let next = model.activeSelection.settingLight(picked)
+        onSelectTheme(next)
+        model.statusMessage = L10n.s(
+            "已将浅色模式设为：\(displayName)（跟随系统浅深色自动切换）",
+            "Set Light Mode theme to \(displayName) (follows system appearance)"
+        )
+    }
+
+    private func assignThemeToDark(_ picked: ThemeSelection, displayName: String) {
+        let next = model.activeSelection.settingDark(picked)
+        onSelectTheme(next)
+        model.statusMessage = L10n.s(
+            "已将深色模式设为：\(displayName)（跟随系统浅深色自动切换）",
+            "Set Dark Mode theme to \(displayName) (follows system appearance)"
+        )
+    }
+
+    private func adaptivePairSlotCard(
+        title: String,
+        symbol: String,
+        palette: NekoxThemePalette,
+        isTargetActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let accent = model.activePreviewPalette.borderFocusSidebar.swiftUIColor
+        return Button(action: action) {
+            HStack(spacing: 8) {
+                miniHalfPalettePreview(palette)
+                    .frame(width: 44, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                    )
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 4) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isTargetActive ? accent : .secondary)
+                        Text(title)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(isTargetActive ? accent : .secondary)
+                    }
+                    Text(palette.name)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 2)
+
+                if isTargetActive {
+                    Image(systemName: "hand.point.down.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(accent)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isTargetActive ? accent.opacity(0.10) : Color.primary.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isTargetActive ? accent : Color.primary.opacity(0.12),
+                        lineWidth: isTargetActive ? 1.5 : 0.75
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private var appearanceSections: some View {
-        Section("外观模式") {
+        let lightSelection = model.activeSelection.resolvedLightSelection
+        let darkSelection = model.activeSelection.resolvedDarkSelection
+        let lightPalette = ThemeRegistry.palette(for: lightSelection, systemIsDark: false)
+        let darkPalette = ThemeRegistry.palette(for: darkSelection, systemIsDark: true)
+
+        Section(L10n.s("外观模式", "Appearance Mode")) {
             HStack(spacing: 14) {
                 appearanceModeCard(
-                    title: "自动",
+                    title: L10n.s("自动", "Auto"),
                     kind: .auto,
-                    isSelected: model.activeSelection == .auto
+                    isSelected: model.activeSelection.isAdaptive
                 ) {
-                    onSelectTheme(.auto)
-                    model.statusMessage = "已设为跟随系统浅深色"
+                    let isDefaultCrisp = lightSelection == .preset(ThemePresets.crispLight.id)
+                        && darkSelection == .preset(ThemePresets.crispDark.id)
+                    let next: ThemeSelection = isDefaultCrisp
+                        ? .auto
+                        : .customAdaptive(light: lightSelection.configValue, dark: darkSelection.configValue)
+                    onSelectTheme(next)
+                    model.statusMessage = L10n.s(
+                        "已设为跟随系统自动切换浅色 / 深色主题",
+                        "Following system Light / Dark appearance"
+                    )
                 }
 
                 appearanceModeCard(
-                    title: "浅色",
+                    title: L10n.s("浅色", "Light"),
                     kind: .light,
-                    isSelected: model.activeSelection == .preset(ThemePresets.crispLight.id)
+                    isSelected: !model.activeSelection.isAdaptive && !model.activePreviewPalette.isDark
                 ) {
-                    onSelectTheme(.preset(ThemePresets.crispLight.id))
-                    model.statusMessage = "已切换为 Crisp Light"
+                    model.themeAssignTarget = .single
+                    onSelectTheme(lightSelection)
+                    model.statusMessage = L10n.s("已锁定浅色主题：\(lightPalette.name)", "Locked Light theme: \(lightPalette.name)")
                 }
 
                 appearanceModeCard(
-                    title: "深色",
+                    title: L10n.s("深色", "Dark"),
                     kind: .dark,
-                    isSelected: model.activeSelection == .preset(ThemePresets.crispDark.id)
+                    isSelected: !model.activeSelection.isAdaptive && model.activePreviewPalette.isDark
                 ) {
-                    onSelectTheme(.preset(ThemePresets.crispDark.id))
-                    model.statusMessage = "已切换为 Crisp Dark"
+                    model.themeAssignTarget = .single
+                    onSelectTheme(darkSelection)
+                    model.statusMessage = L10n.s("已锁定深色主题：\(darkPalette.name)", "Locked Dark theme: \(darkPalette.name)")
                 }
 
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 4)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    adaptivePairSlotCard(
+                        title: L10n.s("浅色模式使用", "Light Mode"),
+                        symbol: "sun.max.fill",
+                        palette: lightPalette,
+                        isTargetActive: model.themeAssignTarget == .light
+                    ) {
+                        if model.themeAssignTarget == .light {
+                            model.themeAssignTarget = .single
+                        } else {
+                            model.themeAssignTarget = .light
+                            model.updateThemeToneFilter(.light)
+                        }
+                    }
+
+                    adaptivePairSlotCard(
+                        title: L10n.s("深色模式使用", "Dark Mode"),
+                        symbol: "moon.fill",
+                        palette: darkPalette,
+                        isTargetActive: model.themeAssignTarget == .dark
+                    ) {
+                        if model.themeAssignTarget == .dark {
+                            model.themeAssignTarget = .single
+                        } else {
+                            model.themeAssignTarget = .dark
+                            model.updateThemeToneFilter(.dark)
+                        }
+                    }
+                }
+
+                if model.themeAssignTarget == .light || model.themeAssignTarget == .dark {
+                    HStack(spacing: 6) {
+                        Text(
+                            model.themeAssignTarget == .light
+                                ? L10n.s("点下方任意主题即可替换「浅色模式」", "Click any theme below to set Light Mode")
+                                : L10n.s("点下方任意主题即可替换「深色模式」", "Click any theme below to set Dark Mode")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(model.activePreviewPalette.borderFocusSidebar.swiftUIColor)
+                        Spacer()
+                        Button(L10n.s("完成", "Done")) {
+                            model.themeAssignTarget = .single
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                    }
+                } else {
+                    Text(L10n.s(
+                        "点击上方「浅色 / 深色」槽位，即可把任意精选或内置主题自由配对。",
+                        "Click either slot above to freely pair any curated or built-in theme for Light and Dark mode."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 2)
         }
 
         Section(L10n.s("终端聚焦荧光", "Terminal Focus Glow")) {
@@ -692,7 +890,7 @@ public struct SettingsView: View {
             }
         }
 
-        Section(L10n.s("自动适配主题（浅色 / 深色）", "Adaptive Themes (Light & Dark)")) {
+        Section(L10n.s("推荐自动适配搭配", "Recommended Adaptive Pairs")) {
             let columns = [
                 GridItem(.flexible(minimum: 0), spacing: 10),
                 GridItem(.flexible(minimum: 0), spacing: 10),
@@ -716,7 +914,7 @@ public struct SettingsView: View {
             .padding(.vertical, 4)
         }
 
-        Section(L10n.s("固定精选主题", "Fixed Curated Themes")) {
+        Section(L10n.s("固定精选主题", "Curated Themes")) {
             let columns = [
                 GridItem(.flexible(minimum: 0), spacing: 10),
                 GridItem(.flexible(minimum: 0), spacing: 10),
@@ -724,17 +922,26 @@ public struct SettingsView: View {
             ]
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(ThemePresets.allPresets, id: \.id) { preset in
-                    let isSelected: Bool = {
-                        if case let .preset(id) = model.activeSelection {
-                            return id == preset.id
-                        }
-                        return false
-                    }()
+                    let candidate = ThemeSelection.preset(preset.id)
+                    let isLightAssigned = model.activeSelection.isAdaptive && lightSelection == candidate
+                    let isDarkAssigned = model.activeSelection.isAdaptive && darkSelection == candidate
+                    let isSelected: Bool = switch model.themeAssignTarget {
+                    case .single:
+                        model.activeSelection == candidate
+                    case .light:
+                        lightSelection == candidate
+                    case .dark:
+                        darkSelection == candidate
+                    }
                     Button {
-                        onSelectTheme(.preset(preset.id))
-                        model.statusMessage = "已应用主题：\(preset.name)"
+                        applyPickedTheme(candidate, displayName: preset.name)
                     } label: {
-                        miniThemePreviewCard(preset, isSelected: isSelected)
+                        miniThemePreviewCard(
+                            preset,
+                            isSelected: isSelected,
+                            isLightAssigned: isLightAssigned,
+                            isDarkAssigned: isDarkAssigned
+                        )
                     }
                     .buttonStyle(.plain)
                 }
@@ -744,11 +951,21 @@ public struct SettingsView: View {
 
         Section(L10n.s("更多内置主题（\(model.filteredCommunityThemes.count)）", "More Built-in Themes (\(model.filteredCommunityThemes.count))")) {
             Text(L10n.s(
-                "共 \(model.totalCommunityThemeCount) 套 Ghostty 配色均已内置在本地，无需下载，点选即刻生效。",
-                "All \(model.totalCommunityThemeCount) Ghostty themes are bundled locally — no download required, click any to apply."
+                "共 \(model.totalCommunityThemeCount) 套 Ghostty 配色均已内置在本地，无需下载。可直接点击行应用，或用右侧 ☀️ / 🌙 单独指定浅色与深色主题。",
+                "All \(model.totalCommunityThemeCount) Ghostty themes are bundled locally — no download required. Click a row to apply, or use ☀️ / 🌙 to pair Light and Dark independently."
             ))
             .font(.caption)
             .foregroundStyle(.secondary)
+
+            Picker(
+                L10n.s("点击应用到", "Apply click to"),
+                selection: $model.themeAssignTarget
+            ) {
+                ForEach(ThemeAssignTarget.allCases) { target in
+                    Text(target.shortTitle).tag(target)
+                }
+            }
+            .pickerStyle(.segmented)
 
             Picker(
                 L10n.s("色系筛选", "Theme Tone"),
@@ -801,19 +1018,32 @@ public struct SettingsView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(model.filteredCommunityThemes.enumerated()), id: \.element.name) { idx, theme in
-                        let isSelected: Bool = {
-                            if case let .ghostty(name) = model.activeSelection {
-                                return name == theme.name
-                            }
-                            return false
-                        }()
-                        Button {
-                            onSelectTheme(.ghostty(theme.name))
-                            model.statusMessage = L10n.s("已应用主题：\(theme.name)", "Applied theme: \(theme.name)")
-                        } label: {
-                            communityThemeRow(theme, isSelected: isSelected)
+                        let candidate = ThemeSelection.ghostty(theme.name)
+                        let isLightAssigned = lightSelection == candidate
+                        let isDarkAssigned = darkSelection == candidate
+                        let isSelected: Bool = switch model.themeAssignTarget {
+                        case .single:
+                            model.activeSelection == candidate
+                        case .light:
+                            isLightAssigned
+                        case .dark:
+                            isDarkAssigned
                         }
-                        .buttonStyle(.plain)
+                        communityThemeRow(
+                            theme,
+                            isSelected: isSelected,
+                            isLightAssigned: isLightAssigned,
+                            isDarkAssigned: isDarkAssigned,
+                            onTapRow: {
+                                applyPickedTheme(candidate, displayName: theme.name)
+                            },
+                            onAssignLight: {
+                                assignThemeToLight(candidate, displayName: theme.name)
+                            },
+                            onAssignDark: {
+                                assignThemeToDark(candidate, displayName: theme.name)
+                            }
+                        )
 
                         if idx < model.filteredCommunityThemes.count - 1 {
                             Divider()
@@ -1004,8 +1234,14 @@ public struct SettingsView: View {
         }
     }
 
-    private func miniThemePreviewCard(_ preset: NekoxThemePalette, isSelected: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func miniThemePreviewCard(
+        _ preset: NekoxThemePalette,
+        isSelected: Bool,
+        isLightAssigned: Bool = false,
+        isDarkAssigned: Bool = false
+    ) -> some View {
+        let accent = model.activePreviewPalette.borderFocusSidebar.swiftUIColor
+        return VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 3.5) {
                 HStack(spacing: 3) {
                     Circle().fill(preset.stateDanger.swiftUIColor.opacity(0.85)).frame(width: 4.5, height: 4.5)
@@ -1035,62 +1271,112 @@ public struct SettingsView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(
-                        isSelected ? Color.accentColor : Color.primary.opacity(0.12),
+                        isSelected ? accent : Color.primary.opacity(0.12),
                         lineWidth: isSelected ? 2 : 0.75
                     )
             )
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Text(preset.name)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                if isSelected {
+                if isLightAssigned {
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.orange)
+                }
+                if isDarkAssigned {
+                    Image(systemName: "moon.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(accent)
+                }
+                if isSelected && !isLightAssigned && !isDarkAssigned {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(accent)
                 }
             }
         }
     }
 
-    private func communityThemeRow(_ theme: GhosttyThemeDefinition, isSelected: Bool) -> some View {
+    private func communityThemeRow(
+        _ theme: GhosttyThemeDefinition,
+        isSelected: Bool,
+        isLightAssigned: Bool,
+        isDarkAssigned: Bool,
+        onTapRow: @escaping () -> Void,
+        onAssignLight: @escaping () -> Void,
+        onAssignDark: @escaping () -> Void
+    ) -> some View {
         let preview = NekoxThemePalette.fromGhosttyTheme(theme)
-        return HStack(spacing: 10) {
-            HStack(spacing: 2.5) {
-                ForEach(Array(preview.swatches.prefix(4).enumerated()), id: \.offset) { _, hex in
-                    Circle()
-                        .fill(hex.swiftUIColor)
-                        .frame(width: 9, height: 9)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
+        let accent = model.activePreviewPalette.borderFocusSidebar.swiftUIColor
+        return HStack(spacing: 8) {
+            Button(action: onTapRow) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 2.5) {
+                        ForEach(Array(preview.swatches.prefix(4).enumerated()), id: \.offset) { _, hex in
+                            Circle()
+                                .fill(hex.swiftUIColor)
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
+                        }
+                    }
+                    .frame(width: 44, alignment: .leading)
+
+                    Text(theme.name)
+                        .font(.system(size: 12.5, weight: (isSelected || isLightAssigned || isDarkAssigned) ? .medium : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    Text(preview.isDark ? L10n.s("深色", "Dark") : L10n.s("浅色", "Light"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
                 }
+                .contentShape(Rectangle())
             }
-            .frame(width: 44, alignment: .leading)
+            .buttonStyle(.plain)
 
-            Text(theme.name)
-                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+            Button(action: onAssignLight) {
+                Image(systemName: isLightAssigned ? "sun.max.fill" : "sun.max")
+                    .font(.system(size: 10.5, weight: isLightAssigned ? .semibold : .regular))
+                    .foregroundStyle(isLightAssigned ? Color.orange : Color.secondary.opacity(0.75))
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(isLightAssigned ? Color.orange.opacity(0.14) : Color.clear)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(L10n.s("设为浅色模式主题", "Use for Light Mode"))
 
-            Spacer(minLength: 8)
-
-            Text(preview.isDark ? L10n.s("深色", "Dark") : L10n.s("浅色", "Light"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+            Button(action: onAssignDark) {
+                Image(systemName: isDarkAssigned ? "moon.fill" : "moon")
+                    .font(.system(size: 10.5, weight: isDarkAssigned ? .semibold : .regular))
+                    .foregroundStyle(isDarkAssigned ? accent : Color.secondary.opacity(0.75))
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(isDarkAssigned ? accent.opacity(0.14) : Color.clear)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(L10n.s("设为深色模式主题", "Use for Dark Mode"))
 
             if isSelected {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(accent)
                     .frame(width: 14)
             } else {
                 Spacer().frame(width: 14)
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
+        .padding(.vertical, 5)
     }
 
     // MARK: - General Sections

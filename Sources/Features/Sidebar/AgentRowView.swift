@@ -342,54 +342,54 @@ struct LiquidGlassSelectionModifier: ViewModifier {
 
     @ViewBuilder
     private func raisedGlassContent(_ content: Content, shape: RoundedRectangle) -> some View {
+        let glassFill = LinearGradient(
+            stops: palette.isDark
+                ? [
+                    .init(color: Color.white.opacity(0.16), location: 0.0),
+                    .init(color: Color.white.opacity(0.095), location: 0.52),
+                    .init(color: Color.white.opacity(0.06), location: 1.0),
+                ]
+                : [
+                    .init(color: palette.textPrimary.swiftUIColor.opacity(0.055), location: 0.0),
+                    .init(color: palette.textPrimary.swiftUIColor.opacity(0.095), location: 0.52),
+                    .init(color: palette.textPrimary.swiftUIColor.opacity(0.065), location: 1.0),
+                ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+
         let bevelStroke = shape.strokeBorder(
             LinearGradient(
                 colors: palette.isDark
-                    ? [Color.white.opacity(0.45), Color.white.opacity(0.14), Color.black.opacity(0.42)]
-                    : [Color.white.opacity(0.92), Color.white.opacity(0.24), Color.black.opacity(0.16)],
+                    ? [Color.white.opacity(0.42), Color.white.opacity(0.14), Color.black.opacity(0.46)]
+                    : [
+                        Color.white.opacity(0.88),
+                        palette.textPrimary.swiftUIColor.opacity(0.11),
+                        palette.textPrimary.swiftUIColor.opacity(0.22),
+                    ],
                 startPoint: .top,
                 endPoint: .bottom
             ),
             lineWidth: 1.0
         )
 
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.clear, in: shape)
-                .overlay(bevelStroke)
-                .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.44 : 0.12),
-                    radius: 1.5,
-                    x: 0,
-                    y: 1
-                )
-                .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.36 : 0.16),
-                    radius: 9,
-                    x: 0,
-                    y: 4.5
-                )
-                .scaleEffect(reduceMotion ? 1.0 : 1.016)
-                .offset(y: reduceMotion ? 0 : -1.5)
-        } else {
-            content
-                .background(shape.fill(.ultraThinMaterial))
-                .overlay(bevelStroke)
-                .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.44 : 0.12),
-                    radius: 1.5,
-                    x: 0,
-                    y: 1
-                )
-                .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.36 : 0.16),
-                    radius: 9,
-                    x: 0,
-                    y: 4.5
-                )
-                .scaleEffect(reduceMotion ? 1.0 : 1.016)
-                .offset(y: reduceMotion ? 0 : -1.5)
-        }
+        content
+            .background(shape.fill(glassFill))
+            .overlay(bevelStroke)
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.44 : 0.11),
+                radius: 2,
+                x: 0,
+                y: 1
+            )
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.34 : 0.14),
+                radius: 8,
+                x: 0,
+                y: 4
+            )
+            .scaleEffect(reduceMotion ? 1.0 : 1.016)
+            .offset(y: reduceMotion ? 0 : -1.5)
     }
 }
 

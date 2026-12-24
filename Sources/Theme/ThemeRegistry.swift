@@ -106,12 +106,13 @@ public struct AdaptiveThemePair: Identifiable, Equatable, Hashable, Sendable {
 public enum ThemeSelection: Equatable, Hashable, Sendable {
     case auto
     case adaptive(String)
+    case customAdaptive(light: String, dark: String)
     case preset(String)
     case ghostty(String)
 
     public var isAdaptive: Bool {
         switch self {
-        case .auto, .adaptive: true
+        case .auto, .adaptive, .customAdaptive: true
         case .preset, .ghostty: false
         }
     }
@@ -120,9 +121,70 @@ public enum ThemeSelection: Equatable, Hashable, Sendable {
         switch self {
         case .auto: "auto"
         case let .adaptive(id): "auto:\(id)"
+        case let .customAdaptive(light, dark): "light:\(light),dark:\(dark)"
         case let .preset(id): id
         case let .ghostty(name): name
         }
+    }
+
+    @MainActor
+    public var resolvedLightSelection: ThemeSelection {
+        switch self {
+        case .auto:
+            .preset(ThemePresets.crispLight.id)
+        case let .adaptive(id):
+            AdaptiveThemePair.pair(id: id)?.lightSelection ?? .preset(ThemePresets.crispLight.id)
+        case let .customAdaptive(light, _):
+            ThemeRegistry.resolveSingleSelection(from: light, fallbackDark: false)
+        case .preset, .ghostty:
+            self
+        }
+    }
+
+    @MainActor
+    public var resolvedDarkSelection: ThemeSelection {
+        switch self {
+        case .auto:
+            .preset(ThemePresets.crispDark.id)
+        case let .adaptive(id):
+            AdaptiveThemePair.pair(id: id)?.darkSelection ?? .preset(ThemePresets.crispDark.id)
+        case let .customAdaptive(_, dark):
+            ThemeRegistry.resolveSingleSelection(from: dark, fallbackDark: true)
+        case .preset, .ghostty:
+            self
+        }
+    }
+
+    @MainActor
+    public func settingLight(_ newLight: ThemeSelection) -> ThemeSelection {
+        let darkPartner: ThemeSelection
+        if isAdaptive {
+            darkPartner = resolvedDarkSelection
+        } else if ThemeRegistry.palette(for: self, systemIsDark: true).isDark {
+            darkPartner = self
+        } else {
+            darkPartner = .preset(ThemePresets.crispDark.id)
+        }
+        return .customAdaptive(
+            light: newLight.resolvedLightSelection.configValue,
+            dark: darkPartner.configValue
+        )
+    }
+
+    @MainActor
+    public func settingDark(_ newDark: ThemeSelection) -> ThemeSelection {
+        let lightPartner: ThemeSelection
+        if isAdaptive {
+            lightPartner = resolvedLightSelection
+        } else if !ThemeRegistry.palette(for: self, systemIsDark: false).isDark {
+            lightPartner = self
+        } else {
+            lightPartner = .preset(ThemePresets.crispLight.id)
+        }
+        return .customAdaptive(
+            light: lightPartner.configValue,
+            dark: newDark.resolvedDarkSelection.configValue
+        )
     }
 }
 
@@ -155,7 +217,7 @@ public final class ThemeRegistry {
 
     public var mode: ThemeAppearanceMode {
         switch selection {
-        case .auto, .adaptive:
+        case .auto, .adaptive, .customAdaptive:
             .auto
         case let .preset(id) where id == ThemePresets.crispLight.id:
             .crispLight
@@ -180,6 +242,8 @@ public final class ThemeRegistry {
             } else {
                 "AUTO"
             }
+        case .customAdaptive:
+            "\(activePalette.name.uppercased()) · \(systemIsDark ? "DARK" : "LIGHT")"
         case .preset, .ghostty:
             activePalette.name.uppercased()
         }
@@ -194,6 +258,11 @@ public final class ThemeRegistry {
                 return systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight
             }
             return palette(for: systemIsDark ? pair.darkSelection : pair.lightSelection, systemIsDark: systemIsDark)
+        case let .customAdaptive(light, dark):
+            let chosen = systemIsDark
+                ? resolveSingleSelection(from: dark, fallbackDark: true)
+                : resolveSingleSelection(from: light, fallbackDark: false)
+            return palette(for: chosen, systemIsDark: systemIsDark)
         case let .preset(id):
             return ThemePresets.preset(id: id) ?? (systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight)
         case let .ghostty(name):
@@ -214,7 +283,7 @@ public final class ThemeRegistry {
 
     public var preferredNSAppearance: NSAppearance? {
         switch selection {
-        case .auto, .adaptive:
+        case .auto, .adaptive, .customAdaptive:
             nil
         case .preset, .ghostty:
             activePalette.isDark ? NSAppearance(named: .darkAqua) : NSAppearance(named: .aqua)
@@ -239,6 +308,16 @@ public final class ThemeRegistry {
             }
             let light = ThemePresets.crispLight.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
             let dark = ThemePresets.crispDark.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
+            return TerminalTheme(light: light, dark: dark)
+        case let .customAdaptive(lightName, darkName):
+            let lightSelection = Self.resolveSingleSelection(from: lightName, fallbackDark: false)
+            let darkSelection = Self.resolveSingleSelection(from: darkName, fallbackDark: true)
+            let light = Self.palette(for: lightSelection, systemIsDark: false)
+                .applyingOverrides(customOverrides)
+                .toGhosttyTerminalConfiguration()
+            let dark = Self.palette(for: darkSelection, systemIsDark: true)
+                .applyingOverrides(customOverrides)
+                .toGhosttyTerminalConfiguration()
             return TerminalTheme(light: light, dark: dark)
         case .preset, .ghostty:
             let config = activePalette.toGhosttyTerminalConfiguration()
@@ -310,6 +389,30 @@ public final class ThemeRegistry {
         controller.setColorScheme(effectiveColorScheme)
     }
 
+    public static func resolveSingleSelection(from raw: String, fallbackDark: Bool) -> ThemeSelection {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        let fallback: ThemeSelection = fallbackDark
+            ? .preset(ThemePresets.crispDark.id)
+            : .preset(ThemePresets.crispLight.id)
+        if trimmed.isEmpty {
+            return fallback
+        }
+        if lowered == "light" {
+            return .preset(ThemePresets.crispLight.id)
+        }
+        if lowered == "dark" {
+            return .preset(ThemePresets.crispDark.id)
+        }
+        if let preset = ThemePresets.preset(id: trimmed) {
+            return .preset(preset.id)
+        }
+        if let ghostty = findGhosttyTheme(named: trimmed) {
+            return .ghostty(ghostty.name)
+        }
+        return fallback
+    }
+
     public static func resolveSelection(from themeName: String) -> ThemeSelection {
         let trimmed = themeName.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = trimmed.lowercased()
@@ -325,6 +428,26 @@ public final class ThemeRegistry {
                 return .adaptive(pair.id)
             }
             return .auto
+        }
+        if lowered.contains("light:") && lowered.contains("dark:") {
+            var lightValue: String?
+            var darkValue: String?
+            for segment in trimmed.split(separator: ",", omittingEmptySubsequences: true) {
+                let piece = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let colonIdx = piece.firstIndex(of: ":") else { continue }
+                let key = piece[..<colonIdx].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let value = piece[piece.index(after: colonIdx)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if key == "light" {
+                    lightValue = value
+                } else if key == "dark" {
+                    darkValue = value
+                }
+            }
+            if let lightValue, let darkValue {
+                let resolvedLight = resolveSingleSelection(from: lightValue, fallbackDark: false)
+                let resolvedDark = resolveSingleSelection(from: darkValue, fallbackDark: true)
+                return .customAdaptive(light: resolvedLight.configValue, dark: resolvedDark.configValue)
+            }
         }
         if lowered == "light" {
             return .preset(ThemePresets.crispLight.id)
