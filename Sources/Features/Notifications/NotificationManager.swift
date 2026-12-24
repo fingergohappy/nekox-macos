@@ -144,6 +144,14 @@ private final class NotificationDelegateProxy: NSObject, UNUserNotificationCente
     }
 }
 
+public enum NotificationAuthorizationSummary: String, Sendable, Equatable {
+    case authorized
+    case denied
+    case notDetermined
+    case provisional
+    case unavailable
+}
+
 @MainActor
 public final class NotificationManager {
     public var onSelectItemKey: (@MainActor (String) -> Void)?
@@ -199,6 +207,82 @@ public final class NotificationManager {
         let center = UNUserNotificationCenter.current()
         center.delegate = proxy
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    public func fetchAuthorizationStatus() async -> NotificationAuthorizationSummary {
+        guard Self.canUseSystemNotificationCenter() else {
+            return .unavailable
+        }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized:
+            return .authorized
+        case .denied:
+            return .denied
+        case .notDetermined:
+            return .notDetermined
+        case .provisional:
+            return .provisional
+        @unknown default:
+            return .unavailable
+        }
+    }
+
+    public func postSystemNotification(
+        for event: NotificationEvent,
+        identifier: String? = nil
+    ) async -> Bool {
+        guard Self.canUseSystemNotificationCenter() else {
+            return false
+        }
+        let content = UNMutableNotificationContent()
+        content.title = event.title
+        content.body = event.body
+        content.sound = .default
+        content.userInfo = ["itemKey": event.itemKey]
+
+        let requestID = identifier ?? "nekox.\(event.reason.rawValue).\(event.itemKey)"
+        let request = UNNotificationRequest(
+            identifier: requestID,
+            content: content,
+            trigger: nil
+        )
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public func sendTestNotification() async -> (
+        event: NotificationEvent,
+        systemDelivered: Bool,
+        status: NotificationAuthorizationSummary
+    ) {
+        let event = NotificationEvent(
+            itemKey: "",
+            title: L10n.s("Nekox 测试通知", "Nekox Test Notification"),
+            body: L10n.s(
+                "当后台 Agent 完成任务或等待确认时，这里会弹出提醒。",
+                "Alerts appear here when a background agent finishes or waits for input."
+            ),
+            reason: .unreadDone,
+            paneID: ""
+        )
+        var status = await fetchAuthorizationStatus()
+        guard status != .unavailable else {
+            return (event, false, .unavailable)
+        }
+        if status == .notDetermined {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            status = await fetchAuthorizationStatus()
+        }
+        let delivered = await postSystemNotification(
+            for: event,
+            identifier: "nekox.test.\(UUID().uuidString)"
+        )
+        return (event, delivered, status)
     }
 
     @discardableResult

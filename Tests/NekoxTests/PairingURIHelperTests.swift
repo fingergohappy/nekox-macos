@@ -1,0 +1,81 @@
+import AppKit
+import XCTest
+@testable import Nekox
+
+final class PairingURIHelperTests: XCTestCase {
+    func testBuildAndRoundTripWithQuicPort() {
+        let payload = PairingPayload(
+            url: "https://hub.example.ts.net:7420/",
+            token: "tok_abc+123/=?&xyz",
+            name: "Work Mac Mini",
+            quicPort: 7421
+        )
+        guard let uri = PairingURIHelper.buildURI(from: payload) else {
+            return XCTFail("Expected valid pairing URI")
+        }
+        XCTAssertEqual(uri.scheme, "siligo")
+        XCTAssertEqual(uri.host, "pair")
+
+        let parsed = PairingURIHelper.parse(uri.absoluteString)
+        XCTAssertEqual(
+            parsed,
+            PairingPayload(
+                url: "https://hub.example.ts.net:7420",
+                token: "tok_abc+123/=?&xyz",
+                name: "Work Mac Mini",
+                quicPort: 7421
+            )
+        )
+    }
+
+    func testBuildWithoutQuicPortAndDefaultNameFallback() {
+        let payload = PairingPayload(
+            url: "http://100.64.0.10:8787",
+            token: "secret-token",
+            name: "   ",
+            quicPort: nil
+        )
+        guard let uri = PairingURIHelper.buildURI(from: payload) else {
+            return XCTFail("Expected valid pairing URI")
+        }
+        XCTAssertFalse(uri.absoluteString.contains("quicPort"))
+        let parsed = PairingURIHelper.parse(uri)
+        XCTAssertEqual(parsed?.name, "100.64.0.10")
+        XCTAssertNil(parsed?.quicPort)
+    }
+
+    func testParseRejectsInvalidURIsAndIgnoresOutOfRangePort() {
+        XCTAssertNil(PairingURIHelper.parse("https://example.com/pair?url=http://a&token=b"))
+        XCTAssertNil(PairingURIHelper.parse("siligo://pair?url=http://a.local:7420"))
+        XCTAssertNil(PairingURIHelper.parse("siligo://pair?token=only-token"))
+        XCTAssertNil(PairingURIHelper.buildURI(from: PairingPayload(url: "ftp://host:21", token: "tok", name: "bad")))
+
+        let parsedBadPort = PairingURIHelper.parse("siligo://pair?url=https%3A%2F%2Fnode.local%3A7420&token=abc&quicPort=99999")
+        XCTAssertEqual(parsedBadPort?.url, "https://node.local:7420")
+        XCTAssertEqual(parsedBadPort?.token, "abc")
+        XCTAssertEqual(parsedBadPort?.name, "node.local")
+        XCTAssertNil(parsedBadPort?.quicPort)
+    }
+
+    func testQuicPortHelpersSupportIPv4HostnameAndIPv6() {
+        XCTAssertEqual(PairingURIHelper.extractQuicPort(from: "100.64.0.10:7421"), 7421)
+        XCTAssertEqual(PairingURIHelper.extractQuicPort(from: "[::1]:7421"), 7421)
+        XCTAssertNil(PairingURIHelper.extractQuicPort(from: "100.64.0.10:0"))
+        XCTAssertNil(PairingURIHelper.extractQuicPort(from: "no-port"))
+
+        XCTAssertEqual(PairingURIHelper.buildQuicAddr(fromURL: "https://hub.example.ts.net:7420", quicPort: 7421), "hub.example.ts.net:7421")
+        XCTAssertEqual(PairingURIHelper.buildQuicAddr(fromURL: "http://100.64.0.10:7420", quicPort: 7421), "100.64.0.10:7421")
+        XCTAssertEqual(PairingURIHelper.buildQuicAddr(fromURL: "http://[::1]:7420", quicPort: 7421), "[::1]:7421")
+        XCTAssertNil(PairingURIHelper.buildQuicAddr(fromURL: "https://hub.example.ts.net:7420", quicPort: nil))
+    }
+
+    func testGenerateQRCodeImageProducesExpectedSize() {
+        let image = PairingURIHelper.generateQRCodeImage(
+            for: "siligo://pair?url=https%3A%2F%2Fnode.local%3A7420&token=abc&name=mini",
+            dimension: 200
+        )
+        XCTAssertNotNil(image)
+        XCTAssertEqual(image?.size, NSSize(width: 200, height: 200))
+        XCTAssertEqual(image?.isTemplate, false)
+    }
+}

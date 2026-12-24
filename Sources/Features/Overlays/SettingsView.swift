@@ -90,6 +90,14 @@ public final class SettingsViewModel {
     public var axonPreferQuic: Bool
     public var isTestingAxon: Bool = false
     public var axonTestResult: String?
+    public var notificationAuthStatus: NotificationAuthorizationSummary = .notDetermined
+    public var isSendingTestNotification: Bool = false
+    public var pairingURL: String
+    public var pairingToken: String
+    public var pairingName: String
+    public var pairingQuicPort: String
+    public var showPairingQRCode: Bool = false
+    public var importPairingURIInput: String = ""
     public var newPresetName: String = ""
     public var newPresetCommand: String = ""
     public var newPresetCwd: String = ""
@@ -98,6 +106,10 @@ public final class SettingsViewModel {
     public var errorMessage: String?
 
     private let allCommunityThemes: [GhosttyThemeDefinition]
+
+    public var totalCommunityThemeCount: Int {
+        allCommunityThemes.count
+    }
 
     public init(
         initialTab: SettingsTab = .appearance,
@@ -117,6 +129,20 @@ public final class SettingsViewModel {
         self.axonToken = config.axonToken
         self.axonQuicAddr = config.axonQuicAddr
         self.axonPreferQuic = config.axonPreferQuic
+        let initialPairingURL = config.axonURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? config.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            : config.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initialPairingToken = config.axonToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? config.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            : config.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localHostLabel = config.hosts.first(where: { $0.local })?.effectiveLabel
+        let fallbackHostName = ProcessInfo.processInfo.hostName
+            .replacingOccurrences(of: ".local", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.pairingURL = initialPairingURL
+        self.pairingToken = initialPairingToken
+        self.pairingName = (localHostLabel?.isEmpty == false ? localHostLabel! : (fallbackHostName.isEmpty ? "Nekox" : fallbackHostName))
+        self.pairingQuicPort = PairingURIHelper.extractQuicPort(from: config.axonQuicAddr).map(String.init) ?? ""
     }
 
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
@@ -239,6 +265,8 @@ public struct SettingsView: View {
     public let onUpdateConfig: (@escaping (inout NekoxConfig) -> Void) -> Void
     public let onOpenConfigFile: () -> Void
     public let onRevealConfigFile: () -> Void
+    public let onFetchNotificationStatus: () async -> NotificationAuthorizationSummary
+    public let onSendTestNotification: () async -> (Bool, NotificationAuthorizationSummary)
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var captureMonitor = ShortcutCaptureMonitor()
@@ -261,25 +289,24 @@ public struct SettingsView: View {
         onSelectTheme: @escaping (ThemeSelection) -> Void,
         onUpdateConfig: @escaping (@escaping (inout NekoxConfig) -> Void) -> Void,
         onOpenConfigFile: @escaping () -> Void,
-        onRevealConfigFile: @escaping () -> Void = {}
+        onRevealConfigFile: @escaping () -> Void = {},
+        onFetchNotificationStatus: @escaping () async -> NotificationAuthorizationSummary = { .unavailable },
+        onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) }
     ) {
         self.model = model
         self.onSelectTheme = onSelectTheme
         self.onUpdateConfig = onUpdateConfig
         self.onOpenConfigFile = onOpenConfigFile
         self.onRevealConfigFile = onRevealConfigFile
+        self.onFetchNotificationStatus = onFetchNotificationStatus
+        self.onSendTestNotification = onSendTestNotification
     }
 
     public var body: some View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 196)
-                .background {
-                    ZStack {
-                        SettingsVisualEffectView(material: .hudWindow)
-                        (colorScheme == .dark ? Color.white.opacity(0.03) : Color.white.opacity(0.22))
-                    }
-                }
+                .background(colorScheme == .dark ? Color.black.opacity(0.14) : Color.black.opacity(0.035))
 
             Divider()
 
@@ -292,12 +319,19 @@ public struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(SettingsVisualEffectView(material: .underWindowBackground))
+            .background(colorScheme == .dark ? Color.white.opacity(0.025) : Color.white.opacity(0.14))
         }
+        .background(SettingsVisualEffectView(material: .hudWindow, blendingMode: .behindWindow, state: .active))
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 640, minHeight: 460)
+        .task(id: model.selectedTab) {
+            if model.selectedTab == .general {
+                model.notificationAuthStatus = await onFetchNotificationStatus()
+            }
+        }
         .onChange(of: model.selectedTab) { _, _ in
             stopRecording()
+            model.showPairingQRCode = false
         }
         .onChange(of: model.recordingAction) { _, newValue in
             if let action = newValue {
@@ -308,6 +342,7 @@ public struct SettingsView: View {
         }
         .onDisappear {
             stopRecording()
+            model.showPairingQRCode = false
         }
     }
 
@@ -468,6 +503,7 @@ public struct SettingsView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .background(Color.clear)
     }
 
     private var statusBanner: some View {
@@ -673,7 +709,14 @@ public struct SettingsView: View {
             .padding(.vertical, 4)
         }
 
-        Section(L10n.s("Ghostty 社区主题 (\(model.filteredCommunityThemes.count))", "Ghostty Community Themes (\(model.filteredCommunityThemes.count))")) {
+        Section(L10n.s("更多内置主题（\(model.filteredCommunityThemes.count)）", "More Built-in Themes (\(model.filteredCommunityThemes.count))")) {
+            Text(L10n.s(
+                "共 \(model.totalCommunityThemeCount) 套 Ghostty 配色均已内置在本地，无需下载，点选即刻生效。",
+                "All \(model.totalCommunityThemeCount) Ghostty themes are bundled locally — no download required, click any to apply."
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
             Picker(
                 L10n.s("色系筛选", "Theme Tone"),
                 selection: Binding(
@@ -724,7 +767,7 @@ public struct SettingsView: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(model.filteredCommunityThemes.prefix(80).enumerated()), id: \.element.name) { idx, theme in
+                    ForEach(Array(model.filteredCommunityThemes.enumerated()), id: \.element.name) { idx, theme in
                         let isSelected: Bool = {
                             if case let .ghostty(name) = model.activeSelection {
                                 return name == theme.name
@@ -733,32 +776,27 @@ public struct SettingsView: View {
                         }()
                         Button {
                             onSelectTheme(.ghostty(theme.name))
-                            model.statusMessage = "已应用主题：\(theme.name)"
+                            model.statusMessage = L10n.s("已应用主题：\(theme.name)", "Applied theme: \(theme.name)")
                         } label: {
                             communityThemeRow(theme, isSelected: isSelected)
                         }
                         .buttonStyle(.plain)
 
-                        if idx < min(80, model.filteredCommunityThemes.count) - 1 {
+                        if idx < model.filteredCommunityThemes.count - 1 {
                             Divider()
                                 .padding(.leading, 56)
                         }
                     }
 
-                    if model.filteredCommunityThemes.count > 80 {
-                        Text("还有 \(model.filteredCommunityThemes.count - 80) 套主题，请输入关键词筛选")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 10)
-                    } else if model.filteredCommunityThemes.isEmpty {
-                        Text("没有匹配的社区主题")
+                    if model.filteredCommunityThemes.isEmpty {
+                        Text(L10n.s("没有匹配的内置主题", "No matching built-in themes"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 16)
                     }
                 }
             }
-            .frame(maxHeight: 280)
+            .frame(height: 320)
         }
     }
 
@@ -1102,23 +1140,102 @@ public struct SettingsView: View {
             .pickerStyle(.menu)
         }
 
-        Section("通知") {
+        Section {
             Toggle(
                 isOn: Binding(
                     get: { !model.config.disableNotifications },
                     set: { enabled in
                         onUpdateConfig { $0.disableNotifications = !enabled }
-                        model.statusMessage = enabled ? "已启用桌面通知" : "已关闭桌面通知"
+                        model.statusMessage = enabled
+                            ? L10n.s("已启用桌面与应用内通知", "Notifications enabled")
+                            : L10n.s("已关闭通知提醒", "Notifications disabled")
                     }
                 )
             ) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("启用桌面通知")
-                    Text("当 Agent 完成任务或进入 waiting 状态时发送 macOS 通知")
-                        .font(.caption)
+                    Text(L10n.s("启用通知提醒", "Enable Notifications"))
+                    Text(L10n.s(
+                        "当后台 Agent 完成任务或等待确认时，同时弹出应用内毛玻璃横幅与 macOS 系统通知",
+                        "Shows an in-app frosted banner and macOS notification when a background agent finishes or waits"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            LabeledContent(L10n.s("系统通知权限", "macOS Permission")) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(notificationStatusColor(model.notificationAuthStatus))
+                        .frame(width: 7, height: 7)
+                    Text(notificationStatusLabel(model.notificationAuthStatus))
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
             }
+
+            HStack(spacing: 8) {
+                Button(
+                    model.isSendingTestNotification
+                        ? L10n.s("发送中…", "Sending…")
+                        : L10n.s("发送测试通知", "Send Test Notification")
+                ) {
+                    model.isSendingTestNotification = true
+                    model.errorMessage = nil
+                    Task { @MainActor in
+                        let (systemDelivered, status) = await onSendTestNotification()
+                        model.notificationAuthStatus = status
+                        model.isSendingTestNotification = false
+                        if systemDelivered {
+                            model.statusMessage = L10n.s(
+                                "已发送测试通知（应用内横幅 + 系统通知）",
+                                "Test notification sent (in-app banner + macOS alert)"
+                            )
+                        } else {
+                            model.statusMessage = L10n.s(
+                                "已弹出应用内毛玻璃横幅（系统通知当前未启用或受限于权限）",
+                                "In-app frosted banner shown (macOS alert disabled or unauthorized)"
+                            )
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isSendingTestNotification)
+
+                Button(L10n.s("打开系统通知设置", "Open System Notification Settings")) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+        } header: {
+            Text(L10n.s("通知", "Notifications"))
+        } footer: {
+            Text(L10n.s(
+                "本地自签构建重装后可能需要在系统设置里重新开启横幅通知；应用内毛玻璃悬浮横幅不受系统权限影响，随时可用。",
+                "Ad-hoc local rebuilds may require re-enabling macOS banner alerts in System Settings; in-app frosted banners always work."
+            ))
+        }
+    }
+
+    private func notificationStatusLabel(_ status: NotificationAuthorizationSummary) -> String {
+        switch status {
+        case .authorized: L10n.s("已授权", "Authorized")
+        case .denied: L10n.s("已拒绝（仅应用内横幅生效）", "Denied (in-app banner only)")
+        case .notDetermined: L10n.s("未请求授权", "Not Requested")
+        case .provisional: L10n.s("临时授权", "Provisional")
+        case .unavailable: L10n.s("不可用", "Unavailable")
+        }
+    }
+
+    private func notificationStatusColor(_ status: NotificationAuthorizationSummary) -> Color {
+        switch status {
+        case .authorized: .green
+        case .provisional: .blue
+        case .notDetermined: .orange
+        case .denied: .red
+        case .unavailable: .gray
         }
     }
 
@@ -1393,6 +1510,144 @@ public struct SettingsView: View {
             ))
         }
 
+        Section {
+            TextField(
+                L10n.s("手机可访问地址", "Reachable Hub URL"),
+                text: $model.pairingURL,
+                prompt: Text("https://node.example.ts.net:7420")
+            )
+            SecureField(
+                L10n.s("访问令牌", "Access Token"),
+                text: $model.pairingToken,
+                prompt: Text(L10n.s("必填，需与后端 token 一致", "Required, must match server token"))
+            )
+            TextField(
+                L10n.s("设备显示名", "Device Name"),
+                text: $model.pairingName,
+                prompt: Text("mini")
+            )
+            TextField(
+                L10n.s("QUIC 端口（可选）", "QUIC Port (Optional)"),
+                text: $model.pairingQuicPort,
+                prompt: Text("7421")
+            )
+
+            let parsedQuicPort = Int(model.pairingQuicPort.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { (1 ... 65535).contains($0) ? $0 : nil }
+            let pairingPayload = PairingPayload(
+                url: model.pairingURL,
+                token: model.pairingToken,
+                name: model.pairingName,
+                quicPort: parsedQuicPort
+            )
+            let pairingURI = PairingURIHelper.buildURI(from: pairingPayload)
+
+            HStack(spacing: 8) {
+                Button(
+                    model.showPairingQRCode
+                        ? L10n.s("隐藏二维码", "Hide QR Code")
+                        : L10n.s("显示配对二维码", "Show Pairing QR Code")
+                ) {
+                    model.showPairingQRCode.toggle()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(pairingURI == nil)
+
+                if let uri = pairingURI {
+                    Button(L10n.s("复制配对链接", "Copy Pairing Link")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(uri.absoluteString, forType: .string)
+                        model.errorMessage = nil
+                        model.statusMessage = L10n.s("已复制 siligo://pair 配对链接", "Copied siligo://pair link")
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Spacer()
+            }
+
+            if model.showPairingQRCode,
+               let uri = pairingURI,
+               let qrImage = PairingURIHelper.generateQRCodeImage(for: uri.absoluteString, dimension: 200)
+            {
+                VStack(spacing: 8) {
+                    Image(nsImage: qrImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 184, height: 184)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.white)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75)
+                        )
+                    Text(L10n.s(
+                        "用 iPhone 系统相机扫描，点击横幅即可打开 SiliGo 自动导入连接配置",
+                        "Scan with iPhone Camera to open SiliGo and import this connection automatically"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                SecureField(
+                    L10n.s("导入配对链接 (siligo://pair…)", "Import Pairing URI (siligo://pair…)"),
+                    text: $model.importPairingURIInput
+                )
+                Button(L10n.s("导入并保存", "Import & Save")) {
+                    guard let imported = PairingURIHelper.parse(model.importPairingURIInput) else {
+                        model.errorMessage = L10n.s(
+                            "配对链接格式无效，需为 siligo://pair?url=…&token=…",
+                            "Invalid pairing URI; expected siligo://pair?url=…&token=…"
+                        )
+                        model.statusMessage = nil
+                        return
+                    }
+                    let quicAddr = PairingURIHelper.buildQuicAddr(fromURL: imported.url, quicPort: imported.quicPort) ?? ""
+                    model.axonURL = imported.url
+                    model.axonToken = imported.token
+                    if !quicAddr.isEmpty {
+                        model.axonQuicAddr = quicAddr
+                    }
+                    model.pairingURL = imported.url
+                    model.pairingToken = imported.token
+                    model.pairingName = imported.name
+                    model.pairingQuicPort = imported.quicPort.map(String.init) ?? ""
+                    model.importPairingURIInput = ""
+                    onUpdateConfig { cfg in
+                        cfg.axonURL = imported.url
+                        cfg.axonToken = imported.token
+                        if !quicAddr.isEmpty {
+                            cfg.axonQuicAddr = quicAddr
+                        }
+                    }
+                    model.errorMessage = nil
+                    model.statusMessage = L10n.s(
+                        "已导入「\(imported.name)」并保存到 Axon 配置",
+                        "Imported “\(imported.name)” and saved to Axon config"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.importPairingURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        } header: {
+            Text(L10n.s("配对 SiliGo iOS（扫码连接）", "Pair SiliGo iOS (QR Code)"))
+        } footer: {
+            Text(L10n.s(
+                "二维码默认隐藏以免录屏泄露令牌。也可直接粘贴 `axon pair` 生成的 siligo://pair 链接导入到 Nekox。",
+                "QR code stays hidden by default to protect credentials during screen sharing. You can also paste a siligo://pair URI from `axon pair`."
+            ))
+        }
+
         Section("SiliGo Hub 同步") {
             TextField(
                 "服务地址",
@@ -1519,7 +1774,9 @@ public final class SettingsWindowController: NSWindowController {
         onSelectTheme: @escaping (ThemeSelection) -> Void,
         onUpdateConfig: @escaping (@escaping (inout NekoxConfig) -> Void) -> Void,
         onOpenConfigFile: @escaping () -> Void,
-        onRevealConfigFile: @escaping () -> Void
+        onRevealConfigFile: @escaping () -> Void,
+        onFetchNotificationStatus: @escaping () async -> NotificationAuthorizationSummary = { .unavailable },
+        onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) }
     ) {
         let initialSize = NSSize(width: 740, height: 540)
         let window = NSWindow(
@@ -1543,9 +1800,13 @@ public final class SettingsWindowController: NSWindowController {
             onSelectTheme: onSelectTheme,
             onUpdateConfig: onUpdateConfig,
             onOpenConfigFile: onOpenConfigFile,
-            onRevealConfigFile: onRevealConfigFile
+            onRevealConfigFile: onRevealConfigFile,
+            onFetchNotificationStatus: onFetchNotificationStatus,
+            onSendTestNotification: onSendTestNotification
         )
         let hosting = NSHostingView(rootView: rootView)
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.sizingOptions = []
         hosting.safeAreaRegions = []
         window.contentView = hosting

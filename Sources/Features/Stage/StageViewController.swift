@@ -643,6 +643,226 @@ private final class ReconnectingPillView: NSView {
     }
 }
 
+private final class NotificationToastView: NSView {
+    private let effectView = NSVisualEffectView()
+    private let tintView = NSView()
+    private let statusDot = NSView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let closeButton = NSButton()
+    private var dismissTask: Task<Void, Never>?
+    private var animationGeneration: UInt64 = 0
+    private var currentEvent: NotificationEvent?
+    var onClick: ((String) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.masksToBounds = false
+        layer?.zPosition = 70
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOffset = CGSize(width: 0, height: -4)
+        layer?.shadowRadius = 14
+        layer?.shadowOpacity = 0.24
+
+        effectView.material = .hudWindow
+        effectView.blendingMode = .withinWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 12
+        effectView.layer?.masksToBounds = true
+        effectView.layer?.borderWidth = 0.75
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+
+        tintView.wantsLayer = true
+        tintView.translatesAutoresizingMaskIntoConstraints = false
+
+        statusDot.wantsLayer = true
+        statusDot.layer?.cornerRadius = 4
+        statusDot.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        bodyLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+        bodyLabel.maximumNumberOfLines = 2
+        bodyLabel.cell?.truncatesLastVisibleLine = true
+        bodyLabel.lineBreakMode = .byTruncatingTail
+        bodyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let textStack = NSStackView(views: [titleLabel, bodyLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        closeButton.bezelStyle = .inline
+        closeButton.isBordered = false
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss")
+        closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+        closeButton.target = self
+        closeButton.action = #selector(handleClose)
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let rowStack = NSStackView(views: [statusDot, textStack, closeButton])
+        rowStack.orientation = .horizontal
+        rowStack.alignment = .top
+        rowStack.spacing = 8
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(effectView)
+        effectView.addSubview(tintView)
+        effectView.addSubview(rowStack)
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(handleCardClick))
+        effectView.addGestureRecognizer(click)
+
+        NSLayoutConstraint.activate([
+            effectView.topAnchor.constraint(equalTo: topAnchor),
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            tintView.topAnchor.constraint(equalTo: effectView.topAnchor),
+            tintView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            tintView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            tintView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+
+            statusDot.widthAnchor.constraint(equalToConstant: 8),
+            statusDot.heightAnchor.constraint(equalToConstant: 8),
+
+            closeButton.widthAnchor.constraint(equalToConstant: 18),
+            closeButton.heightAnchor.constraint(equalToConstant: 18),
+
+            rowStack.topAnchor.constraint(equalTo: effectView.topAnchor, constant: 10),
+            rowStack.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 12),
+            rowStack.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -10),
+            rowStack.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -10),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        if bounds.width > 1, bounds.height > 1 {
+            layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 12, cornerHeight: 12, transform: nil)
+        }
+    }
+
+    func applyTheme(palette: NekoxThemePalette) {
+        let border = palette.isDark
+            ? NSColor.white.withAlphaComponent(0.18)
+            : NSColor.black.withAlphaComponent(0.12)
+        effectView.layer?.borderColor = border.cgColor
+        tintView.layer?.backgroundColor = (
+            palette.isDark
+                ? palette.bgHeader.nsColor.withAlphaComponent(0.32)
+                : NSColor.white.withAlphaComponent(0.28)
+        ).cgColor
+        titleLabel.textColor = palette.textPrimary.nsColor
+        bodyLabel.textColor = palette.textSecondary.nsColor
+        closeButton.contentTintColor = palette.textSecondary.nsColor
+        if let reason = currentEvent?.reason {
+            let dotColor = reason == .waiting ? palette.stateWaiting.nsColor : palette.stateDone.nsColor
+            statusDot.layer?.backgroundColor = dotColor.cgColor
+        }
+    }
+
+    func present(event: NotificationEvent, palette: NekoxThemePalette) {
+        currentEvent = event
+        titleLabel.stringValue = event.title
+        bodyLabel.stringValue = event.body
+        applyTheme(palette: palette)
+
+        dismissTask?.cancel()
+        animationGeneration &+= 1
+        let gen = animationGeneration
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            layer?.removeAllAnimations()
+            alphaValue = 1.0
+            layer?.opacity = 1.0
+            layer?.transform = CATransform3DIdentity
+            isHidden = false
+        } else {
+            let wasHidden = isHidden
+            isHidden = false
+            alphaValue = 1.0
+            layer?.opacity = 1.0
+            layer?.transform = CATransform3DIdentity
+            if wasHidden {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0.0
+                fade.toValue = 1.0
+                fade.duration = 0.20
+                fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+                layer?.add(fade, forKey: "nekox.toast.opacity")
+
+                let slide = CABasicAnimation(keyPath: "transform.translation.y")
+                slide.fromValue = 10.0
+                slide.toValue = 0.0
+                slide.duration = 0.24
+                slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+                layer?.add(slide, forKey: "nekox.toast.slide")
+            }
+        }
+
+        dismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(5500))
+            guard !Task.isCancelled, let self, self.animationGeneration == gen else { return }
+            self.dismiss(animated: true)
+        }
+    }
+
+    func dismiss(animated: Bool) {
+        dismissTask?.cancel()
+        dismissTask = nil
+        animationGeneration &+= 1
+        let gen = animationGeneration
+
+        guard !isHidden else { return }
+        if !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            layer?.removeAllAnimations()
+            isHidden = true
+            alphaValue = 1.0
+            layer?.opacity = 1.0
+            return
+        }
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.16
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.animationGeneration == gen else { return }
+                self.isHidden = true
+                self.alphaValue = 1.0
+                self.layer?.opacity = 1.0
+            }
+        })
+    }
+
+    @objc private func handleClose() {
+        dismiss(animated: true)
+    }
+
+    @objc private func handleCardClick() {
+        let key = currentEvent?.itemKey ?? ""
+        dismiss(animated: true)
+        if !key.isEmpty {
+            onClick?(key)
+        }
+    }
+}
+
 private final class HoverLinkPillView: NSView {
     private let label = NSTextField(labelWithString: "")
 
@@ -801,12 +1021,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public var onCycleAppearance: (() -> Void)?
     public var onOpenThemePicker: (() -> Void)?
     public var onActiveTabChanged: ((ManagedTab?) -> Void)?
+    public var onNotificationToastClicked: ((String) -> Void)?
 
     private let headerContainer = WindowDragHeaderContainer()
     private var tabBarHost: NSHostingView<TabBarView>?
     private let stageHost = NSView()
     private let loadingOverlay = LoadingOverlayView()
     private let reconnectingPill = ReconnectingPillView()
+    private let notificationToast = NotificationToastView()
     private let hoverLinkPill = HoverLinkPillView()
     private let emptyPlaceholder = EmptyStagePlaceholderView()
     private let overlayHostView = NSView()
@@ -1113,9 +1335,18 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         emptyPlaceholder.applyPalette(palette)
         updateDividerColors(in: stageHost, color: .clear)
         hoverLinkPill.configure(url: currentHoverURL, palette: palette)
+        notificationToast.applyTheme(palette: palette)
         updateActivePaneStyles(animated: false)
         updateLoadingOverlay()
         refreshTabBar()
+    }
+
+    public func showNotificationToast(_ event: NotificationEvent) {
+        guard isViewLoaded else { return }
+        notificationToast.onClick = { [weak self] itemKey in
+            self?.onNotificationToastClicked?(itemKey)
+        }
+        notificationToast.present(event: event, palette: themeRegistry.activePalette)
     }
 
     public func refreshUI() {
@@ -1223,6 +1454,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         loadingOverlay.isHidden = true
         reconnectingPill.translatesAutoresizingMaskIntoConstraints = false
         reconnectingPill.isHidden = true
+        notificationToast.translatesAutoresizingMaskIntoConstraints = false
+        notificationToast.isHidden = true
         hoverLinkPill.translatesAutoresizingMaskIntoConstraints = false
         hoverLinkPill.isHidden = true
         emptyPlaceholder.translatesAutoresizingMaskIntoConstraints = false
@@ -1238,6 +1471,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
         view.addSubview(reconnectingPill)
+        view.addSubview(notificationToast)
         view.addSubview(hoverLinkPill)
         view.addSubview(overlayHostView)
 
@@ -1264,6 +1498,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
             reconnectingPill.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 10),
             reconnectingPill.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor, constant: -12),
+
+            notificationToast.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 12),
+            notificationToast.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor, constant: -12),
+            notificationToast.widthAnchor.constraint(greaterThanOrEqualToConstant: 230),
+            notificationToast.widthAnchor.constraint(lessThanOrEqualToConstant: 330),
 
             hoverLinkPill.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor, constant: 10),
             hoverLinkPill.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor, constant: -10),

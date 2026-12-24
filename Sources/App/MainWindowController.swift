@@ -287,6 +287,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.markActiveTabReadIfNeeded()
         }
 
+        stage.onNotificationToastClicked = { [weak self] itemKey in
+            guard !itemKey.isEmpty else { return }
+            self?.activateItemFromNotification(key: itemKey)
+        }
+
         notificationManager.onSelectItemKey = { [weak self] key in
             self?.activateItemFromNotification(key: key)
         }
@@ -316,13 +321,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let activeNotificationKey: String? = (self.focusZone == .terminal && NSApp.isActive)
                 ? (self.tabPool.activeTab?.itemKey ?? self.appState.activeKey)
                 : nil
-            _ = self.notificationManager.processSnapshots(
+            let events = self.notificationManager.processSnapshots(
                 snapshots,
                 hiddenStore: self.appState.hiddenStore,
                 isMuted: self.appState.notificationsMuted,
                 activeKey: activeNotificationKey,
                 isAppActive: NSApp.isActive
             )
+            if let latestEvent = events.last {
+                self.stageViewController.showNotificationToast(latestEvent)
+            }
             if closedDeadTabs || axonLayoutChanged {
                 self.stageViewController.refreshUI()
             }
@@ -1365,6 +1373,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         try? ConfigStore.save(self.appState.config, to: url)
                     }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
+                },
+                onFetchNotificationStatus: { [weak self] in
+                    guard let self else { return .unavailable }
+                    return await self.notificationManager.fetchAuthorizationStatus()
+                },
+                onSendTestNotification: { [weak self] in
+                    guard let self else { return (false, .unavailable) }
+                    let result = await self.notificationManager.sendTestNotification()
+                    self.stageViewController.showNotificationToast(result.event)
+                    return (result.systemDelivered, result.status)
                 }
             )
             self.settingsViewModel = model
