@@ -319,78 +319,40 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 )
         } else if isRaisedGlass {
             content
-                .background {
-                    ZStack {
-                        shape.fill(
-                            LinearGradient(
-                                colors: palette.isDark
-                                    ? [
-                                        palette.borderFocusSidebar.swiftUIColor.opacity(0.38),
-                                        palette.borderFocusSidebar.swiftUIColor.opacity(0.20),
-                                    ]
-                                    : [
-                                        Color.white.opacity(0.94),
-                                        palette.borderFocusSidebar.swiftUIColor.opacity(0.14),
-                                    ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                .background(
+                    shape.fill(
+                        LinearGradient(
+                            colors: palette.isDark
+                                ? [Color.white.opacity(0.22), Color.white.opacity(0.12)]
+                                : [Color.white.opacity(0.96), Color.white.opacity(0.84)],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        shape.fill(
-                            palette.isDark
-                                ? LinearGradient(
-                                    colors: [Color.white.opacity(0.14), .clear],
-                                    startPoint: .top,
-                                    endPoint: .center
-                                )
-                                : LinearGradient(
-                                    colors: [
-                                        palette.borderFocusSidebar.swiftUIColor.opacity(0.08),
-                                        palette.borderFocusSidebar.swiftUIColor.opacity(0.08),
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                        )
-                    }
-                }
+                    )
+                )
                 .overlay(
                     shape.strokeBorder(
                         LinearGradient(
                             colors: palette.isDark
-                                ? [
-                                    Color.white.opacity(0.45),
-                                    palette.borderFocusSidebar.swiftUIColor.opacity(0.75),
-                                    palette.borderFocusSidebar.swiftUIColor.opacity(0.45),
-                                ]
-                                : [
-                                    Color.white.opacity(0.98),
-                                    palette.borderFocusSidebar.swiftUIColor.opacity(0.50),
-                                    palette.borderFocusSidebar.swiftUIColor.opacity(0.68),
-                                ],
+                                ? [Color.white.opacity(0.38), Color.white.opacity(0.14), Color.black.opacity(0.34)]
+                                : [Color.white.opacity(1.0), Color.white.opacity(0.65), Color.black.opacity(0.10)],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                        lineWidth: 1.1
+                        lineWidth: 1.0
                     )
                 )
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.45 : 0.08),
-                    radius: 1.5,
+                    color: Color.black.opacity(palette.isDark ? 0.42 : 0.08),
+                    radius: 2,
                     x: 0,
                     y: 1
                 )
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.36 : 0.10),
-                    radius: 8,
+                    color: Color.black.opacity(palette.isDark ? 0.32 : 0.12),
+                    radius: 9,
                     x: 0,
                     y: 4
-                )
-                .shadow(
-                    color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.38 : 0.24),
-                    radius: 10,
-                    x: 0,
-                    y: 3
                 )
                 .scaleEffect(reduceMotion ? 1.0 : 1.016)
                 .offset(y: reduceMotion ? 0 : -1)

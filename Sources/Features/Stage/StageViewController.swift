@@ -144,6 +144,7 @@ private final class SplitPaneContainerView: NSView {
     private let neonBorderLayer = CAShapeLayer()
     private let reflowCurtain = ReflowCurtainView()
     var onMouseDown: ((UUID) -> Void)?
+    var ownsContentView: Bool { contentView.superview === clipView }
 
     init(paneID: UUID, contentView: NSView) {
         self.paneID = paneID
@@ -252,6 +253,7 @@ private final class SinglePaneCardView: NSView {
     private let clipView = NSView()
     private let neonBorderLayer = CAShapeLayer()
     private let reflowCurtain = ReflowCurtainView()
+    var ownsContentView: Bool { contentView.superview === clipView }
 
     init(frame: NSRect = .zero, contentView: NSView) {
         self.contentView = contentView
@@ -1576,7 +1578,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 let card: SinglePaneCardView
                 if let existing = singlePaneCards[slot.id],
                    existing.contentView === contentView,
-                   existing.contentView.superview === existing
+                   existing.ownsContentView
                 {
                     // Keep the live Metal surface mounted across tab switches & preview promotion (zero flash).
                     card = existing
@@ -2662,7 +2664,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             let container: SplitPaneContainerView
             if let existing = dockedPaneContainers[paneID],
                existing.contentView === contentView,
-               existing.contentView.superview === existing
+               existing.ownsContentView
             {
                 container = existing
             } else {
@@ -2707,7 +2709,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             let container: SplitPaneContainerView
             if let existing = paneContainers[paneID],
                existing.contentView === contentView,
-               existing.contentView.superview === existing
+               existing.ownsContentView
             {
                 container = existing
             } else {
@@ -2753,7 +2755,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             let container: SplitPaneContainerView
             if let existing = tmuxPaneContainers[containerKey],
                existing.contentView === contentView,
-               existing.contentView.superview === existing
+               existing.ownsContentView
             {
                 container = existing
             } else {
@@ -2877,7 +2879,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
         var deadIDs: [UUID] = []
         for (slotID, card) in singlePaneCards {
-            if !liveSlotIDs.contains(slotID) || card.contentView.superview !== card {
+            if !liveSlotIDs.contains(slotID) || !card.ownsContentView {
                 card.removeFromSuperview()
                 deadIDs.append(slotID)
             }
