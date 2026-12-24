@@ -69,6 +69,7 @@ public final class SidebarChromeState {
 public struct SidebarContextActions {
     public var onOpenItemInBackground: (AgentItem) -> Void
     public var onTogglePinItem: (AgentItem) -> Void
+    public var onTogglePersistItem: (AgentItem) -> Void
     public var onRenameItem: (AgentItem) -> Void
     public var onCopyItemID: (AgentItem) -> Void
     public var onToggleHideItem: (AgentItem) -> Void
@@ -79,6 +80,7 @@ public struct SidebarContextActions {
     public init(
         onOpenItemInBackground: @escaping (AgentItem) -> Void = { _ in },
         onTogglePinItem: @escaping (AgentItem) -> Void = { _ in },
+        onTogglePersistItem: @escaping (AgentItem) -> Void = { _ in },
         onRenameItem: @escaping (AgentItem) -> Void = { _ in },
         onCopyItemID: @escaping (AgentItem) -> Void = { _ in },
         onToggleHideItem: @escaping (AgentItem) -> Void = { _ in },
@@ -88,6 +90,7 @@ public struct SidebarContextActions {
     ) {
         self.onOpenItemInBackground = onOpenItemInBackground
         self.onTogglePinItem = onTogglePinItem
+        self.onTogglePersistItem = onTogglePersistItem
         self.onRenameItem = onRenameItem
         self.onCopyItemID = onCopyItemID
         self.onToggleHideItem = onToggleHideItem
@@ -1020,6 +1023,18 @@ public struct SidebarView: View {
                 projected.isPinned ? L10n.s("取消置顶", "Unpin") : L10n.s("置顶", "Pin"),
                 systemImage: projected.isPinned ? "pin.slash" : "pin"
             )
+        }
+        if item.canPersist {
+            Button {
+                contextActions.onTogglePersistItem(item)
+            } label: {
+                Label(
+                    item.persisted
+                        ? L10n.s("取消持久化", "Disable Persistence")
+                        : L10n.s("持久化（重启自动恢复）", "Persist Across Reboot"),
+                    systemImage: item.persisted ? "bookmark.slash" : "bookmark.fill"
+                )
+            }
         }
         Button {
             contextActions.onRenameItem(item)

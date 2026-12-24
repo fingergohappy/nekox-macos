@@ -595,6 +595,11 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var ctxPct: Int
     public var screenHash: String
     public var pinned: Bool
+    public var persisted: Bool
+
+    public var canPersist: Bool {
+        isAxonBacked && provider.isAgent
+    }
 
     public init(
         key: String,
@@ -607,7 +612,8 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         summary: String = "",
         ctxPct: Int = -1,
         screenHash: String = "",
-        pinned: Bool = false
+        pinned: Bool = false,
+        persisted: Bool = false
     ) {
         self.key = key
         self.pane = pane
@@ -620,6 +626,7 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         self.ctxPct = ctxPct
         self.screenHash = screenHash
         self.pinned = pinned
+        self.persisted = persisted
     }
 }
 

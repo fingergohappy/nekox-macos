@@ -248,31 +248,43 @@ public actor AxonControlClient {
         emitProjection()
     }
 
+    public func listPersistedAgents() async throws -> [AxonPersistedAgent] {
+        try await getJSON(AxonPersistedAgentsResponse.self, pathAndQuery: "/v1/persisted").agents
+    }
+
     public func patchPane(
         paneKey: String,
         windowName: String? = nil,
         displayName: String? = nil,
-        pinned: Bool? = nil
+        pinned: Bool? = nil,
+        persisted: Bool? = nil
     ) async throws {
         let k = Self.escapePathSegment(paneKey)
         let data = try await sendJSON(
             method: "PATCH",
             pathAndQuery: "/v1/panes/\(k)",
-            body: AxonPatchPaneRequest(windowName: windowName, displayName: displayName, pinned: pinned)
+            body: AxonPatchPaneRequest(
+                windowName: windowName,
+                displayName: displayName,
+                pinned: pinned,
+                persisted: persisted
+            )
         )
         if let resp = try? JSONDecoder().decode(AxonPatchPaneResponse.self, from: data) {
             projector.patchPaneLocal(
                 paneKey: resp.paneKey,
                 windowName: resp.windowName,
                 displayName: resp.displayName,
-                pinned: resp.pinned
+                pinned: resp.pinned,
+                persisted: resp.persisted
             )
         } else {
             projector.patchPaneLocal(
                 paneKey: paneKey,
                 windowName: windowName,
                 displayName: displayName,
-                pinned: pinned
+                pinned: pinned,
+                persisted: persisted
             )
         }
         emitProjection()

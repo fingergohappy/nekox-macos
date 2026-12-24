@@ -303,7 +303,52 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var quotaText: String
     public var quotaPct: Int32
     public var pinned: Bool
+    public var persisted: Bool
     public var attached: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case key, backend, paneId, instanceId, session, windowId, windowIndex, windowName
+        case paneIndex, windowPaneCount, panePid, paneTty, fgCommand, cwd, title
+        case provider, state, unreadDone, doneRev, readThrough, hookMsg
+        case displayName, dirName, summary, ctxPct, modelId, modelLabel, quotaText, quotaPct
+        case pinned, persisted, attached
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.key = try c.decode(String.self, forKey: .key)
+        self.backend = try c.decodeIfPresent(AxonPaneBackend.self, forKey: .backend) ?? .native
+        self.paneId = try c.decode(String.self, forKey: .paneId)
+        self.instanceId = try c.decodeIfPresent(String.self, forKey: .instanceId)
+        self.session = try c.decode(String.self, forKey: .session)
+        self.windowId = try c.decode(String.self, forKey: .windowId)
+        self.windowIndex = try c.decodeIfPresent(UInt32.self, forKey: .windowIndex) ?? 0
+        self.windowName = try c.decodeIfPresent(String.self, forKey: .windowName) ?? ""
+        self.paneIndex = try c.decodeIfPresent(UInt32.self, forKey: .paneIndex) ?? 0
+        self.windowPaneCount = try c.decodeIfPresent(UInt32.self, forKey: .windowPaneCount) ?? 1
+        self.panePid = try c.decodeIfPresent(UInt32.self, forKey: .panePid) ?? 0
+        self.paneTty = try c.decodeIfPresent(String.self, forKey: .paneTty) ?? ""
+        self.fgCommand = try c.decodeIfPresent(String.self, forKey: .fgCommand) ?? ""
+        self.cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.provider = try c.decodeIfPresent(AgentProvider.self, forKey: .provider) ?? .shell
+        self.state = try c.decodeIfPresent(AgentState.self, forKey: .state) ?? .idle
+        self.unreadDone = try c.decodeIfPresent(Bool.self, forKey: .unreadDone) ?? false
+        self.doneRev = try c.decodeIfPresent(UInt64.self, forKey: .doneRev) ?? 0
+        self.readThrough = try c.decodeIfPresent(UInt64.self, forKey: .readThrough) ?? 0
+        self.hookMsg = try c.decodeIfPresent(String.self, forKey: .hookMsg) ?? ""
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.dirName = try c.decodeIfPresent(String.self, forKey: .dirName) ?? ""
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.ctxPct = try c.decodeIfPresent(Int32.self, forKey: .ctxPct) ?? -1
+        self.modelId = try c.decodeIfPresent(String.self, forKey: .modelId) ?? ""
+        self.modelLabel = try c.decodeIfPresent(String.self, forKey: .modelLabel) ?? ""
+        self.quotaText = try c.decodeIfPresent(String.self, forKey: .quotaText) ?? ""
+        self.quotaPct = try c.decodeIfPresent(Int32.self, forKey: .quotaPct) ?? -1
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.persisted = try c.decodeIfPresent(Bool.self, forKey: .persisted) ?? false
+        self.attached = try c.decodeIfPresent(Bool.self, forKey: .attached) ?? false
+    }
 
     public init(
         key: String,
@@ -336,6 +381,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         quotaText: String = "",
         quotaPct: Int32 = -1,
         pinned: Bool = false,
+        persisted: Bool = false,
         attached: Bool = false
     ) {
         self.key = key
@@ -368,6 +414,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.quotaText = quotaText
         self.quotaPct = quotaPct
         self.pinned = pinned
+        self.persisted = persisted
         self.attached = attached
     }
 
@@ -421,7 +468,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             summary: summary,
             ctxPct: Int(ctxPct),
             screenHash: "",
-            pinned: pinned
+            pinned: pinned,
+            persisted: persisted
         )
     }
 }
@@ -612,8 +660,39 @@ public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
     public var paneKey: String
     public var displayName: String
     public var pinned: Bool
+    public var persisted: Bool
     public var windowName: String
     public var session: String
+
+    enum CodingKeys: String, CodingKey {
+        case paneKey, displayName, pinned, persisted, windowName, session
+    }
+
+    public init(
+        paneKey: String,
+        displayName: String = "",
+        pinned: Bool = false,
+        persisted: Bool = false,
+        windowName: String = "",
+        session: String = ""
+    ) {
+        self.paneKey = paneKey
+        self.displayName = displayName
+        self.pinned = pinned
+        self.persisted = persisted
+        self.windowName = windowName
+        self.session = session
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.paneKey = try c.decode(String.self, forKey: .paneKey)
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.persisted = try c.decodeIfPresent(Bool.self, forKey: .persisted) ?? false
+        self.windowName = try c.decodeIfPresent(String.self, forKey: .windowName) ?? ""
+        self.session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+    }
 }
 
 public struct AxonWindowRenamedEvent: Codable, Sendable, Equatable {
@@ -682,11 +761,18 @@ public struct AxonPatchPaneRequest: Encodable, Sendable, Equatable {
     public var windowName: String?
     public var displayName: String?
     public var pinned: Bool?
+    public var persisted: Bool?
 
-    public init(windowName: String? = nil, displayName: String? = nil, pinned: Bool? = nil) {
+    public init(
+        windowName: String? = nil,
+        displayName: String? = nil,
+        pinned: Bool? = nil,
+        persisted: Bool? = nil
+    ) {
         self.windowName = windowName
         self.displayName = displayName
         self.pinned = pinned
+        self.persisted = persisted
     }
 }
 
@@ -695,6 +781,60 @@ public struct AxonPatchPaneResponse: Codable, Sendable, Equatable {
     public var windowName: String
     public var displayName: String
     public var pinned: Bool
+    public var persisted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case paneKey, windowName, displayName, pinned, persisted
+    }
+
+    public init(
+        paneKey: String,
+        windowName: String = "",
+        displayName: String = "",
+        pinned: Bool = false,
+        persisted: Bool = false
+    ) {
+        self.paneKey = paneKey
+        self.windowName = windowName
+        self.displayName = displayName
+        self.pinned = pinned
+        self.persisted = persisted
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.paneKey = try c.decode(String.self, forKey: .paneKey)
+        self.windowName = try c.decodeIfPresent(String.self, forKey: .windowName) ?? ""
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.persisted = try c.decodeIfPresent(Bool.self, forKey: .persisted) ?? false
+    }
+}
+
+public struct AxonPersistedAgent: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { paneKey }
+    public var paneKey: String
+    public var hostId: String
+    public var sessionName: String
+    public var windowId: String
+    public var windowName: String
+    public var windowIndex: UInt32
+    public var displayName: String
+    public var pinned: Bool
+    public var provider: String
+    public var nativeSessionId: String
+    public var cwd: String
+    public var resumeCommand: String
+    public var state: String
+    public var updatedAt: String
+}
+
+public struct AxonPersistedAgentsResponse: Codable, Sendable, Equatable {
+    public var agents: [AxonPersistedAgent]
+
+    public init(agents: [AxonPersistedAgent] = []) {
+        self.agents = agents
+    }
 }
 
 public struct AxonSplitPaneRequest: Encodable, Sendable, Equatable {
@@ -1363,6 +1503,7 @@ public struct AxonTopologyProjector: Sendable {
             else { return false }
             pane.displayName = payload.displayName
             pane.pinned = payload.pinned
+            pane.persisted = payload.persisted
             pane.windowName = payload.windowName
             pane.session = payload.session
             panesByKey[payload.paneKey] = pane
@@ -1420,7 +1561,8 @@ public struct AxonTopologyProjector: Sendable {
         paneKey: String,
         windowName: String? = nil,
         displayName: String? = nil,
-        pinned: Bool? = nil
+        pinned: Bool? = nil,
+        persisted: Bool? = nil
     ) {
         guard var pane = panesByKey[paneKey] else { return }
         if let displayName {
@@ -1437,6 +1579,9 @@ public struct AxonTopologyProjector: Sendable {
         }
         if let pinned {
             pane.pinned = pinned
+        }
+        if let persisted {
+            pane.persisted = persisted
         }
         panesByKey[paneKey] = pane
     }

@@ -1682,6 +1682,138 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.session, "release")
     }
 
+    func testAxonPersistenceDecodingEncodingAndMetaSync() throws {
+        // 1) Old node omitting `persisted` decodes safely to `false`.
+        let legacyPaneJSON = """
+        {"key":"alpha:p-old","backend":"native","paneId":"p-old","session":"work","windowId":"w-1","provider":"claude","state":"idle"}
+        """
+        let legacyPane = try JSONDecoder().decode(AxonPaneSummary.self, from: Data(legacyPaneJSON.utf8))
+        XCTAssertFalse(legacyPane.persisted)
+
+        // 2) Modern node with `persisted: true` decodes cleanly and maps to AgentItem.
+        let persistedPaneJSON = """
+        {"key":"alpha:p-pers","backend":"native","paneId":"p-pers","session":"work","windowId":"w-2","provider":"agy","state":"running","persisted":true}
+        """
+        let persistedPane = try JSONDecoder().decode(AxonPaneSummary.self, from: Data(persistedPaneJSON.utf8))
+        XCTAssertTrue(persistedPane.persisted)
+        XCTAssertTrue(persistedPane.toAgentItem(hostLabel: "alpha").persisted)
+        XCTAssertTrue(persistedPane.toAgentItem(hostLabel: "alpha").canPersist)
+
+        // 3) AxonPaneMetaEvent defaults `persisted` to `false` when omitted and decodes `true` when present.
+        let legacyMeta = try JSONDecoder().decode(
+            AxonPaneMetaEvent.self,
+            from: Data(#"{"paneKey":"alpha:p-old","displayName":"a","pinned":false,"windowName":"a","session":"work"}"#.utf8)
+        )
+        XCTAssertFalse(legacyMeta.persisted)
+
+        let activeMeta = try JSONDecoder().decode(
+            AxonPaneMetaEvent.self,
+            from: Data(#"{"paneKey":"alpha:p-old","displayName":"a","pinned":false,"persisted":true,"windowName":"a","session":"work"}"#.utf8)
+        )
+        XCTAssertTrue(activeMeta.persisted)
+
+        // 4) PATCH request encodes `persisted` and response defaults cleanly when omitted.
+        let patchData = try JSONEncoder().encode(AxonPatchPaneRequest(persisted: true))
+        let patchObj = try XCTUnwrap(JSONSerialization.jsonObject(with: patchData) as? [String: Any])
+        XCTAssertEqual(patchObj["persisted"] as? Bool, true)
+        XCTAssertEqual(patchObj.count, 1)
+
+        let patchResp = try JSONDecoder().decode(
+            AxonPatchPaneResponse.self,
+            from: Data(#"{"paneKey":"alpha:p-old","windowName":"a","displayName":"a","pinned":false,"persisted":true}"#.utf8)
+        )
+        XCTAssertTrue(patchResp.persisted)
+
+        let legacyPatchResp = try JSONDecoder().decode(
+            AxonPatchPaneResponse.self,
+            from: Data(#"{"paneKey":"alpha:p-old","windowName":"a","displayName":"a","pinned":false}"#.utf8)
+        )
+        XCTAssertFalse(legacyPatchResp.persisted)
+
+        // 5) WS `pane.meta` event updates projector state and propagates into snapshots.
+        var projector = AxonTopologyProjector()
+        projector.replace(with: AxonTopologyResponse(
+            latestSeq: 1,
+            hosts: [AxonHostSummary(id: "alpha", label: "alpha", online: true, snapshotComplete: true)],
+            sessions: [],
+            windows: [],
+            panes: [legacyPane]
+        ))
+        let metaEnvelope = try JSONDecoder().decode(
+            AxonEventEnvelope.self,
+            from: Data(#"{"seq":2,"ts":"2026-12-24T15:40:00Z","type":"pane.meta","payload":{"paneKey":"alpha:p-old","displayName":"alpha-claude","pinned":false,"persisted":true,"windowName":"alpha-claude","session":"work"}}"#.utf8)
+        )
+        projector.apply(metaEnvelope)
+        XCTAssertEqual(projector.panesByKey["alpha:p-old"]?.persisted, true)
+        let snapItem = try XCTUnwrap(projector.makeSnapshots().first?.items.first)
+        XCTAssertTrue(snapItem.persisted)
+
+        // 6) Optimistic local patch clears persisted cleanly.
+        projector.patchPaneLocal(paneKey: "alpha:p-old", persisted: false)
+        XCTAssertEqual(projector.panesByKey["alpha:p-old"]?.persisted, false)
+    }
+
+    @MainActor
+    func testAgentPersistenceEligibilityAndOptimisticRollback() async {
+        let axonAgent = AgentItem(
+            key: "alpha:p-agent",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-agent", session: "work", backendKind: .native),
+            provider: .claude,
+            state: .running,
+            displayName: "claude-agent",
+            persisted: false
+        )
+        let axonShell = AgentItem(
+            key: "alpha:p-shell",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-shell", session: "work", backendKind: .native),
+            provider: .shell,
+            state: .idle,
+            displayName: "zsh",
+            persisted: false
+        )
+        let tmuxAgent = AgentItem(
+            key: "alpha:%1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "%1", session: "work", backendKind: .tmux),
+            provider: .codex,
+            state: .idle,
+            displayName: "tmux-codex",
+            persisted: false
+        )
+
+        XCTAssertTrue(axonAgent.canPersist)
+        XCTAssertFalse(axonShell.canPersist)
+        XCTAssertFalse(tmuxAgent.canPersist)
+
+        let state = AppState(config: .defaults())
+        let hostCfg = HostConfig(id: "alpha", label: "alpha", local: false, ssh: "")
+        state.snapshots = [HostSnapshot(host: hostCfg, online: true, items: [axonAgent, axonShell, tmuxAgent])]
+
+        // Shell and tmux panes are rejected synchronously.
+        XCTAssertNil(state.togglePersisted(key: axonShell.key))
+        XCTAssertNil(state.togglePersisted(key: tmuxAgent.key))
+
+        // Optimistic toggle succeeds immediately and rolls back cleanly on server 409 error.
+        let errorExpectation = expectation(description: "error callback fired on 409")
+        var capturedError: String?
+        state.axonPersistPatchHandler = { _, _ in
+            throw AxonTransportError.httpStatus(code: 409, body: #"{"error":"conflict: only agent panes can be persisted"}"#)
+        }
+
+        let optimistic = state.togglePersisted(
+            key: axonAgent.key,
+            onError: { msg in
+                capturedError = msg
+                errorExpectation.fulfill()
+            }
+        )
+        XCTAssertEqual(optimistic, true)
+        XCTAssertEqual(state.snapshots.first?.items.first(where: { $0.key == axonAgent.key })?.persisted, true)
+
+        await fulfillment(of: [errorExpectation], timeout: 2.0)
+        XCTAssertEqual(state.snapshots.first?.items.first(where: { $0.key == axonAgent.key })?.persisted, false)
+        XCTAssertTrue(capturedError?.contains("only agent panes can be persisted") ?? false)
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",

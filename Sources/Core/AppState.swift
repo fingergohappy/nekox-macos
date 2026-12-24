@@ -12,6 +12,10 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
         hiddenReason != nil
     }
 
+    public var isPersisted: Bool {
+        item.persisted
+    }
+
     public init(
         item: AgentItem,
         hiddenReason: HiddenRuleKind? = nil,
@@ -146,6 +150,9 @@ public final class AppState {
 
     @ObservationIgnored
     public var axonPinPatchHandler: (@Sendable (String, Bool) async throws -> Void)?
+
+    @ObservationIgnored
+    public var axonPersistPatchHandler: (@Sendable (String, Bool) async throws -> Void)?
 
     @ObservationIgnored
     private var previewTask: Task<Void, Never>?
@@ -355,6 +362,30 @@ public final class AppState {
             }
         }
         return nil
+    }
+
+    private func setLocalAxonPersisted(key: String, persisted: Bool) {
+        var foundInAxon = false
+        for sIdx in axonSnapshots.indices {
+            for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
+                axonSnapshots[sIdx].items[iIdx].persisted = persisted
+                foundInAxon = true
+            }
+        }
+        if foundInAxon {
+            rebuildMergedSnapshots()
+            return
+        }
+        var updatedDirect = false
+        for sIdx in snapshots.indices {
+            for iIdx in snapshots[sIdx].items.indices where snapshots[sIdx].items[iIdx].key == key {
+                snapshots[sIdx].items[iIdx].persisted = persisted
+                updatedDirect = true
+            }
+        }
+        if updatedDirect {
+            onSnapshotsUpdated?(snapshots)
+        }
     }
 
     private func setLocalAxonPinned(key: String, pinned: Bool) {
@@ -809,6 +840,43 @@ public final class AppState {
     }
 
     // MARK: - State Mutations
+
+    @discardableResult
+    public func togglePersisted(
+        key: String,
+        onSuccess: (@MainActor (Bool) -> Void)? = nil,
+        onError: (@MainActor (String) -> Void)? = nil
+    ) -> Bool? {
+        guard let existing = item(forKey: key), existing.canPersist else {
+            return nil
+        }
+        let nextPersisted = !existing.persisted
+        setLocalAxonPersisted(key: key, persisted: nextPersisted)
+        if let patchHandler = axonPersistPatchHandler {
+            Task { @MainActor [weak self] in
+                do {
+                    try await patchHandler(key, nextPersisted)
+                    onSuccess?(nextPersisted)
+                } catch {
+                    self?.setLocalAxonPersisted(key: key, persisted: !nextPersisted)
+                    onError?(AxonControlClient.extractServerErrorMessage(from: error))
+                }
+            }
+        } else if let axonClient {
+            Task { @MainActor [weak self, axonClient] in
+                do {
+                    try await axonClient.patchPane(paneKey: key, persisted: nextPersisted)
+                    onSuccess?(nextPersisted)
+                } catch {
+                    self?.setLocalAxonPersisted(key: key, persisted: !nextPersisted)
+                    onError?(AxonControlClient.extractServerErrorMessage(from: error))
+                }
+            }
+        } else {
+            onSuccess?(nextPersisted)
+        }
+        return nextPersisted
+    }
 
     @discardableResult
     public func togglePinned(key: String, persist: Bool = true) throws -> Bool {

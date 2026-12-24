@@ -251,6 +251,14 @@ public struct AgentRowView: View {
                         .fixedSize()
                 }
 
+                if projected.isPersisted {
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(palette.stateDone.swiftUIColor.opacity(0.88))
+                        .fixedSize()
+                        .help(L10n.s("已开启持久化：重启后自动恢复此 Agent 对话", "Persisted: auto-restores this agent session after reboot"))
+                }
+
                 if item.state != .idle || item.unreadDone {
                     let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
                     AgentStatusGlyph(state: glyphState, palette: palette, size: 12)

@@ -2846,6 +2846,51 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     self.sidebarNav.sync(with: self.appState.projection)
                     self.refreshAllChrome()
                 },
+                onTogglePersistItem: { [weak self] item in
+                    guard let self else { return }
+                    let label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
+                    let result = self.appState.togglePersisted(
+                        key: item.key,
+                        onSuccess: { [weak self] persisted in
+                            guard let self else { return }
+                            self.sidebarNav.sync(with: self.appState.projection)
+                            self.refreshAllChrome()
+                            self.stageViewController.showNotificationToast(
+                                NotificationEvent(
+                                    itemKey: item.key,
+                                    title: persisted
+                                        ? L10n.s("已开启持久化", "Persistence Enabled")
+                                        : L10n.s("已取消持久化", "Persistence Disabled"),
+                                    body: persisted
+                                        ? L10n.s("\(label) · 重启后自动恢复", "\(label) · auto-restores after reboot")
+                                        : label,
+                                    reason: .unreadDone,
+                                    paneID: item.pane.paneID
+                                ),
+                                durationMs: 2200
+                            )
+                        },
+                        onError: { [weak self] message in
+                            guard let self else { return }
+                            self.sidebarNav.sync(with: self.appState.projection)
+                            self.refreshAllChrome()
+                            self.stageViewController.showNotificationToast(
+                                NotificationEvent(
+                                    itemKey: item.key,
+                                    title: L10n.s("持久化切换失败", "Failed to Update Persistence"),
+                                    body: message,
+                                    reason: .waiting,
+                                    paneID: item.pane.paneID
+                                ),
+                                durationMs: 3600
+                            )
+                        }
+                    )
+                    if result != nil {
+                        self.sidebarNav.sync(with: self.appState.projection)
+                        self.refreshAllChrome()
+                    }
+                },
                 onRenameItem: { [weak self] item in
                     self?.presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: item))))
                 },
