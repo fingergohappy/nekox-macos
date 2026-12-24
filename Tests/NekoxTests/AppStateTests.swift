@@ -321,7 +321,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(summary.workingItems.map(\.key), ["linux:%10"])
         XCTAssertEqual(summary.badgeText, "2")
         XCTAssertTrue(summary.isMuted)
-        XCTAssertTrue(summary.tooltip.contains("2 Pending"))
+        XCTAssertTrue(summary.tooltip.contains("2 Unread"))
         XCTAssertTrue(summary.tooltip.contains("1 Working"))
         XCTAssertTrue(summary.tooltip.contains("Muted"))
 

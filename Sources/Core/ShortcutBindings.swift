@@ -64,7 +64,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .openSearchPalette: "快速跳转"
         case .openGlobalSearch: "跨节点全局搜索"
         case .openSessionHistory: "历史会话与续聊"
-        case .openAttentionQueue: "待处理 Agent 浮动框"
+        case .openAttentionQueue: "未读 Agent 列表"
         case .shrinkSidebar: "收窄侧边栏"
         case .widenSidebar: "加宽侧边栏"
         case .resetSidebarWidth: "重置侧边栏宽度"
@@ -95,7 +95,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .openSearchPalette: L10n.s("快速跳转", "Quick Jump")
         case .openGlobalSearch: L10n.s("跨节点全局搜索", "Cluster Global Search")
         case .openSessionHistory: L10n.s("历史会话与续聊", "Session History & Resume")
-        case .openAttentionQueue: L10n.s("待处理 Agent 浮动框", "Pending Agents Queue")
+        case .openAttentionQueue: L10n.s("未读 Agent 列表", "Unread Agents Queue")
         case .shrinkSidebar: L10n.s("收窄侧边栏", "Narrow Sidebar")
         case .widenSidebar: L10n.s("加宽侧边栏", "Widen Sidebar")
         case .resetSidebarWidth: L10n.s("重置侧边栏宽度", "Reset Sidebar Width")

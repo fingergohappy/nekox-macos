@@ -121,7 +121,7 @@ public struct AttentionQueueView: View {
                     .foregroundStyle(palette.stateWaiting.swiftUIColor)
             }
 
-            Text(L10n.s("待处理 Agent", "Pending Agents"))
+            Text(L10n.s("未读 Agent", "Unread Agents"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
@@ -152,10 +152,10 @@ public struct AttentionQueueView: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 28))
                 .foregroundStyle(palette.stateDone.swiftUIColor)
-            Text(L10n.s("全部已处理", "All Caught Up"))
+            Text(L10n.s("全部已读", "All Caught Up"))
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
-            Text(L10n.s("当前没有等待确认或未读完成的 Agent", "No agents waiting for input or unread completions"))
+            Text(L10n.s("当前没有未读的 Agent", "No unread agents right now"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
         }

@@ -340,7 +340,7 @@ public struct SidebarView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help(L10n.s("待处理 Agent (⌘J)", "Pending Agents (⌘J)"))
+                        .help(L10n.s("未读 Agent (⌘J)", "Unread Agents (⌘J)"))
                         .fixedSize()
                     }
                 }
@@ -493,7 +493,7 @@ public struct SidebarView: View {
     ) -> some View {
         let trackShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return HStack(spacing: 0) {
-            kindSegmentButton(label: "All", active: isAllActive) {
+            kindSegmentButton(label: L10n.s("全部", "All"), active: isAllActive) {
                 if !appState.showBareShells {
                     onToggleBareShells()
                 }
@@ -609,7 +609,7 @@ public struct SidebarView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 statusFilterTab(
-                    label: "All",
+                    label: L10n.s("全部", "All"),
                     active: isAllActive,
                     accent: palette.borderFocusSidebar.swiftUIColor,
                     showsDot: false,
@@ -618,7 +618,7 @@ public struct SidebarView: View {
                     onFilterChange(.all)
                 }
                 statusFilterTab(
-                    label: "Pending",
+                    label: L10n.s("未读", "Unread"),
                     active: isPendingActive,
                     accent: palette.stateWaiting.swiftUIColor,
                     showsDot: attentionCount > 0 || isPendingActive,
@@ -627,7 +627,7 @@ public struct SidebarView: View {
                     onFilterChange(.attention)
                 }
                 statusFilterTab(
-                    label: "Working",
+                    label: L10n.s("运行中", "Working"),
                     active: isWorkingActive,
                     accent: palette.stateRunning.swiftUIColor,
                     showsDot: workingCount > 0 || isWorkingActive,

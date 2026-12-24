@@ -55,10 +55,19 @@ public struct StatusBarSummary: Equatable, Sendable {
 
     public var tooltip: String {
         var parts: [String] = []
-        if pendingCount > 0 { parts.append("\(pendingCount) Pending") }
+        if pendingCount > 0 { parts.append("\(pendingCount) Unread") }
         if workingCount > 0 { parts.append("\(workingCount) Working") }
         let status = parts.isEmpty ? "All Clear" : parts.joined(separator: " · ")
         return isMuted ? "Nekox · \(status) (Muted)" : "Nekox · \(status)"
+    }
+
+    @MainActor
+    public var localizedTooltip: String {
+        var parts: [String] = []
+        if pendingCount > 0 { parts.append("\(pendingCount) \(L10n.s("未读", "Unread"))") }
+        if workingCount > 0 { parts.append("\(workingCount) \(L10n.s("运行中", "Working"))") }
+        let status = parts.isEmpty ? L10n.s("全部已读", "All Clear") : parts.joined(separator: " · ")
+        return isMuted ? "Nekox · \(status) (\(L10n.s("已静音", "Muted")))" : "Nekox · \(status)"
     }
 }
 
@@ -252,7 +261,7 @@ public final class StatusBarController: NSObject {
     public func update(summary: StatusBarSummary) {
         popoverModel.summary = summary
         guard let button = statusItem?.button else { return }
-        button.toolTip = summary.tooltip
+        button.toolTip = summary.localizedTooltip
 
         if summary.pendingCount > 0 {
             let attr = NSMutableAttributedString(string: " ")
@@ -353,7 +362,7 @@ private struct StatusBarPopoverView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if !summary.pendingItems.isEmpty {
                             sectionBlock(
-                                title: L10n.s("待处理", "Pending"),
+                                title: L10n.s("未读", "Unread"),
                                 count: summary.pendingCount,
                                 tint: palette.stateWaiting.swiftUIColor,
                                 items: summary.pendingItems,
@@ -547,7 +556,7 @@ private struct StatusBarPopoverView: View {
             Text(L10n.s("全部 Agent 均已就绪", "All Agents Clear"))
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
-            Text(L10n.s("当前没有待回复或运行中的任务", "No pending or working tasks right now"))
+            Text(L10n.s("当前没有未读或运行中的任务", "No unread or working tasks right now"))
                 .font(.system(size: 11))
                 .foregroundStyle(palette.textMuted.swiftUIColor)
             Button(action: onShowWindow) {

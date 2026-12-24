@@ -38,6 +38,13 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             NSApp.mainMenu = self.makeMainMenu()
             self.updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
             self.updateMenuShortcuts(ShortcutRegistry(configMap: controller.appState.config.shortcuts))
+            self.statusBarController?.update(
+                summary: StatusBarController.makeSummary(
+                    from: controller.appState.projection,
+                    hiddenStore: controller.appState.hiddenStore,
+                    isMuted: controller.appState.notificationsMuted
+                )
+            )
         }
         self.mainWindowController = controller
 
@@ -330,7 +337,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         sessionHistory.target = self
         shortcutMenuItems[.openSessionHistory] = sessionHistory
         let pendingQueue = viewMenu.addItem(
-            withTitle: L10n.s("待处理 Agent", "Pending Agents"),
+            withTitle: L10n.s("未读 Agent", "Unread Agents"),
             action: #selector(openAttentionQueueAction(_:)),
             keyEquivalent: "j"
         )
