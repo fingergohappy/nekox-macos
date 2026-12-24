@@ -35,17 +35,32 @@ public struct NotificationEvaluator: Sendable {
     private struct SnapshotState: Sendable {
         var state: AgentState
         var unreadDone: Bool
+        var doneRev: UInt64 = 0
     }
 
     private var previousStates: [String: SnapshotState] = [:]
+    private var lastNotifiedDoneRev: [String: UInt64] = [:]
 
     public init() {}
 
     /// Records the initial state baseline without emitting notifications.
     public mutating func prime(items: [AgentItem]) {
         previousStates.removeAll(keepingCapacity: true)
+        lastNotifiedDoneRev.removeAll(keepingCapacity: true)
+        baseline(items: items)
+    }
+
+    /// Merges newly-connected host items into the tracked baseline without clearing other hosts.
+    public mutating func baseline(items: [AgentItem]) {
         for item in items {
-            previousStates[item.key] = SnapshotState(state: item.state, unreadDone: item.unreadDone)
+            previousStates[item.key] = SnapshotState(
+                state: item.state,
+                unreadDone: item.unreadDone,
+                doneRev: item.pane.doneRev
+            )
+            if item.pane.doneRev > 0 && item.state != .running && (item.unreadDone || item.state == .done) {
+                lastNotifiedDoneRev[item.key] = max(lastNotifiedDoneRev[item.key] ?? 0, item.pane.doneRev)
+            }
         }
     }
 
@@ -55,7 +70,9 @@ public struct NotificationEvaluator: Sendable {
         activeKey: String?,
         isAppActive: Bool,
         hiddenKeys: Set<String> = [],
-        suppressedUnreadKeys: Set<String> = []
+        suppressedUnreadKeys: Set<String> = [],
+        preservedKeys: Set<String> = [],
+        offlineHostIDs: Set<String> = []
     ) -> [NotificationEvent] {
         var events: [NotificationEvent] = []
         var liveKeys = Set<String>()
@@ -64,9 +81,28 @@ public struct NotificationEvaluator: Sendable {
         for item in items {
             liveKeys.insert(item.key)
             let prev = previousStates[item.key]
-            let current = SnapshotState(state: item.state, unreadDone: item.unreadDone)
+            let current = SnapshotState(
+                state: item.state,
+                unreadDone: item.unreadDone,
+                doneRev: item.pane.doneRev
+            )
             // Always update tracked state even when muted/focused so unmuting never replays stale alerts.
             previousStates[item.key] = current
+
+            let prevNotifiedRev = lastNotifiedDoneRev[item.key] ?? 0
+            let wasWaiting = prev?.state == .waiting
+            let wasDone = (prev?.state != .running) && ((prev?.unreadDone ?? false) || prev?.state == .done)
+            let isDoneNow = (item.state != .running) && (item.unreadDone || item.state == .done)
+            let hasNewDoneRev = item.pane.doneRev > 0 && item.pane.doneRev > prevNotifiedRev
+            let alreadyNotifiedSameRev = (prev == nil)
+                && item.pane.doneRev > 0
+                && item.pane.doneRev <= prevNotifiedRev
+            let shouldNotifyDone = isDoneNow && !alreadyNotifiedSameRev && (!wasDone || hasNewDoneRev)
+
+            // Record doneRev before early-continues so muted/focused/hidden turns never replay after flaps.
+            if isDoneNow && item.pane.doneRev > 0 {
+                lastNotifiedDoneRev[item.key] = max(prevNotifiedRev, item.pane.doneRev)
+            }
 
             guard item.provider.isAgent else { continue }
             guard !hiddenKeys.contains(item.key) else { continue }
@@ -74,10 +110,6 @@ public struct NotificationEvaluator: Sendable {
             if isAppActive && activeKey == item.key {
                 continue
             }
-
-            let wasWaiting = prev?.state == .waiting
-            let wasDone = (prev?.unreadDone ?? false) || prev?.state == .done
-            let isDoneNow = item.unreadDone || item.state == .done
 
             if item.state == .waiting && !wasWaiting {
                 // Always surface confirmation alerts, even for folded child agents.
@@ -90,7 +122,7 @@ public struct NotificationEvaluator: Sendable {
                     reason: .waiting,
                     paneID: item.pane.paneID
                 ))
-            } else if isDoneNow && !wasDone && !suppressedUnreadKeys.contains(item.key) {
+            } else if shouldNotifyDone && !suppressedUnreadKeys.contains(item.key) {
                 let hostLabel = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
                 let summary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
                 events.append(NotificationEvent(
@@ -103,7 +135,18 @@ public struct NotificationEvaluator: Sendable {
             }
         }
 
-        previousStates = previousStates.filter { liveKeys.contains($0.key) }
+        previousStates = previousStates.filter { key, _ in
+            if liveKeys.contains(key) || preservedKeys.contains(key) {
+                return true
+            }
+            if !offlineHostIDs.isEmpty,
+               let colon = key.firstIndex(of: ":"),
+               offlineHostIDs.contains(String(key[..<colon]))
+            {
+                return true
+            }
+            return false
+        }
         return events
     }
 }
@@ -173,6 +216,7 @@ public final class NotificationManager {
 
     private var evaluator = NotificationEvaluator()
     private var didPrime = false
+    private var primedOnlineHostIDs: Set<String> = []
     private var didStart = false
     private var delegateProxy: NotificationDelegateProxy?
     private let mutedLock = NSLock()
@@ -334,15 +378,21 @@ public final class NotificationManager {
     ) -> [NotificationEvent] {
         setMuted(isMuted)
 
-        var items: [AgentItem] = []
+        var allItems: [AgentItem] = []
+        var onlineItemsByHost: [(hostID: String, items: [AgentItem])] = []
+        var preservedKeys = Set<String>()
+        var offlineHostIDs = Set<String>()
         var hiddenKeys = Set<String>()
         var suppressedUnreadKeys = Set<String>()
         for snap in snapshots {
+            var hostItems: [AgentItem] = []
+            hostItems.reserveCapacity(snap.items.count)
             for var item in snap.items {
                 if !item.isAxonBacked, let custom = hiddenStore.customName(for: item.key) {
                     item.displayName = custom
                 }
-                items.append(item)
+                allItems.append(item)
+                hostItems.append(item)
                 if hiddenStore.isItemHidden(item).hidden {
                     hiddenKeys.insert(item.key)
                 }
@@ -350,21 +400,45 @@ public final class NotificationManager {
                     suppressedUnreadKeys.insert(item.key)
                 }
             }
+            if snap.online {
+                onlineItemsByHost.append((hostID: snap.host.id, items: hostItems))
+            } else {
+                offlineHostIDs.insert(snap.host.id)
+                for item in hostItems {
+                    preservedKeys.insert(item.key)
+                }
+            }
         }
 
         if !didPrime {
             didPrime = true
-            evaluator.prime(items: items)
+            evaluator.prime(items: allItems)
+            primedOnlineHostIDs.formUnion(onlineItemsByHost.map(\.hostID))
             return []
         }
 
+        var itemsToEvaluate: [AgentItem] = []
+        for entry in onlineItemsByHost {
+            if !primedOnlineHostIDs.contains(entry.hostID) {
+                evaluator.baseline(items: entry.items)
+                primedOnlineHostIDs.insert(entry.hostID)
+                for item in entry.items {
+                    preservedKeys.insert(item.key)
+                }
+            } else {
+                itemsToEvaluate.append(contentsOf: entry.items)
+            }
+        }
+
         let events = evaluator.evaluate(
-            items: items,
+            items: itemsToEvaluate,
             isMuted: isMuted,
             activeKey: activeKey,
             isAppActive: isAppActive,
             hiddenKeys: hiddenKeys,
-            suppressedUnreadKeys: suppressedUnreadKeys
+            suppressedUnreadKeys: suppressedUnreadKeys,
+            preservedKeys: preservedKeys,
+            offlineHostIDs: offlineHostIDs
         )
 
         guard Self.canUseSystemNotificationCenter(), !events.isEmpty else {

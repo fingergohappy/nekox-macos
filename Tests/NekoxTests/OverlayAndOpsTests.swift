@@ -466,6 +466,253 @@ final class OverlayAndOpsTests: XCTestCase {
         )
     }
 
+    func testNotificationEvaluatorOfflineFlapAndDoneRevDedup() {
+        let remotePane = PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "p-10", session: "work")
+
+        func makeAgent(state: AgentState, unreadDone: Bool, doneRev: UInt64) -> AgentItem {
+            var pane = remotePane
+            pane.doneRev = doneRev
+            return AgentItem(
+                key: "linux:p-10",
+                pane: pane,
+                provider: .agy,
+                state: state,
+                unreadDone: unreadDone,
+                displayName: "worker",
+                summary: "done summary"
+            )
+        }
+
+        var evaluator = NotificationEvaluator()
+        evaluator.prime(items: [makeAgent(state: .running, unreadDone: false, doneRev: 4)])
+
+        // New completion (doneRev 5) -> emits once.
+        let first = evaluator.evaluate(
+            items: [makeAgent(state: .done, unreadDone: true, doneRev: 5)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(first[0].reason, .unreadDone)
+
+        // Host goes offline (stale or empty) -> previous state must be preserved.
+        let offlineEmpty = evaluator.evaluate(
+            items: [],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false,
+            offlineHostIDs: Set(["linux"])
+        )
+        XCTAssertTrue(offlineEmpty.isEmpty)
+
+        // Host returns online with same doneRev 5 -> zero duplicate notifications.
+        let afterOfflineFlap = evaluator.evaluate(
+            items: [makeAgent(state: .done, unreadDone: true, doneRev: 5)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(afterOfflineFlap.isEmpty)
+
+        // Pane briefly disappears even while host looks online, then reappears with same doneRev 5 -> zero duplicates.
+        _ = evaluator.evaluate(items: [], isMuted: false, activeKey: nil, isAppActive: false)
+        let afterTransientDrop = evaluator.evaluate(
+            items: [makeAgent(state: .done, unreadDone: true, doneRev: 5)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(afterTransientDrop.isEmpty)
+
+        // Genuine new turn completion (doneRev 6) -> emits once.
+        let nextRev = evaluator.evaluate(
+            items: [makeAgent(state: .done, unreadDone: true, doneRev: 6)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertEqual(nextRev.count, 1)
+        XCTAssertEqual(nextRev[0].reason, .unreadDone)
+    }
+
+    func testNotificationEvaluatorSuppressesRunningWithStaleUnreadDone() {
+        let pane = PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "p-20", session: "work")
+
+        func makeAgent(state: AgentState, unreadDone: Bool) -> AgentItem {
+            AgentItem(
+                key: "linux:p-20",
+                pane: pane,
+                provider: .agy,
+                state: state,
+                unreadDone: unreadDone,
+                displayName: "worker",
+                summary: "running step"
+            )
+        }
+
+        var evaluator = NotificationEvaluator()
+        evaluator.prime(items: [makeAgent(state: .running, unreadDone: false)])
+
+        let whileRunning = evaluator.evaluate(
+            items: [makeAgent(state: .running, unreadDone: true)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(whileRunning.isEmpty)
+
+        let whenDone = evaluator.evaluate(
+            items: [makeAgent(state: .done, unreadDone: true)],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertEqual(whenDone.count, 1)
+        XCTAssertEqual(whenDone[0].reason, .unreadDone)
+    }
+
+    @MainActor
+    func testNotificationManagerBaselinesLateConnectingHostWithoutStaleAlerts() {
+        let manager = NotificationManager()
+        let hiddenStore = HiddenStore(fileURL: nil)
+        let localHost = HostConfig(id: "local", label: "local", local: true, ssh: "")
+        let remoteHost = HostConfig(id: "remote", label: "remote", local: false, ssh: "remote")
+
+        let localPane = PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "p-1", session: "main")
+        let remotePane = PaneInfo(hostID: "remote", hostLabel: "remote", local: false, paneID: "p-2", session: "work")
+
+        func agent(_ key: String, pane: PaneInfo, state: AgentState, unreadDone: Bool, doneRev: UInt64 = 0) -> AgentItem {
+            var updatedPane = pane
+            updatedPane.doneRev = doneRev
+            return AgentItem(key: key, pane: updatedPane, provider: .claude, state: state, unreadDone: unreadDone, displayName: "a", summary: "s")
+        }
+
+        // Prime with local online and remote offline (empty).
+        let primed = manager.processSnapshots(
+            [
+                HostSnapshot(host: localHost, online: true, error: "", items: [agent("local:p-1", pane: localPane, state: .idle, unreadDone: false)]),
+                HostSnapshot(host: remoteHost, online: false, error: "offline", items: []),
+            ],
+            hiddenStore: hiddenStore,
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(primed.isEmpty)
+
+        // Remote connects for the first time with an already-done pane -> zero stale notifications.
+        let onConnect = manager.processSnapshots(
+            [
+                HostSnapshot(host: localHost, online: true, error: "", items: [agent("local:p-1", pane: localPane, state: .idle, unreadDone: false)]),
+                HostSnapshot(host: remoteHost, online: true, error: "", items: [agent("remote:p-2", pane: remotePane, state: .done, unreadDone: true, doneRev: 3)]),
+            ],
+            hiddenStore: hiddenStore,
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertTrue(onConnect.isEmpty)
+
+        // Subsequent running -> done transition on remote -> emits exactly one notification.
+        _ = manager.processSnapshots(
+            [
+                HostSnapshot(host: localHost, online: true, error: "", items: [agent("local:p-1", pane: localPane, state: .idle, unreadDone: false)]),
+                HostSnapshot(host: remoteHost, online: true, error: "", items: [agent("remote:p-2", pane: remotePane, state: .running, unreadDone: false, doneRev: 3)]),
+            ],
+            hiddenStore: hiddenStore,
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        let afterNewTurn = manager.processSnapshots(
+            [
+                HostSnapshot(host: localHost, online: true, error: "", items: [agent("local:p-1", pane: localPane, state: .idle, unreadDone: false)]),
+                HostSnapshot(host: remoteHost, online: true, error: "", items: [agent("remote:p-2", pane: remotePane, state: .done, unreadDone: true, doneRev: 4)]),
+            ],
+            hiddenStore: hiddenStore,
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false
+        )
+        XCTAssertEqual(afterNewTurn.count, 1)
+        XCTAssertEqual(afterNewTurn[0].itemKey, "remote:p-2")
+        XCTAssertEqual(afterNewTurn[0].reason, .unreadDone)
+    }
+
+    func testAxonTopologyProjectorRejectsOlderPaneStateEvent() throws {
+        var projector = AxonTopologyProjector()
+        let topo = AxonTopologyResponse(
+            latestSeq: 1,
+            hosts: [AxonHostSummary(id: "alpha", label: "alpha", online: true, snapshotComplete: true)],
+            sessions: [AxonSessionSummary(hostId: "alpha", sessionId: "s-1", name: "demo")],
+            windows: [
+                AxonWindowSummary(
+                    hostId: "alpha",
+                    sessionId: "s-1",
+                    windowId: "w-1",
+                    windowIndex: 0,
+                    windowName: "main",
+                    splitTree: AxonSplitTree(root: .leaf(paneId: "p-1"), focusedPaneId: "p-1"),
+                    activePaneId: "p-1"
+                ),
+            ],
+            panes: [
+                AxonPaneSummary(
+                    key: "alpha:p-1",
+                    paneId: "p-1",
+                    session: "demo",
+                    windowId: "w-1",
+                    windowName: "main",
+                    provider: .agy,
+                    state: .idle,
+                    unreadDone: false,
+                    doneRev: 1,
+                    readThrough: 1
+                ),
+            ]
+        )
+        projector.replace(with: topo)
+
+        let newerPayload = try JSONEncoder().encode(AxonPaneStateEvent(
+            paneKey: "alpha:p-1",
+            provider: .agy,
+            state: .done,
+            unreadDone: true,
+            hookMsg: "latest summary",
+            updatedAt: "2026-12-24T19:29:26Z",
+            doneRev: 5
+        ))
+        projector.apply(AxonEventEnvelope(
+            seq: 2,
+            ts: "2026-12-24T19:29:26Z",
+            type: "pane.state",
+            payload: AxonJSONValue(rawData: newerPayload)
+        ))
+
+        let olderPayload = try JSONEncoder().encode(AxonPaneStateEvent(
+            paneKey: "alpha:p-1",
+            provider: .agy,
+            state: .running,
+            unreadDone: false,
+            hookMsg: "stale summary",
+            updatedAt: "2026-12-24T19:28:55Z",
+            doneRev: 2
+        ))
+        projector.apply(AxonEventEnvelope(
+            seq: 3,
+            ts: "2026-12-24T19:29:27Z",
+            type: "pane.state",
+            payload: AxonJSONValue(rawData: olderPayload)
+        ))
+
+        let pane = try XCTUnwrap(projector.panesByKey["alpha:p-1"])
+        XCTAssertEqual(pane.state, .done)
+        XCTAssertTrue(pane.unreadDone)
+        XCTAssertEqual(pane.hookMsg, "latest summary")
+        XCTAssertEqual(pane.doneRev, 5)
+    }
+
     func testAgentPresetsRoundTripAndAttentionQueueOrdering() throws {
         let toml = """
         poll_interval_ms = 1500

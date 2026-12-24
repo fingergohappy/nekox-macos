@@ -24,6 +24,9 @@ private struct AgentSignature: Sendable {
 private struct TrackedPaneState: Sendable {
     var prevState: AgentState = .idle
     var unreadDone: Bool = false
+    var lastHookState: AgentState = .idle
+    var lastHookTS: Int64 = 0
+    var dismissedWaitingHookTS: Int64?
 }
 
 public enum DiscoveryError: Error, LocalizedError, Sendable, Equatable {
@@ -363,6 +366,9 @@ public actor DiscoveryEngine {
     public func markRead(key: String) {
         if var tracked = trackedStates[key] {
             tracked.unreadDone = false
+            if tracked.lastHookState == .waiting || tracked.prevState == .waiting {
+                tracked.dismissedWaitingHookTS = tracked.lastHookTS
+            }
             trackedStates[key] = tracked
         }
     }
@@ -384,8 +390,12 @@ public actor DiscoveryEngine {
             let (provider, _) = Self.detectProvider(pane: pane, tree: tree)
 
             var tracked = trackedStates[key] ?? TrackedPaneState()
-            var state = Self.stateFromHook(pane.hookState)
-            if !provider.isAgent {
+            let rawHookState = provider.isAgent ? Self.stateFromHook(pane.hookState) : .idle
+            if rawHookState != .waiting {
+                tracked.dismissedWaitingHookTS = nil
+            }
+            var state = rawHookState
+            if state == .waiting && tracked.dismissedWaitingHookTS == pane.hookStateTS {
                 state = .idle
             }
 
@@ -395,6 +405,8 @@ public actor DiscoveryEngine {
             if key == activeKey {
                 tracked.unreadDone = false
             }
+            tracked.lastHookState = rawHookState
+            tracked.lastHookTS = pane.hookStateTS
             tracked.prevState = state
             trackedStates[key] = tracked
 

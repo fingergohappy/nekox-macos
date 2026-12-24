@@ -2487,7 +2487,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func markItemReadFromSidebar(_ item: AgentItem) {
-        guard item.unreadDone || item.state == .done else { return }
+        guard item.needsAttention || item.unreadDone else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.appState.markRead(key: item.key)
@@ -3081,6 +3081,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             chromeState: sidebarChromeState,
             onSelectRow: { [weak self] rowID in
                 guard let self else { return }
+                if self.focusZone != .sidebar {
+                    self.focusSidebar()
+                }
                 let cmd = self.sidebarNav.selectRow(id: rowID)
                 self.handleSidebarCommand(cmd)
             },
@@ -3089,12 +3092,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             onToggleHost: { [weak self] hostID in
                 guard let self else { return }
+                if self.focusZone != .sidebar {
+                    self.focusSidebar()
+                }
                 _ = try? self.appState.toggleHostCollapsed(hostID: hostID)
                 self.sidebarNav.sync(with: self.appState.projection)
                 self.refreshAllChrome()
             },
             onToggleSession: { [weak self] sessionID in
                 guard let self else { return }
+                if self.focusZone != .sidebar {
+                    self.focusSidebar()
+                }
                 _ = try? self.appState.toggleSessionCollapsed(hostSession: sessionID)
                 self.sidebarNav.sync(with: self.appState.projection)
                 self.refreshAllChrome()
@@ -3104,20 +3113,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             onFilterChange: { [weak self] filter in
                 guard let self else { return }
+                if self.focusZone != .sidebar {
+                    self.focusSidebar()
+                }
                 self.handleSidebarCommand(self.sidebarNav.applyFilter(filter, appState: self.appState))
             },
             onBackendFilterChange: { [weak self] backend in
                 guard let self else { return }
+                if self.focusZone != .sidebar {
+                    self.focusSidebar()
+                }
                 self.appState.backendFilter = backend
                 self.sidebarNav.sync(with: self.appState.projection)
                 self.refreshAllChrome()
             },
             onToggleBareShells: { [weak self] in
                 guard let self else { return }
+                if self.focusZone != .sidebar {
+                    self.focusSidebar()
+                }
                 self.handleSidebarCommand(self.sidebarNav.toggleBareShells(appState: self.appState))
             },
             onCycleHostFilter: { [weak self] in
                 guard let self else { return }
+                if self.focusZone != .sidebar {
+                    self.focusSidebar()
+                }
                 self.handleSidebarCommand(self.sidebarNav.cycleHostFilter(appState: self.appState))
             },
             onTogglePeekHidden: { [weak self] in

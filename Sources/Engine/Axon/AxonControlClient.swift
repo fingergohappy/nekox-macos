@@ -5,6 +5,8 @@ public actor AxonControlClient {
     private let urlSession: URLSession
     private var projector = AxonTopologyProjector()
     private var streamTask: Task<Void, Never>?
+    private var projectionCoalesceTask: Task<Void, Never>?
+    private let projectionCoalesceDelay: Duration = .milliseconds(50)
     private var activeUDSStream: AxonRawFD?
     private var activeWSStream: URLSessionWebSocketTask?
     private var onUpdate: (@Sendable ([HostSnapshot], [String: AxonWindowSummary]) -> Void)?
@@ -407,8 +409,29 @@ public actor AxonControlClient {
     }
 
     private func emitProjection() {
+        projectionCoalesceTask?.cancel()
+        projectionCoalesceTask = nil
         guard let onUpdate else { return }
         onUpdate(projector.makeSnapshots(), projector.windowsByKey)
+    }
+
+    private func scheduleProjectionEmit() {
+        projectionCoalesceTask?.cancel()
+        let delay = projectionCoalesceDelay
+        projectionCoalesceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.flushScheduledProjectionEmit()
+        }
+    }
+
+    private func flushScheduledProjectionEmit() {
+        projectionCoalesceTask = nil
+        emitProjection()
     }
 
     private func emitDispatches() {
@@ -443,6 +466,8 @@ public actor AxonControlClient {
     public func stopEventStream() {
         streamTask?.cancel()
         streamTask = nil
+        projectionCoalesceTask?.cancel()
+        projectionCoalesceTask = nil
         activeUDSStream?.close()
         activeUDSStream = nil
         activeWSStream?.cancel(with: .normalClosure, reason: nil)
@@ -583,7 +608,7 @@ public actor AxonControlClient {
         } else if envelope.type == "dispatch.status" {
             emitDispatches()
         } else {
-            emitProjection()
+            scheduleProjectionEmit()
         }
     }
 }

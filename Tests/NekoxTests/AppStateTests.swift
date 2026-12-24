@@ -441,4 +441,90 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.projection.filteredItems.map(\.id), ["mac-box:p-2"])
         XCTAssertEqual(nav.selectedItem?.key, "mac-box:p-2")
     }
+
+    func testMarkWaitingReadDismissesAxonWaitingUntilStateOrSummaryChanges() async {
+        let localHost = HostConfig(id: "local", label: "mac-box", local: true, ssh: "")
+        let axonHost = HostConfig(id: "mac-box", label: "mac-box", local: false, ssh: "")
+        let state = AppState(config: NekoxConfig(hosts: [localHost]))
+
+        func makeWaiting(summary: String, state agentState: AgentState = .waiting, doneRev: UInt64 = 2) -> AgentItem {
+            AgentItem(
+                key: "mac-box:p-7",
+                pane: PaneInfo(
+                    hostID: "mac-box",
+                    hostLabel: "mac-box",
+                    paneID: "p-7",
+                    session: "default",
+                    windowName: "confirm",
+                    backendKind: .native,
+                    doneRev: doneRev
+                ),
+                provider: .claude,
+                state: agentState,
+                unreadDone: false,
+                displayName: "confirm",
+                summary: summary
+            )
+        }
+
+        state.filter = .waiting
+        state.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: axonHost, online: true, items: [makeWaiting(summary: "Delete files? [y/n]")])],
+            windows: [:]
+        )
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["mac-box:p-7"])
+
+        await state.markRead(key: "mac-box:p-7")
+        XCTAssertTrue(state.projection.filteredItems.isEmpty)
+        XCTAssertTrue(state.projection.unreadItems.isEmpty)
+
+        // Identical snapshot remains dismissed.
+        state.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: axonHost, online: true, items: [makeWaiting(summary: "Delete files? [y/n]")])],
+            windows: [:]
+        )
+        XCTAssertTrue(state.projection.filteredItems.isEmpty)
+
+        // New waiting prompt summary re-surfaces immediately.
+        state.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: axonHost, online: true, items: [makeWaiting(summary: "Run deploy? [y/n]")])],
+            windows: [:]
+        )
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["mac-box:p-7"])
+
+        // Dismiss again, then transition through running -> waiting with the same summary -> re-surfaces.
+        await state.markRead(key: "mac-box:p-7")
+        XCTAssertTrue(state.projection.filteredItems.isEmpty)
+        state.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: axonHost, online: true, items: [makeWaiting(summary: "Run deploy? [y/n]", state: .running)])],
+            windows: [:]
+        )
+        state.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: axonHost, online: true, items: [makeWaiting(summary: "Run deploy? [y/n]", state: .waiting)])],
+            windows: [:]
+        )
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["mac-box:p-7"])
+    }
+
+    func testMarkWaitingReadDismissesTmuxWaitingUntilNewHookTimestamp() async {
+        let host = HostConfig(id: "linux", label: "linux", local: false, ssh: "linux")
+        let engine = DiscoveryEngine()
+
+        func rawOutput(hookTS: Int64) -> String {
+            let sep = DiscoveryScripts.paneFieldSep
+            let row = ["%9", "work", "0", "claude", "0", "123", "/dev/pts/1", "claude", "/tmp", "claude", "waiting", "\(hookTS)", "Confirm?"].joined(separator: sep)
+            return "\(DiscoveryScripts.markerPanes)\n\(row)\n\(DiscoveryScripts.markerPS)\n"
+        }
+
+        let initial = await engine.buildItems(host: host, raw: rawOutput(hookTS: 1000))
+        XCTAssertEqual(initial.first?.state, .waiting)
+
+        await engine.markRead(key: "linux:%9")
+
+        let sameTS = await engine.buildItems(host: host, raw: rawOutput(hookTS: 1000))
+        XCTAssertEqual(sameTS.first?.state, .idle)
+
+        let newerTS = await engine.buildItems(host: host, raw: rawOutput(hookTS: 1005))
+        XCTAssertEqual(newerTS.first?.state, .waiting)
+    }
 }

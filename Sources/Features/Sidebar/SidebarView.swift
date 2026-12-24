@@ -1110,7 +1110,7 @@ public struct SidebarView: View {
         } label: {
             Label(L10n.s("在后台标签页打开", "Open in Background Tab"), systemImage: "plus.rectangle.on.rectangle")
         }
-        if item.isUnreadCompletion {
+        if item.needsAttention || item.unreadDone {
             Button {
                 contextActions.onMarkItemRead(item)
             } label: {

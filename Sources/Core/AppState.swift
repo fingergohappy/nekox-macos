@@ -207,6 +207,12 @@ public final class AppState {
     private var previewTask: Task<Void, Never>?
     @ObservationIgnored
     private var pollLoopTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var dismissedWaitingSignatures: [String: String] = [:]
+
+    private static func waitingSignature(for item: AgentItem) -> String {
+        "\(item.pane.doneRev)|\(item.summary)"
+    }
 
     public init(
         config: NekoxConfig = .defaults(),
@@ -243,6 +249,18 @@ public final class AppState {
     }
 
     public func applyAxonUpdate(snapshots nextAxon: [HostSnapshot], windows: [String: AxonWindowSummary]) {
+        if !dismissedWaitingSignatures.isEmpty {
+            var incomingByKey: [String: AgentItem] = [:]
+            for snap in nextAxon {
+                for item in snap.items {
+                    incomingByKey[item.key] = item
+                }
+            }
+            dismissedWaitingSignatures = dismissedWaitingSignatures.filter { key, _ in
+                guard let incoming = incomingByKey[key] else { return false }
+                return incoming.state == .waiting
+            }
+        }
         axonSnapshots = nextAxon
         axonWindowsByKey = windows
         rebuildMergedSnapshots()
@@ -407,20 +425,32 @@ public final class AppState {
         var axonByCanonicalHost: [String: HostSnapshot] = [:]
         for snap in axonSnapshots {
             let canonical = canonicalHostID(for: snap.host.id)
+            var adjustedSnap = snap
+            if !dismissedWaitingSignatures.isEmpty {
+                for idx in adjustedSnap.items.indices {
+                    let item = adjustedSnap.items[idx]
+                    if item.state == .waiting,
+                       dismissedWaitingSignatures[item.key] == Self.waitingSignature(for: item)
+                    {
+                        adjustedSnap.items[idx].state = .idle
+                        adjustedSnap.items[idx].unreadDone = false
+                    }
+                }
+            }
             if var existing = axonByCanonicalHost[canonical] {
                 let seenKeys = Set(existing.items.map(\.key))
-                for item in snap.items where !seenKeys.contains(item.key) {
+                for item in adjustedSnap.items where !seenKeys.contains(item.key) {
                     existing.items.append(item)
                 }
-                existing.online = existing.online || snap.online
+                existing.online = existing.online || adjustedSnap.online
                 if existing.online {
                     existing.error = ""
                 } else if existing.error.isEmpty {
-                    existing.error = snap.error
+                    existing.error = adjustedSnap.error
                 }
                 axonByCanonicalHost[canonical] = existing
             } else {
-                axonByCanonicalHost[canonical] = snap
+                axonByCanonicalHost[canonical] = adjustedSnap
             }
         }
         var consumedCanonicalHosts = Set<String>()
@@ -926,34 +956,39 @@ public final class AppState {
         let isAxonItem = axonSnapshots.contains { snap in
             snap.items.contains(where: { $0.key == key })
         }
-        if isAxonItem, let axonClient {
+        if isAxonItem {
             for sIdx in axonSnapshots.indices {
                 for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
+                    if axonSnapshots[sIdx].items[iIdx].state == .waiting {
+                        dismissedWaitingSignatures[key] = Self.waitingSignature(for: axonSnapshots[sIdx].items[iIdx])
+                    }
                     axonSnapshots[sIdx].items[iIdx].unreadDone = false
-                    if axonSnapshots[sIdx].items[iIdx].state == .done {
+                    if axonSnapshots[sIdx].items[iIdx].state == .done || axonSnapshots[sIdx].items[iIdx].state == .waiting {
                         axonSnapshots[sIdx].items[iIdx].state = .idle
                     }
                 }
             }
             rebuildMergedSnapshots()
-            // Pass nil so the server defaults to its authoritative done_rev instead of clamping to stale 0.
-            try? await axonClient.markPaneRead(paneKey: key, readThrough: nil)
-            for sIdx in axonSnapshots.indices {
-                for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
-                    axonSnapshots[sIdx].items[iIdx].unreadDone = false
-                    if axonSnapshots[sIdx].items[iIdx].state == .done {
-                        axonSnapshots[sIdx].items[iIdx].state = .idle
+            if let axonClient {
+                // Pass nil so the server defaults to its authoritative done_rev instead of clamping to stale 0.
+                try? await axonClient.markPaneRead(paneKey: key, readThrough: nil)
+                for sIdx in axonSnapshots.indices {
+                    for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
+                        axonSnapshots[sIdx].items[iIdx].unreadDone = false
+                        if axonSnapshots[sIdx].items[iIdx].state == .done || axonSnapshots[sIdx].items[iIdx].state == .waiting {
+                            axonSnapshots[sIdx].items[iIdx].state = .idle
+                        }
                     }
                 }
+                rebuildMergedSnapshots()
             }
-            rebuildMergedSnapshots()
             return
         }
         await discoveryEngine.markRead(key: key)
         for sIdx in tmuxSnapshots.indices {
             for iIdx in tmuxSnapshots[sIdx].items.indices where tmuxSnapshots[sIdx].items[iIdx].key == key {
                 tmuxSnapshots[sIdx].items[iIdx].unreadDone = false
-                if tmuxSnapshots[sIdx].items[iIdx].state == .done {
+                if tmuxSnapshots[sIdx].items[iIdx].state == .done || tmuxSnapshots[sIdx].items[iIdx].state == .waiting {
                     tmuxSnapshots[sIdx].items[iIdx].state = .idle
                 }
             }
@@ -961,7 +996,7 @@ public final class AppState {
         for sIdx in snapshots.indices {
             for iIdx in snapshots[sIdx].items.indices where snapshots[sIdx].items[iIdx].key == key {
                 snapshots[sIdx].items[iIdx].unreadDone = false
-                if snapshots[sIdx].items[iIdx].state == .done {
+                if snapshots[sIdx].items[iIdx].state == .done || snapshots[sIdx].items[iIdx].state == .waiting {
                     snapshots[sIdx].items[iIdx].state = .idle
                 }
             }

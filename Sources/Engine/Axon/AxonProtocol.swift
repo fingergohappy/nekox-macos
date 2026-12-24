@@ -637,6 +637,40 @@ public struct AxonPaneStateEvent: Codable, Sendable, Equatable {
     public var unreadDone: Bool
     public var hookMsg: String
     public var updatedAt: String
+    public var doneRev: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case paneKey, provider, state, unreadDone, hookMsg, updatedAt, doneRev
+    }
+
+    public init(
+        paneKey: String,
+        provider: AgentProvider,
+        state: AgentState,
+        unreadDone: Bool,
+        hookMsg: String,
+        updatedAt: String,
+        doneRev: UInt64? = nil
+    ) {
+        self.paneKey = paneKey
+        self.provider = provider
+        self.state = state
+        self.unreadDone = unreadDone
+        self.hookMsg = hookMsg
+        self.updatedAt = updatedAt
+        self.doneRev = doneRev
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.paneKey = try c.decode(String.self, forKey: .paneKey)
+        self.provider = try c.decode(AgentProvider.self, forKey: .provider)
+        self.state = try c.decode(AgentState.self, forKey: .state)
+        self.unreadDone = try c.decode(Bool.self, forKey: .unreadDone)
+        self.hookMsg = try c.decode(String.self, forKey: .hookMsg)
+        self.updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        self.doneRev = try c.decodeIfPresent(UInt64.self, forKey: .doneRev)
+    }
 }
 
 public struct AxonPaneLayoutEvent: Codable, Sendable, Equatable {
@@ -1494,6 +1528,20 @@ public struct AxonTopologyProjector: Sendable {
     public private(set) var windowsByKey: [String: AxonWindowSummary] = [:]
     public private(set) var panesByKey: [String: AxonPaneSummary] = [:]
     public private(set) var dispatchesByID: [String: AxonDispatchEdge] = [:]
+    private var paneStateUpdatedAt: [String: Date] = [:]
+
+    private static func parseISO8601Date(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: trimmed) {
+            return date
+        }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: trimmed)
+    }
 
     public var dispatchEdges: [AxonDispatchEdge] {
         dispatchesByID.values
@@ -1533,6 +1581,7 @@ public struct AxonTopologyProjector: Sendable {
             windowsByKey["\(window.hostId):\(window.windowId)"] = window
         }
         panesByKey.removeAll(keepingCapacity: true)
+        paneStateUpdatedAt.removeAll(keepingCapacity: true)
         for pane in topology.panes {
             panesByKey[pane.key] = pane
         }
@@ -1580,16 +1629,26 @@ public struct AxonTopologyProjector: Sendable {
                 // Never drop panes for an offline or incomplete host snapshot.
                 if let host = hostsByID[hostID], host.isTrustworthyOnline {
                     panesByKey.removeValue(forKey: removedKey)
+                    paneStateUpdatedAt.removeValue(forKey: removedKey)
                 }
             }
         case "pane.state":
             guard let payload = try? event.payload.decode(AxonPaneStateEvent.self),
                   var pane = panesByKey[payload.paneKey]
             else { return false }
+            if let incomingDate = Self.parseISO8601Date(payload.updatedAt) {
+                if let prevDate = paneStateUpdatedAt[payload.paneKey], incomingDate < prevDate {
+                    return false
+                }
+                paneStateUpdatedAt[payload.paneKey] = incomingDate
+            }
             pane.provider = payload.provider
             pane.state = payload.state
             pane.unreadDone = payload.unreadDone
             pane.hookMsg = payload.hookMsg
+            if let rev = payload.doneRev {
+                pane.doneRev = max(pane.doneRev, rev)
+            }
             panesByKey[payload.paneKey] = pane
         case "pane.layout":
             guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return false }
@@ -1615,6 +1674,7 @@ public struct AxonTopologyProjector: Sendable {
         case "pane.exited":
             guard let payload = try? event.payload.decode(AxonPaneExitedEvent.self) else { return false }
             panesByKey.removeValue(forKey: payload.paneKey)
+            paneStateUpdatedAt.removeValue(forKey: payload.paneKey)
         case "pane.read":
             guard let payload = try? event.payload.decode(AxonPaneReadEvent.self),
                   var pane = panesByKey[payload.paneKey]
