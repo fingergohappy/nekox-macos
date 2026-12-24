@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindowController: MainWindowController?
+    private var statusBarController: StatusBarController?
     private var appearanceMenuItems: [ThemeAppearanceMode: NSMenuItem] = [:]
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
 
@@ -43,10 +44,46 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = makeMainMenu()
         updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
         updateMenuShortcuts(ShortcutRegistry(configMap: config.shortcuts))
+
+        let statusBar = StatusBarController(
+            onSelectItem: { [weak controller] key in
+                controller?.activateAndSelectItem(key: key)
+            },
+            onShowWindow: { [weak controller] in
+                controller?.bringToFront()
+            },
+            onOpenSearch: { [weak controller] in
+                controller?.bringToFront()
+                controller?.openSearchPalette()
+            },
+            onOpenAttentionQueue: { [weak controller] in
+                controller?.bringToFront()
+                controller?.toggleAttentionQueue()
+            },
+            onToggleMute: { [weak controller] in
+                controller?.toggleNotificationsMuted()
+            },
+            onQuit: {
+                NSApp.terminate(nil)
+            }
+        )
+        self.statusBarController = statusBar
+        controller.onStatusSummaryChanged = { [weak self] summary in
+            self?.statusBarController?.update(summary: summary)
+        }
+        statusBar.update(
+            summary: StatusBarController.makeSummary(
+                from: controller.appState.projection,
+                hiddenStore: controller.appState.hiddenStore,
+                isMuted: controller.appState.notificationsMuted
+            )
+        )
+
         controller.showMainWindow(startPolling: true)
     }
 
     func applicationWillTerminate(_: Notification) {
+        statusBarController?.teardown()
         mainWindowController?.shutdown()
     }
 

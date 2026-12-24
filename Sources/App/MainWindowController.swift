@@ -65,6 +65,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
     public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
     public var onLanguageDidChange: (() -> Void)?
+    public var onStatusSummaryChanged: ((StatusBarSummary) -> Void)?
+    private var lastEmittedStatusSummary: StatusBarSummary?
 
     public private(set) var focusZone: FocusZone = .sidebar
     public private(set) var sidebarWidth: CGFloat
@@ -2257,6 +2259,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    public func bringToFront() {
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func activateAndSelectItem(key: String) {
+        activateItemFromNotification(key: key)
+    }
+
+    public func toggleNotificationsMuted() {
+        appState.toggleNotificationsMuted()
+        refreshAllChrome()
+    }
+
     private func activateItemFromNotification(key: String) {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -2673,9 +2689,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Chrome Refresh
 
     private func refreshAllChrome() {
-        stageViewController.attentionCount = appState.projection.attentionCount
+        let projection = appState.projection
+        stageViewController.attentionCount = projection.attentionCount
         stageViewController.refreshTabBar()
         refreshSidebar()
+        let statusSummary = StatusBarController.makeSummary(
+            from: projection,
+            hiddenStore: appState.hiddenStore,
+            isMuted: appState.notificationsMuted
+        )
+        if statusSummary != lastEmittedStatusSummary {
+            lastEmittedStatusSummary = statusSummary
+            onStatusSummaryChanged?(statusSummary)
+        }
     }
 
     private func refreshSidebar() {

@@ -159,16 +159,21 @@ public struct SidebarView: View {
         let base = palette.bgSidebar
         let term = palette.bgTerminal
         let accent = palette.borderFocusSidebar
+        let running = palette.stateRunning
         let topColor = palette.isDark
-            ? base.blended(with: accent, ratio: 0.09)
-            : base.blended(with: accent, ratio: 0.065)
+            ? base.blended(with: accent, ratio: 0.14)
+            : base.blended(with: accent, ratio: 0.115)
+        let midColor = palette.isDark
+            ? base.blended(with: accent, ratio: 0.08).blended(with: term, ratio: 0.10)
+            : base.blended(with: accent, ratio: 0.075)
         let bottomColor = palette.isDark
-            ? base.blended(with: term, ratio: 0.25)
-            : base.blended(with: term, ratio: 0.30).blended(with: accent, ratio: 0.025)
+            ? base.blended(with: term, ratio: 0.22).blended(with: accent, ratio: 0.05)
+            : base.blended(with: term, ratio: 0.18).blended(with: accent, ratio: 0.055)
         ZStack {
             LinearGradient(
                 colors: [
                     topColor.swiftUIColor,
+                    midColor.swiftUIColor,
                     bottomColor.swiftUIColor,
                 ],
                 startPoint: .topLeading,
@@ -176,12 +181,21 @@ public struct SidebarView: View {
             )
             RadialGradient(
                 colors: [
-                    accent.swiftUIColor.opacity(palette.isDark ? 0.07 : 0.055),
+                    accent.swiftUIColor.opacity(palette.isDark ? 0.13 : 0.11),
                     .clear,
                 ],
                 center: .topLeading,
                 startRadius: 8,
                 endRadius: 240
+            )
+            RadialGradient(
+                colors: [
+                    running.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.065),
+                    .clear,
+                ],
+                center: .bottomTrailing,
+                startRadius: 12,
+                endRadius: 220
             )
         }
     }
@@ -692,21 +706,27 @@ public struct SidebarView: View {
         )
         .padding(.horizontal, isFiltered ? 7 : 0)
         .frame(minWidth: 28, minHeight: 28, maxHeight: 28)
-        .background(
-            shape.fill(
-                isFiltered
-                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.13)
-                    : (palette.isDark ? Color.white.opacity(0.075) : Color.white.opacity(0.74))
-            )
-        )
-        .overlay(
-            shape.strokeBorder(
-                isFiltered
-                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.52 : 0.34)
-                    : (palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)),
-                lineWidth: isFiltered ? 0.75 : 0.5
-            )
-        )
+        .background {
+            if isFiltered {
+                shape.fill(
+                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.13)
+                )
+            } else {
+                SidebarFrostedChromeBackground(
+                    palette: palette,
+                    cornerRadius: 8,
+                    isHovered: false
+                )
+            }
+        }
+        .overlay {
+            if isFiltered {
+                shape.strokeBorder(
+                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.52 : 0.34),
+                    lineWidth: 0.75
+                )
+            }
+        }
         .contentShape(shape)
     }
 
@@ -716,7 +736,6 @@ public struct SidebarView: View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 3) {
                 if !projection.pinnedItems.isEmpty {
-                    let pinnedCardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
                     sectionHeader(
                         title: L10n.s("置顶", "PINNED"),
                         icon: "pin.fill",
@@ -750,30 +769,11 @@ public struct SidebarView: View {
                     }
                     .padding(5)
                     .background(
-                        ZStack {
-                            pinnedCardShape.fill(
-                                palette.isDark
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(0.085)
-                                    : Color.white.opacity(0.84)
-                            )
-                            if !palette.isDark {
-                                pinnedCardShape.fill(
-                                    palette.borderFocusSidebar.swiftUIColor.opacity(0.035)
-                                )
-                            }
-                        }
-                    )
-                    .overlay(
-                        pinnedCardShape.strokeBorder(
-                            palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.28 : 0.22),
-                            lineWidth: 0.9
+                        SidebarFrostedCardBackground(
+                            palette: palette,
+                            cornerRadius: 12,
+                            accentTint: palette.borderFocusSidebar.swiftUIColor
                         )
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.20 : 0.05),
-                        radius: 5,
-                        x: 0,
-                        y: 1.5
                     )
                     sectionDivider
                 }
@@ -823,7 +823,6 @@ public struct SidebarView: View {
                         ForEach(projection.hostGroups) { host in
                             let hostRowID = "host:\(host.id)"
                             let isHostSelected = navModel.selectedRowID == hostRowID
-                            let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
                             VStack(alignment: .leading, spacing: 3) {
                                 SidebarHostRow(
@@ -905,25 +904,10 @@ public struct SidebarView: View {
                             }
                             .padding(6)
                             .background(
-                                cardShape.fill(
-                                    palette.isDark
-                                        ? Color.white.opacity(0.055)
-                                        : Color.white.opacity(0.68)
+                                SidebarFrostedCardBackground(
+                                    palette: palette,
+                                    cornerRadius: 12
                                 )
-                            )
-                            .overlay(
-                                cardShape.strokeBorder(
-                                    palette.isDark
-                                        ? Color.white.opacity(0.11)
-                                        : Color.black.opacity(0.085),
-                                    lineWidth: 0.75
-                                )
-                            )
-                            .shadow(
-                                color: Color.black.opacity(palette.isDark ? 0.18 : 0.045),
-                                radius: 5,
-                                x: 0,
-                                y: 1.5
                             )
                         }
                     }
@@ -1094,18 +1078,10 @@ private struct SidebarSearchTrigger: View {
             .padding(.horizontal, 9)
             .frame(height: 28)
             .background(
-                shape.fill(
-                    palette.isDark
-                        ? Color.white.opacity(isHovered ? 0.11 : 0.075)
-                        : Color.white.opacity(isHovered ? 0.88 : 0.74)
-                )
-            )
-            .overlay(
-                shape.strokeBorder(
-                    palette.isDark
-                        ? Color.white.opacity(0.10)
-                        : Color.black.opacity(0.065),
-                    lineWidth: 0.5
+                SidebarFrostedChromeBackground(
+                    palette: palette,
+                    cornerRadius: 8,
+                    isHovered: isHovered
                 )
             )
             .contentShape(shape)
@@ -1117,6 +1093,103 @@ private struct SidebarSearchTrigger: View {
             }
         }
         .help(L10n.s("快速跳转 (⌘K)", "Quick Jump (⌘K)"))
+    }
+}
+
+private struct SidebarFrostedCardBackground: View {
+    let palette: NekoxThemePalette
+    let cornerRadius: CGFloat
+    var accentTint: Color? = nil
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(
+                shape.fill(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(0.11), Color.white.opacity(0.035)]
+                            : [Color.white.opacity(0.62), Color.white.opacity(0.34)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            )
+            .overlay {
+                if let accentTint {
+                    shape.fill(accentTint.opacity(palette.isDark ? 0.09 : 0.045))
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(0.28), Color.white.opacity(0.10), Color.black.opacity(0.32)]
+                            : [
+                                Color.white.opacity(0.95),
+                                Color.white.opacity(0.45),
+                                (accentTint ?? Color.black).opacity(accentTint != nil ? 0.24 : 0.09),
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
+            )
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.26 : 0.045),
+                radius: 2,
+                x: 0,
+                y: 1
+            )
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.20 : 0.065),
+                radius: 9,
+                x: 0,
+                y: 3
+            )
+    }
+}
+
+private struct SidebarFrostedChromeBackground: View {
+    let palette: NekoxThemePalette
+    let cornerRadius: CGFloat
+    let isHovered: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(
+                shape.fill(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [
+                                Color.white.opacity(isHovered ? 0.14 : 0.10),
+                                Color.white.opacity(isHovered ? 0.07 : 0.04),
+                            ]
+                            : [
+                                Color.white.opacity(isHovered ? 0.78 : 0.66),
+                                Color.white.opacity(isHovered ? 0.54 : 0.42),
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(0.22), Color.white.opacity(0.08)]
+                            : [Color.white.opacity(0.92), Color.black.opacity(0.075)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.6
+                )
+            )
     }
 }
 

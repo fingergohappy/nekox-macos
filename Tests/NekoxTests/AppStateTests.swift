@@ -305,4 +305,37 @@ final class AppStateTests: XCTestCase {
         state.hostFilter = "local"
         XCTAssertEqual(Set(state.projection.filteredItems.map(\.id)), Set(["mac-box:p-1", "local:%1"]))
     }
+
+    func testStatusBarSummaryCollectsPendingAndWorkingAndRespectsHiddenRules() throws {
+        let state = makeFixtureState()
+        // Switching sidebar filter to .shells must NOT hide pending/working agents from the menu bar summary.
+        state.filter = .shells
+        state.notificationsMuted = true
+
+        let summary = StatusBarController.makeSummary(
+            from: state.projection,
+            hiddenStore: state.hiddenStore,
+            isMuted: state.notificationsMuted
+        )
+        XCTAssertEqual(summary.pendingItems.map(\.key), ["local:%1", "linux:%11"])
+        XCTAssertEqual(summary.workingItems.map(\.key), ["linux:%10"])
+        XCTAssertEqual(summary.badgeText, "2")
+        XCTAssertTrue(summary.isMuted)
+        XCTAssertTrue(summary.tooltip.contains("2 Pending"))
+        XCTAssertTrue(summary.tooltip.contains("1 Working"))
+        XCTAssertTrue(summary.tooltip.contains("Muted"))
+
+        // Hiding linux:%10 and local:%1 must exclude them from the menu bar counts.
+        try state.hidePane(key: "local:%1", persist: false)
+        try state.hidePane(key: "linux:%10", persist: false)
+        let filtered = StatusBarController.makeSummary(
+            from: state.projection,
+            hiddenStore: state.hiddenStore,
+            isMuted: false
+        )
+        XCTAssertEqual(filtered.pendingItems.map(\.key), ["linux:%11"])
+        XCTAssertTrue(filtered.workingItems.isEmpty)
+        XCTAssertEqual(filtered.badgeText, "1")
+        XCTAssertFalse(filtered.isMuted)
+    }
 }
