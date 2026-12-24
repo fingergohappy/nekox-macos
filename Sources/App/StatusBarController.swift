@@ -218,10 +218,10 @@ public final class StatusBarController: NSObject {
                 iconKind: SidebarIconKind.resolve(for: item)
             )
 
-            if item.state == .waiting || item.state == .done || item.unreadDone {
-                pending.append(entry)
-            } else if item.state == .running {
+            if item.state == .running {
                 working.append(entry)
+            } else if item.needsAttention {
+                pending.append(entry)
             }
         }
 

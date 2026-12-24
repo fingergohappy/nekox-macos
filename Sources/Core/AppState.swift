@@ -454,7 +454,7 @@ public final class AppState {
         }
 
         let isUnreadEntry: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> Bool = { entry in
-            entry.hiddenReason == nil && (entry.item.state == .waiting || entry.item.state == .done || entry.item.unreadDone)
+            entry.hiddenReason == nil && entry.item.needsAttention
         }
 
         var pinnedItems: [ProjectedItem] = []

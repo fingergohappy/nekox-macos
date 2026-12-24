@@ -219,9 +219,7 @@ public struct SidebarView: View {
                 && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
         }
         let totalTabCount = scopedForCounts.count
-        let attentionTabCount = scopedForCounts.filter {
-            $0.state == .waiting || $0.state == .done || $0.unreadDone
-        }.count
+        let attentionTabCount = scopedForCounts.filter(\.needsAttention).count
         let workingTabCount = scopedForCounts.filter {
             $0.state == .running
         }.count
@@ -235,7 +233,7 @@ public struct SidebarView: View {
         let showBackendStrip = appState.config.isAxonConfigured || axonCount > 0 || appState.backendFilter != .all
         let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
         let queueCount = projection.allItems.filter {
-            ($0.state == .waiting || $0.state == .done || $0.unreadDone)
+            $0.needsAttention
                 && !appState.hiddenStore.isItemHidden($0).0
         }.count
 
@@ -753,10 +751,12 @@ public struct SidebarView: View {
                         color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
                         topPadding: 6
                     )
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        ForEach(projection.pinnedItems) { projected in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(projection.pinnedItems.enumerated()), id: \.element.id) { idx, projected in
                             let rowID = "pin:\(projected.id)"
                             let isSelected = navModel.selectedRowID == rowID
+                            let nextIsSelected = idx + 1 < projection.pinnedItems.count
+                                && navModel.selectedRowID == "pin:\(projection.pinnedItems[idx + 1].id)"
                             AgentRowView(
                                 projected: projected,
                                 palette: palette,
@@ -775,9 +775,13 @@ public struct SidebarView: View {
                                 }
                             }
                             .id(rowID)
+
+                            if idx + 1 < projection.pinnedItems.count && !isSelected && !nextIsSelected {
+                                insetRowDivider(leading: 38)
+                            }
                         }
                     }
-                    .padding(5)
+                    .padding(4)
                     .background(
                         SidebarFrostedCardBackground(
                             palette: palette,
@@ -880,10 +884,12 @@ public struct SidebarView: View {
                                             .id(sessRowID)
 
                                             if !session.isCollapsed && !session.items.isEmpty {
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    ForEach(session.items) { projected in
+                                                VStack(alignment: .leading, spacing: 0) {
+                                                    ForEach(Array(session.items.enumerated()), id: \.element.id) { itemIdx, projected in
                                                         let itemRowID = "item:\(projected.id)"
                                                         let isItemSelected = navModel.selectedRowID == itemRowID
+                                                        let nextItemSelected = itemIdx + 1 < session.items.count
+                                                            && navModel.selectedRowID == "item:\(session.items[itemIdx + 1].id)"
                                                         AgentRowView(
                                                             projected: projected,
                                                             palette: palette,
@@ -902,6 +908,10 @@ public struct SidebarView: View {
                                                             }
                                                         }
                                                         .id(itemRowID)
+
+                                                        if itemIdx + 1 < session.items.count && !isItemSelected && !nextItemSelected {
+                                                            insetRowDivider(leading: 40)
+                                                        }
                                                     }
                                                 }
                                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
@@ -937,6 +947,14 @@ public struct SidebarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func insetRowDivider(leading: CGFloat) -> some View {
+        Rectangle()
+            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.075))
+            .frame(height: 0.5)
+            .padding(.leading, leading)
+            .padding(.trailing, 8)
     }
 
     private var sectionDivider: some View {

@@ -338,4 +338,32 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(filtered.badgeText, "1")
         XCTAssertFalse(filtered.isMuted)
     }
+
+    func testRunningItemWithStaleUnreadDoneCountsAsWorkingNotPending() {
+        let host = HostConfig(id: "local", label: "mac", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())
+        let runningWithStaleUnread = AgentItem(
+            key: "local:%9",
+            pane: PaneInfo(hostID: "local", hostLabel: "mac", local: true, paneID: "%9", session: "work", windowName: "claude"),
+            provider: .claude,
+            state: .running,
+            unreadDone: true,
+            displayName: "claude"
+        )
+        XCTAssertFalse(runningWithStaleUnread.needsAttention)
+        state.snapshots = [HostSnapshot(host: host, online: true, items: [runningWithStaleUnread])]
+
+        let summary = StatusBarController.makeSummary(
+            from: state.projection,
+            hiddenStore: state.hiddenStore,
+            isMuted: false
+        )
+        XCTAssertTrue(summary.pendingItems.isEmpty)
+        XCTAssertEqual(summary.workingItems.map(\.key), ["local:%9"])
+
+        state.filter = .attention
+        XCTAssertTrue(state.projection.filteredItems.isEmpty)
+        state.filter = .running
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%9"])
+    }
 }

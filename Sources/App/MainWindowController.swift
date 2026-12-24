@@ -1177,7 +1177,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         var out: [ProjectedItem] = []
         for snap in appState.snapshots {
             for var item in snap.items {
-                guard item.state == .waiting || item.state == .done || item.unreadDone else { continue }
+                guard item.needsAttention else { continue }
                 item.displayName = appState.resolvedDisplayName(for: item)
                 let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
                 if isHidden { continue }
@@ -1451,7 +1451,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     item: item,
                     hiddenReason: reason,
                     isPinned: appState.isPinned(item),
-                    isUnread: item.unreadDone || item.state == .waiting || item.state == .done
+                    isUnread: item.needsAttention
                 ))
             }
         }
@@ -1474,7 +1474,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     item: item,
                     hiddenReason: reason,
                     isPinned: appState.isPinned(item),
-                    isUnread: item.unreadDone || item.state == .waiting || item.state == .done
+                    isUnread: item.needsAttention
                 ))
             }
         }

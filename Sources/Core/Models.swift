@@ -494,6 +494,19 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         pane.backendKind != .tmux
     }
 
+    /// True when the agent requires user attention (waiting, done, or unread completion while idle).
+    /// A currently running agent is always classified as Working, never Pending.
+    public var needsAttention: Bool {
+        switch state {
+        case .running:
+            false
+        case .waiting, .done:
+            true
+        case .idle:
+            unreadDone
+        }
+    }
+
     public var key: String
     public var pane: PaneInfo
     public var provider: AgentProvider
@@ -588,7 +601,7 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
         case .active:
             state == .waiting || state == .running || state == .done || unreadDone
         case .attention:
-            state == .waiting || state == .done || unreadDone
+            state == .waiting || state == .done || (state == .idle && unreadDone)
         case .waiting:
             state == .waiting
         case .running:
