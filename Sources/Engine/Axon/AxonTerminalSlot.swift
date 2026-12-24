@@ -55,6 +55,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var memorySession: InMemoryTerminalSession?
     private var receiveTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
+    private var connectionEpoch: UInt64 = 0
     private var resizeDebounceTask: Task<Void, Never>?
     private var nextStreamID: UInt32 = 0
     private var didStart = false
@@ -104,9 +105,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         setConnectionState(.reconnecting)
         configureInMemorySession()
 
-        connectTask = Task { @MainActor [weak self] in
-            await self?.connectAndSubscribe(to: self?.target)
-        }
+        restartConnectionLoop(isReconnect: false)
     }
 
     public func switchTarget(to item: AgentItem) async {
@@ -119,7 +118,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             return
         }
         if sameKey && leaseMachine.activeStreamID != 0 {
-            if isVisibleNow && leaseMachine.isPaused {
+            if isVisibleNow && (leaseMachine.isPaused || (isOwner && !subscribedAsOwner)) {
                 await resumeStream()
             }
             return
@@ -136,10 +135,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
 
         setLoading(true)
-        if transport == nil {
-            await connectAndSubscribe(to: item)
+        if let active = transport {
+            _ = await sendSubscribe(for: item, on: active, epoch: connectionEpoch, forceObserver: false)
         } else {
-            await sendSubscribe(for: item)
+            restartConnectionLoop(isReconnect: false)
         }
     }
 
@@ -170,7 +169,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         terminalView.setSurfaceVisible(visible)
         if visible {
             terminalView.fitToSize()
-            if leaseMachine.isPaused {
+            if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
                 Task { @MainActor [weak self] in
                     await self?.resumeStream()
                 }
@@ -263,7 +262,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if !terminalView.acquireProgrammaticFocus() {
             window.makeFirstResponder(terminalView)
         }
-        if leaseMachine.isPaused {
+        if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
                 await self?.resumeStream()
             }
@@ -283,6 +282,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
+        connectionEpoch &+= 1
         connectTask?.cancel()
         connectTask = nil
         receiveTask?.cancel()
@@ -350,15 +350,43 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         terminalView.fitToSize()
     }
 
-    private func connectAndSubscribe(to item: AgentItem?) async {
-        guard !didTerminate, let item else { return }
+    private func restartConnectionLoop(isReconnect: Bool = false) {
+        guard !didTerminate else { return }
+        connectionEpoch &+= 1
+        let epoch = connectionEpoch
+        connectTask?.cancel()
+        connectTask = nil
+
+        let previous = transport
+        let oldStreamID = leaseMachine.activeStreamID
+        transport = nil
+        serverConfirmedSize = nil
+        subscribedAsOwner = false
+        leaseMachine.markDisconnected()
+        setConnectionState(.reconnecting)
+
+        if let previous {
+            Task.detached(priority: .utility) {
+                if oldStreamID != 0 {
+                    try? await previous.send(AxonTermFrame(streamID: oldStreamID, payload: .unsubscribe))
+                }
+                previous.close()
+            }
+        }
+
+        connectTask = Task { @MainActor [weak self] in
+            await self?.runConnectionLoop(epoch: epoch, initialIsReconnect: isReconnect)
+        }
+    }
+
+    private func runConnectionLoop(epoch: UInt64, initialIsReconnect: Bool) async {
         var backoffMs: UInt64 = 250
-        var isReconnect = false
-        while !didTerminate && !Task.isCancelled {
+        var isReconnect = initialIsReconnect
+        while !didTerminate && !Task.isCancelled && connectionEpoch == epoch {
             let conn = transportFactory(endpoint)
             do {
                 try await conn.connect()
-                guard !didTerminate else {
+                guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
                     conn.close()
                     return
                 }
@@ -366,20 +394,39 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 nextStreamID = 0
                 // Only force observer+pause on reconnect while hidden so background reconnects never steal leases,
                 // while initial open (before Stage mounts and calls setVisible(true)) subscribes cleanly as owner.
-                await sendSubscribe(for: item, forceObserver: isReconnect && !isVisibleNow)
+                let subscribeOK = await sendSubscribe(
+                    for: target,
+                    on: conn,
+                    epoch: epoch,
+                    forceObserver: isReconnect && !isVisibleNow
+                )
+                guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
+                    conn.close()
+                    return
+                }
+                if subscribeOK && isOwner && !subscribedAsOwner && isVisibleNow {
+                    restartConnectionLoop(isReconnect: false)
+                    return
+                }
                 backoffMs = 250
                 isReconnect = true
-                await runReceiveLoop(on: conn)
-                if didTerminate || leaseMachine.streamStatus == .exited {
+                await runReceiveLoop(on: conn, epoch: epoch)
+                guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
+                    return
+                }
+                if leaseMachine.streamStatus == .exited {
                     return
                 }
             } catch {
                 conn.close()
-                if didTerminate || Task.isCancelled { return }
+                guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
+                    return
+                }
                 isReconnect = true
             }
             transport = nil
             serverConfirmedSize = nil
+            subscribedAsOwner = false
             leaseMachine.markDisconnected()
             setConnectionState(.reconnecting)
             do {
@@ -387,12 +434,21 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             } catch {
                 return
             }
+            guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
+                return
+            }
             backoffMs = min(backoffMs * 2, 4000)
         }
     }
 
-    private func sendSubscribe(for item: AgentItem, forceObserver: Bool = false) async {
-        guard let active = transport, !didTerminate else { return }
+    @discardableResult
+    private func sendSubscribe(
+        for item: AgentItem,
+        on active: any AxonTermTransport,
+        epoch: UInt64,
+        forceObserver: Bool = false
+    ) async -> Bool {
+        guard !didTerminate, connectionEpoch == epoch else { return false }
         let streamID = allocateStreamID()
         let cols = UInt16(min(max(lastViewportSize.columns, 1), Int(AxonTermFrame.maxCols)))
         let rows = UInt16(min(max(lastViewportSize.rows, 1), Int(AxonTermFrame.maxRows)))
@@ -408,13 +464,19 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         )
         do {
             try await active.send(AxonTermFrame(streamID: streamID, payload: .subscribe(sub)))
-            if forceObserver {
+            guard !didTerminate, connectionEpoch == epoch else { return false }
+            if forceObserver && !isVisibleNow {
                 leaseMachine.markPaused()
                 try? await active.send(AxonTermFrame(streamID: streamID, payload: .pause))
+                guard !didTerminate, connectionEpoch == epoch else { return false }
             }
+            return true
         } catch {
-            leaseMachine.markDisconnected()
-            setConnectionState(.reconnecting)
+            if !didTerminate && connectionEpoch == epoch {
+                leaseMachine.markDisconnected()
+                setConnectionState(.reconnecting)
+            }
+            return false
         }
     }
 
@@ -427,39 +489,35 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     private func resumeStream() async {
-        guard let active = transport, leaseMachine.activeStreamID != 0, leaseMachine.isPaused else { return }
-        // If this tab originally wanted ownership but reconnected as an observer while paused,
-        // reopen a fresh owner subscription instead of resuming the observer stream.
+        guard let active = transport, leaseMachine.activeStreamID != 0 else { return }
+        // If this tab originally wanted ownership but reconnected as an observer while hidden,
+        // restart a fresh owner connection loop instead of resuming the observer stream.
         if isOwner && !subscribedAsOwner {
-            let oldID = leaseMachine.activeStreamID
-            serverConfirmedSize = nil
-            leaseMachine.markResumed()
-            setConnectionState(.reconnecting)
-            try? await active.send(AxonTermFrame(streamID: oldID, payload: .unsubscribe))
-            active.close()
-            transport = nil
-            await connectAndSubscribe(to: target)
+            restartConnectionLoop(isReconnect: false)
             return
         }
+        guard leaseMachine.isPaused else { return }
         let streamID = leaseMachine.activeStreamID
         leaseMachine.markResumed()
         try? await active.send(AxonTermFrame(streamID: streamID, payload: .resume))
     }
 
-    private func runReceiveLoop(on conn: any AxonTermTransport) async {
-        while !didTerminate && !Task.isCancelled {
+    private func runReceiveLoop(on conn: any AxonTermTransport, epoch: UInt64) async {
+        while !didTerminate && !Task.isCancelled && connectionEpoch == epoch {
             do {
                 let frame = try await conn.receive()
-                guard !didTerminate else { return }
+                guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else { return }
                 handleIncomingFrame(frame)
                 if leaseMachine.streamStatus == .exited {
                     conn.close()
-                    transport = nil
+                    if connectionEpoch == epoch {
+                        transport = nil
+                    }
                     return
                 }
             } catch {
                 conn.close()
-                if !didTerminate && !Task.isCancelled {
+                if !didTerminate && !Task.isCancelled && connectionEpoch == epoch {
                     leaseMachine.markDisconnected()
                     setConnectionState(.reconnecting)
                 }

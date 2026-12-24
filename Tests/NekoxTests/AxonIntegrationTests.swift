@@ -2421,6 +2421,438 @@ final class AxonIntegrationTests: XCTestCase {
         try await waitForInputBytes(streamID: stream2, expected: Data([0x0C, 0x03]))
     }
 
+    @MainActor
+    func testHiddenReconnectThenVisibleResumeKeepsSingleConnectionAndNoDuplicateOutput() async throws {
+        final class ControlledTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var sentFrames: [AxonTermFrame] = []
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+            private var closed = false
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if closed { return nil }
+                    if let w = waiter {
+                        waiter = nil
+                        return w
+                    }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func sent() -> [AxonTermFrame] {
+                lock.withLock { sentFrames }
+            }
+
+            func connect() async throws {}
+
+            func send(_ frame: AxonTermFrame) async throws {
+                let isClosed = lock.withLock { () -> Bool in
+                    if closed { return true }
+                    sentFrames.append(frame)
+                    return false
+                }
+                if isClosed {
+                    throw AxonQuicError.streamClosed
+                }
+            }
+
+            func receive() async throws -> AxonTermFrame {
+                enum Next {
+                    case frame(AxonTermFrame)
+                    case closed
+                    case wait
+                }
+                let next = lock.withLock { () -> Next in
+                    if !incomingQueue.isEmpty {
+                        return .frame(incomingQueue.removeFirst())
+                    }
+                    if closed {
+                        return .closed
+                    }
+                    return .wait
+                }
+                switch next {
+                case let .frame(frame):
+                    return frame
+                case .closed:
+                    throw AxonQuicError.streamClosed
+                case .wait:
+                    return try await withCheckedThrowingContinuation { cont in
+                        let immediateClose = lock.withLock { () -> Bool in
+                            if closed { return true }
+                            waiter = cont
+                            return false
+                        }
+                        if immediateClose {
+                            cont.resume(throwing: AxonQuicError.streamClosed)
+                        }
+                    }
+                }
+            }
+
+            func close() {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    closed = true
+                    let w = waiter
+                    waiter = nil
+                    return w
+                }
+                pending?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        final class TransportBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var created: [ControlledTransport] = []
+            func make() -> ControlledTransport {
+                let t = ControlledTransport()
+                lock.withLock { created.append(t) }
+                return t
+            }
+            func all() -> [ControlledTransport] {
+                lock.withLock { created }
+            }
+        }
+
+        let box = TransportBox()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let item = makeTestAxonItem(hostID: "alpha", paneID: "p-1", windowID: "w-1")
+        let slot = AxonTerminalSlot(
+            target: item,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in box.make() }
+        )
+        try slot.start()
+        defer { slot.terminate() }
+
+        func waitForConnections(_ count: Int) async -> [ControlledTransport] {
+            for _ in 0 ..< 150 {
+                let all = box.all()
+                if all.count >= count { return all }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return box.all()
+        }
+
+        func waitForSubscribe(_ transport: ControlledTransport) async -> AxonSubscribePayload? {
+            for _ in 0 ..< 150 {
+                for frame in transport.sent() {
+                    if case let .subscribe(sub) = frame.payload {
+                        return sub
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return nil
+        }
+
+        func waitForPause(_ transport: ControlledTransport) async -> Bool {
+            for _ in 0 ..< 150 {
+                if transport.sent().contains(where: {
+                    if case .pause = $0.payload { return true }
+                    return false
+                }) {
+                    return true
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return false
+        }
+
+        let conns0 = await waitForConnections(1)
+        XCTAssertEqual(conns0.count, 1)
+        let sub0 = await waitForSubscribe(conns0[0])
+        XCTAssertEqual(sub0?.isOwner, true)
+        conns0[0].enqueue(AxonTermFrame(
+            streamID: 1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, leaseGranted: true, leaseGen: 1))
+        ))
+        try? await Task.sleep(for: .milliseconds(20))
+
+        // Hide the tab and drop conn[0].
+        slot.setVisible(false)
+        conns0[0].close()
+
+        let conns1 = await waitForConnections(2)
+        XCTAssertEqual(conns1.count, 2)
+        let sub1 = await waitForSubscribe(conns1[1])
+        XCTAssertEqual(sub1?.isOwner, false)
+        let paused1 = await waitForPause(conns1[1])
+        XCTAssertTrue(paused1, "hidden reconnect should pause observer stream")
+        conns1[1].enqueue(AxonTermFrame(
+            streamID: 1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, leaseGranted: false, leaseGen: 1))
+        ))
+        try? await Task.sleep(for: .milliseconds(20))
+
+        // Become visible: must reopen a single owner connection (conn[2]) without leaking conn[1]'s loop.
+        slot.setVisible(true)
+        let conns2 = await waitForConnections(3)
+        XCTAssertEqual(conns2.count, 3)
+        let sub2 = await waitForSubscribe(conns2[2])
+        XCTAssertEqual(sub2?.isOwner, true)
+        conns2[2].enqueue(AxonTermFrame(
+            streamID: 1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, leaseGranted: true, leaseGen: 2))
+        ))
+
+        // Wait longer than the 250ms reconnect backoff so a leaked loop would fire conn[3].
+        try await Task.sleep(for: .milliseconds(450))
+        let finalConns = box.all()
+        XCTAssertEqual(finalConns.count, 3, "leaked reconnect loop opened extra connections")
+        XCTAssertTrue(slot.leaseMachine.canSendInteractive)
+
+        slot.sendInput(Data("hi".utf8))
+        try await Task.sleep(for: .milliseconds(50))
+        let conn2Inputs = conns2[2].sent().compactMap { frame -> Data? in
+            if case let .input(data) = frame.payload { return data }
+            return nil
+        }
+        XCTAssertEqual(conn2Inputs, [Data("hi".utf8)])
+        let otherInputs = finalConns.enumerated().filter { $0.offset != 2 }.flatMap { _, t in
+            t.sent().compactMap { frame -> Data? in
+                if case let .input(data) = frame.payload { return data }
+                return nil
+            }
+        }
+        XCTAssertTrue(otherInputs.isEmpty, "unexpected input sent on non-active connection")
+    }
+
+    @MainActor
+    func testBecomingVisibleDuringObserverSubscribeUpgradesToOwnerWithoutStuckPause() async throws {
+        final class GatedTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var sentFrames: [AxonTermFrame] = []
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+            private var closed = false
+            private let blockFirstSubscribe: Bool
+            private var didBlockSubscribe = false
+            private var subscribeEntered: CheckedContinuation<Void, Never>?
+            private var subscribeRelease: CheckedContinuation<Void, Never>?
+            private var subscribeHasEntered = false
+            private var subscribeIsReleased = false
+
+            init(blockFirstSubscribe: Bool) {
+                self.blockFirstSubscribe = blockFirstSubscribe
+            }
+
+            func waitForSubscribeEntry() async {
+                let alreadyEntered = lock.withLock { subscribeHasEntered }
+                if alreadyEntered { return }
+                await withCheckedContinuation { cont in
+                    let done = lock.withLock { () -> Bool in
+                        if subscribeHasEntered { return true }
+                        subscribeEntered = cont
+                        return false
+                    }
+                    if done { cont.resume() }
+                }
+            }
+
+            func releaseSubscribe() {
+                let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    subscribeIsReleased = true
+                    let c = subscribeRelease
+                    subscribeRelease = nil
+                    return c
+                }
+                cont?.resume()
+            }
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if closed { return nil }
+                    if let w = waiter {
+                        waiter = nil
+                        return w
+                    }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func sent() -> [AxonTermFrame] {
+                lock.withLock { sentFrames }
+            }
+
+            func connect() async throws {}
+
+            func send(_ frame: AxonTermFrame) async throws {
+                let shouldBlock = lock.withLock { () -> Bool in
+                    if blockFirstSubscribe, !didBlockSubscribe, case .subscribe = frame.payload {
+                        didBlockSubscribe = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldBlock {
+                    let enteredCont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                        subscribeHasEntered = true
+                        let c = subscribeEntered
+                        subscribeEntered = nil
+                        return c
+                    }
+                    enteredCont?.resume()
+                    await withCheckedContinuation { cont in
+                        let released = lock.withLock { () -> Bool in
+                            if subscribeIsReleased { return true }
+                            subscribeRelease = cont
+                            return false
+                        }
+                        if released { cont.resume() }
+                    }
+                }
+                let isClosed = lock.withLock { () -> Bool in
+                    if closed { return true }
+                    sentFrames.append(frame)
+                    return false
+                }
+                if isClosed {
+                    throw AxonQuicError.streamClosed
+                }
+            }
+
+            func receive() async throws -> AxonTermFrame {
+                enum Next {
+                    case frame(AxonTermFrame)
+                    case closed
+                    case wait
+                }
+                let next = lock.withLock { () -> Next in
+                    if !incomingQueue.isEmpty {
+                        return .frame(incomingQueue.removeFirst())
+                    }
+                    if closed {
+                        return .closed
+                    }
+                    return .wait
+                }
+                switch next {
+                case let .frame(frame):
+                    return frame
+                case .closed:
+                    throw AxonQuicError.streamClosed
+                case .wait:
+                    return try await withCheckedThrowingContinuation { cont in
+                        let immediateClose = lock.withLock { () -> Bool in
+                            if closed { return true }
+                            waiter = cont
+                            return false
+                        }
+                        if immediateClose {
+                            cont.resume(throwing: AxonQuicError.streamClosed)
+                        }
+                    }
+                }
+            }
+
+            func close() {
+                let (pendingWaiter, pendingRelease) = lock.withLock {
+                    () -> (CheckedContinuation<AxonTermFrame, Error>?, CheckedContinuation<Void, Never>?) in
+                    closed = true
+                    subscribeIsReleased = true
+                    let w = waiter
+                    waiter = nil
+                    let r = subscribeRelease
+                    subscribeRelease = nil
+                    return (w, r)
+                }
+                pendingWaiter?.resume(throwing: AxonQuicError.streamClosed)
+                pendingRelease?.resume()
+            }
+        }
+
+        final class GatedBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var created: [GatedTransport] = []
+            func make() -> GatedTransport {
+                let idx = lock.withLock { created.count }
+                let t = GatedTransport(blockFirstSubscribe: idx == 1)
+                lock.withLock { created.append(t) }
+                return t
+            }
+            func all() -> [GatedTransport] {
+                lock.withLock { created }
+            }
+        }
+
+        let box = GatedBox()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let item = makeTestAxonItem(hostID: "alpha", paneID: "p-1", windowID: "w-1")
+        let slot = AxonTerminalSlot(
+            target: item,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in box.make() }
+        )
+        try slot.start()
+        defer { slot.terminate() }
+
+        func waitForConnections(_ count: Int) async -> [GatedTransport] {
+            for _ in 0 ..< 150 {
+                let all = box.all()
+                if all.count >= count { return all }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return box.all()
+        }
+
+        let conns0 = await waitForConnections(1)
+        XCTAssertEqual(conns0.count, 1)
+        conns0[0].enqueue(AxonTermFrame(
+            streamID: 1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, leaseGranted: true, leaseGen: 1))
+        ))
+        try? await Task.sleep(for: .milliseconds(20))
+
+        // Hide the tab and drop conn[0]. conn[1] will block mid-send(.subscribe).
+        slot.setVisible(false)
+        conns0[0].close()
+
+        let conns1 = await waitForConnections(2)
+        XCTAssertEqual(conns1.count, 2)
+        await conns1[1].waitForSubscribeEntry()
+
+        // Become visible right while observer subscribe is in flight.
+        slot.setVisible(true)
+        conns1[1].releaseSubscribe()
+
+        // Expect upgrade to a fresh owner subscribe on conn[2].
+        let conns2 = await waitForConnections(3)
+        XCTAssertGreaterThanOrEqual(conns2.count, 3, "slot stayed stuck paused as observer instead of upgrading to owner")
+        if conns2.count >= 3 {
+            var ownerSub = false
+            for _ in 0 ..< 100 {
+                if conns2[2].sent().contains(where: {
+                    if case let .subscribe(sub) = $0.payload { return sub.isOwner }
+                    return false
+                }) {
+                    ownerSub = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(ownerSub, "upgraded connection must subscribe with isOwner: true")
+            conns2[2].enqueue(AxonTermFrame(
+                streamID: 1,
+                payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, leaseGranted: true, leaseGen: 2))
+            ))
+            for _ in 0 ..< 50 {
+                if slot.leaseMachine.canSendInteractive { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        XCTAssertFalse(slot.leaseMachine.isPaused)
+        XCTAssertTrue(slot.leaseMachine.canSendInteractive)
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",
