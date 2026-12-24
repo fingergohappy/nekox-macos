@@ -162,40 +162,56 @@ public final class StatusBarController: NSObject {
         self.statusItem = item
     }
 
-    /// Minimalist geometric vector cat-ear terminal silhouette (18×18pt template image).
+    /// Minimalist symmetric `> _ •` wink cat silhouette (18×18pt template image).
     public static func makeNekoxMenuBarIcon() -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             let stroke = NSBezierPath()
-            stroke.lineWidth = 1.45
+            stroke.lineWidth = 1.35
             stroke.lineCapStyle = .round
             stroke.lineJoinStyle = .round
 
-            // Sleek cat-ear rounded terminal outline:
-            // Starts bottom-left, goes up left edge -> sharp left ear -> flat brow -> sharp right ear -> right edge -> rounded bottom.
-            stroke.move(to: NSPoint(x: 4.5, y: 3.0))
-            stroke.curve(to: NSPoint(x: 2.5, y: 5.0), controlPoint1: NSPoint(x: 3.3, y: 3.0), controlPoint2: NSPoint(x: 2.5, y: 3.8))
-            stroke.line(to: NSPoint(x: 2.5, y: 11.4))
-            stroke.line(to: NSPoint(x: 2.8, y: 14.9))
-            stroke.line(to: NSPoint(x: 6.2, y: 12.6))
-            stroke.line(to: NSPoint(x: 11.8, y: 12.6))
-            stroke.line(to: NSPoint(x: 15.2, y: 14.9))
-            stroke.line(to: NSPoint(x: 15.5, y: 11.4))
-            stroke.line(to: NSPoint(x: 15.5, y: 5.0))
-            stroke.curve(to: NSPoint(x: 13.5, y: 3.0), controlPoint1: NSPoint(x: 15.5, y: 3.8), controlPoint2: NSPoint(x: 14.7, y: 3.0))
+            // Sleek rounded cat-head silhouette with pointed ears and gentle brow
+            stroke.move(to: NSPoint(x: 9.0, y: 2.6))
+            stroke.curve(
+                to: NSPoint(x: 2.5, y: 7.4),
+                controlPoint1: NSPoint(x: 5.2, y: 2.6),
+                controlPoint2: NSPoint(x: 2.6, y: 4.6)
+            )
+            stroke.line(to: NSPoint(x: 2.2, y: 11.8))
+            stroke.line(to: NSPoint(x: 2.8, y: 15.0))
+            stroke.line(to: NSPoint(x: 6.1, y: 12.6))
+            stroke.curve(
+                to: NSPoint(x: 11.9, y: 12.6),
+                controlPoint1: NSPoint(x: 7.7, y: 13.05),
+                controlPoint2: NSPoint(x: 10.3, y: 13.05)
+            )
+            stroke.line(to: NSPoint(x: 15.2, y: 15.0))
+            stroke.line(to: NSPoint(x: 15.8, y: 11.8))
+            stroke.line(to: NSPoint(x: 15.5, y: 7.4))
+            stroke.curve(
+                to: NSPoint(x: 9.0, y: 2.6),
+                controlPoint1: NSPoint(x: 15.4, y: 4.6),
+                controlPoint2: NSPoint(x: 12.8, y: 2.6)
+            )
             stroke.close()
 
-            // Crisp terminal chevron `>` inside
-            stroke.move(to: NSPoint(x: 5.9, y: 9.7))
-            stroke.line(to: NSPoint(x: 8.3, y: 7.8))
-            stroke.line(to: NSPoint(x: 5.9, y: 5.9))
+            // Left wink eye `>`
+            stroke.move(to: NSPoint(x: 5.0, y: 9.8))
+            stroke.line(to: NSPoint(x: 7.3, y: 8.2))
+            stroke.line(to: NSPoint(x: 5.0, y: 6.6))
 
-            // Short cursor bar `_`
-            stroke.move(to: NSPoint(x: 9.7, y: 6.0))
-            stroke.line(to: NSPoint(x: 12.2, y: 6.0))
+            // Center mouth `_`
+            stroke.move(to: NSPoint(x: 7.6, y: 5.3))
+            stroke.line(to: NSPoint(x: 10.4, y: 5.3))
 
             NSColor.black.setStroke()
             stroke.stroke()
+
+            // Right solid eye dot `•`
+            let eyeDot = NSBezierPath(ovalIn: NSRect(x: 10.75, y: 6.95, width: 2.5, height: 2.5))
+            NSColor.black.setFill()
+            eyeDot.fill()
             return true
         }
         image.isTemplate = true

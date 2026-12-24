@@ -23,6 +23,12 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let iconImage = NSImage(contentsOf: iconURL)
+        {
+            NSApp.applicationIconImage = iconImage
+        }
+
         let config = (try? ConfigStore.load()) ?? .defaults()
         let hiddenStore = (try? HiddenStore.load()) ?? HiddenStore(fileURL: HiddenStore.defaultHiddenPath())
 
