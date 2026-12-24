@@ -273,4 +273,33 @@ final class ThemePresetsTests: XCTestCase {
         XCTAssertEqual(reloaded.themeCustom["state.waiting"], "#FF9900")
         XCTAssertEqual(reloaded.pollIntervalMs, 1200)
     }
+
+    @MainActor
+    func testAdaptiveThemePairsResolveLightAndDarkAndSwitchWithSystemAppearance() {
+        XCTAssertGreaterThanOrEqual(AdaptiveThemePair.allPairs.count, 9)
+        for pair in AdaptiveThemePair.allPairs {
+            let light = ThemeRegistry.palette(for: pair.lightSelection, systemIsDark: false)
+            let dark = ThemeRegistry.palette(for: pair.darkSelection, systemIsDark: true)
+            XCTAssertFalse(light.isDark, "Expected light variant for \(pair.id) to be light")
+            XCTAssertTrue(dark.isDark, "Expected dark variant for \(pair.id) to be dark")
+            XCTAssertNotEqual(light.bgTerminal, dark.bgTerminal, "Expected distinct backgrounds for \(pair.id)")
+        }
+
+        XCTAssertEqual(ThemeRegistry.resolveSelection(from: "auto:crisp"), .auto)
+        let githubSel = ThemeRegistry.resolveSelection(from: "auto:github")
+        XCTAssertEqual(githubSel, .adaptive("github"))
+        XCTAssertEqual(githubSel.configValue, "auto:github")
+        XCTAssertTrue(githubSel.isAdaptive)
+
+        let registry = ThemeRegistry(themeName: "auto:catppuccin", systemIsDark: false)
+        XCTAssertEqual(registry.selection, .adaptive("catppuccin"))
+        XCTAssertEqual(registry.mode, .auto)
+        XCTAssertNil(registry.preferredNSAppearance)
+        XCTAssertFalse(registry.activePalette.isDark)
+        XCTAssertEqual(registry.activePalette.id, "catppuccin-latte")
+
+        registry.updateSystemIsDark(true)
+        XCTAssertTrue(registry.activePalette.isDark)
+        XCTAssertEqual(registry.activePalette.id, "catppuccin-mocha")
+    }
 }

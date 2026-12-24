@@ -26,14 +26,100 @@ public enum ThemeAppearanceMode: String, CaseIterable, Sendable {
     }
 }
 
+public struct AdaptiveThemePair: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let lightSelection: ThemeSelection
+    public let darkSelection: ThemeSelection
+
+    public var selection: ThemeSelection {
+        id == "crisp" ? .auto : .adaptive(id)
+    }
+
+    public var configValue: String {
+        selection.configValue
+    }
+
+    public static let allPairs: [AdaptiveThemePair] = [
+        AdaptiveThemePair(
+            id: "crisp",
+            name: "Crisp",
+            lightSelection: .preset(ThemePresets.crispLight.id),
+            darkSelection: .preset(ThemePresets.crispDark.id)
+        ),
+        AdaptiveThemePair(
+            id: "github",
+            name: "GitHub",
+            lightSelection: .preset(ThemePresets.githubLight.id),
+            darkSelection: .preset(ThemePresets.githubDark.id)
+        ),
+        AdaptiveThemePair(
+            id: "catppuccin",
+            name: "Catppuccin",
+            lightSelection: .preset(ThemePresets.catppuccinLatte.id),
+            darkSelection: .preset(ThemePresets.catppuccinMocha.id)
+        ),
+        AdaptiveThemePair(
+            id: "tokyo-night",
+            name: "Tokyo Night",
+            lightSelection: .ghostty("TokyoNight Day"),
+            darkSelection: .preset(ThemePresets.tokyoNight.id)
+        ),
+        AdaptiveThemePair(
+            id: "rose-pine",
+            name: "Rosé Pine",
+            lightSelection: .ghostty("Rose Pine Dawn"),
+            darkSelection: .preset(ThemePresets.rosePine.id)
+        ),
+        AdaptiveThemePair(
+            id: "gruvbox",
+            name: "Gruvbox",
+            lightSelection: .ghostty("Gruvbox Light"),
+            darkSelection: .preset(ThemePresets.gruvboxDark.id)
+        ),
+        AdaptiveThemePair(
+            id: "everforest",
+            name: "Everforest",
+            lightSelection: .ghostty("Everforest Light Med"),
+            darkSelection: .ghostty("Everforest Dark Hard")
+        ),
+        AdaptiveThemePair(
+            id: "solarized",
+            name: "Solarized",
+            lightSelection: .ghostty("iTerm2 Solarized Light"),
+            darkSelection: .ghostty("iTerm2 Solarized Dark")
+        ),
+        AdaptiveThemePair(
+            id: "ayu",
+            name: "Ayu",
+            lightSelection: .ghostty("Ayu Light"),
+            darkSelection: .ghostty("Ayu Mirage")
+        ),
+    ]
+
+    public static func pair(id: String) -> AdaptiveThemePair? {
+        let lowered = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allPairs.first { $0.id == lowered }
+    }
+}
+
 public enum ThemeSelection: Equatable, Hashable, Sendable {
     case auto
+    case adaptive(String)
     case preset(String)
     case ghostty(String)
+
+    public var isAdaptive: Bool {
+        switch self {
+        case .auto, .adaptive: true
+        case .preset, .ghostty: false
+        }
+    }
 
     public var configValue: String {
         switch self {
         case .auto: "auto"
+        case let .adaptive(id): "auto:\(id)"
         case let .preset(id): id
         case let .ghostty(name): name
         }
@@ -69,7 +155,7 @@ public final class ThemeRegistry {
 
     public var mode: ThemeAppearanceMode {
         switch selection {
-        case .auto:
+        case .auto, .adaptive:
             .auto
         case let .preset(id) where id == ThemePresets.crispLight.id:
             .crispLight
@@ -88,26 +174,38 @@ public final class ThemeRegistry {
         switch selection {
         case .auto:
             "AUTO"
+        case let .adaptive(id):
+            if let pair = AdaptiveThemePair.pair(id: id) {
+                "\(pair.name.uppercased()) · \(systemIsDark ? "DARK" : "LIGHT")"
+            } else {
+                "AUTO"
+            }
         case .preset, .ghostty:
             activePalette.name.uppercased()
         }
     }
 
-    public var activePalette: NekoxThemePalette {
-        let base: NekoxThemePalette
+    public static func palette(for selection: ThemeSelection, systemIsDark: Bool) -> NekoxThemePalette {
         switch selection {
         case .auto:
-            base = systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight
-        case let .preset(id):
-            base = ThemePresets.preset(id: id) ?? (systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight)
-        case let .ghostty(name):
-            if let def = Self.findGhosttyTheme(named: name) {
-                base = NekoxThemePalette.fromGhosttyTheme(def)
-            } else {
-                base = systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight
+            return systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight
+        case let .adaptive(id):
+            guard let pair = AdaptiveThemePair.pair(id: id) else {
+                return systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight
             }
+            return palette(for: systemIsDark ? pair.darkSelection : pair.lightSelection, systemIsDark: systemIsDark)
+        case let .preset(id):
+            return ThemePresets.preset(id: id) ?? (systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight)
+        case let .ghostty(name):
+            if let def = findGhosttyTheme(named: name) {
+                return NekoxThemePalette.fromGhosttyTheme(def)
+            }
+            return systemIsDark ? ThemePresets.crispDark : ThemePresets.crispLight
         }
-        return base.applyingOverrides(customOverrides)
+    }
+
+    public var activePalette: NekoxThemePalette {
+        Self.palette(for: selection, systemIsDark: systemIsDark).applyingOverrides(customOverrides)
     }
 
     public var effectiveColorScheme: TerminalColorScheme {
@@ -116,7 +214,7 @@ public final class ThemeRegistry {
 
     public var preferredNSAppearance: NSAppearance? {
         switch selection {
-        case .auto:
+        case .auto, .adaptive:
             nil
         case .preset, .ghostty:
             activePalette.isDark ? NSAppearance(named: .darkAqua) : NSAppearance(named: .aqua)
@@ -126,6 +224,19 @@ public final class ThemeRegistry {
     public var terminalTheme: TerminalTheme {
         switch selection {
         case .auto:
+            let light = ThemePresets.crispLight.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
+            let dark = ThemePresets.crispDark.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
+            return TerminalTheme(light: light, dark: dark)
+        case let .adaptive(id):
+            if let pair = AdaptiveThemePair.pair(id: id) {
+                let light = Self.palette(for: pair.lightSelection, systemIsDark: false)
+                    .applyingOverrides(customOverrides)
+                    .toGhosttyTerminalConfiguration()
+                let dark = Self.palette(for: pair.darkSelection, systemIsDark: true)
+                    .applyingOverrides(customOverrides)
+                    .toGhosttyTerminalConfiguration()
+                return TerminalTheme(light: light, dark: dark)
+            }
             let light = ThemePresets.crispLight.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
             let dark = ThemePresets.crispDark.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
             return TerminalTheme(light: light, dark: dark)
@@ -189,7 +300,7 @@ public final class ThemeRegistry {
     public func updateSystemIsDark(_ isDark: Bool, applyingTo controller: TerminalController? = nil) {
         guard systemIsDark != isDark else { return }
         systemIsDark = isDark
-        if selection == .auto, let controller {
+        if selection.isAdaptive, let controller {
             apply(to: controller)
         }
     }
@@ -203,6 +314,16 @@ public final class ThemeRegistry {
         let trimmed = themeName.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = trimmed.lowercased()
         if trimmed.isEmpty || lowered == "auto" {
+            return .auto
+        }
+        if lowered.hasPrefix("auto:") {
+            let pairID = String(lowered.dropFirst("auto:".count))
+            if pairID == "crisp" {
+                return .auto
+            }
+            if let pair = AdaptiveThemePair.pair(id: pairID) {
+                return .adaptive(pair.id)
+            }
             return .auto
         }
         if lowered == "light" {

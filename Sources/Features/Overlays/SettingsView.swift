@@ -125,18 +125,8 @@ public final class SettingsViewModel {
     }
 
     public var activePreviewPalette: NekoxThemePalette {
-        switch activeSelection {
-        case .auto:
-            let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark ? ThemePresets.crispDark : ThemePresets.crispLight
-        case let .preset(id):
-            return ThemePresets.preset(id: id) ?? ThemePresets.githubLight
-        case let .ghostty(name):
-            if let def = allCommunityThemes.first(where: { $0.name == name }) {
-                return NekoxThemePalette.fromGhosttyTheme(def)
-            }
-            return ThemePresets.githubLight
-        }
+        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return ThemeRegistry.palette(for: activeSelection, systemIsDark: isDark)
     }
 
     public static func isDarkTheme(_ theme: GhosttyThemeDefinition) -> Bool {
@@ -633,7 +623,31 @@ public struct SettingsView: View {
             }
         }
 
-        Section("精选主题") {
+        Section(L10n.s("自动适配主题（浅色 / 深色）", "Adaptive Themes (Light & Dark)")) {
+            let columns = [
+                GridItem(.flexible(minimum: 0), spacing: 10),
+                GridItem(.flexible(minimum: 0), spacing: 10),
+                GridItem(.flexible(minimum: 0), spacing: 10),
+            ]
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(AdaptiveThemePair.allPairs) { pair in
+                    let isSelected = model.activeSelection == pair.selection
+                    Button {
+                        onSelectTheme(pair.selection)
+                        model.statusMessage = L10n.s(
+                            "已应用自动适配主题：\(pair.name)（随系统浅色 / 深色切换）",
+                            "Applied adaptive theme: \(pair.name) (follows system Light / Dark)"
+                        )
+                    } label: {
+                        adaptiveThemePreviewCard(pair, isSelected: isSelected)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+
+        Section(L10n.s("固定精选主题", "Fixed Curated Themes")) {
             let columns = [
                 GridItem(.flexible(minimum: 0), spacing: 10),
                 GridItem(.flexible(minimum: 0), spacing: 10),
@@ -836,6 +850,87 @@ public struct SettingsView: View {
             .background(canvasColor)
         }
         .frame(width: 88, height: 56)
+    }
+
+    private func adaptiveThemePreviewCard(_ pair: AdaptiveThemePair, isSelected: Bool) -> some View {
+        let light = ThemeRegistry.palette(for: pair.lightSelection, systemIsDark: false)
+        let dark = ThemeRegistry.palette(for: pair.darkSelection, systemIsDark: true)
+
+        return VStack(alignment: .leading, spacing: 5) {
+            GeometryReader { geo in
+                let half = geo.size.width / 2
+                HStack(spacing: 0) {
+                    miniHalfPalettePreview(light)
+                        .frame(width: half, height: geo.size.height)
+                    miniHalfPalettePreview(dark)
+                        .frame(width: half, height: geo.size.height)
+                }
+                .overlay {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.35))
+                        .frame(width: 0.75)
+                }
+            }
+            .frame(height: 50)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.65),
+                        lineWidth: isSelected ? 2 : 0.75
+                    )
+            )
+
+            HStack(spacing: 4) {
+                Image(systemName: "circle.lefthalf.filled")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                Text(pair.name)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func miniHalfPalettePreview(_ palette: NekoxThemePalette) -> some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 3) {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(0.9))
+                    .frame(height: 3)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(palette.textMuted.swiftUIColor.opacity(0.55))
+                    .frame(height: 2.5)
+                Spacer()
+            }
+            .padding(4)
+            .frame(width: 18)
+            .background(palette.bgSidebar.swiftUIColor)
+
+            VStack(alignment: .leading, spacing: 3.5) {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(palette.textPrimary.swiftUIColor.opacity(0.85))
+                    .frame(height: 3)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(palette.ansiPalette[2].swiftUIColor.opacity(0.9))
+                    .frame(width: 24, height: 2.5)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(palette.borderFocusTerminal.swiftUIColor.opacity(0.85))
+                    .frame(width: 18, height: 2.5)
+                Spacer()
+            }
+            .padding(5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.bgTerminal.swiftUIColor)
+        }
     }
 
     private func miniThemePreviewCard(_ preset: NekoxThemePalette, isSelected: Bool) -> some View {

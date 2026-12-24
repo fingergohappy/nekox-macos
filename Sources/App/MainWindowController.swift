@@ -2813,13 +2813,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func observeEffectiveAppearance(on window: NSWindow) {
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self, weak window] _, _ in
             Task { @MainActor [weak self, weak window] in
-                guard let self, self.themeRegistry.selection == .auto else { return }
+                guard let self, self.themeRegistry.selection.isAdaptive else { return }
                 let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
                 window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
                 self.stageViewController.applyTheme()
                 self.refreshSidebar()
+                self.onPaletteDidChange?(self.themeRegistry.activePalette)
             }
         }
     }

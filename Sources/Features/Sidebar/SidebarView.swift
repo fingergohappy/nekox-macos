@@ -158,18 +158,19 @@ public struct SidebarView: View {
     private var sidebarBackdrop: some View {
         let base = palette.bgSidebar
         let term = palette.bgTerminal
+        let elev = palette.bgElevated
         let accent = palette.borderFocusSidebar
+        let warm = palette.stateWaiting
         let running = palette.stateRunning
-        let midGlow = Color(red: 0.46, green: 0.40, blue: 0.90)
         let topColor = palette.isDark
-            ? base.blended(with: accent, ratio: 0.18)
-            : base.blended(with: accent, ratio: 0.18)
+            ? base.blended(with: elev, ratio: 0.24)
+            : base
         let midColor = palette.isDark
-            ? base.blended(with: accent, ratio: 0.11).blended(with: term, ratio: 0.10)
-            : base.blended(with: accent, ratio: 0.13)
+            ? base
+            : base.blended(with: term, ratio: 0.22)
         let bottomColor = palette.isDark
-            ? base.blended(with: term, ratio: 0.16).blended(with: accent, ratio: 0.10)
-            : base.blended(with: accent, ratio: 0.16)
+            ? base.blended(with: term, ratio: 0.30)
+            : base.blended(with: elev, ratio: 0.30)
         ZStack {
             LinearGradient(
                 colors: [
@@ -182,7 +183,7 @@ public struct SidebarView: View {
             )
             RadialGradient(
                 colors: [
-                    accent.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.20),
+                    accent.swiftUIColor.opacity(palette.isDark ? 0.14 : 0.10),
                     .clear,
                 ],
                 center: .topLeading,
@@ -191,7 +192,7 @@ public struct SidebarView: View {
             )
             RadialGradient(
                 colors: [
-                    midGlow.opacity(palette.isDark ? 0.13 : 0.15),
+                    warm.swiftUIColor.opacity(palette.isDark ? 0.09 : 0.075),
                     .clear,
                 ],
                 center: UnitPoint(x: 0.92, y: 0.54),
@@ -200,7 +201,7 @@ public struct SidebarView: View {
             )
             RadialGradient(
                 colors: [
-                    running.swiftUIColor.opacity(palette.isDark ? 0.12 : 0.14),
+                    running.swiftUIColor.opacity(palette.isDark ? 0.10 : 0.08),
                     .clear,
                 ],
                 center: UnitPoint(x: 0.10, y: 0.88),

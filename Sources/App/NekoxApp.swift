@@ -415,7 +415,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateAppearanceMenuCheckmarks(selection: ThemeSelection) {
         let activeMode: ThemeAppearanceMode? = switch selection {
-        case .auto: .auto
+        case .auto, .adaptive: .auto
         case let .preset(id) where id == ThemePresets.crispLight.id: .crispLight
         case let .preset(id) where id == ThemePresets.crispDark.id: .crispDark
         default: nil
