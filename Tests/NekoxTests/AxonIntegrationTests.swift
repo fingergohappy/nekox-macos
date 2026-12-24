@@ -2853,6 +2853,416 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertTrue(slot.leaseMachine.canSendInteractive)
     }
 
+    @MainActor
+    func testSendInputPreservesStrictOrderWithControlFramesAndDiscardsOnDisconnect() async throws {
+        final class JitteryTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var sentFrames: [AxonTermFrame] = []
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+            private var closed = false
+            private var inFlight = 0
+            private var peakConcurrent = 0
+            private var inputSendCount = 0
+
+            private var blockedInputPayload: Data?
+            private var blockEntered: CheckedContinuation<Void, Never>?
+            private var blockRelease: CheckedContinuation<Void, Never>?
+            private var blockHasEntered = false
+            private var blockIsReleased = false
+
+            func setBlockedInput(_ data: Data?) {
+                lock.withLock {
+                    blockedInputPayload = data
+                    blockEntered = nil
+                    blockRelease = nil
+                    blockHasEntered = false
+                    blockIsReleased = false
+                }
+            }
+
+            func waitForBlockedEntry() async {
+                let already = lock.withLock { blockHasEntered }
+                if already { return }
+                await withCheckedContinuation { cont in
+                    let done = lock.withLock { () -> Bool in
+                        if blockHasEntered { return true }
+                        blockEntered = cont
+                        return false
+                    }
+                    if done { cont.resume() }
+                }
+            }
+
+            func releaseBlocked() {
+                let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    blockIsReleased = true
+                    let c = blockRelease
+                    blockRelease = nil
+                    return c
+                }
+                cont?.resume()
+            }
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if closed { return nil }
+                    if let w = waiter {
+                        waiter = nil
+                        return w
+                    }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func sent() -> [AxonTermFrame] {
+                lock.withLock { sentFrames }
+            }
+
+            func clearSent() {
+                lock.withLock { sentFrames.removeAll() }
+            }
+
+            func maxConcurrentSends() -> Int {
+                lock.withLock { peakConcurrent }
+            }
+
+            func resetConcurrencyCounter() {
+                lock.withLock { peakConcurrent = inFlight }
+            }
+
+            func connect() async throws {}
+
+            func send(_ frame: AxonTermFrame) async throws {
+                let (shouldBlock, delayMs) = lock.withLock { () -> (Bool, UInt64) in
+                    inFlight += 1
+                    if inFlight > peakConcurrent { peakConcurrent = inFlight }
+                    var block = false
+                    var delay: UInt64 = 0
+                    if case let .input(data) = frame.payload {
+                        inputSendCount += 1
+                        if let target = blockedInputPayload, data == target {
+                            block = true
+                        } else if inputSendCount % 5 == 0 {
+                            delay = 2
+                        }
+                    }
+                    return (block, delay)
+                }
+                defer {
+                    lock.withLock { inFlight -= 1 }
+                }
+
+                if shouldBlock {
+                    let entered = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                        blockHasEntered = true
+                        let c = blockEntered
+                        blockEntered = nil
+                        return c
+                    }
+                    entered?.resume()
+                    await withCheckedContinuation { cont in
+                        let released = lock.withLock { () -> Bool in
+                            if blockIsReleased { return true }
+                            blockRelease = cont
+                            return false
+                        }
+                        if released { cont.resume() }
+                    }
+                } else if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                } else {
+                    await Task.yield()
+                }
+
+                let isClosed = lock.withLock { () -> Bool in
+                    if closed { return true }
+                    sentFrames.append(frame)
+                    return false
+                }
+                if isClosed {
+                    throw AxonQuicError.streamClosed
+                }
+            }
+
+            func receive() async throws -> AxonTermFrame {
+                enum Next {
+                    case frame(AxonTermFrame)
+                    case closed
+                    case wait
+                }
+                let next = lock.withLock { () -> Next in
+                    if !incomingQueue.isEmpty {
+                        return .frame(incomingQueue.removeFirst())
+                    }
+                    if closed { return .closed }
+                    return .wait
+                }
+                switch next {
+                case let .frame(frame):
+                    return frame
+                case .closed:
+                    throw AxonQuicError.streamClosed
+                case .wait:
+                    return try await withCheckedThrowingContinuation { cont in
+                        let immediateClose = lock.withLock { () -> Bool in
+                            if closed { return true }
+                            waiter = cont
+                            return false
+                        }
+                        if immediateClose {
+                            cont.resume(throwing: AxonQuicError.streamClosed)
+                        }
+                    }
+                }
+            }
+
+            func close() {
+                let (pendingWaiter, pendingRelease) = lock.withLock {
+                    () -> (CheckedContinuation<AxonTermFrame, Error>?, CheckedContinuation<Void, Never>?) in
+                    closed = true
+                    blockIsReleased = true
+                    let w = waiter
+                    waiter = nil
+                    let r = blockRelease
+                    blockRelease = nil
+                    return (w, r)
+                }
+                pendingWaiter?.resume(throwing: AxonQuicError.streamClosed)
+                pendingRelease?.resume()
+            }
+        }
+
+        final class TransportBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var created: [JitteryTransport] = []
+            func make() -> JitteryTransport {
+                let t = JitteryTransport()
+                lock.withLock { created.append(t) }
+                return t
+            }
+            func all() -> [JitteryTransport] {
+                lock.withLock { created }
+            }
+        }
+
+        let box = TransportBox()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let paneA = makeTestAxonItem(hostID: "alpha", paneID: "p-1", windowID: "w-1")
+        let paneB = makeTestAxonItem(hostID: "alpha", paneID: "p-2", windowID: "w-2")
+        let slot = AxonTerminalSlot(
+            target: paneA,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in box.make() }
+        )
+        slot.updateViewportSizeForTesting(columns: 80, rows: 24)
+        try slot.start()
+        slot.setVisible(true)
+        defer { slot.terminate() }
+
+        func waitForConnections(_ count: Int) async -> [JitteryTransport] {
+            for _ in 0 ..< 200 {
+                let all = box.all()
+                if all.count >= count { return all }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return box.all()
+        }
+
+        func waitForSubscribe(_ transport: JitteryTransport, after index: Int = 0) async -> UInt32 {
+            for _ in 0 ..< 200 {
+                let frames = transport.sent()
+                if frames.count > index {
+                    for f in frames[index...] {
+                        if case .subscribe = f.payload { return f.streamID }
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return 0
+        }
+
+        func waitForInputs(_ transport: JitteryTransport, count: Int) async -> [AxonTermFrame] {
+            for _ in 0 ..< 400 {
+                let frames = transport.sent()
+                let inputs = frames.filter {
+                    if case .input = $0.payload { return true }
+                    return false
+                }
+                if inputs.count >= count { return frames }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return transport.sent()
+        }
+
+        func inputStrings(_ frames: [AxonTermFrame]) -> [String] {
+            frames.compactMap { frame in
+                if case let .input(data) = frame.payload {
+                    return String(data: data, encoding: .utf8)
+                }
+                return nil
+            }
+        }
+
+        let conns0 = await waitForConnections(1)
+        XCTAssertEqual(conns0.count, 1)
+        let conn0 = conns0[0]
+        let s1 = await waitForSubscribe(conn0)
+        XCTAssertGreaterThan(s1, 0)
+        conn0.enqueue(AxonTermFrame(
+            streamID: s1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: paneA.key, leaseGranted: true, leaseGen: 1))
+        ))
+        for _ in 0 ..< 50 {
+            if slot.leaseMachine.canSendInteractive { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(slot.leaseMachine.canSendInteractive)
+        // Wait for initial resize from lease grant to flush, then clear for Sub-test A.
+        try? await Task.sleep(for: .milliseconds(50))
+        conn0.clearSent()
+        conn0.resetConcurrencyCounter()
+
+        // Sub-test A: 300 ordered chunks interleaved with resize, pause, and resume.
+        for i in 0 ..< 100 {
+            slot.sendInput(Data(String(format: "%03d", i).utf8))
+        }
+        slot.updateViewportSizeForTesting(columns: 120, rows: 40)
+        slot.syncViewportToServerIfNeeded(immediate: true)
+        for i in 100 ..< 200 {
+            slot.sendInput(Data(String(format: "%03d", i).utf8))
+        }
+        await slot.pauseStream()
+        await slot.resumeStream()
+        conn0.enqueue(AxonTermFrame(
+            streamID: s1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: paneA.key, leaseGranted: true, leaseGen: 2))
+        ))
+        for _ in 0 ..< 50 {
+            if slot.leaseMachine.canSendInteractive { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        for i in 200 ..< 300 {
+            slot.sendInput(Data(String(format: "%03d", i).utf8))
+        }
+
+        let framesA = await waitForInputs(conn0, count: 300)
+        XCTAssertEqual(conn0.maxConcurrentSends(), 1, "expected strictly single sender")
+        let expectedA = (0 ..< 300).map { String(format: "%03d", $0) }
+        XCTAssertEqual(inputStrings(framesA), expectedA, "input frames reordered")
+
+        let idx099 = framesA.firstIndex(where: { if case .input(Data("099".utf8)) = $0.payload { return true }; return false })
+        let idx100 = framesA.firstIndex(where: { if case .input(Data("100".utf8)) = $0.payload { return true }; return false })
+        let idxResize = framesA.firstIndex(where: {
+            if case .resize(cols: 120, rows: 40) = $0.payload { return true }
+            return false
+        })
+        let idx199 = framesA.firstIndex(where: { if case .input(Data("199".utf8)) = $0.payload { return true }; return false })
+        let idxPause = framesA.firstIndex(where: { if case .pause = $0.payload { return true }; return false })
+        let idxResume = framesA.firstIndex(where: { if case .resume = $0.payload { return true }; return false })
+        let idx200 = framesA.firstIndex(where: { if case .input(Data("200".utf8)) = $0.payload { return true }; return false })
+        XCTAssertNotNil(idxResize)
+        XCTAssertNotNil(idxPause)
+        XCTAssertNotNil(idxResume)
+        if let i99 = idx099, let iRsz = idxResize, let i100 = idx100 {
+            XCTAssertLessThan(i99, iRsz)
+            XCTAssertLessThan(iRsz, i100)
+        }
+        if let i199 = idx199, let iP = idxPause, let iR = idxResume, let i200 = idx200 {
+            XCTAssertLessThan(i199, iP)
+            XCTAssertLessThan(iP, iR)
+            XCTAssertLessThan(iR, i200)
+        }
+
+        // Repeat 5 consecutive rounds of 100 rapid small chunks.
+        for round in 0 ..< 5 {
+            conn0.clearSent()
+            conn0.resetConcurrencyCounter()
+            let expectedRound = (0 ..< 100).map { "r\(round)-\($0)" }
+            for chunk in expectedRound {
+                slot.sendInput(Data(chunk.utf8))
+            }
+            let roundFrames = await waitForInputs(conn0, count: 100)
+            XCTAssertEqual(conn0.maxConcurrentSends(), 1, "round \(round) had concurrent sends")
+            XCTAssertEqual(inputStrings(roundFrames), expectedRound, "round \(round) reordered")
+        }
+
+        // Sub-test B: discard unsent input on disconnect / epoch bump.
+        conn0.clearSent()
+        conn0.setBlockedInput(Data("block-0".utf8))
+        slot.sendInput(Data("block-0".utf8))
+        for i in 1 ... 50 {
+            slot.sendInput(Data("drop-\(i)".utf8))
+        }
+        await conn0.waitForBlockedEntry()
+        conn0.close()
+        conn0.releaseBlocked()
+
+        let conns1 = await waitForConnections(2)
+        XCTAssertEqual(conns1.count, 2)
+        let conn1 = conns1[1]
+        let s2 = await waitForSubscribe(conn1)
+        XCTAssertGreaterThan(s2, 0)
+        conn1.enqueue(AxonTermFrame(
+            streamID: s2,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: paneA.key, leaseGranted: true, leaseGen: 3))
+        ))
+        for _ in 0 ..< 50 {
+            if slot.leaseMachine.canSendInteractive { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        slot.sendInput(Data("fresh".utf8))
+        var gotFresh = false
+        for _ in 0 ..< 100 {
+            if inputStrings(conn1.sent()).contains("fresh") {
+                gotFresh = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(gotFresh)
+        let conn0Dropped = inputStrings(conn0.sent()).filter { $0.hasPrefix("drop-") }
+        let conn1Dropped = inputStrings(conn1.sent()).filter { $0.hasPrefix("drop-") }
+        XCTAssertTrue(conn0Dropped.isEmpty, "unsent inputs leaked onto closed conn0: \(conn0Dropped)")
+        XCTAssertTrue(conn1Dropped.isEmpty, "stale inputs replayed onto new conn1: \(conn1Dropped)")
+
+        // Sub-test C: discard unsent input on switchTarget over the same connection.
+        conn1.clearSent()
+        conn1.resetConcurrencyCounter()
+        conn1.setBlockedInput(Data("old-0".utf8))
+        slot.sendInput(Data("old-0".utf8))
+        for i in 1 ... 20 {
+            slot.sendInput(Data("old-\(i)".utf8))
+        }
+        await conn1.waitForBlockedEntry()
+        let switchTask = Task { @MainActor in
+            await slot.switchTarget(to: paneB)
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        conn1.releaseBlocked()
+        await switchTask.value
+        let framesC = conn1.sent()
+        let oldLeaked = inputStrings(framesC).filter { $0.hasPrefix("old-") && $0 != "old-0" }
+        XCTAssertTrue(oldLeaked.isEmpty, "unsent inputs leaked after switchTarget: \(oldLeaked)")
+        let unsubIdx = framesC.firstIndex(where: {
+            if case .unsubscribe = $0.payload { return $0.streamID == s2 }
+            return false
+        })
+        let subBIdx = framesC.firstIndex(where: {
+            if case let .subscribe(sub) = $0.payload { return sub.paneKey == paneB.key }
+            return false
+        })
+        XCTAssertNotNil(unsubIdx)
+        XCTAssertNotNil(subBIdx)
+        if let u = unsubIdx, let b = subBIdx {
+            XCTAssertLessThan(u, b, "unsubscribe must precede subscribe on pane switch")
+        }
+        XCTAssertEqual(conn1.maxConcurrentSends(), 1)
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",
