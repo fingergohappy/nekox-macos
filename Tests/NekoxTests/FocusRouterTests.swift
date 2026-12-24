@@ -22,7 +22,7 @@ final class FocusRouterTests: XCTestCase {
 
     func testGlobalShortcutsFireInBothZones() {
         let cases: [(KeyEventSnapshot, FocusAction)] = [
-            (snap(kVK_ANSI_E, mods: [.command], charsIgnoringMods: "e"), .toggleSidebarTerminalFocus),
+            (snap(kVK_ANSI_E, mods: [.command], charsIgnoringMods: "e"), .focusSidebar),
             (snap(kVK_ANSI_H, mods: [.option], charsIgnoringMods: "h"), .focusSidebar),
             (snap(kVK_ANSI_H, mods: [.control, .shift], charsIgnoringMods: "H"), .focusSidebar),
             (snap(kVK_ANSI_L, mods: [.option], charsIgnoringMods: "l"), .focusTerminal),

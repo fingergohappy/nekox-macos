@@ -187,10 +187,17 @@ public struct SidebarView: View {
 
     public var body: some View {
         let projection = appState.projection
-        let activeCount = projection.allItems.filter {
-            ($0.state == .waiting || $0.state == .running || $0.state == .done || $0.unreadDone)
-                && (appState.showBareShells || $0.provider.isAgent)
+        let scopedForCounts = projection.allItems.filter {
+            (appState.showBareShells || $0.provider.isAgent)
                 && appState.backendFilter.matches($0)
+                && (appState.hostFilter.isEmpty || $0.pane.hostID == appState.hostFilter)
+                && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
+        }
+        let attentionTabCount = scopedForCounts.filter {
+            $0.state == .waiting || $0.state == .done || $0.unreadDone
+        }.count
+        let workingTabCount = scopedForCounts.filter {
+            $0.state == .running
         }.count
         let backendScopedItems = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
@@ -208,14 +215,17 @@ public struct SidebarView: View {
 
         VStack(spacing: 0) {
             header(attentionCount: queueCount, hiddenCount: hiddenBadgeCount)
-            SidebarSearchTrigger(palette: palette, action: onOpenSearch)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 6)
+            HStack(spacing: 6) {
+                SidebarSearchTrigger(palette: palette, action: onOpenSearch)
+                if showBackendStrip {
+                    backendFilterMenu(axonCount: axonCount, tmuxCount: tmuxCount)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
             filterStrip(
-                activeCount: activeCount,
-                showBackendStrip: showBackendStrip,
-                axonCount: axonCount,
-                tmuxCount: tmuxCount
+                attentionCount: attentionTabCount,
+                workingCount: workingTabCount
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)
@@ -315,37 +325,84 @@ public struct SidebarView: View {
         .frame(height: 42)
     }
 
-    // MARK: - Single-Bar Filter Strip + Native Backend Menu
+    // MARK: - 5-Tab Filter Strip + Search-Row Backend Menu
 
-    private func filterStrip(
-        activeCount: Int,
-        showBackendStrip: Bool,
-        axonCount: Int,
-        tmuxCount: Int
-    ) -> some View {
-        let isAgentActive = appState.filter == .all && !appState.showBareShells
-        let isAllActive = appState.filter == .all && appState.showBareShells
-        let isActiveFilter = appState.filter == .active
-        let primaryFilterKey = isActiveFilter ? "active" : (isAllActive ? "all" : (isAgentActive ? "agent" : "other"))
-        let backendLabel: String = switch appState.backendFilter {
-        case .all: L10n.s("全部", "All")
+    private func backendFilterMenu(axonCount: Int, tmuxCount: Int) -> some View {
+        let isBackendFiltered = appState.backendFilter != .all
+        let backendLabel: String? = switch appState.backendFilter {
+        case .all: nil
         case .axon: "AXON"
         case .tmux: "tmux"
         }
-        let isBackendFiltered = appState.backendFilter != .all
+
+        return Menu {
+            Button {
+                onBackendFilterChange(.all)
+            } label: {
+                HStack {
+                    Text(L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"))
+                    if appState.backendFilter == .all {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+            Button {
+                onBackendFilterChange(.axon)
+            } label: {
+                HStack {
+                    Text(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"))
+                    if appState.backendFilter == .axon {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+            Button {
+                onBackendFilterChange(.tmux)
+            } label: {
+                HStack {
+                    Text(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"))
+                    if appState.backendFilter == .tmux {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        } label: {
+            backendMenuLabel(label: backendLabel, isFiltered: isBackendFiltered)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(L10n.s("筛选后端来源 (AXON / tmux)", "Filter backend (AXON / tmux)"))
+    }
+
+    private func filterStrip(
+        attentionCount: Int,
+        workingCount: Int
+    ) -> some View {
+        let isAllActive = appState.filter == .all && appState.showBareShells
+        let isAgentActive = appState.filter == .all && !appState.showBareShells
+        let isShellActive = appState.filter == .shells
+        let isAttentionActive = appState.filter == .attention || appState.filter == .waiting
+        let isWorkingActive = appState.filter == .running
+        let primaryFilterKey: String = {
+            if isAllActive { return "all" }
+            if isAgentActive { return "agent" }
+            if isShellActive { return "shell" }
+            if isAttentionActive { return "attention" }
+            if isWorkingActive { return "working" }
+            return "other"
+        }()
 
         return VStack(alignment: .leading, spacing: 5) {
             filterControlsRow(
-                activeCount: activeCount,
-                showBackendStrip: showBackendStrip,
-                axonCount: axonCount,
-                tmuxCount: tmuxCount,
-                isAgentActive: isAgentActive,
+                attentionCount: attentionCount,
+                workingCount: workingCount,
                 isAllActive: isAllActive,
-                isActiveFilter: isActiveFilter,
-                primaryFilterKey: primaryFilterKey,
-                backendLabel: backendLabel,
-                isBackendFiltered: isBackendFiltered
+                isAgentActive: isAgentActive,
+                isShellActive: isShellActive,
+                isAttentionActive: isAttentionActive,
+                isWorkingActive: isWorkingActive,
+                primaryFilterKey: primaryFilterKey
             )
 
             if !appState.hostFilter.isEmpty || appState.peekHidden {
@@ -397,155 +454,110 @@ public struct SidebarView: View {
         .padding(.bottom, 7)
     }
 
-    @ViewBuilder
     private func filterControlsRow(
-        activeCount: Int,
-        showBackendStrip: Bool,
-        axonCount: Int,
-        tmuxCount: Int,
-        isAgentActive: Bool,
+        attentionCount: Int,
+        workingCount: Int,
         isAllActive: Bool,
-        isActiveFilter: Bool,
-        primaryFilterKey: String,
-        backendLabel: String,
-        isBackendFiltered: Bool
+        isAgentActive: Bool,
+        isShellActive: Bool,
+        isAttentionActive: Bool,
+        isWorkingActive: Bool,
+        primaryFilterKey: String
     ) -> some View {
-        let content = HStack(spacing: 6) {
-            HStack(spacing: 2) {
-                segmentedFilterButton(label: "Agent", active: isAgentActive) {
-                    if appState.filter != .all {
-                        onFilterChange(.all)
-                    }
-                    if appState.showBareShells {
-                        onToggleBareShells()
-                    }
+        HStack(spacing: 1.5) {
+            segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
+                if !appState.showBareShells {
+                    onToggleBareShells()
                 }
-                segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
-                    if !appState.showBareShells {
-                        onToggleBareShells()
-                    }
+                if appState.filter != .all {
                     onFilterChange(.all)
                 }
-                segmentedFilterButton(
-                    label: L10n.s("活跃", "Active"),
-                    count: activeCount > 0 ? activeCount : nil,
-                    countColor: palette.stateRunning.swiftUIColor,
-                    active: isActiveFilter
-                ) {
-                    onFilterChange(.active)
+            }
+            segmentedFilterButton(label: "Agent", active: isAgentActive) {
+                if appState.showBareShells {
+                    onToggleBareShells()
+                }
+                if appState.filter != .all {
+                    onFilterChange(.all)
                 }
             }
-            .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: primaryFilterKey)
-            .padding(2)
-            .frame(maxWidth: .infinity)
-            .frame(height: 26)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(
-                        palette.isDark
-                            ? Color.white.opacity(0.075)
-                            : Color.white.opacity(0.62)
-                    )
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        palette.isDark
-                            ? Color.white.opacity(0.10)
-                            : Color.black.opacity(0.055),
-                        lineWidth: 0.5
-                    )
-            )
-
-            if showBackendStrip {
-                Menu {
-                    Button {
-                        onBackendFilterChange(.all)
-                    } label: {
-                        HStack {
-                            Text(L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"))
-                            if appState.backendFilter == .all {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                    Button {
-                        onBackendFilterChange(.axon)
-                    } label: {
-                        HStack {
-                            Text(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"))
-                            if appState.backendFilter == .axon {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                    Button {
-                        onBackendFilterChange(.tmux)
-                    } label: {
-                        HStack {
-                            Text(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"))
-                            if appState.backendFilter == .tmux {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                } label: {
-                    backendMenuLabel(label: backendLabel, isFiltered: isBackendFiltered)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(L10n.s("筛选后端来源 (AXON / tmux)", "Filter backend (AXON / tmux)"))
+            segmentedFilterButton(label: "Shell", active: isShellActive) {
+                onFilterChange(.shells)
+            }
+            segmentedFilterButton(
+                label: L10n.s("待处理", "Todo"),
+                count: attentionCount > 0 ? attentionCount : nil,
+                countColor: palette.stateWaiting.swiftUIColor,
+                active: isAttentionActive
+            ) {
+                onFilterChange(.attention)
+            }
+            segmentedFilterButton(
+                label: "Working",
+                count: workingCount > 0 ? workingCount : nil,
+                countColor: palette.stateRunning.swiftUIColor,
+                active: isWorkingActive
+            ) {
+                onFilterChange(.running)
             }
         }
-
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 6) {
-                content
-            }
-        } else {
-            content
-        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: primaryFilterKey)
+        .padding(2)
+        .frame(maxWidth: .infinity)
+        .frame(height: 27)
+        .background(
+            Capsule(style: .continuous)
+                .fill(
+                    palette.isDark
+                        ? Color.white.opacity(0.075)
+                        : Color.black.opacity(0.045)
+                )
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    palette.isDark
+                        ? Color.white.opacity(0.10)
+                        : Color.black.opacity(0.055),
+                    lineWidth: 0.5
+                )
+        )
     }
 
-    @ViewBuilder
-    private func backendMenuLabel(label: String, isFiltered: Bool) -> some View {
-        let inner = HStack(spacing: 3.5) {
+    private func backendMenuLabel(label: String?, isFiltered: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return HStack(spacing: 3.5) {
             Image(systemName: appState.backendFilter == .axon ? "bolt.horizontal.fill" : "line.3.horizontal.decrease")
-                .font(.system(size: 9, weight: .semibold))
-            Text(label)
                 .font(.system(size: 10.5, weight: isFiltered ? .semibold : .medium))
-                .lineLimit(1)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 7, weight: .semibold))
-                .opacity(0.65)
+            if let label {
+                Text(label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+            }
         }
         .foregroundStyle(
             isFiltered
                 ? palette.borderFocusSidebar.swiftUIColor
-                : palette.textSecondary.swiftUIColor
+                : palette.textSecondary.swiftUIColor.opacity(0.85)
         )
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-        if #available(macOS 26.0, *) {
-            inner.glassEffect(
+        .padding(.horizontal, isFiltered ? 7 : 0)
+        .frame(minWidth: 28, minHeight: 28, maxHeight: 28)
+        .background(
+            shape.fill(
                 isFiltered
-                    ? .regular.tint(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12)).interactive()
-                    : .regular.interactive(),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.13)
+                    : (palette.isDark ? Color.white.opacity(0.075) : Color.white.opacity(0.74))
             )
-        } else {
-            inner.background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        isFiltered
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
-                            : Color.primary.opacity(palette.isDark ? 0.08 : 0.045)
-                    )
+        )
+        .overlay(
+            shape.strokeBorder(
+                isFiltered
+                    ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.52 : 0.34)
+                    : (palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)),
+                lineWidth: isFiltered ? 0.75 : 0.5
             )
-        }
+        )
+        .contentShape(shape)
     }
 
     private func segmentedFilterButton(
@@ -555,46 +567,54 @@ public struct SidebarView: View {
         active: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let labelContent = HStack(spacing: 3.5) {
+        let labelContent = HStack(spacing: 2.5) {
             Text(label)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .foregroundStyle(
+                    active
+                        ? (palette.isDark ? palette.textPrimary.swiftUIColor : palette.borderFocusSidebar.swiftUIColor)
+                        : palette.textSecondary.swiftUIColor
+                )
             if let count, let countColor {
                 Text("\(count)")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(countColor)
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
             }
         }
+        .padding(.horizontal, 3)
         .frame(maxWidth: .infinity)
-        .frame(height: 22)
+        .frame(height: 23)
         .contentShape(Capsule(style: .continuous))
 
         return Button(action: action) {
             if active {
-                if #available(macOS 26.0, *) {
-                    labelContent
-                        .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
-                        .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
-                } else {
-                    labelContent
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(
-                                    palette.isDark
-                                        ? Color.white.opacity(0.16)
-                                        : Color.white.opacity(0.96)
-                                )
-                                .shadow(
-                                    color: palette.isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.085),
-                                    radius: 2,
-                                    x: 0,
-                                    y: 0.8
-                                )
-                                .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
-                        )
-                }
+                labelContent
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                palette.isDark
+                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(0.28)
+                                    : Color.white
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.32),
+                                        lineWidth: 0.75
+                                    )
+                            )
+                            .shadow(
+                                color: palette.isDark ? .clear : Color.black.opacity(0.08),
+                                radius: 2,
+                                x: 0,
+                                y: 0.75
+                            )
+                            .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
+                    )
             } else {
                 labelContent
             }

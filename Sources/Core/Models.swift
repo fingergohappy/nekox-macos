@@ -574,23 +574,36 @@ public enum BackendFilter: String, Sendable, Equatable, Hashable, CaseIterable {
 
 public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
     case all
+    case shells
     case active
+    case attention
     case waiting
     case running
     case idle
 
     public func matches(_ state: AgentState, unreadDone: Bool = false) -> Bool {
         switch self {
-        case .all:
+        case .all, .shells:
             true
         case .active:
             state == .waiting || state == .running || state == .done || unreadDone
+        case .attention:
+            state == .waiting || state == .done || unreadDone
         case .waiting:
             state == .waiting
         case .running:
             state == .running
         case .idle:
             state == .idle || state == .done
+        }
+    }
+
+    public func matches(_ item: AgentItem) -> Bool {
+        switch self {
+        case .shells:
+            !item.provider.isAgent
+        default:
+            matches(item.state, unreadDone: item.unreadDone)
         }
     }
 }

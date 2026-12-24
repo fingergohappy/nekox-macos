@@ -58,7 +58,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var title: String {
         switch self {
-        case .focusSidebar: "切换侧栏 / 终端焦点"
+        case .focusSidebar: "聚焦左侧边栏"
         case .focusTerminal: "聚焦终端"
         case .toggleZenMode: "切换侧边栏（禅模式）"
         case .openSearchPalette: "快速跳转"
@@ -89,7 +89,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     @MainActor
     public var localizedTitle: String {
         switch self {
-        case .focusSidebar: L10n.s("切换侧栏 / 终端焦点", "Toggle Sidebar / Terminal Focus")
+        case .focusSidebar: L10n.s("聚焦左侧边栏", "Focus Sidebar")
         case .focusTerminal: L10n.s("聚焦终端", "Focus Terminal")
         case .toggleZenMode: L10n.s("切换侧边栏（禅模式）", "Toggle Sidebar (Zen Mode)")
         case .openSearchPalette: L10n.s("快速跳转", "Quick Jump")
@@ -189,7 +189,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var focusAction: FocusAction {
         switch self {
-        case .focusSidebar: .toggleSidebarTerminalFocus
+        case .focusSidebar: .focusSidebar
         case .focusTerminal: .focusTerminal
         case .toggleZenMode: .toggleZenMode
         case .openSearchPalette: .openSearchPalette

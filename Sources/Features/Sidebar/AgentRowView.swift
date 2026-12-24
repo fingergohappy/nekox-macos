@@ -318,61 +318,32 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                     )
                 )
         } else if isRaisedGlass {
-            if #available(macOS 26.0, *) {
-                content
-                    .glassEffect(
-                        .regular
-                            .tint(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.14))
-                            .interactive(),
-                        in: shape
-                    )
-            } else {
-                content
-                    .background(
-                        shape.fill(
-                            LinearGradient(
-                                colors: palette.isDark
-                                    ? [Color.white.opacity(0.20), Color.white.opacity(0.11)]
-                                    : [Color.white.opacity(0.96), Color.white.opacity(0.78)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    )
-                    .overlay(
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: palette.isDark
-                                    ? [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.black.opacity(0.35)]
-                                    : [Color.white.opacity(0.98), Color.white.opacity(0.45), Color.black.opacity(0.11)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 1.0
-                        )
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.42 : 0.08),
-                        radius: palette.isDark ? 2 : 1.5,
-                        x: 0,
-                        y: palette.isDark ? 1 : 0.75
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.32 : 0.085),
-                        radius: palette.isDark ? 8 : 7,
-                        x: 0,
-                        y: palette.isDark ? 3.5 : 3
-                    )
-                    .scaleEffect(reduceMotion ? 1.0 : 1.008)
-            }
-        } else if isSelected {
             content
                 .background(
-                    shape.fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.17 : 0.10))
+                    shape.fill(
+                        palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.30 : 0.19)
+                    )
                 )
                 .overlay(
                     shape.strokeBorder(
-                        palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.28 : 0.20),
+                        palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.78 : 0.62),
+                        lineWidth: 1.25
+                    )
+                )
+                .shadow(
+                    color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.14),
+                    radius: 4,
+                    x: 0,
+                    y: 1
+                )
+        } else if isSelected {
+            content
+                .background(
+                    shape.fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.075))
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        Color.primary.opacity(palette.isDark ? 0.14 : 0.08),
                         lineWidth: 0.5
                     )
                 )

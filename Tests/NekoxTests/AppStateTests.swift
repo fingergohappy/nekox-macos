@@ -244,4 +244,22 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.projection.pinnedItems.map(\.id), ["alpha:p-1", "alpha:p-2"])
         XCTAssertFalse(state.hiddenStore.isPinned("alpha:p-1"))
     }
+
+    func testSidebarFilterShellsAttentionAndWorking() {
+        let state = makeFixtureState()
+
+        // .shells must show only bare shells even when showBareShells == false.
+        state.showBareShells = false
+        state.filter = .shells
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%2"])
+
+        // .attention returns waiting + done/unreadDone (excludes running and idle).
+        state.showBareShells = true
+        state.filter = .attention
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%1", "linux:%11"])
+
+        // .running returns only running items.
+        state.filter = .running
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["linux:%10"])
+    }
 }

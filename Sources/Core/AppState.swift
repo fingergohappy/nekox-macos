@@ -365,7 +365,7 @@ public final class AppState {
         var hiddenItemCount = 0
 
         for item in allItems {
-            if !showBareShells && !item.provider.isAgent {
+            if filter != .shells && !showBareShells && !item.provider.isAgent {
                 continue
             }
             if !backendFilter.matches(item) {
@@ -381,7 +381,7 @@ public final class AppState {
             if isHidden && !peekHidden {
                 continue
             }
-            if !filter.matches(item.state, unreadDone: item.unreadDone) {
+            if !filter.matches(item) {
                 continue
             }
             if isSearching && !Self.matchesQuery(item, query: trimmedQuery) {
