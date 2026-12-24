@@ -109,11 +109,11 @@ public struct NotificationEvaluator: Sendable {
 }
 
 private final class NotificationDelegateProxy: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
-    private let onSelectItemKey: @Sendable (String) -> Void
+    private let onSelectItemKey: @Sendable (String, @escaping @Sendable () -> Void) -> Void
     private let isMutedProvider: @Sendable () -> Bool
 
     init(
-        onSelectItemKey: @escaping @Sendable (String) -> Void,
+        onSelectItemKey: @escaping @Sendable (String, @escaping @Sendable () -> Void) -> Void,
         isMutedProvider: @escaping @Sendable () -> Bool
     ) {
         self.onSelectItemKey = onSelectItemKey
@@ -137,12 +137,25 @@ private final class NotificationDelegateProxy: NSObject, UNUserNotificationCente
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let itemKey = response.notification.request.content.userInfo["itemKey"] as? String,
-           !itemKey.isEmpty
-        {
-            onSelectItemKey(itemKey)
+        guard response.actionIdentifier != UNNotificationDismissActionIdentifier else {
+            completionHandler()
+            return
         }
-        completionHandler()
+        guard let itemKey = NotificationManager.extractItemKey(
+            userInfo: response.notification.request.content.userInfo,
+            identifier: response.notification.request.identifier
+        ) else {
+            completionHandler()
+            return
+        }
+        final class CompletionBox: @unchecked Sendable {
+            let handler: () -> Void
+            init(_ handler: @escaping () -> Void) { self.handler = handler }
+        }
+        let box = CompletionBox(completionHandler)
+        onSelectItemKey(itemKey) {
+            box.handler()
+        }
     }
 }
 
@@ -166,6 +179,23 @@ public final class NotificationManager {
     private nonisolated(unsafe) var currentMuted = false
 
     public init() {}
+
+    /// Extracts the target pane key from notification userInfo, falling back to the request identifier prefix.
+    public nonisolated static func extractItemKey(
+        userInfo: [AnyHashable: Any],
+        identifier: String
+    ) -> String? {
+        if let raw = userInfo["itemKey"] as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        for prefix in ["nekox.waiting.", "nekox.unreadDone."] where identifier.hasPrefix(prefix) {
+            let candidate = String(identifier.dropFirst(prefix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty { return candidate }
+        }
+        return nil
+    }
 
     /// Guard against calling `UNUserNotificationCenter.current()` under `xctest` or non-`.app` binaries.
     public nonisolated static func canUseSystemNotificationCenter(
@@ -194,9 +224,12 @@ public final class NotificationManager {
         guard Self.canUseSystemNotificationCenter() else { return }
 
         let proxy = NotificationDelegateProxy(
-            onSelectItemKey: { [weak self] itemKey in
-                Task { @MainActor [weak self] in
-                    self?.onSelectItemKey?(itemKey)
+            onSelectItemKey: { [weak self] itemKey, done in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.onSelectItemKey?(itemKey)
+                        done()
+                    }
                 }
             },
             isMutedProvider: { [weak self] in
@@ -257,20 +290,23 @@ public final class NotificationManager {
         }
     }
 
-    public func sendTestNotification() async -> (
+    public func sendTestNotification(
+        targetItemKey: String = "",
+        targetPaneID: String = ""
+    ) async -> (
         event: NotificationEvent,
         systemDelivered: Bool,
         status: NotificationAuthorizationSummary
     ) {
         let event = NotificationEvent(
-            itemKey: "",
+            itemKey: targetItemKey,
             title: L10n.s("Nekox 测试通知", "Nekox Test Notification"),
             body: L10n.s(
                 "当后台 Agent 完成任务或等待确认时，这里会弹出提醒。",
                 "Alerts appear here when a background agent finishes or waits for input."
             ),
             reason: .unreadDone,
-            paneID: ""
+            paneID: targetPaneID
         )
         var status = await fetchAuthorizationStatus()
         guard status != .unavailable else {

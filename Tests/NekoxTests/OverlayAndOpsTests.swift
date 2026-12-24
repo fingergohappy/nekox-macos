@@ -435,6 +435,35 @@ final class OverlayAndOpsTests: XCTestCase {
             bundleIdentifier: "com.nekox.app",
             bundleURL: URL(fileURLWithPath: "/Applications/Nekox.app")
         ))
+
+        // Extract target itemKey from userInfo or fall back to request identifier prefix.
+        XCTAssertEqual(
+            NotificationManager.extractItemKey(
+                userInfo: ["itemKey": "mini:p-123"],
+                identifier: "nekox.test.abc"
+            ),
+            "mini:p-123"
+        )
+        XCTAssertEqual(
+            NotificationManager.extractItemKey(
+                userInfo: [:],
+                identifier: "nekox.waiting.linux:%42"
+            ),
+            "linux:%42"
+        )
+        XCTAssertEqual(
+            NotificationManager.extractItemKey(
+                userInfo: [:],
+                identifier: "nekox.unreadDone.mac:p-99"
+            ),
+            "mac:p-99"
+        )
+        XCTAssertNil(
+            NotificationManager.extractItemKey(
+                userInfo: [:],
+                identifier: "nekox.test.123"
+            )
+        )
     }
 
     func testAgentPresetsRoundTripAndAttentionQueueOrdering() throws {

@@ -122,6 +122,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var sidebarWidthPersistTask: Task<Void, Never>?
     private var didShutdown = false
     private var isProgrammaticResize = false
+    private var pendingNotificationItemKey: String?
 
     public init(
         config: NekoxConfig = .defaults(),
@@ -345,6 +346,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
             self.refreshAllChrome()
+            if let pendingKey = self.pendingNotificationItemKey,
+               self.appState.projection.allItems.contains(where: { $0.key == pendingKey })
+            {
+                self.pendingNotificationItemKey = nil
+                self.activateItemFromNotification(key: pendingKey)
+            }
             if self.focusZone == .terminal && NSApp.isActive {
                 self.markActiveTabReadIfNeeded()
             }
@@ -1394,7 +1401,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 },
                 onSendTestNotification: { [weak self] in
                     guard let self else { return (false, .unavailable) }
-                    let result = await self.notificationManager.sendTestNotification()
+                    let currentKey = self.tabPool.activeTab?.itemKey ?? self.appState.activeKey
+                    let candidates = self.appState.projection.allItems.filter { $0.provider.isAgent }
+                    let target = candidates.first(where: { $0.key != currentKey }) ?? candidates.first
+                    let result = await self.notificationManager.sendTestNotification(
+                        targetItemKey: target?.key ?? "",
+                        targetPaneID: target?.pane.paneID ?? ""
+                    )
                     self.stageViewController.showNotificationToast(result.event)
                     return (result.systemDelivered, result.status)
                 }
@@ -2429,14 +2442,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func activateItemFromNotification(key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate(ignoringOtherApps: true)
         if window?.isMiniaturized == true {
             window?.deminiaturize(nil)
         }
+        window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
         clearOverlayState()
-        if let item = sidebarNav.selectItem(key: key, appState: appState, persist: true) {
-            handleSidebarCommand(.commitAndFocus(item))
+
+        if let found = sidebarNav.selectItem(key: trimmed, appState: appState, persist: true) {
+            if sidebarNav.selectedItem?.key != found.key {
+                if !appState.hostFilter.isEmpty {
+                    appState.hostFilter = ""
+                }
+                if appState.filter != .all {
+                    appState.filter = .all
+                }
+                if found.isSpawnedChildAgent && !found.isWaitingForConfirmation {
+                    appState.showChildAgents = true
+                }
+                _ = sidebarNav.selectItem(key: found.key, appState: appState, persist: true)
+            }
+            handleSidebarCommand(.commitAndFocus(found))
+            refreshAllChrome()
+            return
+        }
+
+        if appState.projection.allItems.isEmpty {
+            pendingNotificationItemKey = trimmed
         }
     }
 

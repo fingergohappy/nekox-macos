@@ -494,6 +494,26 @@ public final class TabSurfacePool {
             return existingSplit
         }
 
+        // Focus existing docked composite split pane if the target item is already docked inside any tab.
+        for existingDocked in tabs {
+            guard let dockedTree = existingDocked.dockedSplitTree,
+                  !existingDocked.dockedSlots.isEmpty,
+                  let dockedPaneID = dockedTree.paneIDs.first(where: {
+                      (existingDocked.dockedSlots[$0] as? any TmuxSlotHandle)?.target.key == item.key
+                  })
+            else { continue }
+            if activate {
+                activeTabID = existingDocked.id
+                existingDocked.lastAccessedTick = nextTick()
+            }
+            focusDockedPane(paneID: dockedPaneID, in: existingDocked.id)
+            removePreviewTabIfMatching(item: item)
+            evictCommittedTmuxIfNeeded()
+            syncVisibility()
+            onChange?()
+            return existingDocked
+        }
+
         // Zero-flash promotion: if the active preview tab and its warm slot are already showing
         // this exact item, transfer the live slot(s) directly into the committed tab without tearing down.
         let exactPreview = tabs.first(where: { $0.kind == .preview && $0.itemKey == item.key })

@@ -701,12 +701,14 @@ private final class NotificationToastView: NSView {
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
+        titleLabel.isSelectable = false
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         bodyLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
         bodyLabel.maximumNumberOfLines = 2
         bodyLabel.cell?.truncatesLastVisibleLine = true
         bodyLabel.lineBreakMode = .byTruncatingTail
+        bodyLabel.isSelectable = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let textStack = NSStackView(views: [titleLabel, bodyLabel])
@@ -732,9 +734,6 @@ private final class NotificationToastView: NSView {
         addSubview(effectView)
         effectView.addSubview(tintView)
         effectView.addSubview(rowStack)
-
-        let click = NSClickGestureRecognizer(target: self, action: #selector(handleCardClick))
-        effectView.addGestureRecognizer(click)
 
         NSLayoutConstraint.activate([
             effectView.topAnchor.constraint(equalTo: topAnchor),
@@ -868,6 +867,19 @@ private final class NotificationToastView: NSView {
 
     @objc private func handleClose() {
         dismiss(animated: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pointInSelf = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(pointInSelf) else {
+            super.mouseUp(with: event)
+            return
+        }
+        let pointInClose = closeButton.convert(event.locationInWindow, from: nil)
+        if !closeButton.isHidden, closeButton.bounds.contains(pointInClose) {
+            return
+        }
+        handleCardClick()
     }
 
     @objc private func handleCardClick() {
@@ -3395,6 +3407,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
 
             let location = event.locationInWindow
+            if !self.notificationToast.isHidden {
+                let pointInToast = self.notificationToast.convert(location, from: nil)
+                if self.notificationToast.bounds.contains(pointInToast) {
+                    return event
+                }
+            }
             let pointInStage = self.stageHost.convert(location, from: nil)
             guard self.stageHost.bounds.contains(pointInStage) else {
                 return event

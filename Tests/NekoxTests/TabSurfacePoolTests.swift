@@ -485,6 +485,13 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertTrue(dup === pulledSlot)
         XCTAssertEqual(activeTab.paneCount, 2)
 
+        // Committing an already-docked item (e.g. from a notification click) focuses it without duplicating tabs.
+        let tabCountBeforeCommit = pool.tabs.count
+        let committedDocked = pool.commit(item: axonItem, activate: true)
+        XCTAssertEqual(committedDocked.id, activeTab.id)
+        XCTAssertEqual(pool.tabs.count, tabCountBeforeCommit)
+        XCTAssertEqual(activeTab.dockedSplitTree?.focusedPaneID, pulledSlot.id)
+
         // Undocking the pulled pane terminates ONLY its local viewer and collapses back to primary.
         let primarySlot = try XCTUnwrap(activeTab.tmuxSlot as? MockSurfaceSlot)
         XCTAssertTrue(pool.undockPane(paneID: pulledSlot.id, in: activeTab.id))
