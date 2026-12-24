@@ -60,6 +60,7 @@ public enum FocusAction: Equatable, Sendable {
     case toggleSplitZoom
     case pullPane
     case undockSplitPane
+    case copyActivePaneID
     case openSearchPalette
     case openGlobalSearch
     case openSessionHistory
@@ -356,6 +357,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .openSearchPalette }
             if keyCode == kVK_ANSI_P || lowerChar == "p" { return .openSearchPalette }
             if keyCode == kVK_ANSI_J || lowerChar == "j" { return .openAttentionQueue }
+            if keyCode == kVK_ANSI_Y || lowerChar == "y" { return .copyActivePaneID }
             if keyCode == kVK_ANSI_Comma || lowerChar == "," { return .openSettings }
             if keyCode == kVK_ANSI_Q || lowerChar == "q" { return .quitApp }
             if let digitIndex = digitIndex(keyCode: keyCode, lowerChar: lowerChar) {

@@ -342,6 +342,8 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, chars: "y"), zone: .sidebar), .sidebarCopyPaneID)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, chars: "我"), zone: .sidebar), .sidebarCopyPaneID)
         XCTAssertEqual(FocusRouter.route(snap(0xFFFF, charsIgnoringMods: "y"), zone: .sidebar), .sidebarCopyPaneID)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, mods: [.command], chars: "y"), zone: .terminal), .copyActivePaneID)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, mods: [.command], chars: "我"), zone: .sidebar), .copyActivePaneID)
     }
 
     func testTabShortcutBadgePolicyOnlyShowsOnCommandAlone() {

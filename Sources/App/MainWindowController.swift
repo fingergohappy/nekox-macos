@@ -2433,6 +2433,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.handleToggleCollapseAll(appState: appState))
         case .sidebarTogglePin:
             handleSidebarCommand(sidebarNav.handleTogglePin(appState: appState))
+        case .copyActivePaneID:
+            copyActiveOrSelectedPaneID()
         case .sidebarCopyPaneID:
             copySelectedSidebarID()
         case .sidebarForceRefresh:
@@ -2904,6 +2906,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             ),
             durationMs: 2200
         )
+    }
+
+    private func copyActiveOrSelectedPaneID() {
+        if focusZone == .sidebar {
+            copySelectedSidebarID()
+            return
+        }
+        if let info = tabPool.activeTab?.activePaneIDInfo {
+            let label = tabPool.activeTab?.title ?? info.fullID
+            copyIDToPasteboard(id: info.fullID, label: label)
+            return
+        }
+        if sidebarNav.selectedItem != nil {
+            copySelectedSidebarID()
+        }
     }
 
     private func copySelectedSidebarID() {
