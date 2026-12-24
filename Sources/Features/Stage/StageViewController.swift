@@ -70,9 +70,78 @@ private final class ReflowCurtainView: NSView {
     }
 }
 
+private func updateNeonBorderGeometry(
+    outerLayer: CALayer?,
+    borderLayer: CAShapeLayer,
+    bounds: CGRect,
+    cornerRadius: CGFloat = 10
+) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    borderLayer.frame = bounds
+    let insetRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+    if insetRect.width > 1, insetRect.height > 1 {
+        let cr = max(0, cornerRadius - 0.5)
+        borderLayer.path = CGPath(roundedRect: insetRect, cornerWidth: cr, cornerHeight: cr, transform: nil)
+    } else {
+        borderLayer.path = nil
+    }
+    if bounds.width > 1, bounds.height > 1 {
+        outerLayer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+    } else {
+        outerLayer?.shadowPath = nil
+    }
+    CATransaction.commit()
+}
+
+private func applyNeonCardStyle(
+    outerLayer: CALayer?,
+    clipLayer: CALayer?,
+    borderLayer: CAShapeLayer,
+    isGlowing: Bool,
+    isDark: Bool,
+    accentColor: NSColor,
+    subtleBorderColor: NSColor,
+    backgroundColor: NSColor
+) {
+    outerLayer?.cornerRadius = 10
+    outerLayer?.masksToBounds = false
+    outerLayer?.backgroundColor = backgroundColor.cgColor
+
+    clipLayer?.cornerRadius = 10
+    clipLayer?.masksToBounds = true
+    clipLayer?.backgroundColor = backgroundColor.cgColor
+
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if isGlowing {
+        let brightCore = accentColor.blended(withFraction: isDark ? 0.30 : 0.16, of: .white) ?? accentColor
+        borderLayer.lineWidth = 1.0
+        borderLayer.strokeColor = brightCore.withAlphaComponent(0.95).cgColor
+        borderLayer.shadowColor = accentColor.cgColor
+        borderLayer.shadowOffset = .zero
+        borderLayer.shadowRadius = isDark ? 5.5 : 3.5
+        borderLayer.shadowOpacity = isDark ? 0.92 : 0.65
+
+        outerLayer?.shadowColor = accentColor.cgColor
+        outerLayer?.shadowOffset = .zero
+        outerLayer?.shadowRadius = isDark ? 8.5 : 6.0
+        outerLayer?.shadowOpacity = isDark ? 0.72 : 0.52
+    } else {
+        borderLayer.lineWidth = 0.75
+        borderLayer.strokeColor = subtleBorderColor.withAlphaComponent(0.65).cgColor
+        borderLayer.shadowOpacity = 0
+
+        outerLayer?.shadowOpacity = 0
+    }
+    CATransaction.commit()
+}
+
 private final class SplitPaneContainerView: NSView {
     let paneID: UUID
     let contentView: NSView
+    private let clipView = NSView()
+    private let neonBorderLayer = CAShapeLayer()
     private let reflowCurtain = ReflowCurtainView()
     var onMouseDown: ((UUID) -> Void)?
 
@@ -82,27 +151,49 @@ private final class SplitPaneContainerView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 10
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.75
+        layer?.masksToBounds = false
+
+        clipView.wantsLayer = true
+        clipView.layer?.cornerRadius = 10
+        clipView.layer?.masksToBounds = true
+        clipView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(clipView)
 
         contentView.removeFromSuperview()
         contentView.wantsLayer = true
         contentView.layer?.zPosition = 0
         contentView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(contentView)
-        reflowCurtain.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(reflowCurtain)
-        NSLayoutConstraint.activate([
-            contentView.topAnchor.constraint(equalTo: topAnchor),
-            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        clipView.addSubview(contentView)
 
-            reflowCurtain.topAnchor.constraint(equalTo: topAnchor),
-            reflowCurtain.leadingAnchor.constraint(equalTo: leadingAnchor),
-            reflowCurtain.trailingAnchor.constraint(equalTo: trailingAnchor),
-            reflowCurtain.bottomAnchor.constraint(equalTo: bottomAnchor),
+        reflowCurtain.translatesAutoresizingMaskIntoConstraints = false
+        clipView.addSubview(reflowCurtain)
+
+        neonBorderLayer.fillColor = nil
+        neonBorderLayer.zPosition = 50
+        neonBorderLayer.masksToBounds = false
+        clipView.layer?.addSublayer(neonBorderLayer)
+
+        NSLayoutConstraint.activate([
+            clipView.topAnchor.constraint(equalTo: topAnchor),
+            clipView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            clipView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            clipView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            contentView.topAnchor.constraint(equalTo: clipView.topAnchor),
+            contentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            contentView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
+
+            reflowCurtain.topAnchor.constraint(equalTo: clipView.topAnchor),
+            reflowCurtain.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            reflowCurtain.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            reflowCurtain.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
         ])
+    }
+
+    override func layout() {
+        super.layout()
+        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
     }
 
     func beginReflowCurtain(palette: NekoxThemePalette) {
@@ -133,28 +224,33 @@ private final class SplitPaneContainerView: NSView {
         backgroundColor: NSColor,
         animated _: Bool = false
     ) {
-        layer?.backgroundColor = backgroundColor.cgColor
-        layer?.cornerRadius = 10
-        layer?.masksToBounds = true
         contentView.alphaValue = 1.0
+        let shouldGlow: Bool
         if isSidebarFocused {
-            layer?.borderWidth = 0.75
-            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.65).cgColor
-        } else if showsSplitBorder && isFocused {
-            layer?.borderWidth = 1.75
-            layer?.borderColor = accentColor.withAlphaComponent(isDark ? 0.82 : 0.74).cgColor
+            shouldGlow = false
         } else if showsSplitBorder {
-            layer?.borderWidth = 0.75
-            layer?.borderColor = subtleBorderColor.withAlphaComponent(0.70).cgColor
+            shouldGlow = isFocused
         } else {
-            layer?.borderWidth = 1.75
-            layer?.borderColor = accentColor.withAlphaComponent(isDark ? 0.80 : 0.72).cgColor
+            shouldGlow = true
         }
+        applyNeonCardStyle(
+            outerLayer: layer,
+            clipLayer: clipView.layer,
+            borderLayer: neonBorderLayer,
+            isGlowing: shouldGlow,
+            isDark: isDark,
+            accentColor: accentColor,
+            subtleBorderColor: subtleBorderColor,
+            backgroundColor: backgroundColor
+        )
+        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
     }
 }
 
 private final class SinglePaneCardView: NSView {
     let contentView: NSView
+    private let clipView = NSView()
+    private let neonBorderLayer = CAShapeLayer()
     private let reflowCurtain = ReflowCurtainView()
 
     init(frame: NSRect = .zero, contentView: NSView) {
@@ -162,28 +258,51 @@ private final class SinglePaneCardView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.cornerRadius = 10
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.75
+        layer?.masksToBounds = false
+
+        clipView.wantsLayer = true
+        clipView.layer?.cornerRadius = 10
+        clipView.layer?.masksToBounds = true
+        clipView.frame = CGRect(origin: .zero, size: frame.size)
+        clipView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(clipView)
 
         contentView.removeFromSuperview()
         contentView.wantsLayer = true
         contentView.layer?.zPosition = 0
         contentView.frame = CGRect(origin: .zero, size: frame.size)
         contentView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(contentView)
-        reflowCurtain.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(reflowCurtain)
-        NSLayoutConstraint.activate([
-            contentView.topAnchor.constraint(equalTo: topAnchor),
-            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        clipView.addSubview(contentView)
 
-            reflowCurtain.topAnchor.constraint(equalTo: topAnchor),
-            reflowCurtain.leadingAnchor.constraint(equalTo: leadingAnchor),
-            reflowCurtain.trailingAnchor.constraint(equalTo: trailingAnchor),
-            reflowCurtain.bottomAnchor.constraint(equalTo: bottomAnchor),
+        reflowCurtain.translatesAutoresizingMaskIntoConstraints = false
+        clipView.addSubview(reflowCurtain)
+
+        neonBorderLayer.fillColor = nil
+        neonBorderLayer.zPosition = 50
+        neonBorderLayer.masksToBounds = false
+        clipView.layer?.addSublayer(neonBorderLayer)
+
+        NSLayoutConstraint.activate([
+            clipView.topAnchor.constraint(equalTo: topAnchor),
+            clipView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            clipView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            clipView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            contentView.topAnchor.constraint(equalTo: clipView.topAnchor),
+            contentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            contentView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
+
+            reflowCurtain.topAnchor.constraint(equalTo: clipView.topAnchor),
+            reflowCurtain.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            reflowCurtain.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            reflowCurtain.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
         ])
+    }
+
+    override func layout() {
+        super.layout()
+        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
     }
 
     func beginReflowCurtain(palette: NekoxThemePalette) {
@@ -205,15 +324,18 @@ private final class SinglePaneCardView: NSView {
         isSidebarFocused _: Bool,
         animated _: Bool = false
     ) {
-        layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
         contentView.alphaValue = 1.0
-        if isTerminalFocused {
-            layer?.borderWidth = 1.75
-            layer?.borderColor = palette.borderFocusTerminal.nsColor.withAlphaComponent(palette.isDark ? 0.80 : 0.72).cgColor
-        } else {
-            layer?.borderWidth = 0.75
-            layer?.borderColor = palette.borderSubtle.nsColor.withAlphaComponent(0.65).cgColor
-        }
+        applyNeonCardStyle(
+            outerLayer: layer,
+            clipLayer: clipView.layer,
+            borderLayer: neonBorderLayer,
+            isGlowing: isTerminalFocused,
+            isDark: palette.isDark,
+            accentColor: palette.borderFocusTerminal.nsColor,
+            subtleBorderColor: palette.borderSubtle.nsColor,
+            backgroundColor: palette.bgTerminal.nsColor
+        )
+        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
     }
 }
 
@@ -221,6 +343,12 @@ private final class ProportionalSplitView: NSSplitView {
     var targetRatio: CGFloat = 0.5
     var dividerColorOverride: NSColor = .clear {
         didSet { needsDisplay = true }
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        wantsLayer = true
+        layer?.masksToBounds = false
     }
 
     override var dividerColor: NSColor {
@@ -1058,7 +1186,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         headerContainer.wantsLayer = true
         headerContainer.translatesAutoresizingMaskIntoConstraints = false
         stageHost.wantsLayer = true
-        stageHost.layer?.masksToBounds = true
+        stageHost.layer?.masksToBounds = false
         stageHost.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.layer?.cornerRadius = 10
@@ -1090,7 +1218,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             headerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             headerContainer.heightAnchor.constraint(equalToConstant: 42),
 
-            stageHost.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
+            stageHost.topAnchor.constraint(equalTo: headerContainer.bottomAnchor, constant: 2),
             stageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
             stageHost.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
             stageHost.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6),
