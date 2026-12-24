@@ -880,6 +880,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self?.isProgrammaticResize = false
             }
         } else {
+            stageViewController.beginStageReflowTransition()
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.24
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -895,6 +896,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         self.splitViewController.splitView.setPosition(self.sidebarWidth, ofDividerAt: 0)
                     }
                     self.isProgrammaticResize = false
+                    self.stageViewController.endStageReflowTransition(settleMs: 95)
                 }
             })
         }

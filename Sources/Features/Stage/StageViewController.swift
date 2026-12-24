@@ -5,6 +5,22 @@ import SwiftUI
 
 private final class WindowDragHeaderContainer: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseUp(with event: NSEvent) {
+        if event.clickCount == 2, let window {
+            let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+            switch action {
+            case "Minimize":
+                window.performMiniaturize(nil)
+            case "None":
+                break
+            default:
+                window.performZoom(nil)
+            }
+            return
+        }
+        super.mouseUp(with: event)
+    }
 }
 
 private final class ReflowCurtainView: NSView {
@@ -1070,6 +1086,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private nonisolated(unsafe) var resignActiveObserver: NSObjectProtocol?
     private var isCommandBadgesVisible: Bool = false
     private var commandHoldDelayTask: Task<Void, Never>?
+    private var zenReflowGeneration: UInt64 = 0
     public private(set) var terminalFocusGlowEnabled: Bool = true
     public private(set) var terminalFocusGlowColor: String = NekoxConfig.defaultTerminalFocusGlowColor
 
@@ -1358,6 +1375,58 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             self?.onNotificationToastClicked?(itemKey)
         }
         notificationToast.present(event: event, palette: themeRegistry.activePalette, durationMs: durationMs)
+    }
+
+    public func beginStageReflowTransition() {
+        guard isViewLoaded, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        zenReflowGeneration &+= 1
+        let palette = themeRegistry.activePalette
+        for card in collectVisibleCardViews(in: stageHost) {
+            if let splitContainer = card as? SplitPaneContainerView {
+                splitContainer.beginReflowCurtain(palette: palette)
+            } else if let singleCard = card as? SinglePaneCardView {
+                singleCard.beginReflowCurtain(palette: palette)
+            }
+        }
+    }
+
+    public func endStageReflowTransition(settleMs: Int = 95) {
+        guard isViewLoaded else { return }
+        pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+        let gen = zenReflowGeneration
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            for card in collectVisibleCardViews(in: stageHost) {
+                if let splitContainer = card as? SplitPaneContainerView {
+                    splitContainer.endReflowCurtain(animated: false)
+                } else if let singleCard = card as? SinglePaneCardView {
+                    singleCard.endReflowCurtain(animated: false)
+                }
+            }
+            return
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(settleMs))
+            guard !Task.isCancelled, let self, self.zenReflowGeneration == gen else { return }
+            for card in self.collectVisibleCardViews(in: self.stageHost) {
+                if let splitContainer = card as? SplitPaneContainerView {
+                    splitContainer.endReflowCurtain(animated: true)
+                } else if let singleCard = card as? SinglePaneCardView {
+                    singleCard.endReflowCurtain(animated: true)
+                }
+            }
+        }
+    }
+
+    private func collectVisibleCardViews(in root: NSView) -> [NSView] {
+        var result: [NSView] = []
+        for subview in root.subviews where !subview.isHidden {
+            if subview is SinglePaneCardView || subview is SplitPaneContainerView {
+                result.append(subview)
+            } else {
+                result.append(contentsOf: collectVisibleCardViews(in: subview))
+            }
+        }
+        return result
     }
 
     public func refreshUI() {

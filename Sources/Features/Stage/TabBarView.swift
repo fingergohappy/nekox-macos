@@ -257,7 +257,12 @@ public struct TabBarView: View {
             .padding(.trailing, 10)
         }
         .frame(height: 42)
-        .background(palette.bgHeader.swiftUIColor)
+        .background {
+            ZStack {
+                palette.bgHeader.swiftUIColor
+                TabBarWindowDragArea()
+            }
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.45 : 0.55))
@@ -317,6 +322,34 @@ private struct PaneIDPillButton: View {
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
             }
+        }
+    }
+}
+
+private struct TabBarWindowDragArea: NSViewRepresentable {
+    func makeNSView(context _: Context) -> NSView {
+        DraggableView()
+    }
+
+    func updateNSView(_: NSView, context _: Context) {}
+
+    private final class DraggableView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func mouseUp(with event: NSEvent) {
+            if event.clickCount == 2, let window {
+                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+                switch action {
+                case "Minimize":
+                    window.performMiniaturize(nil)
+                case "None":
+                    break
+                default:
+                    window.performZoom(nil)
+                }
+                return
+            }
+            super.mouseUp(with: event)
         }
     }
 }

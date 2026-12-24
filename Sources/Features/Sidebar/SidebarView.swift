@@ -358,28 +358,6 @@ public struct SidebarView: View {
                         }
                         .buttonStyle(.plain)
                         .fixedSize()
-                    } else if attentionCount > 0 {
-                        Button(action: onOpenAttentionQueue) {
-                            HStack(spacing: 3.5) {
-                                Circle()
-                                    .fill(palette.stateWaiting.swiftUIColor)
-                                    .frame(width: 5, height: 5)
-                                Text("\(attentionCount)")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(palette.stateWaiting.swiftUIColor)
-                                    .contentTransition(.numericText())
-                                    .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: attentionCount)
-                            }
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.13))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.s("未读 Agent (⌘J)", "Unread Agents (⌘J)"))
-                        .fixedSize()
                     }
                 }
             }
@@ -1380,6 +1358,26 @@ private struct SidebarWindowDragArea: NSViewRepresentable {
 
     private final class DraggableView: NSView {
         override var mouseDownCanMoveWindow: Bool { true }
+
+        override func mouseUp(with event: NSEvent) {
+            if event.clickCount == 2, let window {
+                performSystemTitlebarDoubleClick(on: window)
+                return
+            }
+            super.mouseUp(with: event)
+        }
+
+        private func performSystemTitlebarDoubleClick(on window: NSWindow) {
+            let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+            switch action {
+            case "Minimize":
+                window.performMiniaturize(nil)
+            case "None":
+                break
+            default:
+                window.performZoom(nil)
+            }
+        }
     }
 }
 
