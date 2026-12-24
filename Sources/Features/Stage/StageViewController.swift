@@ -1049,6 +1049,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public var onCycleAppearance: (() -> Void)?
     public var onOpenThemePicker: (() -> Void)?
     public var onActiveTabChanged: ((ManagedTab?) -> Void)?
+    public var onNewTab: (() -> Void)?
     public var onNotificationToastClicked: ((String) -> Void)?
 
     private let headerContainer = WindowDragHeaderContainer()
@@ -1514,8 +1515,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             },
             onNewTab: { [weak self] in
                 guard let self else { return }
-                self.newLocalTab()
-                self.onFocusTerminal?()
+                if let onNewTab = self.onNewTab {
+                    onNewTab()
+                } else {
+                    self.newLocalTab()
+                    self.onFocusTerminal?()
+                }
             },
             onFocusSidebar: { [weak self] in
                 self?.onFocusSidebar?()

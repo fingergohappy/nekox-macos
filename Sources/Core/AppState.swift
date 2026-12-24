@@ -351,6 +351,8 @@ public final class AppState {
         axonSnapshots.contains(where: { $0.host.id == hostID || canonicalHostID(for: $0.host.id) == hostID })
     }
 
+    public static let defaultAxonTabSessionName = "default"
+
     public func resolveAxonHostID(for host: HostConfig) -> String? {
         if let match = axonSnapshots.first(where: { $0.host.id == host.id }) {
             return match.host.id
@@ -360,6 +362,22 @@ public final class AppState {
             if let match = axonSnapshots.first(where: { $0.host.id.lowercased() == label }) {
                 return match.host.id
             }
+        }
+        return nil
+    }
+
+    public func resolveLocalAxonHostID() -> String? {
+        if let localHost = config.hosts.first(where: { $0.local }) {
+            if let resolved = resolveAxonHostID(for: localHost) {
+                return resolved
+            }
+            if axonSnapshots.isEmpty, axonClient != nil {
+                let label = localHost.effectiveLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                return label.isEmpty ? localHost.id : label
+            }
+        }
+        if let onlineLocal = axonSnapshots.first(where: { $0.online && $0.host.local }) {
+            return onlineLocal.host.id
         }
         return nil
     }

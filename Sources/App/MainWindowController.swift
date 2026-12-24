@@ -289,6 +289,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.syncSidebarSelectionToActiveTab()
             self?.markActiveTabReadIfNeeded()
         }
+        stage.onNewTab = { [weak self] in
+            self?.openNewTab()
+        }
 
         stage.onNotificationToastClicked = { [weak self] itemKey in
             guard !itemKey.isEmpty else { return }
@@ -2385,6 +2388,65 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activateItemFromNotification(key: key)
     }
 
+    public func openNewTab() {
+        clearOverlayState()
+        guard let axonClient = appState.axonClient,
+              let localHostID = appState.resolveLocalAxonHostID()
+        else {
+            stageViewController.newLocalTab()
+            focusTerminal()
+            return
+        }
+        Task { @MainActor [weak self, axonClient] in
+            guard let self else { return }
+            do {
+                let created: AxonSpawnedPaneResponse
+                if let sessionID = await axonClient.resolveSessionID(
+                    hostID: localHostID,
+                    sessionName: AppState.defaultAxonTabSessionName
+                ) {
+                    created = try await axonClient.createWindow(
+                        hostID: localHostID,
+                        sessionID: sessionID,
+                        name: nil,
+                        command: nil,
+                        cwd: nil
+                    )
+                } else {
+                    created = try await axonClient.createSession(
+                        hostID: localHostID,
+                        name: AppState.defaultAxonTabSessionName,
+                        windowName: nil,
+                        command: nil,
+                        cwd: nil
+                    )
+                }
+                _ = try? await axonClient.fetchTopology()
+                await self.appState.refreshNow()
+                if let createdItem = self.sidebarNav.selectItem(key: created.paneKey, appState: self.appState, persist: true)
+                    ?? self.appState.projection.allItems.first(where: { $0.key == created.paneKey })
+                {
+                    self.handleSidebarCommand(.commitAndFocus(createdItem))
+                } else {
+                    self.focusSidebar()
+                }
+            } catch {
+                self.stageViewController.newLocalTab()
+                self.focusTerminal()
+            }
+        }
+    }
+
+    private func markItemReadFromSidebar(_ item: AgentItem) {
+        guard item.unreadDone || item.state == .done else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.appState.markRead(key: item.key)
+            self.sidebarNav.sync(with: self.appState.projection)
+            self.refreshAllChrome()
+        }
+    }
+
     public func toggleNotificationsMuted() {
         appState.toggleNotificationsMuted()
         refreshAllChrome()
@@ -2511,9 +2573,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .resetSidebarWidth:
             resetSidebarWidth()
         case .newLocalTab:
-            clearOverlayState()
-            stageViewController.newLocalTab()
-            focusTerminal()
+            openNewTab()
         case .closeCurrentPaneOrTab:
             clearOverlayState()
             closeFocusedPaneOrTab()
@@ -2587,6 +2647,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.handleRightArrow(appState: appState))
         case .sidebarToggleCollapse:
             handleSidebarCommand(sidebarNav.handleToggleCollapse(appState: appState))
+        case .sidebarMarkReadOrToggleCollapse:
+            if let row = sidebarNav.selectedRow {
+                switch row {
+                case .host, .session:
+                    handleSidebarCommand(sidebarNav.handleToggleCollapse(appState: appState))
+                case let .pinnedItem(p),
+                     let .unreadItem(p),
+                     let .treeItem(p, _, _),
+                     let .statusItem(p):
+                    markItemReadFromSidebar(p.item)
+                }
+            }
         case .sidebarLeft:
             handleSidebarCommand(sidebarNav.handleLeftArrow(appState: appState))
         case .sidebarToggleCollapseAll:
@@ -3042,6 +3114,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 onOpenItemInBackground: { [weak self] item in
                     guard let self else { return }
                     self.handleSidebarCommand(.openInBackground(item))
+                },
+                onMarkItemRead: { [weak self] item in
+                    self?.markItemReadFromSidebar(item)
                 },
                 onTogglePinItem: { [weak self] item in
                     guard let self else { return }

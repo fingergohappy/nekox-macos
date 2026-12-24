@@ -123,7 +123,7 @@ final class FocusRouterTests: XCTestCase {
             (kVK_ANSI_L, [], .sidebarCommitAndFocus),
             (kVK_ANSI_T, [], .sidebarOpenInBackground),
             (kVK_RightArrow, [], .sidebarRight),
-            (kVK_Space, [], .sidebarToggleCollapse),
+            (kVK_Space, [], .sidebarMarkReadOrToggleCollapse),
             (kVK_ANSI_Z, [], .sidebarToggleCollapse),
             (kVK_LeftArrow, [], .sidebarLeft),
             (kVK_ANSI_Z, [.shift], .sidebarToggleCollapseAll),

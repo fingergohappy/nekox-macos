@@ -68,6 +68,7 @@ public final class SidebarChromeState {
 
 public struct SidebarContextActions {
     public var onOpenItemInBackground: (AgentItem) -> Void
+    public var onMarkItemRead: (AgentItem) -> Void
     public var onTogglePinItem: (AgentItem) -> Void
     public var onTogglePersistItem: (AgentItem) -> Void
     public var onRenameItem: (AgentItem) -> Void
@@ -80,6 +81,7 @@ public struct SidebarContextActions {
 
     public init(
         onOpenItemInBackground: @escaping (AgentItem) -> Void = { _ in },
+        onMarkItemRead: @escaping (AgentItem) -> Void = { _ in },
         onTogglePinItem: @escaping (AgentItem) -> Void = { _ in },
         onTogglePersistItem: @escaping (AgentItem) -> Void = { _ in },
         onRenameItem: @escaping (AgentItem) -> Void = { _ in },
@@ -91,6 +93,7 @@ public struct SidebarContextActions {
         onCopySessionID: @escaping (SessionGroup) -> Void = { _ in }
     ) {
         self.onOpenItemInBackground = onOpenItemInBackground
+        self.onMarkItemRead = onMarkItemRead
         self.onTogglePinItem = onTogglePinItem
         self.onTogglePersistItem = onTogglePersistItem
         self.onRenameItem = onRenameItem
@@ -1106,6 +1109,13 @@ public struct SidebarView: View {
             contextActions.onOpenItemInBackground(item)
         } label: {
             Label(L10n.s("在后台标签页打开", "Open in Background Tab"), systemImage: "plus.rectangle.on.rectangle")
+        }
+        if item.isUnreadCompletion {
+            Button {
+                contextActions.onMarkItemRead(item)
+            } label: {
+                Label(L10n.s("标为已读 (Space)", "Mark as Read (Space)"), systemImage: "checkmark.circle")
+            }
         }
         Button {
             contextActions.onOpenDispatchGraph(item)

@@ -169,7 +169,7 @@ public struct TabBarView: View {
                     HeaderIconButton(
                         systemName: "plus",
                         palette: palette,
-                        helpText: "New Local Tab (⌘T)",
+                        helpText: L10n.s("新建标签页 (⌘T)", "New Tab (⌘T)"),
                         fontSize: 11.5,
                         size: 26,
                         action: onNewTab

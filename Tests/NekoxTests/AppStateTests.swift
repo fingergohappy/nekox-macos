@@ -406,4 +406,39 @@ final class AppStateTests: XCTestCase {
         state.filter = .running
         XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%9"])
     }
+
+    func testResolveLocalAxonHostIDAndMarkReadKeepsNextCursorInUnreadFilter() async {
+        let localHost = HostConfig(id: "local", label: "mac-box", local: true)
+        let axonHost = HostConfig(id: "mac-box", label: "mac-box", local: false)
+        let state = AppState(config: NekoxConfig(hosts: [localHost], showBareShells: true), hiddenStore: HiddenStore())
+        let item1 = AgentItem(
+            key: "mac-box:p-1",
+            pane: PaneInfo(hostID: "mac-box", hostLabel: "mac-box", paneID: "p-1", session: "default", windowName: "a", backendKind: .native),
+            provider: .claude,
+            state: .done,
+            unreadDone: true,
+            displayName: "a"
+        )
+        let item2 = AgentItem(
+            key: "mac-box:p-2",
+            pane: PaneInfo(hostID: "mac-box", hostLabel: "mac-box", paneID: "p-2", session: "default", windowName: "b", backendKind: .native),
+            provider: .codex,
+            state: .done,
+            unreadDone: true,
+            displayName: "b"
+        )
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: axonHost, online: true, items: [item1, item2])], windows: [:])
+        XCTAssertEqual(state.resolveLocalAxonHostID(), "mac-box")
+
+        state.filter = .unread
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        _ = nav.selectItem(key: "mac-box:p-1", appState: state)
+        XCTAssertEqual(nav.selectedItem?.key, "mac-box:p-1")
+
+        await state.markRead(key: "mac-box:p-1")
+        nav.sync(with: state.projection)
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["mac-box:p-2"])
+        XCTAssertEqual(nav.selectedItem?.key, "mac-box:p-2")
+    }
 }

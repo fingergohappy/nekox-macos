@@ -81,6 +81,7 @@ public enum FocusAction: Equatable, Sendable {
     case sidebarOpenInBackground
     case sidebarRight
     case sidebarToggleCollapse
+    case sidebarMarkReadOrToggleCollapse
     case sidebarLeft
     case sidebarToggleCollapseAll
     case sidebarTogglePin
@@ -631,7 +632,8 @@ public final class FocusRouter {
         case kVK_ANSI_L: return .sidebarCommitAndFocus
         case kVK_ANSI_T: return .sidebarOpenInBackground
         case kVK_RightArrow: return .sidebarRight
-        case kVK_Space, kVK_ANSI_Z: return .sidebarToggleCollapse
+        case kVK_Space: return .sidebarMarkReadOrToggleCollapse
+        case kVK_ANSI_Z: return .sidebarToggleCollapse
         case kVK_LeftArrow: return .sidebarLeft
         case kVK_ANSI_P: return .sidebarTogglePin
         case kVK_ANSI_Y: return .sidebarCopyPaneID
@@ -670,7 +672,8 @@ public final class FocusRouter {
             case "g": return .sidebarJumpTop
             case "l": return .sidebarCommitAndFocus
             case "t": return .sidebarOpenInBackground
-            case "z", " ": return .sidebarToggleCollapse
+            case " ": return .sidebarMarkReadOrToggleCollapse
+            case "z": return .sidebarToggleCollapse
             case "p": return .sidebarTogglePin
             case "y": return .sidebarCopyPaneID
             case "d": return .sidebarOpenDispatchGraph

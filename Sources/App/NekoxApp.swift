@@ -117,8 +117,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Menu Actions
 
     @objc private func newTabAction(_: Any?) {
-        mainWindowController?.stageViewController.newLocalTab()
-        mainWindowController?.focusTerminal()
+        mainWindowController?.openNewTab()
     }
 
     @objc private func splitHorizontalAction(_: Any?) {
