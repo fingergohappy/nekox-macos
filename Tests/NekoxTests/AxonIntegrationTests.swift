@@ -1336,6 +1336,185 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertTrue(model.hasSearched)
     }
 
+    func testHistorySessionsResponseDecodingIncludingOmittedOptionalFields() throws {
+        let json = """
+        {
+          "query": "中文",
+          "sessions": [
+            {
+              "hostId": "node-a",
+              "provider": "claude",
+              "nativeSessionId": "42ad9bf8-77ba-40db-9ad1-2f4e16b0bd65",
+              "cwd": "/tmp/demo",
+              "title": "修一下 QUIC",
+              "updatedAt": "2026-12-23T20:45:00Z",
+              "resumeCommand": "claude --resume 42ad9bf8-77ba-40db-9ad1-2f4e16b0bd65",
+              "activePaneKey": "node-a:p-1",
+              "lastMessages": [
+                { "role": "user", "text": "帮我看下", "timestamp": "2026-12-23T20:44:10Z" },
+                { "role": "assistant", "text": "好的" }
+              ],
+              "matchSnippet": "找中文问题",
+              "matchStart": 3,
+              "matchEnd": 9
+            },
+            {
+              "hostId": "node-b",
+              "provider": "AGY",
+              "nativeSessionId": "abc-123",
+              "cwd": "",
+              "title": "",
+              "updatedAt": "2026-12-23T18:00:00Z",
+              "resumeCommand": "agy --resume abc-123",
+              "lastMessages": []
+            }
+          ],
+          "truncated": true,
+          "hosts": [
+            { "hostId": "node-a", "online": true, "truncated": false, "error": "" },
+            { "hostId": "node-b", "online": false, "truncated": false, "error": "offline" }
+          ]
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(AxonHistorySessionsResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.query, "中文")
+        XCTAssertTrue(decoded.truncated)
+        XCTAssertEqual(decoded.sessions.count, 2)
+
+        let first = decoded.sessions[0]
+        XCTAssertEqual(first.provider, .claude)
+        XCTAssertEqual(first.activePaneKey, "node-a:p-1")
+        XCTAssertEqual(first.lastMessages.count, 2)
+        XCTAssertNil(first.lastMessages[1].timestamp)
+        let parts = AxonSearchHighlighter.splitUTF8ByteRange(
+            in: first.matchSnippet,
+            matchStart: first.matchStart,
+            matchEnd: first.matchEnd
+        )
+        XCTAssertEqual(parts, AxonSnippetParts(prefix: "找", match: "中文", suffix: "问题"))
+
+        let second = decoded.sessions[1]
+        XCTAssertEqual(second.provider, .agy)
+        XCTAssertNil(second.activePaneKey)
+        XCTAssertEqual(second.matchSnippet, "")
+        XCTAssertEqual(second.matchStart, 0)
+        XCTAssertEqual(second.matchEnd, 0)
+        XCTAssertEqual(second.displayTitle, "abc-123")
+    }
+
+    func testHistorySessionsQueryEncodingEscapesPlusAndClampsParameters() {
+        let encoded = AxonControlClient.buildHistorySessionsPathAndQuery(
+            AxonHistorySessionsQuery(q: "C++ 中文", provider: .claude, host: "node-a", limit: 999, tail: 99)
+        )
+        XCTAssertTrue(encoded.hasPrefix("/v1/history/sessions?"))
+        XCTAssertTrue(encoded.contains("q=C%2B%2B%20%E4%B8%AD%E6%96%87"))
+        XCTAssertFalse(encoded.contains("C++"))
+        XCTAssertTrue(encoded.contains("provider=claude"))
+        XCTAssertTrue(encoded.contains("host=node-a"))
+        XCTAssertTrue(encoded.contains("limit=100"))
+        XCTAssertTrue(encoded.contains("tail=10"))
+
+        let minimal = AxonControlClient.buildHistorySessionsPathAndQuery(
+            AxonHistorySessionsQuery(q: "   ", provider: nil, host: "", limit: 0, tail: -2)
+        )
+        XCTAssertFalse(minimal.contains("q="))
+        XCTAssertFalse(minimal.contains("provider="))
+        XCTAssertFalse(minimal.contains("host="))
+        XCTAssertTrue(minimal.contains("limit=1"))
+        XCTAssertTrue(minimal.contains("tail=0"))
+    }
+
+    func testHistoryResumeCommandSecurityValidation() {
+        let validClaude = AxonHistorySession(
+            hostId: "node-a",
+            provider: .claude,
+            nativeSessionId: "42ad9bf8-77ba-40db-9ad1-2f4e16b0bd65",
+            resumeCommand: "claude --resume 42ad9bf8-77ba-40db-9ad1-2f4e16b0bd65"
+        )
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: validClaude))
+
+        let injectedFlag = AxonHistorySession(
+            hostId: "node-a",
+            provider: .claude,
+            nativeSessionId: "42ad9bf8-77ba-40db-9ad1-2f4e16b0bd65",
+            resumeCommand: "claude --dangerously-skip-permissions --resume 42ad9bf8-77ba-40db-9ad1-2f4e16b0bd65"
+        )
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: injectedFlag))
+
+        let shellInjection = AxonHistorySession(
+            hostId: "node-a",
+            provider: .codex,
+            nativeSessionId: "abc;id",
+            resumeCommand: "codex resume abc;id"
+        )
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: shellInjection))
+
+        let traversal = AxonHistorySession(
+            hostId: "node-a",
+            provider: .agy,
+            nativeSessionId: "a..b",
+            resumeCommand: "agy --resume a..b"
+        )
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: traversal))
+
+        let jsonlSuffix = AxonHistorySession(
+            hostId: "node-a",
+            provider: .pi,
+            nativeSessionId: "sess123.jsonl",
+            resumeCommand: "pi --session sess123.jsonl"
+        )
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: jsonlSuffix))
+
+        let leadingDash = AxonHistorySession(
+            hostId: "node-a",
+            provider: .opencode,
+            nativeSessionId: "-evil",
+            resumeCommand: "opencode --session -evil"
+        )
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: leadingDash))
+    }
+
+    @MainActor
+    func testSessionHistoryModelLoadsInitiallyDebouncesAndCancelsStaleRequests() async throws {
+        let model = SessionHistoryModel(
+            availableHosts: [GlobalSearchHostOption(id: "node-a", label: "node-a", online: true)],
+            livePaneKeys: ["node-a:p-live"],
+            isAxonAvailable: true,
+            debounceNanoseconds: 25_000_000
+        ) { req in
+            if req.q == "slow" {
+                try await Task.sleep(for: .milliseconds(160))
+                return AxonHistorySessionsResponse(
+                    query: "slow",
+                    sessions: [AxonHistorySession(hostId: "node-a", provider: .claude, nativeSessionId: "s-stale", title: "stale")],
+                    hosts: [AxonSearchHostStatus(hostId: "node-a", online: true)]
+                )
+            }
+            return AxonHistorySessionsResponse(
+                query: req.q,
+                sessions: [AxonHistorySession(hostId: "node-a", provider: .claude, nativeSessionId: "s-\(req.q.isEmpty ? "latest" : req.q)", title: req.q.isEmpty ? "latest" : req.q, activePaneKey: "node-a:p-live")],
+                hosts: [AxonSearchHostStatus(hostId: "node-a", online: true)]
+            )
+        }
+
+        // Empty-query initial browse works immediately.
+        model.loadInitial()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.sessions.first?.title, "latest")
+        XCTAssertTrue(model.isLive(model.sessions[0]))
+
+        // Stale slow query must not overwrite faster newer query.
+        model.updateQuery("slow")
+        try await Task.sleep(for: .milliseconds(55))
+        model.updateQuery("fast")
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertEqual(model.sessions.count, 1)
+        XCTAssertEqual(model.sessions[0].title, "fast")
+        XCTAssertFalse(model.isLoading)
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",

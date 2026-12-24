@@ -266,6 +266,7 @@ public struct SearchPaletteView: View {
     public let palette: NekoxThemePalette
     public let onSelectItem: (AgentItem) -> Void
     public let onOpenGlobalSearch: (() -> Void)?
+    public let onOpenSessionHistory: (() -> Void)?
     public let onDismiss: () -> Void
 
     public init(
@@ -273,12 +274,14 @@ public struct SearchPaletteView: View {
         palette: NekoxThemePalette,
         onSelectItem: @escaping (AgentItem) -> Void,
         onOpenGlobalSearch: (() -> Void)? = nil,
+        onOpenSessionHistory: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.model = model
         self.palette = palette
         self.onSelectItem = onSelectItem
         self.onOpenGlobalSearch = onOpenGlobalSearch
+        self.onOpenSessionHistory = onOpenSessionHistory
         self.onDismiss = onDismiss
     }
 
@@ -486,6 +489,17 @@ public struct SearchPaletteView: View {
                     HStack(spacing: 4) {
                         OverlayKeycap("⇧⌘F", palette: palette, tint: palette.borderFocusSidebar.swiftUIColor)
                         Text("全局搜索")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if let onOpenSessionHistory {
+                Button(action: onOpenSessionHistory) {
+                    HStack(spacing: 4) {
+                        OverlayKeycap("⇧⌘H", palette: palette, tint: palette.borderFocusSidebar.swiftUIColor)
+                        Text("历史续聊")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                     }

@@ -1714,3 +1714,258 @@ public enum AxonSearchHighlighter: Sendable {
         )
     }
 }
+
+// MARK: - Cross-Node Session History & One-Click Resume (/v1/history/sessions)
+
+public enum AxonHistoryProvider: String, CaseIterable, Identifiable, Codable, Sendable, Equatable, Hashable {
+    case claude
+    case codex
+    case agy
+    case pi
+    case opencode
+
+    public var id: String { rawValue }
+
+    public static var filterCases: [AxonHistoryProvider] {
+        [.claude, .codex, .agy, .pi]
+    }
+
+    public var displayName: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .agy: "Agy"
+        case .pi: "Pi"
+        case .opencode: "OpenCode"
+        }
+    }
+
+    public var resumePrefix: String {
+        switch self {
+        case .claude: "claude --resume"
+        case .codex: "codex resume"
+        case .agy: "agy --resume"
+        case .pi: "pi --session"
+        case .opencode: "opencode --session"
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        let raw = (try single.decode(String.self)).lowercased()
+        guard let matched = AxonHistoryProvider(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: single,
+                debugDescription: "unknown history provider: \(raw)"
+            )
+        }
+        self = matched
+    }
+}
+
+public struct AxonHistoryMessage: Codable, Sendable, Equatable {
+    public var role: String
+    public var text: String
+    public var timestamp: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case role
+        case text
+        case timestamp
+    }
+
+    public init(role: String, text: String, timestamp: String? = nil) {
+        self.role = role
+        self.text = text
+        self.timestamp = timestamp
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.role = try c.decodeIfPresent(String.self, forKey: .role) ?? "assistant"
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp)
+    }
+}
+
+public struct AxonHistorySession: Codable, Sendable, Equatable, Identifiable {
+    public var hostId: String
+    public var provider: AxonHistoryProvider
+    public var nativeSessionId: String
+    public var cwd: String
+    public var title: String
+    public var updatedAt: String
+    public var resumeCommand: String
+    public var activePaneKey: String?
+    public var lastMessages: [AxonHistoryMessage]
+    public var matchSnippet: String
+    /// Half-open UTF-8 byte range `[matchStart, matchEnd)` inside `matchSnippet`.
+    public var matchStart: Int
+    public var matchEnd: Int
+
+    public var id: String {
+        "\(hostId):\(provider.rawValue):\(nativeSessionId)"
+    }
+
+    public var displayTitle: String {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { return trimmedTitle }
+        let base = DiscoveryEngine.dirBasename(cwd)
+        if !base.isEmpty { return base }
+        return nativeSessionId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case hostId
+        case provider
+        case nativeSessionId
+        case cwd
+        case title
+        case updatedAt
+        case resumeCommand
+        case activePaneKey
+        case lastMessages
+        case matchSnippet
+        case matchStart
+        case matchEnd
+    }
+
+    public init(
+        hostId: String,
+        provider: AxonHistoryProvider,
+        nativeSessionId: String,
+        cwd: String = "",
+        title: String = "",
+        updatedAt: String = "",
+        resumeCommand: String = "",
+        activePaneKey: String? = nil,
+        lastMessages: [AxonHistoryMessage] = [],
+        matchSnippet: String = "",
+        matchStart: Int = 0,
+        matchEnd: Int = 0
+    ) {
+        self.hostId = hostId
+        self.provider = provider
+        self.nativeSessionId = nativeSessionId
+        self.cwd = cwd
+        self.title = title
+        self.updatedAt = updatedAt
+        self.resumeCommand = resumeCommand
+        self.activePaneKey = activePaneKey
+        self.lastMessages = lastMessages
+        self.matchSnippet = matchSnippet
+        self.matchStart = matchStart
+        self.matchEnd = matchEnd
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.hostId = try c.decodeIfPresent(String.self, forKey: .hostId) ?? ""
+        self.provider = try c.decode(AxonHistoryProvider.self, forKey: .provider)
+        self.nativeSessionId = try c.decodeIfPresent(String.self, forKey: .nativeSessionId) ?? ""
+        self.cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        self.resumeCommand = try c.decodeIfPresent(String.self, forKey: .resumeCommand) ?? ""
+        self.activePaneKey = try c.decodeIfPresent(String.self, forKey: .activePaneKey)
+        self.lastMessages = try c.decodeIfPresent([AxonHistoryMessage].self, forKey: .lastMessages) ?? []
+        self.matchSnippet = try c.decodeIfPresent(String.self, forKey: .matchSnippet) ?? ""
+        self.matchStart = try c.decodeIfPresent(Int.self, forKey: .matchStart) ?? 0
+        self.matchEnd = try c.decodeIfPresent(Int.self, forKey: .matchEnd) ?? 0
+    }
+}
+
+public struct AxonHistorySessionsQuery: Sendable, Equatable {
+    public var q: String
+    public var provider: AxonHistoryProvider?
+    public var host: String?
+    public var limit: Int
+    public var tail: Int
+
+    public init(
+        q: String = "",
+        provider: AxonHistoryProvider? = nil,
+        host: String? = nil,
+        limit: Int = 20,
+        tail: Int = 4
+    ) {
+        self.q = q
+        self.provider = provider
+        self.host = host
+        self.limit = limit
+        self.tail = tail
+    }
+}
+
+public struct AxonHistorySessionsResponse: Codable, Sendable, Equatable {
+    public var query: String
+    public var sessions: [AxonHistorySession]
+    public var truncated: Bool
+    public var hosts: [AxonSearchHostStatus]
+
+    private enum CodingKeys: String, CodingKey {
+        case query
+        case sessions
+        case truncated
+        case hosts
+    }
+
+    public init(
+        query: String = "",
+        sessions: [AxonHistorySession] = [],
+        truncated: Bool = false,
+        hosts: [AxonSearchHostStatus] = []
+    ) {
+        self.query = query
+        self.sessions = sessions
+        self.truncated = truncated
+        self.hosts = hosts
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.query = try c.decodeIfPresent(String.self, forKey: .query) ?? ""
+        self.sessions = try c.decodeIfPresent([AxonHistorySession].self, forKey: .sessions) ?? []
+        self.truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        self.hosts = try c.decodeIfPresent([AxonSearchHostStatus].self, forKey: .hosts) ?? []
+    }
+}
+
+public enum AxonHistoryResumeValidator: Sendable {
+    public static func isValidNativeSessionID(_ id: String) -> Bool {
+        let bytes = Array(id.utf8)
+        guard (1 ... 128).contains(bytes.count) else { return false }
+        guard isASCIIAlphanumeric(bytes[0]) else { return false }
+        if id.contains("..") { return false }
+        if id.lowercased().hasSuffix(".jsonl") { return false }
+        for b in bytes {
+            let allowed = isASCIIAlphanumeric(b) || b == 0x2E || b == 0x5F || b == 0x2D // '.', '_', '-'
+            if !allowed { return false }
+        }
+        return true
+    }
+
+    public static func expectedResumeCommand(
+        provider: AxonHistoryProvider,
+        nativeSessionId: String
+    ) -> String? {
+        guard isValidNativeSessionID(nativeSessionId) else { return nil }
+        return "\(provider.resumePrefix) \(nativeSessionId)"
+    }
+
+    public static func isValidResumeCommand(for session: AxonHistorySession) -> Bool {
+        guard let expected = expectedResumeCommand(
+            provider: session.provider,
+            nativeSessionId: session.nativeSessionId
+        ) else {
+            return false
+        }
+        return session.resumeCommand == expected
+    }
+
+    private static func isASCIIAlphanumeric(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39)
+            || (b >= 0x41 && b <= 0x5A)
+            || (b >= 0x61 && b <= 0x7A)
+    }
+}

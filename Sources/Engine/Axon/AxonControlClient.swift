@@ -167,8 +167,34 @@ public actor AxonControlClient {
         return topology
     }
 
+    public static func buildHistorySessionsPathAndQuery(_ query: AxonHistorySessionsQuery) -> String {
+        let clampedLimit = min(max(query.limit, 1), 100)
+        let clampedTail = min(max(query.tail, 0), 10)
+        var pairs: [(String, String)] = []
+        let trimmedQ = query.q.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQ.isEmpty {
+            pairs.append(("q", trimmedQ))
+        }
+        if let provider = query.provider {
+            pairs.append(("provider", provider.rawValue))
+        }
+        if let host = query.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
+            pairs.append(("host", host))
+        }
+        pairs.append(("limit", String(clampedLimit)))
+        pairs.append(("tail", String(clampedTail)))
+        let encoded = pairs
+            .map { "\(escapeQueryValue($0.0))=\(escapeQueryValue($0.1))" }
+            .joined(separator: "&")
+        return "/v1/history/sessions?\(encoded)"
+    }
+
     public func search(_ query: AxonSearchQuery) async throws -> AxonSearchResponse {
         try await getJSON(AxonSearchResponse.self, pathAndQuery: Self.buildSearchPathAndQuery(query))
+    }
+
+    public func historySessions(_ query: AxonHistorySessionsQuery = .init()) async throws -> AxonHistorySessionsResponse {
+        try await getJSON(AxonHistorySessionsResponse.self, pathAndQuery: Self.buildHistorySessionsPathAndQuery(query))
     }
 
     public func fetchEvents(afterSeq: Int64, limit: Int = 200) async throws -> AxonEventsResponse {

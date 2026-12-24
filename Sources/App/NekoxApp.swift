@@ -117,6 +117,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.openGlobalSearch()
     }
 
+    @objc private func openSessionHistoryAction(_: Any?) {
+        mainWindowController?.openSessionHistory()
+    }
+
     @objc private func openAttentionQueueAction(_: Any?) {
         mainWindowController?.toggleAttentionQueue()
     }
@@ -276,6 +280,14 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         globalSearch.keyEquivalentModifierMask = [.command, .shift]
         globalSearch.target = self
         shortcutMenuItems[.openGlobalSearch] = globalSearch
+        let sessionHistory = viewMenu.addItem(
+            withTitle: L10n.s("历史会话与续聊", "Session History & Resume"),
+            action: #selector(openSessionHistoryAction(_:)),
+            keyEquivalent: "h"
+        )
+        sessionHistory.keyEquivalentModifierMask = [.command, .shift]
+        sessionHistory.target = self
+        shortcutMenuItems[.openSessionHistory] = sessionHistory
         let pendingQueue = viewMenu.addItem(
             withTitle: L10n.s("待处理 Agent", "Pending Agents"),
             action: #selector(openAttentionQueueAction(_:)),

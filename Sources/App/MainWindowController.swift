@@ -97,6 +97,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private enum ActiveOverlay {
         case search(SearchPaletteModel)
         case globalSearch(GlobalSearchModel)
+        case sessionHistory(SessionHistoryModel)
         case pullPane(PullPaneModel)
         case attentionQueue(AttentionQueueModel)
         case agentLauncher(AgentLauncherModel)
@@ -110,6 +111,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             switch self {
             case .search: .search
             case .globalSearch: .globalSearch
+            case .sessionHistory: .sessionHistory
             case .pullPane: .pullPane
             case .attentionQueue: .attentionQueue
             case .agentLauncher: .agentLauncher
@@ -1070,6 +1072,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentOverlay(.globalSearch(model))
     }
 
+    public func openSessionHistory() {
+        if case let .sessionHistory(model) = activeOverlay {
+            model.focusTrigger &+= 1
+            return
+        }
+        let axonClient = appState.axonClient
+        let model = SessionHistoryModel(
+            availableHosts: makeGlobalSearchHostOptions(),
+            livePaneKeys: makeLivePaneKeys(),
+            isAxonAvailable: axonClient != nil,
+            historyLoader: axonClient.map { client in
+                { @Sendable query in
+                    try await client.historySessions(query)
+                }
+            }
+        )
+        presentOverlay(.sessionHistory(model))
+        model.loadInitial()
+    }
+
+    private func makeLivePaneKeys() -> Set<String> {
+        var keys = Set<String>()
+        for snap in appState.snapshots {
+            for item in snap.items {
+                keys.insert(item.key)
+            }
+        }
+        return keys
+    }
+
     private func makeGlobalSearchHostOptions() -> [GlobalSearchHostOption] {
         if !appState.axonSnapshots.isEmpty {
             return appState.axonSnapshots.map { snap in
@@ -1409,6 +1441,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if case let .globalSearch(model) = activeOverlay {
             model.cancel()
         }
+        if case let .sessionHistory(model) = activeOverlay {
+            model.cancel()
+        }
         killPreviewTask?.cancel()
         killPreviewTask = nil
         activeOverlay = nil
@@ -1474,6 +1509,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             )
         case let .globalSearch(model):
             model.updateAvailableHosts(makeGlobalSearchHostOptions())
+        case let .sessionHistory(model):
+            model.updateTopology(hosts: makeGlobalSearchHostOptions(), livePaneKeys: makeLivePaneKeys())
         case let .pullPane(model):
             let excluded = tabPool.activeTab.map { tabPool.dockedItemKeys(in: $0) } ?? []
             model.updateCandidates(makePullPaneCandidates(excluding: excluded))
@@ -1504,6 +1541,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     onOpenGlobalSearch: appState.axonClient != nil ? { [weak self] in
                         self?.openGlobalSearch()
                     } : nil,
+                    onOpenSessionHistory: appState.axonClient != nil ? { [weak self] in
+                        self?.openSessionHistory()
+                    } : nil,
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
@@ -1516,6 +1556,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onSelectHit: { [weak self] hit in
                         self?.commitGlobalSearchHit(hit, model: model)
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .sessionHistory(model):
+            stageViewController.setOverlayView(AnyView(
+                SessionHistoryOverlayView(
+                    model: model,
+                    palette: palette,
+                    onResume: { [weak self] session in
+                        self?.resumeHistorySession(session, model: model)
+                    },
+                    onJumpActive: { [weak self] session in
+                        self?.jumpToLiveHistorySession(session, model: model)
                     },
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
@@ -1719,6 +1775,140 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 "该结果没有关联的活跃 Pane，无法直接跳转",
                 "This result has no live pane to jump to"
             )
+        }
+    }
+
+    private func jumpToLiveHistorySession(_ session: AxonHistorySession, model: SessionHistoryModel) {
+        guard let paneKey = session.activePaneKey, !paneKey.isEmpty else {
+            model.noticeMessage = L10n.s(
+                "该历史会话当前没有活跃 Pane，请按 ↵ 新建窗口继续对话",
+                "No live pane is attached — press ↵ to resume in a new window"
+            )
+            return
+        }
+        for snap in appState.snapshots {
+            if let item = snap.items.first(where: { $0.key == paneKey }) {
+                commitSearchItem(item)
+                return
+            }
+        }
+        model.noticeMessage = L10n.s(
+            "关联的 Pane（\(paneKey)）已不在线，请按 ↵ 新建窗口续聊",
+            "Pane \(paneKey) is no longer live — press ↵ to resume in a new window"
+        )
+    }
+
+    private func resumeHistorySession(_ session: AxonHistorySession, model: SessionHistoryModel) {
+        guard AxonHistoryResumeValidator.isValidResumeCommand(for: session) else {
+            model.errorMessage = L10n.s(
+                "恢复命令未通过安全校验，已拒绝执行",
+                "Resume command failed client safety validation and was blocked"
+            )
+            return
+        }
+        guard !model.isResuming else { return }
+        guard let axonClient = appState.axonClient else {
+            model.errorMessage = L10n.s("未连接 Axon 后台服务", "Axon daemon is not connected")
+            return
+        }
+
+        model.isResuming = true
+        model.errorMessage = nil
+        model.noticeMessage = nil
+
+        let hostID = session.hostId
+        let trimmedCwd = session.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetCwd: String? = trimmedCwd.isEmpty ? nil : trimmedCwd
+        let cleanedTitle = String(
+            session.displayTitle
+                .unicodeScalars
+                .filter { !CharacterSet.controlCharacters.contains($0) }
+                .prefix(24)
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let winName = cleanedTitle.isEmpty ? session.provider.rawValue : cleanedTitle
+        let command = session.resumeCommand
+
+        Task { @MainActor [weak self, weak model] in
+            guard let self else { return }
+            do {
+                let candidateSessionNames: [String] = {
+                    let axonSessions = self.appState.axonSnapshots
+                        .first(where: { $0.host.id == hostID })?
+                        .items
+                        .map(\.pane.session) ?? []
+                    var unique: [String] = []
+                    if axonSessions.contains("agents") {
+                        unique.append("agents")
+                    }
+                    for name in axonSessions where !unique.contains(name) && !name.isEmpty {
+                        unique.append(name)
+                    }
+                    if unique.isEmpty {
+                        unique.append("agents")
+                    }
+                    return unique
+                }()
+
+                let created: AxonSpawnedPaneResponse
+                var resolvedSessionID: String?
+                for name in candidateSessionNames {
+                    if let sid = await axonClient.resolveSessionID(hostID: hostID, sessionName: name) {
+                        resolvedSessionID = sid
+                        break
+                    }
+                }
+
+                if let sid = resolvedSessionID {
+                    created = try await axonClient.createWindow(
+                        hostID: hostID,
+                        sessionID: sid,
+                        name: winName,
+                        command: command,
+                        cwd: targetCwd
+                    )
+                } else {
+                    created = try await axonClient.createSession(
+                        hostID: hostID,
+                        name: "agents",
+                        windowName: winName,
+                        command: command,
+                        cwd: targetCwd
+                    )
+                }
+
+                let stillActive: Bool = {
+                    if case let .sessionHistory(current) = self.activeOverlay, let model {
+                        return current === model
+                    }
+                    return false
+                }()
+                model?.isResuming = false
+                if stillActive {
+                    self.clearOverlayState()
+                }
+
+                var matchedItem: AgentItem?
+                for attempt in 0 ..< 4 {
+                    await self.appState.refreshNow()
+                    if let found = self.appState.snapshots.lazy.flatMap(\.items).first(where: { $0.key == created.paneKey }) {
+                        matchedItem = found
+                        break
+                    }
+                    if attempt < 3 {
+                        try? await Task.sleep(for: .milliseconds(160))
+                    }
+                }
+
+                if let item = matchedItem {
+                    _ = self.sidebarNav.selectItem(key: item.key, appState: self.appState, persist: true)
+                    self.handleSidebarCommand(.commitAndFocus(item))
+                } else {
+                    self.refreshAllChrome()
+                }
+            } catch {
+                model?.isResuming = false
+                model?.errorMessage = AxonControlClient.extractServerErrorMessage(from: error)
+            }
         }
     }
 
@@ -2152,6 +2342,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             openSearchPalette()
         case .openGlobalSearch:
             openGlobalSearch()
+        case .openSessionHistory:
+            openSessionHistory()
         case .openAttentionQueue:
             toggleAttentionQueue()
         case .openSettings:
@@ -2270,6 +2462,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Overlay actions
         case .overlayDismiss:
             dismissOverlay()
+        case .overlayJumpActive:
+            if case let .sessionHistory(model) = activeOverlay,
+               let session = model.selectedSession()
+            {
+                jumpToLiveHistorySession(session, model: model)
+            }
         case .overlayConfirm:
             guard let activeOverlay else { break }
             switch activeOverlay {
@@ -2280,6 +2478,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .globalSearch(model):
                 if let hit = model.selectedHit() {
                     commitGlobalSearchHit(hit, model: model)
+                }
+            case let .sessionHistory(model):
+                if let session = model.selectedSession() {
+                    resumeHistorySession(session, model: model)
                 }
             case let .pullPane(model):
                 if let item = model.selectedItem() {
@@ -2323,6 +2525,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .globalSearch(model):
                 model.moveUp()
+            case let .sessionHistory(model):
+                model.moveUp()
             case let .pullPane(model):
                 model.moveUp()
             case let .attentionQueue(model):
@@ -2342,6 +2546,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .search(model):
                 model.moveDown()
             case let .globalSearch(model):
+                model.moveDown()
+            case let .sessionHistory(model):
                 model.moveDown()
             case let .pullPane(model):
                 model.moveDown()
