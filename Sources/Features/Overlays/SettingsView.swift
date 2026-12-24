@@ -303,12 +303,25 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
+        let palette = model.activePreviewPalette
+
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 196)
-                .background(colorScheme == .dark ? Color.black.opacity(0.14) : Color.black.opacity(0.035))
+                .background(
+                    LinearGradient(
+                        colors: [
+                            palette.bgSidebar.swiftUIColor.opacity(palette.isDark ? 0.64 : 0.56),
+                            palette.bgSidebar.blended(with: palette.bgElevated, ratio: 0.25).swiftUIColor.opacity(palette.isDark ? 0.58 : 0.48),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
 
-            Divider()
+            Rectangle()
+                .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.65))
+                .frame(width: 1)
 
             VStack(spacing: 0) {
                 detailHeader
@@ -319,9 +332,20 @@ public struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(colorScheme == .dark ? Color.white.opacity(0.025) : Color.white.opacity(0.14))
+            .background(
+                LinearGradient(
+                    colors: [
+                        palette.bgHeader.swiftUIColor.opacity(palette.isDark ? 0.52 : 0.46),
+                        palette.bgHeader.blended(with: palette.bgSidebar, ratio: 0.35).swiftUIColor.opacity(palette.isDark ? 0.46 : 0.40),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
         }
         .background(SettingsVisualEffectView(material: .hudWindow, blendingMode: .behindWindow, state: .active))
+        .tint(palette.borderFocusSidebar.swiftUIColor)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 640, minHeight: 460)
         .task(id: model.selectedTab) {
@@ -446,17 +470,26 @@ public struct SettingsView: View {
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
         if isSelected {
+            let palette = model.activePreviewPalette
+            let accent = palette.borderFocusSidebar.swiftUIColor
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
             if #available(macOS 26.0, *) {
                 rowContent
-                    .glassEffect(
-                        .regular.tint(Color.accentColor.opacity(0.18)).interactive(),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .glassEffect(.clear, in: shape)
+                    .overlay(
+                        shape.strokeBorder(accent.opacity(0.45), lineWidth: 0.75)
+                    )
+                    .shadow(
+                        color: Color.black.opacity(palette.isDark ? 0.32 : 0.10),
+                        radius: 5,
+                        x: 0,
+                        y: 2
                     )
             } else {
                 rowContent
                     .background(
                         RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .fill(Color.accentColor)
+                            .fill(accent)
                     )
             }
         } else {
@@ -479,7 +512,7 @@ public struct SettingsView: View {
             SettingsWindowDragArea()
             Text(model.selectedTab.localizedTitle)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(model.activePreviewPalette.textPrimary.swiftUIColor)
                 .padding(.leading, 20)
         }
         .frame(height: 38)

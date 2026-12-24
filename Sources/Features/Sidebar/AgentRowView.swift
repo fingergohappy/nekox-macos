@@ -342,32 +342,11 @@ struct LiquidGlassSelectionModifier: ViewModifier {
 
     @ViewBuilder
     private func raisedGlassContent(_ content: Content, shape: RoundedRectangle) -> some View {
-        let convexSheen = shape.fill(
-            LinearGradient(
-                stops: palette.isDark
-                    ? [
-                        .init(color: .white.opacity(0.22), location: 0.0),
-                        .init(color: .white.opacity(0.05), location: 0.44),
-                        .init(color: .clear, location: 0.50),
-                        .init(color: .black.opacity(0.16), location: 1.0),
-                    ]
-                    : [
-                        .init(color: .white.opacity(0.62), location: 0.0),
-                        .init(color: .white.opacity(0.14), location: 0.44),
-                        .init(color: .clear, location: 0.50),
-                        .init(color: .black.opacity(0.055), location: 1.0),
-                    ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
-        .allowsHitTesting(false)
-
         let bevelStroke = shape.strokeBorder(
             LinearGradient(
                 colors: palette.isDark
-                    ? [Color.white.opacity(0.56), Color.white.opacity(0.18), Color.black.opacity(0.45)]
-                    : [Color.white.opacity(0.98), Color.white.opacity(0.32), Color.black.opacity(0.17)],
+                    ? [Color.white.opacity(0.45), Color.white.opacity(0.14), Color.black.opacity(0.42)]
+                    : [Color.white.opacity(0.92), Color.white.opacity(0.24), Color.black.opacity(0.16)],
                 startPoint: .top,
                 endPoint: .bottom
             ),
@@ -376,46 +355,39 @@ struct LiquidGlassSelectionModifier: ViewModifier {
 
         if #available(macOS 26.0, *) {
             content
-                .background(convexSheen)
-                .glassEffect(.regular, in: shape)
+                .glassEffect(.clear, in: shape)
                 .overlay(bevelStroke)
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.46 : 0.13),
+                    color: Color.black.opacity(palette.isDark ? 0.44 : 0.12),
                     radius: 1.5,
                     x: 0,
                     y: 1
                 )
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.40 : 0.18),
-                    radius: 10,
+                    color: Color.black.opacity(palette.isDark ? 0.36 : 0.16),
+                    radius: 9,
                     x: 0,
-                    y: 5
+                    y: 4.5
                 )
-                .scaleEffect(reduceMotion ? 1.0 : 1.018)
+                .scaleEffect(reduceMotion ? 1.0 : 1.016)
                 .offset(y: reduceMotion ? 0 : -1.5)
         } else {
             content
-                .background {
-                    ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(palette.isDark ? Color.white.opacity(0.09) : Color.white.opacity(0.34))
-                        convexSheen
-                    }
-                }
+                .background(shape.fill(.ultraThinMaterial))
                 .overlay(bevelStroke)
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.46 : 0.13),
+                    color: Color.black.opacity(palette.isDark ? 0.44 : 0.12),
                     radius: 1.5,
                     x: 0,
                     y: 1
                 )
                 .shadow(
-                    color: Color.black.opacity(palette.isDark ? 0.40 : 0.18),
-                    radius: 10,
+                    color: Color.black.opacity(palette.isDark ? 0.36 : 0.16),
+                    radius: 9,
                     x: 0,
-                    y: 5
+                    y: 4.5
                 )
-                .scaleEffect(reduceMotion ? 1.0 : 1.018)
+                .scaleEffect(reduceMotion ? 1.0 : 1.016)
                 .offset(y: reduceMotion ? 0 : -1.5)
         }
     }
