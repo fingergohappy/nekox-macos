@@ -252,11 +252,28 @@ public struct AgentRowView: View {
                 }
 
                 if projected.isPersisted {
-                    Image(systemName: "bookmark.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(palette.stateDone.swiftUIColor.opacity(0.88))
-                        .fixedSize()
-                        .help(L10n.s("已开启持久化：重启后自动恢复此 Agent 对话", "Persisted: auto-restores this agent session after reboot"))
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                        Text(L10n.s("持久", "PERSIST"))
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.stateDone.swiftUIColor)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(palette.stateDone.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.13))
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                palette.stateDone.swiftUIColor.opacity(palette.isDark ? 0.42 : 0.32),
+                                lineWidth: 0.5
+                            )
+                    )
+                    .fixedSize()
+                    .help(L10n.s("已开启持久化：重启后自动恢复此 Agent 对话", "Persisted: auto-restores this agent session after reboot"))
                 }
 
                 if item.state != .idle || item.unreadDone {

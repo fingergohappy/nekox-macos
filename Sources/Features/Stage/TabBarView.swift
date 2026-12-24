@@ -18,6 +18,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
     public let state: AgentState?
     public let isLoading: Bool
     public let backendKind: PaneBackendKind
+    public let isPersisted: Bool
 
     public init(
         id: UUID,
@@ -29,7 +30,8 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
         iconKind: SidebarIconKind? = nil,
         state: AgentState? = nil,
         isLoading: Bool = false,
-        backendKind: PaneBackendKind = .tmux
+        backendKind: PaneBackendKind = .tmux,
+        isPersisted: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -41,6 +43,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
         self.state = state
         self.isLoading = isLoading
         self.backendKind = backendKind
+        self.isPersisted = isPersisted
     }
 }
 
@@ -414,6 +417,14 @@ private struct TabChipView: View {
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(tab.isActive && isTerminalFocused ? 0.88 : 0.65))
                     .fixedSize()
+            }
+
+            if tab.isPersisted {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(palette.stateDone.swiftUIColor)
+                    .fixedSize()
+                    .help(L10n.s("已开启持久化：重启自动恢复", "Persisted across reboot"))
             }
 
             if tab.paneCount > 1 {

@@ -1390,7 +1390,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 iconKind: item.map { SidebarIconKind.resolve(for: $0) },
                 state: item?.state,
                 isLoading: tab.kind != .localNative && (activeSlot?.isLoading ?? false),
-                backendKind: item?.pane.backendKind ?? .tmux
+                backendKind: item?.pane.backendKind ?? .tmux,
+                isPersisted: item?.persisted ?? false
             )
         }
 

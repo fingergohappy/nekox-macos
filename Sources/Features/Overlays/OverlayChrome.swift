@@ -1,6 +1,26 @@
 import AppKit
 import SwiftUI
 
+private struct OverlayVisualEffectBackground: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var blendingMode: NSVisualEffectView.BlendingMode = .withinWindow
+    var state: NSVisualEffectView.State = .active
+
+    func makeNSView(context _: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context _: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = state
+    }
+}
+
 public struct OverlayBackdrop<Content: View>: View {
     public let palette: NekoxThemePalette
     public let alignment: Alignment
@@ -21,12 +41,7 @@ public struct OverlayBackdrop<Content: View>: View {
 
     public var body: some View {
         ZStack(alignment: alignment) {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .opacity(palette.isDark ? 0.50 : 0.62)
-                .overlay(
-                    Color.black.opacity(palette.isDark ? 0.36 : 0.14)
-                )
+            Color.black.opacity(palette.isDark ? 0.32 : 0.16)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onDismiss)
 
@@ -56,65 +71,52 @@ public struct OverlayGlassCard<Content: View>: View {
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        Group {
-            if #available(macOS 26.0, *) {
-                content()
-                    .clipShape(shape)
-                    .glassEffect(
-                        .regular.tint(
-                            palette.isDark
-                                ? Color.black.opacity(0.18)
-                                : Color.white.opacity(0.22)
-                        ),
-                        in: .rect(cornerRadius: cornerRadius)
+        content()
+            .background {
+                ZStack {
+                    OverlayVisualEffectBackground(material: .hudWindow, blendingMode: .withinWindow, state: .active)
+                    palette.bgSidebar.swiftUIColor.opacity(palette.isDark ? 0.56 : 0.50)
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(palette.isDark ? 0.10 : 0.32),
+                            .clear,
+                        ],
+                        startPoint: .top,
+                        endPoint: .center
                     )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.42 : 0.14),
-                        radius: 26,
-                        x: 0,
-                        y: 12
-                    )
-            } else {
-                content()
-                    .background(
-                        ZStack {
-                            shape.fill(.regularMaterial)
-                            shape.fill(
-                                palette.isDark
-                                    ? palette.bgSidebar.swiftUIColor.opacity(0.88)
-                                    : Color.white.opacity(0.88)
-                            )
-                        }
-                    )
-                    .clipShape(shape)
-                    .overlay(
-                        shape.strokeBorder(
-                            palette.isDark
-                                ? Color.white.opacity(0.11)
-                                : Color.black.opacity(0.09),
-                            lineWidth: 0.5
-                        )
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.46 : 0.14),
-                        radius: 26,
-                        x: 0,
-                        y: 12
-                    )
+                }
             }
-        }
-        .scaleEffect(appeared || reduceMotion ? 1.0 : 0.96)
-        .offset(y: appeared || reduceMotion ? 0 : -6)
-        .opacity(appeared || reduceMotion ? 1.0 : 0.0)
-        .onAppear {
-            guard !reduceMotion else {
-                appeared = true
-                return
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(0.24), Color.white.opacity(0.08)]
+                            : [Color.white.opacity(0.85), Color.black.opacity(0.12)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+            )
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.48 : 0.18),
+                radius: 26,
+                x: 0,
+                y: 12
+            )
+            .scaleEffect(appeared || reduceMotion ? 1.0 : 0.96)
+            .offset(y: appeared || reduceMotion ? 0 : -6)
+            .opacity(appeared || reduceMotion ? 1.0 : 0.0)
+            .onAppear {
+                guard !reduceMotion else {
+                    appeared = true
+                    return
+                }
+                withAnimation(.spring(duration: 0.24, bounce: 0.12)) {
+                    appeared = true
+                }
             }
-            withAnimation(.spring(duration: 0.24, bounce: 0.12)) {
-                appeared = true
-            }
-        }
     }
 }
 
@@ -139,8 +141,8 @@ public struct OverlayKeycap: View {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(
                         palette.isDark
-                            ? Color.white.opacity(0.08)
-                            : Color.white.opacity(0.95)
+                            ? Color.white.opacity(0.10)
+                            : Color.white.opacity(0.68)
                     )
             )
             .overlay(
