@@ -379,31 +379,33 @@ public struct SidebarView: View {
         attentionCount: Int,
         workingCount: Int
     ) -> some View {
-        let isAllActive = appState.filter == .all && appState.showBareShells
-        let isAgentActive = appState.filter == .all && !appState.showBareShells
         let isShellActive = appState.filter == .shells
-        let isAttentionActive = appState.filter == .attention || appState.filter == .waiting
-        let isWorkingActive = appState.filter == .running
-        let primaryFilterKey: String = {
-            if isAllActive { return "all" }
-            if isAgentActive { return "agent" }
-            if isShellActive { return "shell" }
-            if isAttentionActive { return "attention" }
-            if isWorkingActive { return "working" }
-            return "other"
-        }()
+        let isAllKindActive = !isShellActive && appState.showBareShells
+        let isAgentKindActive = !isShellActive && !appState.showBareShells
+        let kindKey = isShellActive ? "shell" : (isAgentKindActive ? "agent" : "all")
 
-        return VStack(alignment: .leading, spacing: 5) {
-            filterControlsRow(
-                attentionCount: attentionCount,
-                workingCount: workingCount,
-                isAllActive: isAllActive,
-                isAgentActive: isAgentActive,
+        let isStatusAllActive = appState.filter == .all
+        let isPendingActive = appState.filter == .attention || appState.filter == .waiting
+        let isWorkingActive = appState.filter == .running
+
+        return VStack(alignment: .leading, spacing: 6) {
+            kindSegmentedControl(
+                isAllActive: isAllKindActive,
+                isAgentActive: isAgentKindActive,
                 isShellActive: isShellActive,
-                isAttentionActive: isAttentionActive,
-                isWorkingActive: isWorkingActive,
-                primaryFilterKey: primaryFilterKey
+                kindKey: kindKey
             )
+
+            if !isShellActive {
+                statusFilterRow(
+                    attentionCount: attentionCount,
+                    workingCount: workingCount,
+                    isAllActive: isStatusAllActive,
+                    isPendingActive: isPendingActive,
+                    isWorkingActive: isWorkingActive
+                )
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
 
             if !appState.hostFilter.isEmpty || appState.peekHidden {
                 HStack(spacing: 5) {
@@ -449,79 +451,217 @@ public struct SidebarView: View {
                 }
             }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isShellActive)
         .padding(.horizontal, 10)
         .padding(.top, 2)
-        .padding(.bottom, 7)
+        .padding(.bottom, 6)
     }
 
-    private func filterControlsRow(
-        attentionCount: Int,
-        workingCount: Int,
+    private func kindSegmentedControl(
         isAllActive: Bool,
         isAgentActive: Bool,
         isShellActive: Bool,
-        isAttentionActive: Bool,
-        isWorkingActive: Bool,
-        primaryFilterKey: String
+        kindKey: String
     ) -> some View {
-        HStack(spacing: 1.5) {
-            segmentedFilterButton(label: L10n.s("全部", "All"), active: isAllActive) {
+        let trackShape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        return HStack(spacing: 0) {
+            kindSegmentButton(label: "All", active: isAllActive) {
                 if !appState.showBareShells {
                     onToggleBareShells()
                 }
-                if appState.filter != .all {
+                if appState.filter == .shells {
                     onFilterChange(.all)
                 }
             }
-            segmentedFilterButton(label: "Agent", active: isAgentActive) {
+
+            if !isAllActive && !isAgentActive {
+                segmentDivider
+            }
+
+            kindSegmentButton(label: "Agent", active: isAgentActive) {
                 if appState.showBareShells {
                     onToggleBareShells()
                 }
-                if appState.filter != .all {
+                if appState.filter == .shells {
                     onFilterChange(.all)
                 }
             }
-            segmentedFilterButton(label: "Shell", active: isShellActive) {
+
+            if !isAgentActive && !isShellActive {
+                segmentDivider
+            }
+
+            kindSegmentButton(label: "Shell", active: isShellActive) {
                 onFilterChange(.shells)
             }
-            segmentedFilterButton(
-                label: L10n.s("待处理", "Todo"),
-                count: attentionCount > 0 ? attentionCount : nil,
-                countColor: palette.stateWaiting.swiftUIColor,
-                active: isAttentionActive
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: kindKey)
+        .padding(2)
+        .frame(maxWidth: .infinity)
+        .frame(height: 26)
+        .background(
+            trackShape.fill(
+                palette.isDark
+                    ? Color.white.opacity(0.07)
+                    : Color.black.opacity(0.055)
+            )
+        )
+        .overlay(
+            trackShape.strokeBorder(
+                palette.isDark
+                    ? Color.white.opacity(0.08)
+                    : Color.black.opacity(0.05),
+                lineWidth: 0.5
+            )
+        )
+    }
+
+    private var segmentDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(palette.isDark ? 0.14 : 0.12))
+            .frame(width: 0.5, height: 11)
+    }
+
+    private func kindSegmentButton(
+        label: String,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let thumbShape = RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+        return Button(action: action) {
+            Text(label)
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .foregroundStyle(
+                    active
+                        ? palette.textPrimary.swiftUIColor
+                        : palette.textSecondary.swiftUIColor
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+                .contentShape(thumbShape)
+                .background {
+                    if active {
+                        thumbShape
+                            .fill(
+                                palette.isDark
+                                    ? Color.white.opacity(0.16)
+                                    : Color.white
+                            )
+                            .overlay(
+                                thumbShape.strokeBorder(
+                                    palette.isDark
+                                        ? Color.white.opacity(0.14)
+                                        : Color.black.opacity(0.06),
+                                    lineWidth: 0.5
+                                )
+                            )
+                            .shadow(
+                                color: Color.black.opacity(palette.isDark ? 0.25 : 0.08),
+                                radius: 1.5,
+                                x: 0,
+                                y: 0.5
+                            )
+                            .matchedGeometryEffect(id: "kindFilterThumb", in: primaryFilterNS)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func statusFilterRow(
+        attentionCount: Int,
+        workingCount: Int,
+        isAllActive: Bool,
+        isPendingActive: Bool,
+        isWorkingActive: Bool
+    ) -> some View {
+        HStack(spacing: 4) {
+            statusFilterChip(
+                label: "All",
+                active: isAllActive,
+                accent: palette.borderFocusSidebar.swiftUIColor,
+                showsDot: false,
+                count: nil
+            ) {
+                onFilterChange(.all)
+            }
+            statusFilterChip(
+                label: "Pending",
+                active: isPendingActive,
+                accent: palette.stateWaiting.swiftUIColor,
+                showsDot: attentionCount > 0 || isPendingActive,
+                count: attentionCount > 0 ? attentionCount : nil
             ) {
                 onFilterChange(.attention)
             }
-            segmentedFilterButton(
+            statusFilterChip(
                 label: "Working",
-                count: workingCount > 0 ? workingCount : nil,
-                countColor: palette.stateRunning.swiftUIColor,
-                active: isWorkingActive
+                active: isWorkingActive,
+                accent: palette.stateRunning.swiftUIColor,
+                showsDot: workingCount > 0 || isWorkingActive,
+                count: workingCount > 0 ? workingCount : nil
             ) {
                 onFilterChange(.running)
             }
+            Spacer(minLength: 0)
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: primaryFilterKey)
-        .padding(2)
-        .frame(maxWidth: .infinity)
-        .frame(height: 27)
-        .background(
-            Capsule(style: .continuous)
-                .fill(
-                    palette.isDark
-                        ? Color.white.opacity(0.075)
-                        : Color.black.opacity(0.045)
-                )
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(
-                    palette.isDark
-                        ? Color.white.opacity(0.10)
-                        : Color.black.opacity(0.055),
-                    lineWidth: 0.5
-                )
-        )
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: appState.filter)
+    }
+
+    private func statusFilterChip(
+        label: String,
+        active: Bool,
+        accent: Color,
+        showsDot: Bool,
+        count: Int?,
+        action: @escaping () -> Void
+    ) -> some View {
+        let chipShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return Button(action: action) {
+            HStack(spacing: 4) {
+                if showsDot {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 5, height: 5)
+                }
+                Text(label)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                    .foregroundStyle(
+                        active
+                            ? (palette.isDark ? palette.textPrimary.swiftUIColor : accent)
+                            : palette.textSecondary.swiftUIColor
+                    )
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(
+                            active && palette.isDark
+                                ? palette.textPrimary.swiftUIColor.opacity(0.92)
+                                : accent.opacity(0.92)
+                        )
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
+                }
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background {
+                if active {
+                    chipShape
+                        .fill(accent.opacity(palette.isDark ? 0.24 : 0.13))
+                        .overlay(
+                            chipShape.strokeBorder(
+                                accent.opacity(palette.isDark ? 0.45 : 0.30),
+                                lineWidth: 0.75
+                            )
+                        )
+                }
+            }
+            .contentShape(chipShape)
+        }
+        .buttonStyle(.plain)
     }
 
     private func backendMenuLabel(label: String?, isFiltered: Bool) -> some View {
@@ -558,68 +698,6 @@ public struct SidebarView: View {
             )
         )
         .contentShape(shape)
-    }
-
-    private func segmentedFilterButton(
-        label: String,
-        count: Int? = nil,
-        countColor: Color? = nil,
-        active: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let labelContent = HStack(spacing: 2.5) {
-            Text(label)
-                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.82)
-                .foregroundStyle(
-                    active
-                        ? (palette.isDark ? palette.textPrimary.swiftUIColor : palette.borderFocusSidebar.swiftUIColor)
-                        : palette.textSecondary.swiftUIColor
-                )
-            if let count, let countColor {
-                Text("\(count)")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(countColor)
-                    .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
-            }
-        }
-        .padding(.horizontal, 3)
-        .frame(maxWidth: .infinity)
-        .frame(height: 23)
-        .contentShape(Capsule(style: .continuous))
-
-        return Button(action: action) {
-            if active {
-                labelContent
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(
-                                palette.isDark
-                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(0.28)
-                                    : Color.white
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(
-                                        palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.32),
-                                        lineWidth: 0.75
-                                    )
-                            )
-                            .shadow(
-                                color: palette.isDark ? .clear : Color.black.opacity(0.08),
-                                radius: 2,
-                                x: 0,
-                                y: 0.75
-                            )
-                            .matchedGeometryEffect(id: "primaryFilterPill", in: primaryFilterNS)
-                    )
-            } else {
-                labelContent
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Main Scroll Tree (Airy Native Source List on Liquid Glass)
