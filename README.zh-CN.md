@@ -1,0 +1,156 @@
+<div align="center">
+  <img src="Resources/AppIconMaster.png" width="96" alt="Nekox 图标" />
+  <h1>Nekox</h1>
+  <p><strong>基于 libghostty 与 Axon 的原生 macOS 多主机终端与 Coding Agent 工作台</strong></p>
+
+  <p>
+    <a href="https://github.com/fingergohappy/nekox-macos/releases"><img src="https://img.shields.io/github/v/release/fingergohappy/nekox-macos?include_prereleases&style=flat-square" alt="Release" /></a>
+    <img src="https://img.shields.io/badge/macOS-14%2B-000000?style=flat-square&logo=apple" alt="macOS 14+" />
+    <img src="https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-2f81f7?style=flat-square" alt="arm64 | x86_64" />
+    <img src="https://img.shields.io/badge/Swift-6.0-f05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.0" />
+  </p>
+
+  <p><a href="README.md">English</a> | <strong>简体中文</strong></p>
+</div>
+
+---
+
+Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一管理本机与远端多台主机上的 Coding Agent（Claude Code、Codex、AGY、Pi 等）及终端会话。
+
+> 如果你在找早期的独立 Kitty + tmux TUI 版本，请访问 [`fingergohappy/nekox`](https://github.com/fingergohappy/nekox)。
+
+## 核心特性
+
+- **GPU 加速终端与灵活分屏**：基于 `libghostty` 渲染，支持原生标签页、左右/上下分屏（`⌃⌥V` / `⌃⌥S`）、分屏缩放（`⌃⌥Z`），以及跨主机/跨后端并排分屏（`⌃⌥P` / `⌃⌥B`）。
+- **Axon + `tmux -C` 双栈多主机引擎**：同时接入 **Axon** 原生 PTY pane（WebSocket 实时状态同步）与传统 SSH/Mosh **`tmux -C`** 控制模式 pane。
+- **4 档状态分栏与点击直达通知**：
+  - 侧边栏常驻 4 档筛选：**`全部` ｜ `待确认`（红点，等待授权/确认）｜ `未读`（绿点，任务完成）｜ `运行`（蓝点）**。
+  - 侧边栏选中 Agent 行按 **`Space`** 直接标为已读（不抢焦点，适合连按清未读）；在主机/会话行上仍为折叠/展开。
+  - 菜单栏状态下拉框 + 应用内毛玻璃横幅 + macOS 系统通知，点击通知直接唤起并跳转到对应 pane（含 docked 分屏）。
+- **子 Agent 自动折叠与派单关系画板（`⌘G` / `d`）**：
+  - 其他 Agent 临时拉起的子 Agent（`parentPaneKey != nil`）默认折叠进父行的 **`↳N`** 徽标，屏蔽常规完成未读噪音；**但一旦进入 `waiting` 待确认状态，强制穿透进红点 `待确认`、父行告警徽标、菜单栏与系统通知**。
+  - 仅接收派单的常驻窗口绝不隐藏。
+  - 毛玻璃关系画板以实线绘制派生子 Agent、虚线绘制跨窗口派单，支持 `h/j/k/l` 移动、`↵` 跳转与 `v` 拉入分屏。
+- **全局搜索、历史续聊与持久化**：
+  - **`⇧⌘F`**：Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）。
+  - **`⇧⌘H`**：历史会话搜索与一键续聊。
+  - **`⇧⌘P` / `P`**：切换 Agent 持久化，重要对话重启后自动恢复。
+- **中文输入法免疫的全键盘操作**：侧边栏单键 Vim 导航与非文本浮层基于物理 `keyCode` 匹配，激活中文输入法时照常秒响应。
+- **主题同步与手机配对**：
+  - 12 套精选预设 + 约 485 套 Ghostty 内置主题，终端/侧栏/设置同步配色，支持独立 Light/Dark 配对及可配置荧光边框。
+  - 内置二维码配对，可快速连接配套 iOS 客户端（SiliGo）。
+
+## 下载安装
+
+前往 [**GitHub Releases**](https://github.com/fingergohappy/nekox-macos/releases) 下载对应架构的安装包：
+
+| Mac 芯片架构 | 安装包 |
+| --- | --- |
+| Apple Silicon（M1 / M2 / M3 / M4，`arm64`） | `Nekox-<version>-macos-arm64.dmg` |
+| Intel（`x86_64`） | `Nekox-<version>-macos-x86_64.dmg` |
+| 校验文件 | `SHA256SUMS.txt` |
+
+打开 `.dmg`，将 **Nekox.app** 拖入 **Applications（应用程序）** 即可。
+
+> **首次启动说明（Ad-hoc 本地签名）：** 当前 Release 构建未进行 Apple 公证。若 macOS Gatekeeper 弹出拦截提示，可执行以下命令解除隔离标记：
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Nekox.app
+> ```
+
+## 从源码构建
+
+环境要求：
+- macOS 14.0+
+- Xcode（Swift 6 工具链）
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）
+
+```bash
+git clone https://github.com/fingergohappy/nekox-macos.git
+cd nekox-macos
+
+# 运行单元测试
+make test
+
+# Release 编译并安装到 /Applications/Nekox.app
+make install
+
+# 手动打包 DMG
+./scripts/package_dmg.sh /Applications/Nekox.app dist/Nekox-local.dmg "Nekox"
+```
+
+## 配置文件
+
+可直接编辑 `~/.config/nekox/config.toml` 或在应用内按 **`⌘,`** 打开设置：
+
+```toml
+poll_interval_ms = 1500
+show_bare_shells = true
+follow_debounce_ms = 450
+theme = "github-light"
+language = "zh-Hans"
+axon_socket_path = "~/.local/state/axon/axon.sock"
+terminal_focus_glow_color = "phosphor"
+
+[[hosts]]
+id = "local"
+label = "mac"
+local = true
+
+[[hosts]]
+id = "devbox"
+label = "devbox"
+ssh = "devbox"
+control_mode = true
+```
+
+## 常用快捷键
+
+### 全局快捷键（任意焦点生效）
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `⌘K` / `⌘P` | 快速模糊跳转面板 |
+| `⇧⌘F` | Axon 跨节点全局搜索 |
+| `⇧⌘H` | 历史会话搜索与续聊 |
+| `⌘G` | Agent 派单关系画板 |
+| `⌘J` | 未读与待确认 Agent 队列 |
+| `⌘T` | 新建终端 Tab（优先复用/创建本机 Axon `default` 会话，离线回退本地终端） |
+| `⌘W` | 关闭当前分屏或 Tab（不杀远端进程） |
+| `⌘E` / `⌥H` | 聚焦左侧边栏 |
+| `⌥L` | 聚焦右侧终端 |
+| `⌘B` / `⌥\` | 禅模式（收起/展开侧边栏） |
+| `⌃⌥V` / `⌃⌥S` | 左右 / 上下分屏（亦支持 `⌘D` / `⇧⌘D`） |
+| `⌃⌥H/J/K/L` | 在分屏间移动焦点 |
+| `⌃⌥P` / `⌃⌥B` | 拉入 Pane 并排 / 移出并排 |
+| `⌃⌥Z` | 缩放 / 还原当前分屏 |
+| `⌘Y` | 复制当前 Pane ID |
+| `⇧⌘P` | 切换当前 Agent 持久化 |
+| `⌘,` | 打开设置 |
+
+### 侧边栏导航
+
+| 按键 | 功能 |
+| --- | --- |
+| `j` / `k` · `↑` / `↓` | 移动光标并防抖预览 |
+| `↵` / `l` / `→` | 打开独立 Tab 并聚焦终端 |
+| `t` | 在后台 Tab 打开 |
+| `Space` | Agent 标为已读（在主机/会话行上折叠/展开） |
+| `z` / `h` / `←` · `Z` | 折叠 / 展开节点 · 全部切换 |
+| `Tab` | 跳到下一个待确认/未读 Agent |
+| `d` | 打开当前 Agent 相关的派单关系画板 |
+| `p` / `P` | 置顶 / 切换持久化 |
+| `y` | 复制 Pane ID |
+| `r` / `R` | 重命名显示名 / 窗口名 |
+| `n` / `N` | 新建 window / session |
+| `a` / `s` / `b` / `w` / `i` | 筛选：全部 / 仅 Agent / 待确认 / 运行 / 空闲 |
+| `T` / `?` | 主题选择器 / 快捷键速查 |
+
+## 自动发布 Release
+
+推送 `v*` 标签会自动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)，并行构建 **Apple Silicon (`arm64`)** 与 **Intel (`x86_64`)** 两个 Release DMG，执行 `lipo -info` 架构校验、生成 `SHA256SUMS.txt` 并自动发布 GitHub Release：
+
+```bash
+git tag -a v0.2.0 -m "Nekox v0.2.0"
+git push origin v0.2.0
+```
