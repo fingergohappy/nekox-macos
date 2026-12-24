@@ -53,6 +53,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case pullPane = "pull_pane"
     case undockSplitPane = "undock_split_pane"
     case copyPaneID = "copy_pane_id"
+    case togglePersist = "toggle_persist"
     case openSettings = "open_settings"
 
     public var id: String { rawValue }
@@ -84,6 +85,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pullPane: "拉入 Pane 并排"
         case .undockSplitPane: "移出并排 Pane"
         case .copyPaneID: "复制当前 Pane ID"
+        case .togglePersist: "切换 Agent 持久化"
         case .openSettings: "打开设置"
         }
     }
@@ -116,6 +118,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pullPane: L10n.s("拉入 Pane 并排", "Pull Pane into Split")
         case .undockSplitPane: L10n.s("移出并排 Pane", "Undock Split Pane")
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
+        case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
         case .openSettings: L10n.s("打开设置", "Open Settings")
         }
     }
@@ -128,7 +131,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
              .splitHorizontal, .splitVertical,
              .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
-             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .copyPaneID:
+             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .copyPaneID, .togglePersist:
             .tabsSplits
         case .openSettings:
             .app
@@ -187,6 +190,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_B), option: true, control: true)
         case .copyPaneID:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Y), command: true)
+        case .togglePersist:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_P), command: true, shift: true)
         case .openSettings:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Comma), command: true)
         }
@@ -219,6 +224,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pullPane: .pullPane
         case .undockSplitPane: .undockSplitPane
         case .copyPaneID: .copyActivePaneID
+        case .togglePersist: .toggleActivePersist
         case .openSettings: .openSettings
         }
     }

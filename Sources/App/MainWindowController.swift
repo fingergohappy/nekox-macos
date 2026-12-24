@@ -2433,6 +2433,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.handleToggleCollapseAll(appState: appState))
         case .sidebarTogglePin:
             handleSidebarCommand(sidebarNav.handleTogglePin(appState: appState))
+        case .sidebarTogglePersist:
+            if let item = sidebarNav.selectedItem {
+                togglePersist(for: item)
+            }
+        case .toggleActivePersist:
+            if let item = resolveActiveItemForPersist() {
+                togglePersist(for: item)
+            }
         case .copyActivePaneID:
             copyActiveOrSelectedPaneID()
         case .sidebarCopyPaneID:
@@ -2847,49 +2855,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     self.refreshAllChrome()
                 },
                 onTogglePersistItem: { [weak self] item in
-                    guard let self else { return }
-                    let label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
-                    let result = self.appState.togglePersisted(
-                        key: item.key,
-                        onSuccess: { [weak self] persisted in
-                            guard let self else { return }
-                            self.sidebarNav.sync(with: self.appState.projection)
-                            self.refreshAllChrome()
-                            self.stageViewController.showNotificationToast(
-                                NotificationEvent(
-                                    itemKey: item.key,
-                                    title: persisted
-                                        ? L10n.s("已开启持久化", "Persistence Enabled")
-                                        : L10n.s("已取消持久化", "Persistence Disabled"),
-                                    body: persisted
-                                        ? L10n.s("\(label) · 重启后自动恢复", "\(label) · auto-restores after reboot")
-                                        : label,
-                                    reason: .unreadDone,
-                                    paneID: item.pane.paneID
-                                ),
-                                durationMs: 2200
-                            )
-                        },
-                        onError: { [weak self] message in
-                            guard let self else { return }
-                            self.sidebarNav.sync(with: self.appState.projection)
-                            self.refreshAllChrome()
-                            self.stageViewController.showNotificationToast(
-                                NotificationEvent(
-                                    itemKey: item.key,
-                                    title: L10n.s("持久化切换失败", "Failed to Update Persistence"),
-                                    body: message,
-                                    reason: .waiting,
-                                    paneID: item.pane.paneID
-                                ),
-                                durationMs: 3600
-                            )
-                        }
-                    )
-                    if result != nil {
-                        self.sidebarNav.sync(with: self.appState.projection)
-                        self.refreshAllChrome()
-                    }
+                    self?.togglePersist(for: item)
                 },
                 onRenameItem: { [weak self] item in
                     self?.presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: item))))
@@ -2951,6 +2917,88 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             ),
             durationMs: 2200
         )
+    }
+
+    private func resolveActiveItemForPersist() -> AgentItem? {
+        if focusZone == .sidebar {
+            return sidebarNav.selectedItem
+        }
+        let candidateKey: String? = {
+            guard let tab = tabPool.activeTab else { return nil }
+            if tab.isDockedComposite, let slot = tab.focusedDockedSlot as? any TmuxSlotHandle {
+                return slot.target.key
+            }
+            if let tree = tab.tmuxSplitTree, let slot = tab.tmuxPaneSlots[tree.focusedPaneID] {
+                return slot.target.key
+            }
+            return tab.item?.key
+        }()
+        if let candidateKey {
+            for snap in appState.snapshots {
+                if let latest = snap.items.first(where: { $0.key == candidateKey }) {
+                    return latest
+                }
+            }
+        }
+        return sidebarNav.selectedItem
+    }
+
+    private func togglePersist(for item: AgentItem) {
+        guard item.canPersist else {
+            stageViewController.showNotificationToast(
+                NotificationEvent(
+                    itemKey: item.key,
+                    title: L10n.s("不支持持久化", "Persistence Unavailable"),
+                    body: L10n.s("仅 Axon Agent 窗格支持重启自动恢复", "Only Axon agent panes support reboot persistence"),
+                    reason: .waiting,
+                    paneID: item.pane.paneID
+                ),
+                durationMs: 2400
+            )
+            return
+        }
+        let label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
+        let result = appState.togglePersisted(
+            key: item.key,
+            onSuccess: { [weak self] persisted in
+                guard let self else { return }
+                self.sidebarNav.sync(with: self.appState.projection)
+                self.refreshAllChrome()
+                self.stageViewController.showNotificationToast(
+                    NotificationEvent(
+                        itemKey: item.key,
+                        title: persisted
+                            ? L10n.s("已开启持久化", "Persistence Enabled")
+                            : L10n.s("已取消持久化", "Persistence Disabled"),
+                        body: persisted
+                            ? L10n.s("\(label) · 重启后自动恢复", "\(label) · auto-restores after reboot")
+                            : label,
+                        reason: .unreadDone,
+                        paneID: item.pane.paneID
+                    ),
+                    durationMs: 2200
+                )
+            },
+            onError: { [weak self] message in
+                guard let self else { return }
+                self.sidebarNav.sync(with: self.appState.projection)
+                self.refreshAllChrome()
+                self.stageViewController.showNotificationToast(
+                    NotificationEvent(
+                        itemKey: item.key,
+                        title: L10n.s("持久化切换失败", "Failed to Update Persistence"),
+                        body: message,
+                        reason: .waiting,
+                        paneID: item.pane.paneID
+                    ),
+                    durationMs: 3600
+                )
+            }
+        )
+        if result != nil {
+            sidebarNav.sync(with: appState.projection)
+            refreshAllChrome()
+        }
     }
 
     private func copyActiveOrSelectedPaneID() {

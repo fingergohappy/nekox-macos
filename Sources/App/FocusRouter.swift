@@ -61,6 +61,7 @@ public enum FocusAction: Equatable, Sendable {
     case pullPane
     case undockSplitPane
     case copyActivePaneID
+    case toggleActivePersist
     case openSearchPalette
     case openGlobalSearch
     case openSessionHistory
@@ -81,6 +82,7 @@ public enum FocusAction: Equatable, Sendable {
     case sidebarLeft
     case sidebarToggleCollapseAll
     case sidebarTogglePin
+    case sidebarTogglePersist
     case sidebarCopyPaneID
     case sidebarForceRefresh
     case sidebarDirectSelect(Int) // 0-based (1 -> 0 .. 9 -> 8)
@@ -342,6 +344,9 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_H || lowerChar == "h" {
                 return .openSessionHistory
             }
+            if keyCode == kVK_ANSI_P || lowerChar == "p" {
+                return .toggleActivePersist
+            }
             return nil
         }
 
@@ -574,6 +579,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .sidebarKillPane }
             if keyCode == kVK_ANSI_X || lowerChar == "x" { return .sidebarHideOrUnhide }
             if keyCode == kVK_ANSI_M || lowerChar == "m" { return .sidebarToggleMute }
+            if keyCode == kVK_ANSI_P || lowerChar == "p" { return .sidebarTogglePersist }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .sidebarOpenThemePicker }
             if keyCode == kVK_ANSI_Slash || lowerChar == "?" || lowerChar == "/" { return .sidebarToggleHelp }
             if keyCode == kVK_ANSI_Comma || lowerChar == "<" { return .sidebarShrinkWidth }

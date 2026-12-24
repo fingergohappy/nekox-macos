@@ -346,6 +346,13 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, mods: [.command], chars: "我"), zone: .sidebar), .copyActivePaneID)
     }
 
+    func testAgentPersistenceShortcuts() {
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_P, mods: [.shift], chars: "P"), zone: .sidebar), .sidebarTogglePersist)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_P, mods: [.shift], chars: "我"), zone: .sidebar), .sidebarTogglePersist)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_P, mods: [.command, .shift], chars: "P"), zone: .terminal), .toggleActivePersist)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_P, mods: [.command, .shift], chars: "我"), zone: .sidebar), .toggleActivePersist)
+    }
+
     func testTabShortcutBadgePolicyOnlyShowsOnCommandAlone() {
         XCTAssertTrue(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: .command))
         XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: []))
