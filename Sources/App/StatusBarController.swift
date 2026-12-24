@@ -1,25 +1,31 @@
 import AppKit
 import Foundation
+import Observation
+import SwiftUI
 
-public struct StatusBarAgentEntry: Equatable, Sendable {
+public struct StatusBarAgentEntry: Equatable, Sendable, Identifiable {
+    public var id: String { key }
     public let key: String
     public let displayName: String
     public let hostLabel: String
     public let state: AgentState
     public let summary: String
+    public let iconKind: SidebarIconKind
 
     public init(
         key: String,
         displayName: String,
         hostLabel: String,
         state: AgentState,
-        summary: String
+        summary: String,
+        iconKind: SidebarIconKind = .shell
     ) {
         self.key = key
         self.displayName = displayName
         self.hostLabel = hostLabel
         self.state = state
         self.summary = summary
+        self.iconKind = iconKind
     }
 }
 
@@ -57,13 +63,22 @@ public struct StatusBarSummary: Equatable, Sendable {
 }
 
 @MainActor
-public final class StatusBarController: NSObject, NSMenuDelegate {
-    private static let maxPendingMenuItems = 12
-    private static let maxWorkingMenuItems = 10
+@Observable
+final class StatusBarPopoverModel {
+    var summary: StatusBarSummary
+    var palette: NekoxThemePalette
 
+    init(summary: StatusBarSummary = StatusBarSummary(), palette: NekoxThemePalette = ThemePresets.githubLight) {
+        self.summary = summary
+        self.palette = palette
+    }
+}
+
+@MainActor
+public final class StatusBarController: NSObject {
     private var statusItem: NSStatusItem?
-    private let menu = NSMenu()
-    private var currentSummary = StatusBarSummary()
+    private let popover = NSPopover()
+    private let popoverModel: StatusBarPopoverModel
 
     private let onSelectItem: (String) -> Void
     private let onShowWindow: () -> Void
@@ -73,6 +88,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     private let onQuit: () -> Void
 
     public init(
+        initialPalette: NekoxThemePalette = ThemePresets.githubLight,
         onSelectItem: @escaping (String) -> Void,
         onShowWindow: @escaping () -> Void,
         onOpenSearch: @escaping () -> Void,
@@ -80,6 +96,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         onToggleMute: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
+        self.popoverModel = StatusBarPopoverModel(palette: initialPalette)
         self.onSelectItem = onSelectItem
         self.onShowWindow = onShowWindow
         self.onOpenSearch = onOpenSearch
@@ -89,20 +106,91 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         super.init()
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.menu = menu
-        menu.delegate = self
-
         if let button = item.button {
-            let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-            if let icon = NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "Nekox")?.withSymbolConfiguration(symbolConfig) {
-                icon.isTemplate = true
-                button.image = icon
-            }
+            let icon = Self.makeNekoxMenuBarIcon()
+            button.image = icon
             button.imagePosition = .imageLeading
-            button.toolTip = currentSummary.tooltip
+            button.toolTip = popoverModel.summary.tooltip
+            button.target = self
+            button.action = #selector(togglePopover(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
+        popover.behavior = .transient
+        popover.animates = true
+        popover.appearance = NSAppearance(named: initialPalette.isDark ? .darkAqua : .aqua)
+
+        let rootView = StatusBarPopoverView(
+            model: popoverModel,
+            onSelectItem: { [weak self] key in
+                self?.closePopover()
+                self?.onSelectItem(key)
+            },
+            onShowWindow: { [weak self] in
+                self?.closePopover()
+                self?.onShowWindow()
+            },
+            onOpenSearch: { [weak self] in
+                self?.closePopover()
+                self?.onOpenSearch()
+            },
+            onOpenAttentionQueue: { [weak self] in
+                self?.closePopover()
+                self?.onOpenAttentionQueue()
+            },
+            onToggleMute: { [weak self] in
+                self?.onToggleMute()
+            },
+            onQuit: { [weak self] in
+                self?.closePopover()
+                self?.onQuit()
+            }
+        )
+        let hostingController = NSHostingController(rootView: rootView)
+        hostingController.sizingOptions = .preferredContentSize
+        popover.contentViewController = hostingController
+
         self.statusItem = item
+    }
+
+    /// Minimalist geometric vector cat-ear terminal silhouette (18×18pt template image).
+    public static func makeNekoxMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let stroke = NSBezierPath()
+            stroke.lineWidth = 1.45
+            stroke.lineCapStyle = .round
+            stroke.lineJoinStyle = .round
+
+            // Sleek cat-ear rounded terminal outline:
+            // Starts bottom-left, goes up left edge -> sharp left ear -> flat brow -> sharp right ear -> right edge -> rounded bottom.
+            stroke.move(to: NSPoint(x: 4.5, y: 3.0))
+            stroke.curve(to: NSPoint(x: 2.5, y: 5.0), controlPoint1: NSPoint(x: 3.3, y: 3.0), controlPoint2: NSPoint(x: 2.5, y: 3.8))
+            stroke.line(to: NSPoint(x: 2.5, y: 11.4))
+            stroke.line(to: NSPoint(x: 2.8, y: 14.9))
+            stroke.line(to: NSPoint(x: 6.2, y: 12.6))
+            stroke.line(to: NSPoint(x: 11.8, y: 12.6))
+            stroke.line(to: NSPoint(x: 15.2, y: 14.9))
+            stroke.line(to: NSPoint(x: 15.5, y: 11.4))
+            stroke.line(to: NSPoint(x: 15.5, y: 5.0))
+            stroke.curve(to: NSPoint(x: 13.5, y: 3.0), controlPoint1: NSPoint(x: 15.5, y: 3.8), controlPoint2: NSPoint(x: 14.7, y: 3.0))
+            stroke.close()
+
+            // Crisp terminal chevron `>` inside
+            stroke.move(to: NSPoint(x: 5.9, y: 9.7))
+            stroke.line(to: NSPoint(x: 8.3, y: 7.8))
+            stroke.line(to: NSPoint(x: 5.9, y: 5.9))
+
+            // Short cursor bar `_`
+            stroke.move(to: NSPoint(x: 9.7, y: 6.0))
+            stroke.line(to: NSPoint(x: 12.2, y: 6.0))
+
+            NSColor.black.setStroke()
+            stroke.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     public static func makeSummary(
@@ -126,7 +214,8 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
                 displayName: name,
                 hostLabel: host,
                 state: item.state,
-                summary: item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                summary: item.summary.trimmingCharacters(in: .whitespacesAndNewlines),
+                iconKind: SidebarIconKind.resolve(for: item)
             )
 
             if item.state == .waiting || item.state == .done || item.unreadDone {
@@ -161,7 +250,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     public func update(summary: StatusBarSummary) {
-        currentSummary = summary
+        popoverModel.summary = summary
         guard let button = statusItem?.button else { return }
         button.toolTip = summary.tooltip
 
@@ -171,15 +260,16 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
                 string: "●",
                 attributes: [
                     .foregroundColor: NSColor.systemOrange,
-                    .font: NSFont.systemFont(ofSize: 8.5, weight: .bold),
-                    .baselineOffset: 1.0,
+                    .font: NSFont.systemFont(ofSize: 7.5, weight: .bold),
+                    .baselineOffset: 1.5,
                 ]
             ))
             attr.append(NSAttributedString(
                 string: " \(summary.pendingCount)",
                 attributes: [
                     .foregroundColor: NSColor.labelColor,
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold),
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+                    .baselineOffset: 0.5,
                 ]
             ))
             button.attributedTitle = attr
@@ -189,15 +279,16 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
                 string: "●",
                 attributes: [
                     .foregroundColor: NSColor.systemBlue,
-                    .font: NSFont.systemFont(ofSize: 8.5, weight: .bold),
-                    .baselineOffset: 1.0,
+                    .font: NSFont.systemFont(ofSize: 7.5, weight: .bold),
+                    .baselineOffset: 1.5,
                 ]
             ))
             attr.append(NSAttributedString(
                 string: " \(summary.workingCount)",
                 attributes: [
                     .foregroundColor: NSColor.secondaryLabelColor,
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
+                    .baselineOffset: 0.5,
                 ]
             ))
             button.attributedTitle = attr
@@ -207,154 +298,397 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    public func updatePalette(_ palette: NekoxThemePalette) {
+        popoverModel.palette = palette
+        popover.appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
+    }
+
     public func teardown() {
+        closePopover()
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
         }
     }
 
-    // MARK: - NSMenuDelegate
-
-    public func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-
-        let headerTitle: String
-        if currentSummary.pendingCount == 0 && currentSummary.workingCount == 0 {
-            headerTitle = L10n.s("Nekox · 全部就绪", "Nekox · All Clear")
+    @objc private func togglePopover(_ sender: NSStatusBarButton) {
+        if popover.isShown {
+            popover.performClose(sender)
         } else {
-            headerTitle = "Nekox · \(currentSummary.pendingCount) Pending · \(currentSummary.workingCount) Working"
+            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
         }
-        let headerItem = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
-        headerItem.isEnabled = false
-        menu.addItem(headerItem)
+    }
 
-        if !currentSummary.pendingItems.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(sectionHeaderItem(L10n.s("待处理", "Pending")))
-            for entry in currentSummary.pendingItems.prefix(Self.maxPendingMenuItems) {
-                let color: NSColor = entry.state == .waiting ? .systemOrange : .systemGreen
-                menu.addItem(makeAgentMenuItem(entry: entry, dotColor: color))
+    private func closePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+    }
+}
+
+// MARK: - SwiftUI Popover View
+
+private struct StatusBarPopoverView: View {
+    let model: StatusBarPopoverModel
+    let onSelectItem: (String) -> Void
+    let onShowWindow: () -> Void
+    let onOpenSearch: () -> Void
+    let onOpenAttentionQueue: () -> Void
+    let onToggleMute: () -> Void
+    let onQuit: () -> Void
+
+    private var palette: NekoxThemePalette { model.palette }
+    private var summary: StatusBarSummary { model.summary }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().opacity(0.45)
+
+            if summary.pendingItems.isEmpty && summary.workingItems.isEmpty {
+                emptyState
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !summary.pendingItems.isEmpty {
+                            sectionBlock(
+                                title: L10n.s("待处理", "Pending"),
+                                count: summary.pendingCount,
+                                tint: palette.stateWaiting.swiftUIColor,
+                                items: summary.pendingItems,
+                                actionTitle: summary.pendingCount > 4 ? L10n.s("查看全部", "Queue") : nil,
+                                onSectionAction: onOpenAttentionQueue
+                            )
+                        }
+
+                        if !summary.workingItems.isEmpty {
+                            sectionBlock(
+                                title: L10n.s("运行中", "Working"),
+                                count: summary.workingCount,
+                                tint: palette.stateRunning.swiftUIColor,
+                                items: summary.workingItems,
+                                actionTitle: nil,
+                                onSectionAction: nil
+                            )
+                        }
+                    }
+                    .padding(10)
+                }
+                .frame(maxHeight: 360)
             }
-            if currentSummary.pendingItems.count > Self.maxPendingMenuItems {
-                let extra = currentSummary.pendingItems.count - Self.maxPendingMenuItems
-                let more = NSMenuItem(title: "  … +\(extra)", action: nil, keyEquivalent: "")
-                more.isEnabled = false
-                menu.addItem(more)
+
+            Divider().opacity(0.45)
+            footer
+        }
+        .frame(width: 324)
+        .background(
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                LinearGradient(
+                    colors: palette.isDark
+                        ? [palette.bgSidebar.swiftUIColor.opacity(0.72), palette.bgTerminal.swiftUIColor.opacity(0.60)]
+                        : [palette.bgSidebar.swiftUIColor.opacity(0.55), Color.white.opacity(0.40)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        )
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(nsImage: StatusBarController.makeNekoxMenuBarIcon())
+                .renderingMode(.template)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 17, height: 17)
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
+
+            Text("Nekox")
+                .font(.system(size: 13, weight: .bold))
+                .tracking(-0.2)
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
+
+            if summary.pendingCount > 0 {
+                statusBadgePill(count: summary.pendingCount, color: palette.stateWaiting.swiftUIColor)
+            }
+            if summary.workingCount > 0 {
+                statusBadgePill(count: summary.workingCount, color: palette.stateRunning.swiftUIColor)
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 4) {
+                headerIconButton(
+                    systemName: summary.isMuted ? "bell.slash.fill" : "bell.fill",
+                    active: summary.isMuted,
+                    help: summary.isMuted
+                        ? L10n.s("恢复通知", "Unmute Notifications")
+                        : L10n.s("静音通知", "Mute Notifications"),
+                    action: onToggleMute
+                )
+                headerIconButton(
+                    systemName: "magnifyingglass",
+                    active: false,
+                    help: L10n.s("快速跳转 (⌘K)", "Quick Jump (⌘K)"),
+                    action: onOpenSearch
+                )
+                headerIconButton(
+                    systemName: "macwindow",
+                    active: false,
+                    help: L10n.s("打开 Nekox 主窗口", "Show Nekox Window"),
+                    action: onShowWindow
+                )
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
 
-        if !currentSummary.workingItems.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(sectionHeaderItem(L10n.s("运行中", "Working")))
-            for entry in currentSummary.workingItems.prefix(Self.maxWorkingMenuItems) {
-                menu.addItem(makeAgentMenuItem(entry: entry, dotColor: .systemBlue))
+    private func statusBadgePill(count: Int, color: Color) -> some View {
+        HStack(spacing: 3.5) {
+            Circle()
+                .fill(color)
+                .frame(width: 5, height: 5)
+            Text("\(count)")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            Capsule(style: .continuous)
+                .fill(color.opacity(palette.isDark ? 0.22 : 0.13))
+        )
+    }
+
+    private func headerIconButton(
+        systemName: String,
+        active: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(
+                    active
+                        ? palette.stateWaiting.swiftUIColor
+                        : palette.textSecondary.swiftUIColor
+                )
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            active
+                                ? palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
+                                : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func sectionBlock(
+        title: String,
+        count: Int,
+        tint: Color,
+        items: [StatusBarAgentEntry],
+        actionTitle: String?,
+        onSectionAction: (() -> Void)?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 5.5, height: 5.5)
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 0.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(tint.opacity(palette.isDark ? 0.20 : 0.12))
+                    )
+                Spacer()
+                if let actionTitle, let onSectionAction {
+                    Button(actionTitle, action: onSectionAction)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                }
             }
-            if currentSummary.workingItems.count > Self.maxWorkingMenuItems {
-                let extra = currentSummary.workingItems.count - Self.maxWorkingMenuItems
-                let more = NSMenuItem(title: "  … +\(extra)", action: nil, keyEquivalent: "")
-                more.isEnabled = false
-                menu.addItem(more)
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 4) {
+                ForEach(items) { entry in
+                    StatusBarPopoverRow(
+                        entry: entry,
+                        palette: palette,
+                        onSelect: { onSelectItem(entry.key) }
+                    )
+                }
             }
         }
-
-        menu.addItem(.separator())
-
-        let showItem = NSMenuItem(
-            title: L10n.s("显示 Nekox 主窗口", "Show Nekox Window"),
-            action: #selector(handleShowWindow(_:)),
-            keyEquivalent: ""
-        )
-        showItem.target = self
-        menu.addItem(showItem)
-
-        let searchItem = NSMenuItem(
-            title: L10n.s("快速跳转…", "Quick Jump…"),
-            action: #selector(handleOpenSearch(_:)),
-            keyEquivalent: ""
-        )
-        searchItem.target = self
-        menu.addItem(searchItem)
-
-        let queueItem = NSMenuItem(
-            title: L10n.s("待处理队列…", "Pending Queue…"),
-            action: #selector(handleOpenAttentionQueue(_:)),
-            keyEquivalent: ""
-        )
-        queueItem.target = self
-        menu.addItem(queueItem)
-
-        let muteItem = NSMenuItem(
-            title: L10n.s("静音通知", "Mute Notifications"),
-            action: #selector(handleToggleMute(_:)),
-            keyEquivalent: ""
-        )
-        muteItem.target = self
-        muteItem.state = currentSummary.isMuted ? .on : .off
-        menu.addItem(muteItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: L10n.s("退出 Nekox", "Quit Nekox"),
-            action: #selector(handleQuit(_:)),
-            keyEquivalent: ""
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
     }
 
-    private func sectionHeaderItem(_ title: String) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        return item
-    }
-
-    private func makeAgentMenuItem(entry: StatusBarAgentEntry, dotColor: NSColor) -> NSMenuItem {
-        let label = entry.hostLabel.isEmpty
-            ? entry.displayName
-            : "\(entry.displayName)  ·  \(entry.hostLabel)"
-        let item = NSMenuItem(
-            title: label,
-            action: #selector(handleSelectAgent(_:)),
-            keyEquivalent: ""
-        )
-        item.target = self
-        item.representedObject = entry.key
-        item.toolTip = entry.summary.isEmpty ? nil : entry.summary
-
-        let config = NSImage.SymbolConfiguration(pointSize: 7.5, weight: .bold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [dotColor]))
-        if let dot = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-            item.image = dot
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(palette.stateDone.swiftUIColor.opacity(0.85))
+            Text(L10n.s("全部 Agent 均已就绪", "All Agents Clear"))
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
+            Text(L10n.s("当前没有待回复或运行中的任务", "No pending or working tasks right now"))
+                .font(.system(size: 11))
+                .foregroundStyle(palette.textMuted.swiftUIColor)
+            Button(action: onShowWindow) {
+                Text(L10n.s("打开 Nekox", "Open Nekox"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12))
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
         }
-        return item
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
     }
 
-    // MARK: - Actions
+    private var footer: some View {
+        HStack {
+            Button(action: onShowWindow) {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 10.5, weight: .medium))
+                    Text(L10n.s("显示主窗口", "Show Window"))
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.90))
+            }
+            .buttonStyle(.plain)
 
-    @objc private func handleSelectAgent(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        onSelectItem(key)
+            Spacer()
+
+            Button(action: onQuit) {
+                Text(L10n.s("退出", "Quit"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
     }
+}
 
-    @objc private func handleShowWindow(_: Any?) {
-        onShowWindow()
-    }
+private struct StatusBarPopoverRow: View {
+    let entry: StatusBarAgentEntry
+    let palette: NekoxThemePalette
+    let onSelect: () -> Void
 
-    @objc private func handleOpenSearch(_: Any?) {
-        onOpenSearch()
-    }
+    @State private var isHovered = false
 
-    @objc private func handleOpenAttentionQueue(_: Any?) {
-        onOpenAttentionQueue()
-    }
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let glyphState: AgentState = (entry.state == .idle) ? .done : entry.state
 
-    @objc private func handleToggleMute(_: Any?) {
-        onToggleMute()
-    }
+        Button(action: onSelect) {
+            HStack(spacing: 9) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .fill(
+                            palette.isDark
+                                ? Color.white.opacity(0.10)
+                                : Color.white.opacity(0.88)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .strokeBorder(
+                                    palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.06),
+                                    lineWidth: 0.5
+                                )
+                        )
+                    ProviderIconView(kind: entry.iconKind, palette: palette)
+                        .frame(width: 14, height: 14)
+                }
+                .frame(width: 24, height: 24)
 
-    @objc private func handleQuit(_: Any?) {
-        onQuit()
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(entry.displayName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary.swiftUIColor)
+                        .lineLimit(1)
+                    if !entry.summary.isEmpty {
+                        Text(entry.summary)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(
+                                entry.state == .waiting
+                                    ? palette.stateWaiting.swiftUIColor
+                                    : palette.textSecondary.swiftUIColor
+                            )
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 5) {
+                    AgentStatusGlyph(state: glyphState, palette: palette, size: 11)
+                    if !entry.hostLabel.isEmpty {
+                        Text(entry.hostLabel)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary.swiftUIColor)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.06))
+                            )
+                    }
+                }
+                .fixedSize()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(
+                shape.fill(
+                    palette.isDark
+                        ? Color.white.opacity(isHovered ? 0.14 : 0.06)
+                        : Color.white.opacity(isHovered ? 0.85 : 0.48)
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color.white.opacity(isHovered ? 0.28 : 0.14), Color.white.opacity(0.04)]
+                            : [Color.white.opacity(isHovered ? 0.98 : 0.82), Color.black.opacity(isHovered ? 0.08 : 0.04)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.65
+                )
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
     }
 }

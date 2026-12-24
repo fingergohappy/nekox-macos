@@ -272,7 +272,8 @@ public struct AgentRowView: View {
                 isHovered: isHovered,
                 palette: palette,
                 cornerRadius: 10,
-                reduceMotion: reduceMotion
+                reduceMotion: reduceMotion,
+                hasGlassIdleTile: true
             )
         )
         .zIndex(raised ? 1 : 0)
@@ -297,6 +298,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     let palette: NekoxThemePalette
     let cornerRadius: CGFloat
     let reduceMotion: Bool
+    var hasGlassIdleTile: Bool = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -350,7 +352,30 @@ struct LiquidGlassSelectionModifier: ViewModifier {
         } else if isHovered {
             content
                 .background(
-                    shape.fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.042))
+                    shape.fill(Color.white.opacity(palette.isDark ? 0.09 : 0.46))
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        Color.white.opacity(palette.isDark ? 0.14 : 0.76),
+                        lineWidth: 0.5
+                    )
+                )
+        } else if hasGlassIdleTile {
+            content
+                .background(
+                    shape.fill(Color.white.opacity(palette.isDark ? 0.04 : 0.24))
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: palette.isDark
+                                ? [Color.white.opacity(0.11), Color.white.opacity(0.02)]
+                                : [Color.white.opacity(0.70), Color.black.opacity(0.035)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.5
+                    )
                 )
         } else {
             content

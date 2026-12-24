@@ -160,15 +160,16 @@ public struct SidebarView: View {
         let term = palette.bgTerminal
         let accent = palette.borderFocusSidebar
         let running = palette.stateRunning
+        let midGlow = Color(red: 0.46, green: 0.40, blue: 0.90)
         let topColor = palette.isDark
-            ? base.blended(with: accent, ratio: 0.14)
-            : base.blended(with: accent, ratio: 0.115)
+            ? base.blended(with: accent, ratio: 0.18)
+            : base.blended(with: accent, ratio: 0.18)
         let midColor = palette.isDark
-            ? base.blended(with: accent, ratio: 0.08).blended(with: term, ratio: 0.10)
-            : base.blended(with: accent, ratio: 0.075)
+            ? base.blended(with: accent, ratio: 0.11).blended(with: term, ratio: 0.10)
+            : base.blended(with: accent, ratio: 0.13)
         let bottomColor = palette.isDark
-            ? base.blended(with: term, ratio: 0.22).blended(with: accent, ratio: 0.05)
-            : base.blended(with: term, ratio: 0.18).blended(with: accent, ratio: 0.055)
+            ? base.blended(with: term, ratio: 0.16).blended(with: accent, ratio: 0.10)
+            : base.blended(with: accent, ratio: 0.16)
         ZStack {
             LinearGradient(
                 colors: [
@@ -181,21 +182,30 @@ public struct SidebarView: View {
             )
             RadialGradient(
                 colors: [
-                    accent.swiftUIColor.opacity(palette.isDark ? 0.13 : 0.11),
+                    accent.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.20),
                     .clear,
                 ],
                 center: .topLeading,
                 startRadius: 8,
-                endRadius: 240
+                endRadius: 230
             )
             RadialGradient(
                 colors: [
-                    running.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.065),
+                    midGlow.opacity(palette.isDark ? 0.13 : 0.15),
                     .clear,
                 ],
-                center: .bottomTrailing,
-                startRadius: 12,
+                center: UnitPoint(x: 0.92, y: 0.54),
+                startRadius: 10,
                 endRadius: 220
+            )
+            RadialGradient(
+                colors: [
+                    running.swiftUIColor.opacity(palette.isDark ? 0.12 : 0.14),
+                    .clear,
+                ],
+                center: UnitPoint(x: 0.10, y: 0.88),
+                startRadius: 12,
+                endRadius: 230
             )
         }
     }
@@ -1109,8 +1119,8 @@ private struct SidebarFrostedCardBackground: View {
                 shape.fill(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color.white.opacity(0.11), Color.white.opacity(0.035)]
-                            : [Color.white.opacity(0.62), Color.white.opacity(0.34)],
+                            ? [Color.white.opacity(0.08), Color.white.opacity(0.02)]
+                            : [Color.white.opacity(0.28), Color.white.opacity(0.14)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -1118,18 +1128,18 @@ private struct SidebarFrostedCardBackground: View {
             )
             .overlay {
                 if let accentTint {
-                    shape.fill(accentTint.opacity(palette.isDark ? 0.09 : 0.045))
+                    shape.fill(accentTint.opacity(palette.isDark ? 0.08 : 0.04))
                 }
             }
             .overlay(
                 shape.strokeBorder(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color.white.opacity(0.28), Color.white.opacity(0.10), Color.black.opacity(0.32)]
+                            ? [Color.white.opacity(0.26), Color.white.opacity(0.08), Color.black.opacity(0.30)]
                             : [
-                                Color.white.opacity(0.95),
-                                Color.white.opacity(0.45),
-                                (accentTint ?? Color.black).opacity(accentTint != nil ? 0.24 : 0.09),
+                                Color.white.opacity(0.92),
+                                Color.white.opacity(0.38),
+                                (accentTint ?? Color.black).opacity(accentTint != nil ? 0.22 : 0.08),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -1166,12 +1176,12 @@ private struct SidebarFrostedChromeBackground: View {
                     LinearGradient(
                         colors: palette.isDark
                             ? [
-                                Color.white.opacity(isHovered ? 0.14 : 0.10),
-                                Color.white.opacity(isHovered ? 0.07 : 0.04),
+                                Color.white.opacity(isHovered ? 0.13 : 0.09),
+                                Color.white.opacity(isHovered ? 0.06 : 0.03),
                             ]
                             : [
-                                Color.white.opacity(isHovered ? 0.78 : 0.66),
                                 Color.white.opacity(isHovered ? 0.54 : 0.42),
+                                Color.white.opacity(isHovered ? 0.34 : 0.24),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -1183,7 +1193,7 @@ private struct SidebarFrostedChromeBackground: View {
                     LinearGradient(
                         colors: palette.isDark
                             ? [Color.white.opacity(0.22), Color.white.opacity(0.08)]
-                            : [Color.white.opacity(0.92), Color.black.opacity(0.075)],
+                            : [Color.white.opacity(0.88), Color.black.opacity(0.065)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),

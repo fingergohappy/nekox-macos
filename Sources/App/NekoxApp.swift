@@ -46,6 +46,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         updateMenuShortcuts(ShortcutRegistry(configMap: config.shortcuts))
 
         let statusBar = StatusBarController(
+            initialPalette: controller.themeRegistry.activePalette,
             onSelectItem: { [weak controller] key in
                 controller?.activateAndSelectItem(key: key)
             },
@@ -68,6 +69,9 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         self.statusBarController = statusBar
+        controller.onPaletteDidChange = { [weak self] palette in
+            self?.statusBarController?.updatePalette(palette)
+        }
         controller.onStatusSummaryChanged = { [weak self] summary in
             self?.statusBarController?.update(summary: summary)
         }

@@ -65,6 +65,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
     public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
     public var onLanguageDidChange: (() -> Void)?
+    public var onPaletteDidChange: ((NekoxThemePalette) -> Void)?
     public var onStatusSummaryChanged: ((StatusBarSummary) -> Void)?
     private var lastEmittedStatusSummary: StatusBarSummary?
 
@@ -953,6 +954,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         settingsViewModel?.sync(config: appState.config, activeSelection: themeRegistry.selection)
         settingsWindowController?.window?.appearance = themeRegistry.preferredNSAppearance
         onAppearanceModeDidChange?(themeRegistry.mode)
+        onPaletteDidChange?(themeRegistry.activePalette)
     }
 
     public func cycleAppearanceMode() {
