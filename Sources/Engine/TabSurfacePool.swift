@@ -1091,7 +1091,7 @@ public final class TabSurfacePool {
                 onlineHostIDs.insert(snapshot.host.id)
             }
             for var item in snapshot.items {
-                if let custom = hiddenStore.customName(for: item.key) {
+                if !item.isAxonBacked, let custom = hiddenStore.customName(for: item.key) {
                     item.displayName = custom
                 }
                 byKey[item.key] = item

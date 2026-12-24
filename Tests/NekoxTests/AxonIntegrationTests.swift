@@ -1515,6 +1515,125 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    @MainActor
+    func testProjectorAppliesWindowRenamedAndPaneMetaAndRefreshesOpenTabTitle() {
+        final class MockTitleSlot: TmuxSlotHandle {
+            let id = UUID()
+            let kind: TerminalBackendKind
+            let deckID: String
+            private(set) var target: AgentItem
+            private(set) var title: String
+            var workingDirectory: String?
+            var isLoading = false
+            var nsView: NSView?
+            var isRunning = true
+            var onTitleChange: ((String) -> Void)?
+            var onWorkingDirectoryChange: ((String) -> Void)?
+            var onFocusChange: ((Bool) -> Void)?
+            var onExit: ((Int32) -> Void)?
+            var onLoadingChange: ((Bool) -> Void)?
+            var onHoverLinkChange: ((String?) -> Void)?
+
+            init(kind: TerminalBackendKind, target: AgentItem, deckID: String) {
+                self.kind = kind
+                self.target = target
+                self.deckID = deckID
+                self.title = target.displayName.isEmpty ? target.pane.windowName : target.displayName
+            }
+            func start() throws {}
+            func setVisible(_: Bool) {}
+            func fitToSize() {}
+            func focus(in _: NSWindow?) {}
+            func sendInput(_: Data) {}
+            func terminate() { isRunning = false }
+            func switchTarget(to item: AgentItem) async { target = item }
+            func updateMetadata(from item: AgentItem) {
+                target = item
+                let next = item.displayName.isEmpty ? item.pane.windowName : item.displayName
+                if next != title {
+                    title = next
+                    onTitleChange?(next)
+                }
+            }
+        }
+
+        final class MockTitleFactory: TabSurfaceSlotFactory {
+            func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                let p = AgentItem(key: "local:%0", pane: PaneInfo(hostID: "local", local: true, paneID: "%0"), provider: .shell, state: .idle, displayName: initialTitle)
+                return MockTitleSlot(kind: .localNative, target: p, deckID: "l")
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                MockTitleSlot(kind: item.isAxonBacked ? .axonNative : .remoteTmux, target: item, deckID: deckID)
+            }
+        }
+
+        var projector = AxonTopologyProjector()
+        let host = AxonHostSummary(id: "alpha", label: "alpha", online: true, snapshotComplete: true)
+        let w1 = AxonWindowSummary(
+            hostId: "alpha",
+            sessionId: "s-1",
+            windowId: "w-1",
+            windowIndex: 0,
+            windowName: "old-win",
+            splitTree: AxonSplitTree(root: .leaf(paneId: "p-1"), focusedPaneId: "p-1"),
+            activePaneId: "p-1"
+        )
+        let w2 = AxonWindowSummary(
+            hostId: "alpha",
+            sessionId: "s-1",
+            windowId: "w-2",
+            windowIndex: 1,
+            windowName: "split-old",
+            splitTree: AxonSplitTree(
+                root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p-2"), second: .leaf(paneId: "p-3")),
+                focusedPaneId: "p-2"
+            ),
+            activePaneId: "p-2"
+        )
+        let p1 = AxonPaneSummary(key: "alpha:p-1", backend: .native, paneId: "p-1", session: "work", windowId: "w-1", windowIndex: 0, windowName: "old-win", displayName: "", pinned: false)
+        let p2 = AxonPaneSummary(key: "alpha:p-2", backend: .native, paneId: "p-2", session: "work", windowId: "w-2", windowIndex: 1, windowName: "split-old", displayName: "pane-a", pinned: false)
+        let p3 = AxonPaneSummary(key: "alpha:p-3", backend: .native, paneId: "p-3", session: "work", windowId: "w-2", windowIndex: 1, windowName: "split-old", displayName: "", pinned: false)
+
+        projector.replace(with: AxonTopologyResponse(
+            latestSeq: 1,
+            hosts: [host],
+            sessions: [AxonSessionSummary(hostId: "alpha", sessionId: "s-1", name: "work", windowCount: 2)],
+            windows: [w1, w2],
+            panes: [p1, p2, p3]
+        ))
+
+        let pool = TabSurfacePool(slotFactory: MockTitleFactory())
+        var staleHidden = HiddenStore()
+        staleHidden.setCustomName("stale-local-name", for: "alpha:p-1")
+        let initialItems = projector.makeSnapshots()[0].items
+        let p1Initial = initialItems.first(where: { $0.key == "alpha:p-1" })!
+        let tab = pool.commit(item: p1Initial, activate: true)
+        XCTAssertEqual(tab.title, "old-win")
+
+        // Apply window.renamed on the 2-pane window: preserves p-2 custom displayName, updates windowName for both.
+        let winRenamedPayload = Data("{\"hostId\":\"alpha\",\"windowId\":\"w-2\",\"windowName\":\"split-new\",\"revision\":3}".utf8)
+        projector.apply(AxonEventEnvelope(seq: 2, ts: "2026-12-24T03:40:00Z", type: "window.renamed", payload: AxonJSONValue(rawData: winRenamedPayload)))
+        XCTAssertEqual(projector.windowsByKey["alpha:w-2"]?.windowName, "split-new")
+        XCTAssertEqual(projector.panesByKey["alpha:p-2"]?.windowName, "split-new")
+        XCTAssertEqual(projector.panesByKey["alpha:p-3"]?.windowName, "split-new")
+        XCTAssertEqual(projector.panesByKey["alpha:p-2"]?.toAgentItem(hostLabel: "alpha").displayName, "pane-a")
+        XCTAssertEqual(projector.panesByKey["alpha:p-3"]?.toAgentItem(hostLabel: "alpha").displayName, "split-new")
+
+        // Apply pane.meta on p-1: updates displayName, windowName, pinned, and open tab title despite stale HiddenStore.
+        let metaPayload = Data("{\"paneKey\":\"alpha:p-1\",\"displayName\":\"ios-renamed\",\"pinned\":true,\"windowName\":\"ios-renamed\",\"session\":\"work\"}".utf8)
+        projector.apply(AxonEventEnvelope(seq: 3, ts: "2026-12-24T03:40:01Z", type: "pane.meta", payload: AxonJSONValue(rawData: metaPayload)))
+        XCTAssertEqual(projector.windowsByKey["alpha:w-1"]?.windowName, "ios-renamed")
+        let updatedSnaps = projector.makeSnapshots()
+        let p1Updated = updatedSnaps[0].items.first(where: { $0.key == "alpha:p-1" })!
+        XCTAssertEqual(p1Updated.displayName, "ios-renamed")
+        XCTAssertEqual(p1Updated.pane.windowName, "ios-renamed")
+        XCTAssertTrue(p1Updated.pinned)
+
+        pool.syncSnapshots(updatedSnaps, hiddenStore: staleHidden)
+        XCTAssertEqual(tab.title, "ios-renamed")
+        XCTAssertEqual(tab.tmuxSlot?.title, "ios-renamed")
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",

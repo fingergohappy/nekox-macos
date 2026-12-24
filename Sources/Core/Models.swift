@@ -504,6 +504,7 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var summary: String
     public var ctxPct: Int
     public var screenHash: String
+    public var pinned: Bool
 
     public init(
         key: String,
@@ -515,7 +516,8 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         dirName: String = "",
         summary: String = "",
         ctxPct: Int = -1,
-        screenHash: String = ""
+        screenHash: String = "",
+        pinned: Bool = false
     ) {
         self.key = key
         self.pane = pane
@@ -527,6 +529,7 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         self.summary = summary
         self.ctxPct = ctxPct
         self.screenHash = screenHash
+        self.pinned = pinned
     }
 }
 

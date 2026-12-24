@@ -1180,7 +1180,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 out.append(ProjectedItem(
                     item: item,
                     hiddenReason: reason,
-                    isPinned: appState.hiddenStore.isPinned(item.key),
+                    isPinned: appState.isPinned(item),
                     isUnread: true
                 ))
             }
@@ -1446,7 +1446,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 out.append(ProjectedItem(
                     item: item,
                     hiddenReason: reason,
-                    isPinned: appState.hiddenStore.isPinned(item.key),
+                    isPinned: appState.isPinned(item),
                     isUnread: item.unreadDone || item.state == .waiting || item.state == .done
                 ))
             }
@@ -1469,7 +1469,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 out.append(ProjectedItem(
                     item: item,
                     hiddenReason: reason,
-                    isPinned: appState.hiddenStore.isPinned(item.key),
+                    isPinned: appState.isPinned(item),
                     isUnread: item.unreadDone || item.state == .waiting || item.state == .done
                 ))
             }
@@ -2067,33 +2067,50 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         switch model.kind {
         case let .renameAgent(item):
-            do {
-                try appState.setCustomName(trimmed.isEmpty ? nil : trimmed, for: item.key, persist: true)
-                sidebarNav.sync(with: appState.projection)
-                tabPool.syncSnapshots(appState.snapshots, hiddenStore: appState.hiddenStore)
-                if item.isAxonBacked, let axonClient = appState.axonClient {
-                    let paneKey = item.key
-                    let newDisplay = trimmed
-                    Task.detached(priority: .utility) {
-                        try? await axonClient.patchPane(paneKey: paneKey, displayName: newDisplay)
+            if item.isAxonBacked {
+                guard let axonClient = appState.axonClient else {
+                    model.errorMessage = L10n.s("Axon 客户端未连接", "Axon client is not connected")
+                    return
+                }
+                model.isSubmitting = true
+                Task { @MainActor [weak self, weak model] in
+                    guard let self else { return }
+                    do {
+                        try await axonClient.patchPane(paneKey: item.key, displayName: trimmed)
+                        if self.appState.hiddenStore.customName(for: item.key) != nil {
+                            try? self.appState.setCustomName(nil, for: item.key, persist: true)
+                        }
+                        self.sidebarNav.sync(with: self.appState.projection)
+                        self.tabPool.syncSnapshots(self.appState.snapshots, hiddenStore: self.appState.hiddenStore)
+                        self.dismissOverlay()
+                        self.refreshAllChrome()
+                    } catch {
+                        model?.isSubmitting = false
+                        model?.errorMessage = AxonControlClient.extractServerErrorMessage(from: error)
                     }
                 }
-                if siligoClient.isConfigured, !trimmed.isEmpty, let match = appState.siligoMatches[item.key] {
-                    var updatedMatch = match
-                    updatedMatch.shortTitle = trimmed
-                    var matches = appState.siligoMatches
-                    matches[item.key] = updatedMatch
-                    appState.updateSiliGoMatches(matches)
-                    let client = siligoClient
-                    let sessionID = match.sessionID
-                    Task.detached(priority: .utility) {
-                        try? await client.renameSession(sessionID: sessionID, newName: trimmed)
+            } else {
+                do {
+                    try appState.setCustomName(trimmed.isEmpty ? nil : trimmed, for: item.key, persist: true)
+                    sidebarNav.sync(with: appState.projection)
+                    tabPool.syncSnapshots(appState.snapshots, hiddenStore: appState.hiddenStore)
+                    if siligoClient.isConfigured, !trimmed.isEmpty, let match = appState.siligoMatches[item.key] {
+                        var updatedMatch = match
+                        updatedMatch.shortTitle = trimmed
+                        var matches = appState.siligoMatches
+                        matches[item.key] = updatedMatch
+                        appState.updateSiliGoMatches(matches)
+                        let client = siligoClient
+                        let sessionID = match.sessionID
+                        Task.detached(priority: .utility) {
+                            try? await client.renameSession(sessionID: sessionID, newName: trimmed)
+                        }
                     }
+                    dismissOverlay()
+                    refreshAllChrome()
+                } catch {
+                    model.errorMessage = error.localizedDescription
                 }
-                dismissOverlay()
-                refreshAllChrome()
-            } catch {
-                model.errorMessage = error.localizedDescription
             }
 
         case let .renameSession(host, oldName, isAxon):
@@ -2122,7 +2139,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     await self.appState.refreshNow()
                 } catch {
                     model?.isSubmitting = false
-                    model?.errorMessage = error.localizedDescription
+                    model?.errorMessage = isAxon
+                        ? AxonControlClient.extractServerErrorMessage(from: error)
+                        : error.localizedDescription
                 }
             }
 
@@ -2148,7 +2167,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     await self.appState.refreshNow()
                 } catch {
                     model?.isSubmitting = false
-                    model?.errorMessage = error.localizedDescription
+                    model?.errorMessage = item.isAxonBacked
+                        ? AxonControlClient.extractServerErrorMessage(from: error)
+                        : error.localizedDescription
                 }
             }
 
@@ -2189,7 +2210,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     }
                 } catch {
                     model?.isSubmitting = false
-                    model?.errorMessage = error.localizedDescription
+                    model?.errorMessage = isAxon
+                        ? AxonControlClient.extractServerErrorMessage(from: error)
+                        : error.localizedDescription
                 }
             }
 
@@ -2226,7 +2249,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     }
                 } catch {
                     model?.isSubmitting = false
-                    model?.errorMessage = error.localizedDescription
+                    model?.errorMessage = useAxon
+                        ? AxonControlClient.extractServerErrorMessage(from: error)
+                        : error.localizedDescription
                 }
             }
         }

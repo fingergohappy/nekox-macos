@@ -141,4 +141,107 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(received, [item2.key])
         XCTAssertEqual(state.previewTargetKey, item2.key)
     }
+
+    func testResolvedDisplayNameUsesAxonSourceOfTruthAndIgnoresLegacyHiddenStoreAndSiliGo() {
+        let host = HostConfig(id: "alpha", label: "alpha", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host]), hiddenStore: HiddenStore())
+
+        let axonNamed = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "work", windowName: "old-win", backendKind: .native),
+            provider: .claude,
+            state: .idle,
+            displayName: "axon-name"
+        )
+        let axonUnnamed = AgentItem(
+            key: "alpha:p-2",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-2", session: "work", windowName: "win-fallback", backendKind: .native),
+            provider: .shell,
+            state: .idle,
+            displayName: ""
+        )
+        let tmuxItem = AgentItem(
+            key: "alpha:%1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "%1", session: "work", windowName: "tmux-win", backendKind: .tmux),
+            provider: .codex,
+            state: .idle,
+            displayName: "tmux-default"
+        )
+
+        state.hiddenStore.setCustomName("stale-local-axon", for: axonNamed.key)
+        state.hiddenStore.setCustomName("stale-local-unnamed", for: axonUnnamed.key)
+        state.hiddenStore.setCustomName("custom-tmux", for: tmuxItem.key)
+
+        state.updateSiliGoMatches([
+            axonNamed.key: SiliGoMatchedSession(sessionID: "s1", shortTitle: "siligo-axon", attached: true),
+            axonUnnamed.key: SiliGoMatchedSession(sessionID: "s2", shortTitle: "siligo-unnamed", attached: true),
+            tmuxItem.key: SiliGoMatchedSession(sessionID: "s3", shortTitle: "siligo-tmux", attached: true),
+        ])
+
+        XCTAssertEqual(state.resolvedDisplayName(for: axonNamed), "axon-name")
+        XCTAssertEqual(state.resolvedDisplayName(for: axonUnnamed), "win-fallback")
+        XCTAssertEqual(state.resolvedDisplayName(for: tmuxItem), "custom-tmux")
+
+        state.hiddenStore.setCustomName(nil, for: tmuxItem.key)
+        XCTAssertEqual(state.resolvedDisplayName(for: tmuxItem), "siligo-tmux")
+    }
+
+    func testAxonPinnedProjectionAndToggleCallsPatchAndRollsBackOnError() async throws {
+        final class CallRecorder: @unchecked Sendable {
+            var calls: [(String, Bool)] = []
+            var shouldThrow = false
+        }
+
+        let host = HostConfig(id: "alpha", label: "alpha", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host]), hiddenStore: HiddenStore())
+        let recorder = CallRecorder()
+        state.axonPinPatchHandler = { key, pinned in
+            recorder.calls.append((key, pinned))
+            if recorder.shouldThrow {
+                throw AxonTransportError.httpStatus(code: 500, body: "boom")
+            }
+        }
+
+        let pinnedItem = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "work", windowName: "w1", backendKind: .native),
+            provider: .claude,
+            state: .idle,
+            displayName: "one",
+            pinned: true
+        )
+        let unpinnedItem = AgentItem(
+            key: "alpha:p-2",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-2", session: "work", windowName: "w2", backendKind: .native),
+            provider: .codex,
+            state: .idle,
+            displayName: "two",
+            pinned: false
+        )
+        // Legacy local pin must not pin an Axon-backed item.
+        state.hiddenStore.togglePinned(unpinnedItem.key)
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: [pinnedItem, unpinnedItem])], windows: [:])
+
+        XCTAssertEqual(state.projection.pinnedItems.map(\.id), ["alpha:p-1"])
+
+        // Toggle p-2 -> pinned optimistically without mutating hiddenStore.
+        let becamePinned = try state.togglePinned(key: "alpha:p-2", persist: false)
+        XCTAssertTrue(becamePinned)
+        XCTAssertEqual(state.projection.pinnedItems.map(\.id), ["alpha:p-1", "alpha:p-2"])
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(recorder.calls[0].0, "alpha:p-2")
+        XCTAssertTrue(recorder.calls[0].1)
+
+        // Toggle p-1 with failing PATCH -> rolls back to pinned.
+        recorder.shouldThrow = true
+        let becameUnpinned = try state.togglePinned(key: "alpha:p-1", persist: false)
+        XCTAssertFalse(becameUnpinned)
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(recorder.calls.count, 2)
+        XCTAssertEqual(recorder.calls[1].0, "alpha:p-1")
+        XCTAssertFalse(recorder.calls[1].1)
+        XCTAssertEqual(state.projection.pinnedItems.map(\.id), ["alpha:p-1", "alpha:p-2"])
+        XCTAssertFalse(state.hiddenStore.isPinned("alpha:p-1"))
+    }
 }

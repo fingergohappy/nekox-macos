@@ -420,7 +420,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             dirName: resolvedDirName,
             summary: summary,
             ctxPct: Int(ctxPct),
-            screenHash: ""
+            screenHash: "",
+            pinned: pinned
         )
     }
 }
@@ -615,6 +616,20 @@ public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
     public var session: String
 }
 
+public struct AxonWindowRenamedEvent: Codable, Sendable, Equatable {
+    public var hostId: String
+    public var windowId: String
+    public var windowName: String
+    public var revision: Int64?
+
+    public init(hostId: String, windowId: String, windowName: String, revision: Int64? = nil) {
+        self.hostId = hostId
+        self.windowId = windowId
+        self.windowName = windowName
+        self.revision = revision
+    }
+}
+
 // MARK: - Strict Control RPC Requests (matching serde deny_unknown_fields)
 
 public struct AxonCreateSessionRequest: Encodable, Sendable, Equatable {
@@ -661,6 +676,13 @@ public struct AxonPatchPaneRequest: Encodable, Sendable, Equatable {
         self.displayName = displayName
         self.pinned = pinned
     }
+}
+
+public struct AxonPatchPaneResponse: Codable, Sendable, Equatable {
+    public var paneKey: String
+    public var windowName: String
+    public var displayName: String
+    public var pinned: Bool
 }
 
 public struct AxonSplitPaneRequest: Encodable, Sendable, Equatable {
@@ -1332,10 +1354,48 @@ public struct AxonTopologyProjector: Sendable {
             pane.windowName = payload.windowName
             pane.session = payload.session
             panesByKey[payload.paneKey] = pane
+            if !payload.windowName.isEmpty {
+                let winKey = "\(pane.hostID):\(pane.windowId)"
+                windowsByKey[winKey]?.windowName = payload.windowName
+            }
+        case "window.renamed":
+            guard let payload = try? event.payload.decode(AxonWindowRenamedEvent.self) else { return false }
+            let winKey = "\(payload.hostId):\(payload.windowId)"
+            windowsByKey[winKey]?.windowName = payload.windowName
+            for (k, var pane) in panesByKey where pane.hostID == payload.hostId && pane.windowId == payload.windowId {
+                pane.windowName = payload.windowName
+                panesByKey[k] = pane
+            }
         default:
             break
         }
         return false
+    }
+
+    /// Optimistically applies a successful PATCH `/v1/panes/{key}` update locally before WS events arrive.
+    public mutating func patchPaneLocal(
+        paneKey: String,
+        windowName: String? = nil,
+        displayName: String? = nil,
+        pinned: Bool? = nil
+    ) {
+        guard var pane = panesByKey[paneKey] else { return }
+        if let displayName {
+            pane.displayName = displayName
+        }
+        if let windowName {
+            pane.windowName = windowName
+            let winKey = "\(pane.hostID):\(pane.windowId)"
+            windowsByKey[winKey]?.windowName = windowName
+            for (k, var sibling) in panesByKey where k != paneKey && sibling.hostID == pane.hostID && sibling.windowId == pane.windowId {
+                sibling.windowName = windowName
+                panesByKey[k] = sibling
+            }
+        }
+        if let pinned {
+            pane.pinned = pinned
+        }
+        panesByKey[paneKey] = pane
     }
 
     /// Optimistically marks a pane read locally before the WS `pane.read` event arrives.

@@ -253,11 +253,27 @@ public actor AxonControlClient {
         pinned: Bool? = nil
     ) async throws {
         let k = Self.escapePathSegment(paneKey)
-        _ = try await sendJSON(
+        let data = try await sendJSON(
             method: "PATCH",
             pathAndQuery: "/v1/panes/\(k)",
             body: AxonPatchPaneRequest(windowName: windowName, displayName: displayName, pinned: pinned)
         )
+        if let resp = try? JSONDecoder().decode(AxonPatchPaneResponse.self, from: data) {
+            projector.patchPaneLocal(
+                paneKey: resp.paneKey,
+                windowName: resp.windowName,
+                displayName: resp.displayName,
+                pinned: resp.pinned
+            )
+        } else {
+            projector.patchPaneLocal(
+                paneKey: paneKey,
+                windowName: windowName,
+                displayName: displayName,
+                pinned: pinned
+            )
+        }
+        emitProjection()
     }
 
     public func splitPane(

@@ -145,6 +145,9 @@ public final class AppState {
     public var onSnapshotsUpdated: (@MainActor ([HostSnapshot]) -> Void)?
 
     @ObservationIgnored
+    public var axonPinPatchHandler: (@Sendable (String, Bool) async throws -> Void)?
+
+    @ObservationIgnored
     private var previewTask: Task<Void, Never>?
     @ObservationIgnored
     private var pollLoopTask: Task<Void, Never>?
@@ -289,6 +292,9 @@ public final class AppState {
     }
 
     public func resolvedDisplayName(for item: AgentItem) -> String {
+        if item.isAxonBacked {
+            return item.displayName.isEmpty ? item.pane.windowName : item.displayName
+        }
         if let custom = hiddenStore.customName(for: item.key) {
             return custom
         }
@@ -296,6 +302,44 @@ public final class AppState {
             return match.shortTitle
         }
         return item.displayName
+    }
+
+    public func isPinned(_ item: AgentItem) -> Bool {
+        item.isAxonBacked ? item.pinned : hiddenStore.isPinned(item.key)
+    }
+
+    private func item(forKey key: String) -> AgentItem? {
+        for snap in snapshots {
+            if let found = snap.items.first(where: { $0.key == key }) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func setLocalAxonPinned(key: String, pinned: Bool) {
+        var foundInAxon = false
+        for sIdx in axonSnapshots.indices {
+            for iIdx in axonSnapshots[sIdx].items.indices where axonSnapshots[sIdx].items[iIdx].key == key {
+                axonSnapshots[sIdx].items[iIdx].pinned = pinned
+                foundInAxon = true
+            }
+        }
+        if foundInAxon {
+            rebuildMergedSnapshots()
+            return
+        }
+        var updatedDirect = false
+        for sIdx in snapshots.indices {
+            for iIdx in snapshots[sIdx].items.indices where snapshots[sIdx].items[iIdx].key == key {
+                snapshots[sIdx].items[iIdx].pinned = pinned
+                updatedDirect = true
+            }
+        }
+        if updatedDirect {
+            lastUpdatedAt = Date()
+            onSnapshotsUpdated?(snapshots)
+        }
     }
 
     // MARK: - Projection
@@ -378,7 +422,7 @@ public final class AppState {
         var unreadRaw: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         var hasWaitingUnread = false
         for entry in decorated {
-            let isPinned = hiddenStore.isPinned(entry.item.key)
+            let isPinned = isPinned(entry.item)
             let isUnread = isUnreadEntry(entry)
             if isPinned {
                 pinnedKeys.insert(entry.item.key)
@@ -725,6 +769,28 @@ public final class AppState {
 
     @discardableResult
     public func togglePinned(key: String, persist: Bool = true) throws -> Bool {
+        if let existing = item(forKey: key), existing.isAxonBacked {
+            let nextPinned = !existing.pinned
+            setLocalAxonPinned(key: key, pinned: nextPinned)
+            if let patchHandler = axonPinPatchHandler {
+                Task { @MainActor [weak self] in
+                    do {
+                        try await patchHandler(key, nextPinned)
+                    } catch {
+                        self?.setLocalAxonPinned(key: key, pinned: !nextPinned)
+                    }
+                }
+            } else if let axonClient {
+                Task { @MainActor [weak self, axonClient] in
+                    do {
+                        try await axonClient.patchPane(paneKey: key, pinned: nextPinned)
+                    } catch {
+                        self?.setLocalAxonPinned(key: key, pinned: !nextPinned)
+                    }
+                }
+            }
+            return nextPinned
+        }
         let pinned = hiddenStore.togglePinned(key)
         if persist { try hiddenStore.save() }
         return pinned

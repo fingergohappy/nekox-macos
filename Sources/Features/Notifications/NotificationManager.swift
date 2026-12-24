@@ -215,7 +215,7 @@ public final class NotificationManager {
         var hiddenKeys = Set<String>()
         for snap in snapshots {
             for var item in snap.items {
-                if let custom = hiddenStore.customName(for: item.key) {
+                if !item.isAxonBacked, let custom = hiddenStore.customName(for: item.key) {
                     item.displayName = custom
                 }
                 items.append(item)
