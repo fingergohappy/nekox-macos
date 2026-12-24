@@ -67,6 +67,8 @@ targets:
       configs:
         Debug:
           ENABLE_TESTABILITY: YES
+        Release:
+          DEAD_CODE_STRIPPING: YES
 
   NekoxTests:
     type: bundle.unit-test

@@ -1,7 +1,7 @@
 PROJECT := Nekox.xcodeproj
 SCHEME := Nekox
 DESTINATION := platform=macOS,arch=arm64
-SWIFTPM_CACHE_DIR ?= $(shell if [ -d /Volumes/finger-ssd ]; then echo /Volumes/finger-ssd/Developer/Caches/SwiftPM; else echo $(CURDIR)/.build/swiftpm; fi)
+SWIFTPM_CACHE_DIR ?= $(CURDIR)/.build/swiftpm
 
 .PHONY: icon generate build release install test run clean
 

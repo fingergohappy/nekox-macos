@@ -1,0 +1,168 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.display_name }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            artifact_suffix: macos-arm64
+            display_name: "Apple Silicon (arm64)"
+          - arch: x86_64
+            artifact_suffix: macos-x86_64
+            display_name: "Intel (x86_64)"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          else
+            TAG_NAME="${{ github.ref_name }}"
+          fi
+          VERSION="${TAG_NAME#v}"
+          if [ -z "$VERSION" ]; then
+            VERSION="0.1.0"
+          fi
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: .build/swiftpm
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Release (${{ matrix.arch }})
+        run: |
+          mkdir -p "${{ github.workspace }}/.build/swiftpm"
+          xcodebuild \
+            -project Nekox.xcodeproj \
+            -scheme Nekox \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -clonedSourcePackagesDirPath "${{ github.workspace }}/.build/swiftpm" \
+            -derivedDataPath "${{ github.workspace }}/build/dd-${{ matrix.arch }}" \
+            ARCHS="${{ matrix.arch }}" \
+            ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="${VERSION}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Verify architecture slice
+        run: |
+          APP_BIN="${{ github.workspace }}/build/dd-${{ matrix.arch }}/Build/Products/Release/Nekox.app/Contents/MacOS/Nekox"
+          INFO="$(lipo -info "$APP_BIN")"
+          echo "$INFO"
+          echo "$INFO" | grep -q "is architecture: ${{ matrix.arch }}"
+
+      - name: Package DMG
+        run: |
+          chmod +x scripts/package_dmg.sh
+          APP_PATH="${{ github.workspace }}/build/dd-${{ matrix.arch }}/Build/Products/Release/Nekox.app"
+          DMG_PATH="${{ github.workspace }}/dist/Nekox-${TAG_NAME}-${{ matrix.artifact_suffix }}.dmg"
+          ./scripts/package_dmg.sh "$APP_PATH" "$DMG_PATH" "Nekox"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dmg-${{ matrix.artifact_suffix }}
+          path: dist/Nekox-*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve tag name
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          else
+            TAG_NAME="${{ github.ref_name }}"
+          fi
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          ls -lh *.dmg
+          shasum -a 256 *.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > release_notes.md <<EOF
+          ## Downloads
+
+          | Platform | Package |
+          | --- | --- |
+          | Apple Silicon (M1/M2/M3/M4, \`arm64\`) | \`Nekox-${TAG_NAME}-macos-arm64.dmg\` |
+          | Intel (\`x86_64\`) | \`Nekox-${TAG_NAME}-macos-x86_64.dmg\` |
+          | Checksums | \`SHA256SUMS.txt\` |
+
+          ### First-Launch Note (Ad-hoc Signed)
+
+          This build is ad-hoc signed without Apple notarization. If macOS Gatekeeper warns when opening the app, run:
+
+          \`\`\`bash
+          xattr -dr com.apple.quarantine /Applications/Nekox.app
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/*.dmg dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG_NAME" dist/*.dmg dist/SHA256SUMS.txt \
+              --title "Nekox ${TAG_NAME}" \
+              --notes-file release_notes.md \
+              --generate-notes
+          fi
