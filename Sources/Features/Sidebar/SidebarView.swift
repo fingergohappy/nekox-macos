@@ -628,35 +628,65 @@ public struct SidebarView: View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 3) {
                 if !projection.pinnedItems.isEmpty {
+                    let pinnedCardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
                     sectionHeader(
                         title: L10n.s("置顶", "PINNED"),
                         icon: "pin.fill",
                         meta: "\(projection.pinnedItems.count)",
-                        color: palette.textMuted.swiftUIColor.opacity(0.82),
+                        color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
                         topPadding: 6
                     )
-                    ForEach(projection.pinnedItems) { projected in
-                        let rowID = "pin:\(projected.id)"
-                        let isSelected = navModel.selectedRowID == rowID
-                        AgentRowView(
-                            projected: projected,
-                            palette: palette,
-                            isSelected: isSelected,
-                            isSidebarFocused: isSidebarFocused,
-                            sidebarWidth: sidebarWidth,
-                            includeHost: true,
-                            indented: false,
-                            showSubtitle: true,
-                            onSelect: { onSelectRow(rowID) },
-                            onCommit: { onCommitItem(projected.item) }
-                        )
-                        .background {
-                            if isSelected {
-                                RowScrollIntoViewAnchor(rowID: rowID)
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        ForEach(projection.pinnedItems) { projected in
+                            let rowID = "pin:\(projected.id)"
+                            let isSelected = navModel.selectedRowID == rowID
+                            AgentRowView(
+                                projected: projected,
+                                palette: palette,
+                                isSelected: isSelected,
+                                isSidebarFocused: isSidebarFocused,
+                                sidebarWidth: sidebarWidth,
+                                includeHost: true,
+                                indented: false,
+                                showSubtitle: true,
+                                onSelect: { onSelectRow(rowID) },
+                                onCommit: { onCommitItem(projected.item) }
+                            )
+                            .background {
+                                if isSelected {
+                                    RowScrollIntoViewAnchor(rowID: rowID)
+                                }
+                            }
+                            .id(rowID)
+                        }
+                    }
+                    .padding(5)
+                    .background(
+                        ZStack {
+                            pinnedCardShape.fill(
+                                palette.isDark
+                                    ? palette.borderFocusSidebar.swiftUIColor.opacity(0.085)
+                                    : Color.white.opacity(0.84)
+                            )
+                            if !palette.isDark {
+                                pinnedCardShape.fill(
+                                    palette.borderFocusSidebar.swiftUIColor.opacity(0.035)
+                                )
                             }
                         }
-                        .id(rowID)
-                    }
+                    )
+                    .overlay(
+                        pinnedCardShape.strokeBorder(
+                            palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.28 : 0.22),
+                            lineWidth: 0.9
+                        )
+                    )
+                    .shadow(
+                        color: Color.black.opacity(palette.isDark ? 0.20 : 0.05),
+                        radius: 5,
+                        x: 0,
+                        y: 1.5
+                    )
                     sectionDivider
                 }
 
@@ -692,10 +722,13 @@ public struct SidebarView: View {
                         }
                     }
                 } else {
+                    let workspaceCount = projection.hostGroups.reduce(0) { $0 + $1.totalItemCount }
                     sectionHeader(
                         title: L10n.s("工作区", "WORKSPACES"),
-                        color: palette.textMuted.swiftUIColor.opacity(0.82),
-                        topPadding: projection.pinnedItems.isEmpty ? 6 : 8
+                        icon: "square.grid.2x2",
+                        meta: workspaceCount > 0 ? "\(workspaceCount)" : nil,
+                        color: palette.textSecondary.swiftUIColor.opacity(0.92),
+                        topPadding: projection.pinnedItems.isEmpty ? 6 : 4
                     )
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -793,8 +826,8 @@ public struct SidebarView: View {
                             .overlay(
                                 cardShape.strokeBorder(
                                     palette.isDark
-                                        ? Color.white.opacity(0.10)
-                                        : Color.white.opacity(0.85),
+                                        ? Color.white.opacity(0.11)
+                                        : Color.black.opacity(0.085),
                                     lineWidth: 0.75
                                 )
                             )
@@ -826,10 +859,11 @@ public struct SidebarView: View {
 
     private var sectionDivider: some View {
         Rectangle()
-            .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.06))
-            .frame(height: 0.5)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .fill(Color.primary.opacity(palette.isDark ? 0.16 : 0.13))
+            .frame(height: 1)
+            .padding(.horizontal, 4)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
     }
 
     private func sectionHeader(
@@ -842,18 +876,24 @@ public struct SidebarView: View {
         HStack(spacing: 4.5) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(color)
             }
             Text(title)
-                .font(.system(size: 9.5, weight: .semibold))
-                .tracking(0.55)
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(0.45)
                 .foregroundStyle(color)
             Spacer()
             if let meta, !meta.isEmpty {
                 Text(meta)
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.72))
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(color.opacity(0.92))
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
+                    )
             }
         }
         .padding(.horizontal, 8)
