@@ -130,6 +130,64 @@ public enum PairingURIHelper {
         return "\(cleanHost):\(port)"
     }
 
+    public static func parseFirstPairingURI(in output: String) -> PairingPayload? {
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.lowercased().hasPrefix("siligo://pair"), let parsed = parse(line) {
+                return parsed
+            }
+            for token in line.split(whereSeparator: \.isWhitespace) {
+                let candidate = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"'<>"))
+                if candidate.lowercased().hasPrefix("siligo://pair"), let parsed = parse(candidate) {
+                    return parsed
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func discoverLocalAxonPairing() async -> PairingPayload? {
+        await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let candidates = [
+                fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/axon").path,
+                "/opt/homebrew/bin/axon",
+                "/usr/local/bin/axon",
+            ]
+            let executablePath: String
+            let arguments: [String]
+            if let found = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) {
+                executablePath = found
+                arguments = ["pair"]
+            } else {
+                executablePath = "/usr/bin/env"
+                arguments = ["axon", "pair"]
+            }
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executablePath)
+            process.arguments = arguments
+            let stdoutPipe = Pipe()
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = stdoutPipe
+            process.standardError = FileHandle.nullDevice
+
+            do {
+                try process.run()
+            } catch {
+                return nil
+            }
+            let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let output = String(data: data, encoding: .utf8) else {
+                return nil
+            }
+            return parseFirstPairingURI(in: output)
+        }.value
+    }
+
     public static func generateQRCodeImage(for text: String, dimension: CGFloat = 220) -> NSImage? {
         guard !text.isEmpty, dimension > 0, let data = text.data(using: .utf8) else {
             return nil
@@ -139,23 +197,19 @@ public enum PairingURIHelper {
         }
         filter.setValue(data, forKey: "inputMessage")
         filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let outputImage = filter.outputImage,
-              let cgImage = qrContext.createCGImage(outputImage, from: outputImage.extent) else {
+        guard let outputImage = filter.outputImage else {
             return nil
         }
-
-        let targetSize = NSSize(width: dimension, height: dimension)
-        let image = NSImage(size: targetSize, flipped: false) { rect in
-            guard let context = NSGraphicsContext.current else {
-                return false
-            }
-            context.imageInterpolation = .none
-            NSColor.white.setFill()
-            rect.fill()
-            NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-                .draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            return true
+        let extent = outputImage.extent
+        guard extent.width > 0, extent.height > 0 else {
+            return nil
         }
+        let scale = max(1, floor((dimension * 2.0) / max(extent.width, extent.height)))
+        let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cgImage = qrContext.createCGImage(scaled, from: scaled.extent) else {
+            return nil
+        }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: dimension, height: dimension))
         image.isTemplate = false
         return image
     }

@@ -124,6 +124,7 @@ public final class SettingsViewModel {
     public var pairingName: String
     public var pairingQuicPort: String
     public var showPairingQRCode: Bool = false
+    public var isLoadingLocalPairing: Bool = false
     public var importPairingURIInput: String = ""
     public var newPresetName: String = ""
     public var newPresetCommand: String = ""
@@ -378,6 +379,12 @@ public struct SettingsView: View {
         .task(id: model.selectedTab) {
             if model.selectedTab == .general {
                 model.notificationAuthStatus = await onFetchNotificationStatus()
+            } else if model.selectedTab == .hosts {
+                let urlEmpty = model.pairingURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let tokenEmpty = model.pairingToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if urlEmpty || tokenEmpty {
+                    await loadLocalAxonPairing(silent: true)
+                }
             }
         }
         .onChange(of: model.selectedTab) { _, _ in
@@ -1872,6 +1879,18 @@ public struct SettingsView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(pairingURI == nil)
 
+                Button(
+                    model.isLoadingLocalPairing
+                        ? L10n.s("读取中…", "Reading…")
+                        : L10n.s("从本机 Axon 读取", "Load from Local Axon")
+                ) {
+                    Task { @MainActor in
+                        await loadLocalAxonPairing(silent: false)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.isLoadingLocalPairing)
+
                 if let uri = pairingURI {
                     Button(L10n.s("复制配对链接", "Copy Pairing Link")) {
                         NSPasteboard.general.clearContents()
@@ -1883,6 +1902,15 @@ public struct SettingsView: View {
                 }
 
                 Spacer()
+            }
+
+            if pairingURI == nil {
+                Text(L10n.s(
+                    "请先填写以 http:// 或 https:// 开头的「手机可访问地址」与「访问令牌」，或点击「从本机 Axon 读取」。",
+                    "Enter an http:// or https:// reachable Hub URL and access token, or click “Load from Local Axon”."
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
 
             if model.showPairingQRCode,
@@ -1992,6 +2020,37 @@ public struct SettingsView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
             }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func loadLocalAxonPairing(silent: Bool) async {
+        model.isLoadingLocalPairing = true
+        let payload = await PairingURIHelper.discoverLocalAxonPairing()
+        model.isLoadingLocalPairing = false
+        guard let payload else {
+            if !silent {
+                model.errorMessage = L10n.s(
+                    "未能从本机 axon pair 读取配对信息，请手动填写地址与令牌",
+                    "Could not read pairing info from local `axon pair`; please fill URL and token manually"
+                )
+                model.statusMessage = nil
+            }
+            return
+        }
+        model.pairingURL = payload.url
+        model.pairingToken = payload.token
+        model.pairingName = payload.name
+        if let port = payload.quicPort {
+            model.pairingQuicPort = String(port)
+        }
+        if !silent {
+            model.errorMessage = nil
+            model.statusMessage = L10n.s(
+                "已从本机 Axon 读取配对配置，可点击「显示配对二维码」",
+                "Loaded pairing config from local Axon"
+            )
         }
     }
 

@@ -77,5 +77,25 @@ final class PairingURIHelperTests: XCTestCase {
         XCTAssertNotNil(image)
         XCTAssertEqual(image?.size, NSSize(width: 200, height: 200))
         XCTAssertEqual(image?.isTemplate, false)
+        XCTAssertNotNil(image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+    }
+
+    func testParseFirstPairingURIFromCLIOutput() {
+        let output = """
+        Warning: keep this URI private
+        siligo://pair?url=https%3A%2F%2Fnode.example.ts.net%3A7420&token=tok123&name=mini&quicPort=7421
+        Done.
+        """
+        let parsed = PairingURIHelper.parseFirstPairingURI(in: output)
+        XCTAssertEqual(
+            parsed,
+            PairingPayload(
+                url: "https://node.example.ts.net:7420",
+                token: "tok123",
+                name: "mini",
+                quicPort: 7421
+            )
+        )
+        XCTAssertNil(PairingURIHelper.parseFirstPairingURI(in: "no pairing uri here"))
     }
 }
