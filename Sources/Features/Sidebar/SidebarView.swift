@@ -74,6 +74,7 @@ public struct SidebarContextActions {
     public var onCopyItemID: (AgentItem) -> Void
     public var onToggleHideItem: (AgentItem) -> Void
     public var onKillItem: (AgentItem) -> Void
+    public var onOpenDispatchGraph: (AgentItem) -> Void
     public var onRenameSession: (SessionGroup) -> Void
     public var onCopySessionID: (SessionGroup) -> Void
 
@@ -85,6 +86,7 @@ public struct SidebarContextActions {
         onCopyItemID: @escaping (AgentItem) -> Void = { _ in },
         onToggleHideItem: @escaping (AgentItem) -> Void = { _ in },
         onKillItem: @escaping (AgentItem) -> Void = { _ in },
+        onOpenDispatchGraph: @escaping (AgentItem) -> Void = { _ in },
         onRenameSession: @escaping (SessionGroup) -> Void = { _ in },
         onCopySessionID: @escaping (SessionGroup) -> Void = { _ in }
     ) {
@@ -95,6 +97,7 @@ public struct SidebarContextActions {
         self.onCopyItemID = onCopyItemID
         self.onToggleHideItem = onToggleHideItem
         self.onKillItem = onKillItem
+        self.onOpenDispatchGraph = onOpenDispatchGraph
         self.onRenameSession = onRenameSession
         self.onCopySessionID = onCopySessionID
     }
@@ -125,6 +128,8 @@ public struct SidebarView: View {
     public let onNewSessionForHost: (HostConfig) -> Void
     public let onNewWindowForSession: (SessionGroup) -> Void
     public let onOpenAttentionQueue: () -> Void
+    public let onToggleShowChildAgents: () -> Void
+    public let onOpenDispatchGraph: (String?) -> Void
     public let contextActions: SidebarContextActions
 
     private var palette: NekoxThemePalette {
@@ -167,6 +172,8 @@ public struct SidebarView: View {
         onNewSessionForHost: @escaping (HostConfig) -> Void = { _ in },
         onNewWindowForSession: @escaping (SessionGroup) -> Void = { _ in },
         onOpenAttentionQueue: @escaping () -> Void = {},
+        onToggleShowChildAgents: @escaping () -> Void = {},
+        onOpenDispatchGraph: @escaping (String?) -> Void = { _ in },
         contextActions: SidebarContextActions = SidebarContextActions()
     ) {
         self.appState = appState
@@ -188,6 +195,8 @@ public struct SidebarView: View {
         self.onNewSessionForHost = onNewSessionForHost
         self.onNewWindowForSession = onNewWindowForSession
         self.onOpenAttentionQueue = onOpenAttentionQueue
+        self.onToggleShowChildAgents = onToggleShowChildAgents
+        self.onOpenDispatchGraph = onOpenDispatchGraph
         self.contextActions = contextActions
     }
 
@@ -250,18 +259,26 @@ public struct SidebarView: View {
 
     public var body: some View {
         let projection = appState.projection
-        let scopedForCounts = projection.allItems.filter {
+        let baseScoped = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
                 && appState.backendFilter.matches($0)
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
                 && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
         }
-        let totalTabCount = scopedForCounts.count
-        let waitingTabCount = scopedForCounts.filter(\.isWaitingForConfirmation).count
-        let unreadTabCount = scopedForCounts.filter(\.isUnreadCompletion).count
-        let workingTabCount = scopedForCounts.filter {
+        let visibleScoped = baseScoped.filter {
+            !$0.isSpawnedChildAgent || appState.showChildAgents || appState.peekHidden
+        }
+        let totalTabCount = visibleScoped.count
+        // Always include waiting spawned children so approvals are never missed.
+        let waitingTabCount = baseScoped.filter(\.isWaitingForConfirmation).count
+        // Exclude folded spawned children from Unread completions.
+        let unreadTabCount = visibleScoped.filter(\.isUnreadCompletion).count
+        let workingTabCount = visibleScoped.filter {
             $0.state == .running
         }.count
+        let hasWaitingFoldedChild = baseScoped.contains {
+            $0.isSpawnedChildAgent && !appState.showChildAgents && $0.isWaitingForConfirmation
+        }
         let backendScopedItems = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
@@ -270,16 +287,21 @@ public struct SidebarView: View {
         let axonCount = backendScopedItems.filter(\.isAxonBacked).count
         let tmuxCount = backendScopedItems.count - axonCount
         let showBackendStrip = appState.config.isAxonConfigured || axonCount > 0 || appState.backendFilter != .all
+        let showDispatchGraphButton = showBackendStrip || !appState.dispatchEdges.isEmpty || !projection.childSummaries.isEmpty
         let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
         let queueCount = projection.allItems.filter {
             $0.needsAttention
                 && !appState.hiddenStore.isItemHidden($0).0
+                && (!$0.isSpawnedChildAgent || appState.showChildAgents || $0.isWaitingForConfirmation)
         }.count
 
         VStack(spacing: 0) {
             header(attentionCount: queueCount, hiddenCount: hiddenBadgeCount)
             HStack(spacing: 6) {
                 SidebarSearchTrigger(palette: palette, action: onOpenSearch)
+                if showDispatchGraphButton {
+                    dispatchGraphButton(hasWaitingChild: hasWaitingFoldedChild)
+                }
                 if showBackendStrip {
                     backendFilterMenu(axonCount: axonCount, tmuxCount: tmuxCount)
                 }
@@ -290,7 +312,8 @@ public struct SidebarView: View {
                 totalCount: totalTabCount,
                 waitingCount: waitingTabCount,
                 unreadCount: unreadTabCount,
-                workingCount: workingTabCount
+                workingCount: workingTabCount,
+                hiddenChildCount: projection.hiddenChildCount
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)
@@ -418,11 +441,44 @@ public struct SidebarView: View {
         .help(L10n.s("筛选后端来源 (AXON / tmux)", "Filter backend (AXON / tmux)"))
     }
 
+    private func dispatchGraphButton(hasWaitingChild: Bool) -> some View {
+        Button {
+            onOpenDispatchGraph(nil)
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(
+                        hasWaitingChild
+                            ? palette.stateDanger.swiftUIColor
+                            : palette.textSecondary.swiftUIColor.opacity(0.85)
+                    )
+                    .frame(width: 28, height: 28)
+                    .background(
+                        SidebarFrostedChromeBackground(
+                            palette: palette,
+                            cornerRadius: 8,
+                            isHovered: false
+                        )
+                    )
+                if hasWaitingChild {
+                    Circle()
+                        .fill(palette.stateDanger.swiftUIColor)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -3, y: 3)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(L10n.s("Agent 派单关系画板 (⌘G / d)", "Agent Dispatch Graph (⌘G / d)"))
+    }
+
     private func filterStrip(
         totalCount: Int,
         waitingCount: Int,
         unreadCount: Int,
-        workingCount: Int
+        workingCount: Int,
+        hiddenChildCount: Int
     ) -> some View {
         let isShellActive = appState.filter == .shells
         let isAllKindActive = !isShellActive && appState.showBareShells
@@ -456,7 +512,7 @@ public struct SidebarView: View {
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
 
-            if !appState.hostFilter.isEmpty || appState.peekHidden {
+            if !appState.hostFilter.isEmpty || appState.peekHidden || hiddenChildCount > 0 || appState.showChildAgents {
                 HStack(spacing: 5) {
                     if appState.peekHidden {
                         Button(action: onTogglePeekHidden) {
@@ -472,6 +528,34 @@ public struct SidebarView: View {
                             .background(
                                 Capsule(style: .continuous)
                                     .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.11))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if hiddenChildCount > 0 || appState.showChildAgents {
+                        Button(action: onToggleShowChildAgents) {
+                            HStack(spacing: 3.5) {
+                                Text(
+                                    appState.showChildAgents
+                                        ? L10n.s("↳ 展开子 Agent", "↳ Showing Children")
+                                        : L10n.s("↳ 已折叠 \(hiddenChildCount) 个子 Agent", "↳ \(hiddenChildCount) Hidden Children")
+                                )
+                                .font(.system(size: 10, weight: .medium))
+                            }
+                            .foregroundStyle(
+                                appState.showChildAgents
+                                    ? palette.borderFocusSidebar.swiftUIColor
+                                    : palette.textSecondary.swiftUIColor
+                            )
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        appState.showChildAgents
+                                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11)
+                                            : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06)
+                                    )
                             )
                         }
                         .buttonStyle(.plain)
@@ -808,6 +892,8 @@ public struct SidebarView: View {
                                 includeHost: true,
                                 indented: false,
                                 showSubtitle: true,
+                                childSummary: projection.childSummaries[projected.item.key],
+                                onOpenDispatchGraph: { onOpenDispatchGraph(projected.item.key) },
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
@@ -857,6 +943,8 @@ public struct SidebarView: View {
                                 includeHost: true,
                                 indented: false,
                                 showSubtitle: true,
+                                childSummary: projection.childSummaries[projected.item.key],
+                                onOpenDispatchGraph: { onOpenDispatchGraph(projected.item.key) },
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
@@ -944,12 +1032,14 @@ public struct SidebarView: View {
                                                         AgentRowView(
                                                             projected: projected,
                                                             palette: palette,
-                                                            isSelected: isItemSelected,
+                                                            isSelected: itemRowID == navModel.selectedRowID,
                                                             isSidebarFocused: isSidebarFocused,
                                                             sidebarWidth: sidebarWidth,
                                                             includeHost: false,
                                                             indented: true,
                                                             showSubtitle: false,
+                                                            childSummary: projection.childSummaries[projected.item.key],
+                                                            onOpenDispatchGraph: { onOpenDispatchGraph(projected.item.key) },
                                                             onSelect: { onSelectRow(itemRowID) },
                                                             onCommit: { onCommitItem(projected.item) }
                                                         )
@@ -1016,6 +1106,11 @@ public struct SidebarView: View {
             contextActions.onOpenItemInBackground(item)
         } label: {
             Label(L10n.s("在后台标签页打开", "Open in Background Tab"), systemImage: "plus.rectangle.on.rectangle")
+        }
+        Button {
+            contextActions.onOpenDispatchGraph(item)
+        } label: {
+            Label(L10n.s("查看派单关系图 (d)", "View Dispatch Graph (d)"), systemImage: "point.3.connected.trianglepath.dotted")
         }
 
         Divider()

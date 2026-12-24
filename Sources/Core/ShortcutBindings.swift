@@ -35,6 +35,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case openGlobalSearch = "global_search"
     case openSessionHistory = "session_history"
     case openAttentionQueue = "attention_queue"
+    case openDispatchGraph = "dispatch_graph"
     case shrinkSidebar = "shrink_sidebar"
     case widenSidebar = "widen_sidebar"
     case resetSidebarWidth = "reset_sidebar"
@@ -67,6 +68,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .openGlobalSearch: "跨节点全局搜索"
         case .openSessionHistory: "历史会话与续聊"
         case .openAttentionQueue: "未读 Agent 列表"
+        case .openDispatchGraph: "Agent 派单关系画板"
         case .shrinkSidebar: "收窄侧边栏"
         case .widenSidebar: "加宽侧边栏"
         case .resetSidebarWidth: "重置侧边栏宽度"
@@ -100,6 +102,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .openGlobalSearch: L10n.s("跨节点全局搜索", "Cluster Global Search")
         case .openSessionHistory: L10n.s("历史会话与续聊", "Session History & Resume")
         case .openAttentionQueue: L10n.s("未读 Agent 列表", "Unread Agents Queue")
+        case .openDispatchGraph: L10n.s("Agent 派单关系画板", "Agent Dispatch Graph")
         case .shrinkSidebar: L10n.s("收窄侧边栏", "Narrow Sidebar")
         case .widenSidebar: L10n.s("加宽侧边栏", "Widen Sidebar")
         case .resetSidebarWidth: L10n.s("重置侧边栏宽度", "Reset Sidebar Width")
@@ -125,7 +128,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var category: ShortcutCategory {
         switch self {
-        case .focusSidebar, .focusTerminal, .toggleZenMode, .openSearchPalette, .openGlobalSearch, .openSessionHistory, .openAttentionQueue,
+        case .focusSidebar, .focusTerminal, .toggleZenMode, .openSearchPalette, .openGlobalSearch, .openSessionHistory, .openAttentionQueue, .openDispatchGraph,
              .shrinkSidebar, .widenSidebar, .resetSidebarWidth:
             .windowFocus
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
@@ -154,6 +157,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_H), command: true, shift: true)
         case .openAttentionQueue:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_J), command: true)
+        case .openDispatchGraph:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_G), command: true)
         case .shrinkSidebar:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_LeftBracket), option: true)
         case .widenSidebar:
@@ -206,6 +211,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .openGlobalSearch: .openGlobalSearch
         case .openSessionHistory: .openSessionHistory
         case .openAttentionQueue: .openAttentionQueue
+        case .openDispatchGraph: .openDispatchGraph
         case .shrinkSidebar: .shrinkSidebar
         case .widenSidebar: .widenSidebar
         case .resetSidebarWidth: .resetSidebarWidth

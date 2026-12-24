@@ -54,7 +54,8 @@ public struct NotificationEvaluator: Sendable {
         isMuted: Bool,
         activeKey: String?,
         isAppActive: Bool,
-        hiddenKeys: Set<String> = []
+        hiddenKeys: Set<String> = [],
+        suppressedUnreadKeys: Set<String> = []
     ) -> [NotificationEvent] {
         var events: [NotificationEvent] = []
         var liveKeys = Set<String>()
@@ -79,6 +80,7 @@ public struct NotificationEvaluator: Sendable {
             let isDoneNow = item.unreadDone || item.state == .done
 
             if item.state == .waiting && !wasWaiting {
+                // Always surface confirmation alerts, even for folded child agents.
                 let hostLabel = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
                 let summary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
                 events.append(NotificationEvent(
@@ -88,7 +90,7 @@ public struct NotificationEvaluator: Sendable {
                     reason: .waiting,
                     paneID: item.pane.paneID
                 ))
-            } else if isDoneNow && !wasDone {
+            } else if isDoneNow && !wasDone && !suppressedUnreadKeys.contains(item.key) {
                 let hostLabel = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
                 let summary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
                 events.append(NotificationEvent(
@@ -291,12 +293,14 @@ public final class NotificationManager {
         hiddenStore: HiddenStore,
         isMuted: Bool,
         activeKey: String?,
-        isAppActive: Bool
+        isAppActive: Bool,
+        hideChildUnread: Bool = true
     ) -> [NotificationEvent] {
         setMuted(isMuted)
 
         var items: [AgentItem] = []
         var hiddenKeys = Set<String>()
+        var suppressedUnreadKeys = Set<String>()
         for snap in snapshots {
             for var item in snap.items {
                 if !item.isAxonBacked, let custom = hiddenStore.customName(for: item.key) {
@@ -305,6 +309,9 @@ public final class NotificationManager {
                 items.append(item)
                 if hiddenStore.isItemHidden(item).hidden {
                     hiddenKeys.insert(item.key)
+                }
+                if hideChildUnread && item.isSpawnedChildAgent {
+                    suppressedUnreadKeys.insert(item.key)
                 }
             }
         }
@@ -320,7 +327,8 @@ public final class NotificationManager {
             isMuted: isMuted,
             activeKey: activeKey,
             isAppActive: isAppActive,
-            hiddenKeys: hiddenKeys
+            hiddenKeys: hiddenKeys,
+            suppressedUnreadKeys: suppressedUnreadKeys
         )
 
         guard Self.canUseSystemNotificationCenter(), !events.isEmpty else {

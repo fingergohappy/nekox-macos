@@ -606,9 +606,16 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var screenHash: String
     public var pinned: Bool
     public var persisted: Bool
+    public var parentPaneKey: String?
 
     public var canPersist: Bool {
         isAxonBacked && provider.isAgent
+    }
+
+    /// True when this pane was spawned as a child of another Agent pane (`parentPaneKey != nil`).
+    public var isSpawnedChildAgent: Bool {
+        guard let parentPaneKey else { return false }
+        return !parentPaneKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public init(
@@ -623,7 +630,8 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         ctxPct: Int = -1,
         screenHash: String = "",
         pinned: Bool = false,
-        persisted: Bool = false
+        persisted: Bool = false,
+        parentPaneKey: String? = nil
     ) {
         self.key = key
         self.pane = pane
@@ -637,6 +645,7 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         self.screenHash = screenHash
         self.pinned = pinned
         self.persisted = persisted
+        self.parentPaneKey = parentPaneKey
     }
 }
 

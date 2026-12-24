@@ -102,6 +102,8 @@ public struct AgentRowView: View {
     public let includeHost: Bool
     public let indented: Bool
     public let showSubtitle: Bool
+    public let childSummary: ChildAgentSummary?
+    public let onOpenDispatchGraph: (() -> Void)?
     public let onSelect: () -> Void
     public let onCommit: () -> Void
 
@@ -117,6 +119,8 @@ public struct AgentRowView: View {
         includeHost: Bool,
         indented: Bool = false,
         showSubtitle: Bool = true,
+        childSummary: ChildAgentSummary? = nil,
+        onOpenDispatchGraph: (() -> Void)? = nil,
         onSelect: @escaping () -> Void,
         onCommit: @escaping () -> Void
     ) {
@@ -128,6 +132,8 @@ public struct AgentRowView: View {
         self.includeHost = includeHost
         self.indented = indented
         self.showSubtitle = showSubtitle
+        self.childSummary = childSummary
+        self.onOpenDispatchGraph = onOpenDispatchGraph
         self.onSelect = onSelect
         self.onCommit = onCommit
     }
@@ -153,7 +159,7 @@ public struct AgentRowView: View {
             : "\(winPane) \(paneID)"
     }
 
-    public static func displayPaneID(for paneID: String) -> String {
+    public nonisolated static func displayPaneID(for paneID: String) -> String {
         let trimmed = paneID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         if trimmed.hasPrefix("p-") && trimmed.count > 2 {
@@ -274,6 +280,53 @@ public struct AgentRowView: View {
                     )
                     .fixedSize()
                     .help(L10n.s("已开启持久化：重启后自动恢复此 Agent 对话", "Persisted: auto-restores this agent session after reboot"))
+                }
+
+                if let summary = childSummary, summary.totalCount > 0 {
+                    let badgeTint: Color = summary.hasWaiting
+                        ? palette.stateDanger.swiftUIColor
+                        : (summary.runningCount > 0
+                            ? palette.stateRunning.swiftUIColor
+                            : palette.textSecondary.swiftUIColor)
+                    Button {
+                        onOpenDispatchGraph?()
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Text("↳\(summary.totalCount)")
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            if summary.waitingCount > 0 {
+                                Circle()
+                                    .fill(palette.stateDanger.swiftUIColor)
+                                    .frame(width: 4, height: 4)
+                                Text("!\(summary.waitingCount)")
+                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            }
+                        }
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(badgeTint.opacity(palette.isDark ? 0.18 : 0.11))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(badgeTint.opacity(palette.isDark ? 0.42 : 0.30), lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help(
+                        summary.hasWaiting
+                            ? L10n.s(
+                                "已派生 \(summary.totalCount) 个子 Agent（\(summary.waitingCount) 个待确认），点击打开派单关系画板",
+                                "\(summary.totalCount) spawned child agents (\(summary.waitingCount) waiting), click to open Dispatch Graph"
+                            )
+                            : L10n.s(
+                                "已派生 \(summary.totalCount) 个子 Agent，点击打开派单关系画板",
+                                "\(summary.totalCount) spawned child agents, click to open Dispatch Graph"
+                            )
+                    )
                 }
 
                 if item.state != .idle || item.unreadDone {

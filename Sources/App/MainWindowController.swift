@@ -79,6 +79,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case sessionHistory(SessionHistoryModel)
         case pullPane(PullPaneModel)
         case attentionQueue(AttentionQueueModel)
+        case dispatchGraph(DispatchGraphModel)
         case agentLauncher(AgentLauncherModel)
         case killConfirm(KillConfirmModel)
         case textPrompt(TextPromptModel)
@@ -93,6 +94,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .sessionHistory: .sessionHistory
             case .pullPane: .pullPane
             case .attentionQueue: .attentionQueue
+            case .dispatchGraph: .dispatchGraph
             case .agentLauncher: .agentLauncher
             case .killConfirm: .killConfirm
             case let .textPrompt(model): model.overlayKind
@@ -326,7 +328,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 hiddenStore: self.appState.hiddenStore,
                 isMuted: self.appState.notificationsMuted,
                 activeKey: activeNotificationKey,
-                isAppActive: NSApp.isActive
+                isAppActive: NSApp.isActive,
+                hideChildUnread: !self.appState.showChildAgents
             )
             if let latestEvent = events.last {
                 self.stageViewController.showNotificationToast(latestEvent)
@@ -346,6 +349,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.markActiveTabReadIfNeeded()
             }
             self.syncSiliGoIfNeeded()
+        }
+
+        appState.onDispatchesUpdated = { [weak self] _ in
+            guard let self else { return }
+            self.syncActiveOverlayData()
+            self.refreshSidebar()
         }
 
         Task { [weak state] in
@@ -1192,6 +1201,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 item.displayName = appState.resolvedDisplayName(for: item)
                 let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
                 if isHidden { continue }
+                if item.isSpawnedChildAgent && !appState.showChildAgents && !item.isWaitingForConfirmation {
+                    continue
+                }
                 out.append(ProjectedItem(
                     item: item,
                     hiddenReason: reason,
@@ -1524,6 +1536,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.updateCandidates(makePullPaneCandidates(excluding: excluded))
         case let .attentionQueue(model):
             model.updateItems(makeAttentionCandidates())
+        case let .dispatchGraph(model):
+            model.update(items: appState.projection.allItems, dispatches: appState.dispatchEdges)
         case let .hiddenManager(model):
             model.sync(from: appState.hiddenStore)
         case .agentLauncher, .killConfirm, .textPrompt, .themePicker, .help:
@@ -1606,6 +1620,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onSelectItem: { [weak self] item in
                         self?.commitSearchItem(item)
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .dispatchGraph(model):
+            stageViewController.setOverlayView(AnyView(
+                DispatchGraphOverlayView(
+                    model: model,
+                    palette: palette,
+                    onJump: { [weak self] key in
+                        self?.jumpFromDispatchGraph(key: key)
+                    },
+                    onPullSplit: { [weak self] key in
+                        self?.pullSplitFromDispatchGraph(key: key)
+                    },
+                    onRefresh: { [weak self] in
+                        self?.refreshDispatchGraph(model: model)
                     },
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
@@ -2329,6 +2362,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public func bringToFront() {
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true {
+            window?.deminiaturize(nil)
+        }
         window?.makeKeyAndOrderFront(nil)
     }
 
@@ -2341,8 +2377,62 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         refreshAllChrome()
     }
 
+    public func openDispatchGraph(rootKey: String? = nil) {
+        if case let .dispatchGraph(existing) = activeOverlay, rootKey == nil, existing.rootFocusKey == nil {
+            dismissOverlay()
+            return
+        }
+        let model = DispatchGraphModel(
+            allItems: appState.projection.allItems,
+            dispatches: appState.dispatchEdges,
+            rootFocusKey: rootKey
+        )
+        presentOverlay(.dispatchGraph(model))
+        refreshDispatchGraph(model: model)
+    }
+
+    private func refreshDispatchGraph(model: DispatchGraphModel) {
+        guard let axonClient = appState.axonClient else { return }
+        model.isLoading = true
+        model.errorMessage = nil
+        Task { @MainActor [weak self, weak model] in
+            do {
+                let edges = try await axonClient.fetchDispatches(activeOnly: false, limit: 200)
+                guard let self, let model else { return }
+                self.appState.applyAxonDispatches(edges)
+                model.update(items: self.appState.projection.allItems, dispatches: edges)
+                model.isLoading = false
+            } catch {
+                guard let model else { return }
+                model.isLoading = false
+                model.errorMessage = AxonControlClient.extractServerErrorMessage(from: error)
+            }
+        }
+    }
+
+    private func jumpFromDispatchGraph(key: String) {
+        clearOverlayState()
+        if let item = sidebarNav.selectItem(key: key, appState: appState, persist: true) {
+            handleSidebarCommand(.commitAndFocus(item))
+        }
+    }
+
+    private func pullSplitFromDispatchGraph(key: String) {
+        guard let item = appState.projection.allItems.first(where: { $0.key == key }) else {
+            return
+        }
+        if tabPool.activeTab != nil {
+            confirmPullPane(item, position: .right)
+        } else {
+            jumpFromDispatchGraph(key: key)
+        }
+    }
+
     private func activateItemFromNotification(key: String) {
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true {
+            window?.deminiaturize(nil)
+        }
         window?.makeKeyAndOrderFront(nil)
         clearOverlayState()
         if let item = sidebarNav.selectItem(key: key, appState: appState, persist: true) {
@@ -2434,6 +2524,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             openSessionHistory()
         case .openAttentionQueue:
             toggleAttentionQueue()
+        case .openDispatchGraph:
+            openDispatchGraph(rootKey: nil)
         case .openSettings:
             openSettings()
         case .quitApp:
@@ -2476,6 +2568,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyActiveOrSelectedPaneID()
         case .sidebarCopyPaneID:
             copySelectedSidebarID()
+        case .sidebarOpenDispatchGraph:
+            openDispatchGraph(rootKey: sidebarNav.selectedItem?.key)
         case .sidebarForceRefresh:
             Task { @MainActor [weak self] in
                 await self?.appState.refreshNow()
@@ -2591,6 +2685,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if let item = model.selectedItem() {
                     commitSearchItem(item)
                 }
+            case let .dispatchGraph(model):
+                if let node = model.selectedNode, node.isLive {
+                    jumpFromDispatchGraph(key: node.id)
+                }
             case let .agentLauncher(model):
                 if let preset = model.selectedPreset() {
                     executeAgentLauncher(model, preset: preset)
@@ -2631,6 +2729,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .attentionQueue(model):
                 model.moveUp()
+            case let .dispatchGraph(model):
+                model.moveSelection(dx: 0, dy: -1)
             case let .agentLauncher(model):
                 model.moveUp()
             case let .hiddenManager(model):
@@ -2653,6 +2753,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .attentionQueue(model):
                 model.moveDown()
+            case let .dispatchGraph(model):
+                model.moveSelection(dx: 0, dy: 1)
             case let .agentLauncher(model):
                 model.moveDown()
             case let .hiddenManager(model):
@@ -2665,10 +2767,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .overlayMoveLeft:
             if case let .themePicker(model) = activeOverlay {
                 model.moveLeft()
+            } else if case let .dispatchGraph(model) = activeOverlay {
+                model.moveSelection(dx: -1, dy: 0)
             }
         case .overlayMoveRight:
             if case let .themePicker(model) = activeOverlay {
                 model.moveRight()
+            } else if case let .dispatchGraph(model) = activeOverlay {
+                model.moveSelection(dx: 1, dy: 0)
+            }
+        case .overlayPullSplit:
+            if case let .dispatchGraph(model) = activeOverlay,
+               let node = model.selectedNode,
+               node.isLive
+            {
+                pullSplitFromDispatchGraph(key: node.id)
+            }
+        case .overlayRefresh:
+            if case let .dispatchGraph(model) = activeOverlay {
+                refreshDispatchGraph(model: model)
             }
         case .overlayThemeSearch:
             if case let .themePicker(model) = activeOverlay {
@@ -2776,7 +2893,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let statusSummary = StatusBarController.makeSummary(
             from: projection,
             hiddenStore: appState.hiddenStore,
-            isMuted: appState.notificationsMuted
+            isMuted: appState.notificationsMuted,
+            hideChildAgents: !appState.showChildAgents
         )
         if statusSummary != lastEmittedStatusSummary {
             lastEmittedStatusSummary = statusSummary
@@ -2874,6 +2992,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             onOpenAttentionQueue: { [weak self] in
                 self?.toggleAttentionQueue()
             },
+            onToggleShowChildAgents: { [weak self] in
+                guard let self else { return }
+                self.appState.showChildAgents.toggle()
+                self.sidebarNav.sync(with: self.appState.projection)
+                self.refreshAllChrome()
+            },
+            onOpenDispatchGraph: { [weak self] rootKey in
+                self?.openDispatchGraph(rootKey: rootKey)
+            },
             contextActions: SidebarContextActions(
                 onOpenItemInBackground: { [weak self] item in
                     guard let self else { return }
@@ -2913,6 +3040,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     guard let self else { return }
                     let host = self.resolveHostConfig(for: item)
                     self.presentOverlay(.killConfirm(KillConfirmModel(item: item, host: host)))
+                },
+                onOpenDispatchGraph: { [weak self] item in
+                    self?.openDispatchGraph(rootKey: item.key)
                 },
                 onRenameSession: { [weak self] session in
                     guard let self,

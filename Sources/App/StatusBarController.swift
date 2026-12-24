@@ -230,7 +230,8 @@ public final class StatusBarController: NSObject {
     public static func makeSummary(
         from projection: SidebarProjection,
         hiddenStore: HiddenStore,
-        isMuted: Bool
+        isMuted: Bool,
+        hideChildAgents: Bool = true
     ) -> StatusBarSummary {
         var waiting: [StatusBarAgentEntry] = []
         var unread: [StatusBarAgentEntry] = []
@@ -253,10 +254,13 @@ public final class StatusBarController: NSObject {
                 iconKind: SidebarIconKind.resolve(for: item)
             )
 
-            if item.state == .running {
-                working.append(entry)
-            } else if item.isWaitingForConfirmation {
+            // Always surface waiting confirmations even for folded spawned child agents.
+            if item.isWaitingForConfirmation {
                 waiting.append(entry)
+            } else if hideChildAgents && item.isSpawnedChildAgent {
+                continue
+            } else if item.state == .running {
+                working.append(entry)
             } else if item.isUnreadCompletion {
                 unread.append(entry)
             }

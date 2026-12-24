@@ -8,6 +8,7 @@ public actor AxonControlClient {
     private var activeUDSStream: AxonRawFD?
     private var activeWSStream: URLSessionWebSocketTask?
     private var onUpdate: (@Sendable ([HostSnapshot], [String: AxonWindowSummary]) -> Void)?
+    private var onDispatchesUpdate: (@Sendable ([AxonDispatchEdge]) -> Void)?
 
     public init(endpoint: AxonEndpoint, session: URLSession? = nil) {
         self.endpoint = endpoint
@@ -252,6 +253,17 @@ public actor AxonControlClient {
         try await getJSON(AxonPersistedAgentsResponse.self, pathAndQuery: "/v1/persisted").agents
     }
 
+    public func fetchDispatches(activeOnly: Bool = false, limit: Int = 100) async throws -> [AxonDispatchEdge] {
+        let clampedLimit = min(max(limit, 1), 500)
+        let resp = try await getJSON(
+            AxonDispatchesResponse.self,
+            pathAndQuery: "/v1/dispatches?active=\(activeOnly ? "true" : "false")&limit=\(clampedLimit)"
+        )
+        projector.replaceDispatches(resp.dispatches)
+        emitDispatches()
+        return projector.dispatchEdges
+    }
+
     public func patchPane(
         paneKey: String,
         windowName: String? = nil,
@@ -369,6 +381,10 @@ public actor AxonControlClient {
         projector.windowsByKey
     }
 
+    public func currentDispatches() -> [AxonDispatchEdge] {
+        projector.dispatchEdges
+    }
+
     public func resolveSessionID(hostID: String, sessionName: String) -> String? {
         projector.sessionsByKey["\(hostID):\(sessionName)"]?.sessionId
     }
@@ -381,9 +397,18 @@ public actor AxonControlClient {
         self.onUpdate = handler
     }
 
+    public func setOnDispatchesUpdate(_ handler: (@Sendable ([AxonDispatchEdge]) -> Void)?) {
+        self.onDispatchesUpdate = handler
+    }
+
     private func emitProjection() {
         guard let onUpdate else { return }
         onUpdate(projector.makeSnapshots(), projector.windowsByKey)
+    }
+
+    private func emitDispatches() {
+        guard let onDispatchesUpdate else { return }
+        onDispatchesUpdate(projector.dispatchEdges)
     }
 
     public func startEventStream() {
@@ -394,6 +419,7 @@ public actor AxonControlClient {
                 guard let self else { break }
                 do {
                     let topology = try await self.fetchTopology()
+                    _ = try? await self.fetchDispatches(activeOnly: false, limit: 100)
                     backoffMs = 300
                     try await self.runWebSocketLoop(afterSeq: topology.latestSeq)
                 } catch {
@@ -548,6 +574,9 @@ public actor AxonControlClient {
         let needsResync = projector.apply(envelope)
         if needsResync {
             _ = try? await fetchTopology()
+            _ = try? await fetchDispatches(activeOnly: false, limit: 100)
+        } else if envelope.type == "dispatch.status" {
+            emitDispatches()
         } else {
             emitProjection()
         }

@@ -8,6 +8,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case sessionHistory
     case pullPane
     case attentionQueue
+    case dispatchGraph
     case agentLauncher
     case renameAgent
     case renameWindow
@@ -24,7 +25,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
         switch self {
         case .search, .globalSearch, .sessionHistory, .pullPane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             true
-        case .attentionQueue, .agentLauncher, .killConfirm, .hiddenManager, .help, .themePicker:
+        case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .themePicker:
             false
         }
     }
@@ -66,6 +67,7 @@ public enum FocusAction: Equatable, Sendable {
     case openGlobalSearch
     case openSessionHistory
     case openAttentionQueue
+    case openDispatchGraph
     case openSettings
     case quitApp
 
@@ -84,6 +86,7 @@ public enum FocusAction: Equatable, Sendable {
     case sidebarTogglePin
     case sidebarTogglePersist
     case sidebarCopyPaneID
+    case sidebarOpenDispatchGraph
     case sidebarForceRefresh
     case sidebarDirectSelect(Int) // 0-based (1 -> 0 .. 9 -> 8)
     case sidebarNextAttention
@@ -133,6 +136,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlayHiddenAddRule(HiddenRuleKind)
     case overlayHiddenClearAll
     case overlaySelectIndex(Int)
+    case overlayPullSplit
+    case overlayRefresh
 }
 
 public struct KeyEventSnapshot: Sendable, Equatable {
@@ -362,6 +367,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .openSearchPalette }
             if keyCode == kVK_ANSI_P || lowerChar == "p" { return .openSearchPalette }
             if keyCode == kVK_ANSI_J || lowerChar == "j" { return .openAttentionQueue }
+            if keyCode == kVK_ANSI_G || lowerChar == "g" { return .openDispatchGraph }
             if keyCode == kVK_ANSI_Y || lowerChar == "y" { return .copyActivePaneID }
             if keyCode == kVK_ANSI_Comma || lowerChar == "," { return .openSettings }
             if keyCode == kVK_ANSI_Q || lowerChar == "q" { return .quitApp }
@@ -549,6 +555,30 @@ public final class FocusRouter {
                 }
             }
 
+        case .dispatchGraph:
+            guard mods.isEmpty else { return nil }
+            switch keyCode {
+            case kVK_ANSI_H, kVK_LeftArrow: return .overlayMoveLeft
+            case kVK_ANSI_L, kVK_RightArrow: return .overlayMoveRight
+            case kVK_ANSI_J, kVK_DownArrow: return .overlayMoveDown
+            case kVK_ANSI_K, kVK_UpArrow: return .overlayMoveUp
+            case kVK_Return, kVK_ANSI_KeypadEnter: return .overlayConfirm
+            case kVK_ANSI_V: return .overlayPullSplit
+            case kVK_ANSI_R: return .overlayRefresh
+            case kVK_Escape, kVK_ANSI_Q: return .overlayDismiss
+            default:
+                switch lowerChar {
+                case "h": return .overlayMoveLeft
+                case "l": return .overlayMoveRight
+                case "j": return .overlayMoveDown
+                case "k": return .overlayMoveUp
+                case "v": return .overlayPullSplit
+                case "r": return .overlayRefresh
+                case "q": return .overlayDismiss
+                default: return nil
+                }
+            }
+
         case .search, .globalSearch, .sessionHistory, .pullPane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             return nil
         }
@@ -580,6 +610,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_X || lowerChar == "x" { return .sidebarHideOrUnhide }
             if keyCode == kVK_ANSI_M || lowerChar == "m" { return .sidebarToggleMute }
             if keyCode == kVK_ANSI_P || lowerChar == "p" { return .sidebarTogglePersist }
+            if keyCode == kVK_ANSI_D || lowerChar == "d" { return .sidebarOpenDispatchGraph }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .sidebarOpenThemePicker }
             if keyCode == kVK_ANSI_Slash || lowerChar == "?" || lowerChar == "/" { return .sidebarToggleHelp }
             if keyCode == kVK_ANSI_Comma || lowerChar == "<" { return .sidebarShrinkWidth }
@@ -604,6 +635,7 @@ public final class FocusRouter {
         case kVK_LeftArrow: return .sidebarLeft
         case kVK_ANSI_P: return .sidebarTogglePin
         case kVK_ANSI_Y: return .sidebarCopyPaneID
+        case kVK_ANSI_D: return .sidebarOpenDispatchGraph
         case kVK_Tab: return .sidebarNextAttention
         case kVK_ANSI_A: return .sidebarFilterAll
         case kVK_ANSI_S: return .sidebarToggleBareShells
@@ -641,6 +673,7 @@ public final class FocusRouter {
             case "z", " ": return .sidebarToggleCollapse
             case "p": return .sidebarTogglePin
             case "y": return .sidebarCopyPaneID
+            case "d": return .sidebarOpenDispatchGraph
             case "\t": return .sidebarNextAttention
             case "a": return .sidebarFilterAll
             case "s": return .sidebarToggleBareShells

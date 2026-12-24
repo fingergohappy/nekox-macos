@@ -48,7 +48,8 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
                 summary: StatusBarController.makeSummary(
                     from: controller.appState.projection,
                     hiddenStore: controller.appState.hiddenStore,
-                    isMuted: controller.appState.notificationsMuted
+                    isMuted: controller.appState.notificationsMuted,
+                    hideChildAgents: !controller.appState.showChildAgents
                 )
             )
         }
@@ -92,7 +93,8 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             summary: StatusBarController.makeSummary(
                 from: controller.appState.projection,
                 hiddenStore: controller.appState.hiddenStore,
-                isMuted: controller.appState.notificationsMuted
+                isMuted: controller.appState.notificationsMuted,
+                hideChildAgents: !controller.appState.showChildAgents
             )
         )
 

@@ -1,0 +1,292 @@
+import AppKit
+import Carbon.HIToolbox
+import Foundation
+@testable import Nekox
+import XCTest
+
+@MainActor
+final class DispatchGraphTests: XCTestCase {
+    private func makePane(
+        key: String,
+        hostID: String = "mac",
+        paneID: String,
+        name: String,
+        provider: AgentProvider = .claude,
+        state: AgentState = .idle,
+        unreadDone: Bool = false,
+        parentPaneKey: String? = nil,
+        summary: String = ""
+    ) -> AgentItem {
+        AgentItem(
+            key: key,
+            pane: PaneInfo(
+                hostID: hostID,
+                hostLabel: hostID,
+                local: hostID == "mac",
+                paneID: paneID,
+                session: "work",
+                windowName: name,
+                backendKind: .native
+            ),
+            provider: provider,
+            state: state,
+            unreadDone: unreadDone,
+            displayName: name,
+            summary: summary,
+            parentPaneKey: parentPaneKey
+        )
+    }
+
+    func testDecodeParentPaneKeyAndDispatchEdgesAndProjectorMerge() throws {
+        let paneJSON = """
+        {
+          "key": "mac:p-child",
+          "backend": "native",
+          "paneId": "p-child",
+          "session": "work",
+          "windowId": "w-1",
+          "provider": "codex",
+          "state": "waiting",
+          "unreadDone": false,
+          "parentPaneKey": "mac:p-parent"
+        }
+        """
+        let decodedPane = try JSONDecoder().decode(AxonPaneSummary.self, from: Data(paneJSON.utf8))
+        XCTAssertEqual(decodedPane.parentPaneKey, "mac:p-parent")
+        let item = decodedPane.toAgentItem(hostLabel: "mini")
+        XCTAssertEqual(item.parentPaneKey, "mac:p-parent")
+        XCTAssertTrue(item.isSpawnedChildAgent)
+
+        let metaJSON = """
+        {
+          "paneKey": "mac:p-child",
+          "displayName": "worker",
+          "pinned": false,
+          "persisted": false,
+          "windowName": "worker",
+          "session": "work",
+          "parentPaneKey": "mac:p-root"
+        }
+        """
+        let meta = try JSONDecoder().decode(AxonPaneMetaEvent.self, from: Data(metaJSON.utf8))
+        XCTAssertEqual(meta.parentPaneKey, "mac:p-root")
+
+        var projector = AxonTopologyProjector()
+        projector.replace(with: AxonTopologyResponse(latestSeq: 1, panes: [decodedPane]))
+        let env = AxonEventEnvelope(
+            seq: 2,
+            ts: "2026-12-24T17:18:00Z",
+            type: "pane.meta",
+            payload: AxonJSONValue(rawData: Data(metaJSON.utf8))
+        )
+        XCTAssertFalse(projector.apply(env))
+        XCTAssertEqual(projector.panesByKey["mac:p-child"]?.parentPaneKey, "mac:p-root")
+
+        let dispatchesJSON = """
+        {
+          "dispatches": [
+            {
+              "dispatchId": "d-1",
+              "senderNodeId": "mac",
+              "senderPaneKey": "mac:p-parent",
+              "targetPaneKey": "linux:p-peer",
+              "headline": "Fix API",
+              "channelId": "c-1",
+              "round": 1,
+              "status": "delivered",
+              "watchClosed": false,
+              "createdAt": "2026-12-24T17:00:00Z",
+              "updatedAt": "2026-12-24T17:01:00Z"
+            },
+            {
+              "dispatchId": "reply-internal",
+              "senderNodeId": "linux",
+              "senderPaneKey": "linux:p-peer",
+              "targetPaneKey": "mac:p-parent",
+              "headline": "internal",
+              "status": "delivered",
+              "watchClosed": true
+            }
+          ]
+        }
+        """
+        let resp = try JSONDecoder().decode(AxonDispatchesResponse.self, from: Data(dispatchesJSON.utf8))
+        projector.replaceDispatches(resp.dispatches)
+        XCTAssertEqual(projector.dispatchEdges.count, 1)
+        XCTAssertEqual(projector.dispatchEdges[0].dispatchId, "d-1")
+        XCTAssertTrue(projector.dispatchEdges[0].isActive)
+
+        // Incremental WS dispatch.status update preserves metadata while setting watchClosed = true.
+        let statusUpdateJSON = """
+        {
+          "dispatchId": "d-1",
+          "status": "completed",
+          "watchClosed": true,
+          "updatedAt": "2026-12-24T17:05:00Z"
+        }
+        """
+        let statusEnv = AxonEventEnvelope(
+            seq: 3,
+            ts: "2026-12-24T17:05:00Z",
+            type: "dispatch.status",
+            payload: AxonJSONValue(rawData: Data(statusUpdateJSON.utf8))
+        )
+        XCTAssertFalse(projector.apply(statusEnv))
+        XCTAssertEqual(projector.dispatchEdges.count, 1)
+        XCTAssertEqual(projector.dispatchEdges[0].headline, "Fix API")
+        XCTAssertEqual(projector.dispatchEdges[0].senderPaneKey, "mac:p-parent")
+        XCTAssertEqual(projector.dispatchEdges[0].status, "completed")
+        XCTAssertTrue(projector.dispatchEdges[0].watchClosed)
+        XCTAssertFalse(projector.dispatchEdges[0].isActive)
+
+        // Internal reply WS event must be ignored.
+        let replyEnv = AxonEventEnvelope(
+            seq: 4,
+            ts: "2026-12-24T17:06:00Z",
+            type: "dispatch.status",
+            payload: AxonJSONValue(rawData: Data(#"{"dispatchId":"reply-2","senderPaneKey":"a","targetPaneKey":"b"}"#.utf8))
+        )
+        XCTAssertFalse(projector.apply(replyEnv))
+        XCTAssertEqual(projector.dispatchEdges.count, 1)
+    }
+
+    func testChildFoldingSuppressesRoutineUnreadButSurfacesWaiting() {
+        let host = HostConfig(id: "mac", label: "mac", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())
+
+        let parent = makePane(key: "mac:p-1", paneID: "p-1", name: "lead", state: .running)
+        let childDone = makePane(key: "mac:p-2", paneID: "p-2", name: "helper-done", state: .done, unreadDone: true, parentPaneKey: "mac:p-1")
+        let childWaiting = makePane(key: "mac:p-3", paneID: "p-3", name: "helper-confirm", state: .waiting, parentPaneKey: "mac:p-2", summary: "Allow rm?")
+        let peerWindow = makePane(key: "mac:p-4", paneID: "p-4", name: "peer-ios", state: .done, unreadDone: true, parentPaneKey: nil)
+
+        state.snapshots = [HostSnapshot(host: host, online: true, items: [parent, childDone, childWaiting, peerWindow])]
+
+        // Default: children folded under parent; peerWindow stays visible.
+        state.filter = .all
+        let allProj = state.projection
+        XCTAssertEqual(Set(allProj.filteredItems.map(\.id)), Set(["mac:p-1", "mac:p-4"]))
+        XCTAssertEqual(allProj.hiddenChildCount, 2)
+        // Parent summary includes grandchild transitively.
+        XCTAssertEqual(allProj.childSummaries["mac:p-1"]?.totalCount, 2)
+        XCTAssertEqual(allProj.childSummaries["mac:p-1"]?.waitingCount, 1)
+        XCTAssertEqual(allProj.childSummaries["mac:p-1"]?.doneCount, 1)
+
+        // Unread tab suppresses child's routine done, keeps peerWindow.
+        state.filter = .unread
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["mac:p-4"])
+
+        // Confirm tab ALWAYS surfaces waiting child agent!
+        state.filter = .waiting
+        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["mac:p-3"])
+
+        // StatusBarSummary suppresses child's done but surfaces waiting child.
+        state.filter = .all
+        let bar = StatusBarController.makeSummary(
+            from: state.projection,
+            hiddenStore: state.hiddenStore,
+            isMuted: false,
+            hideChildAgents: true
+        )
+        XCTAssertEqual(bar.waitingItems.map(\.key), ["mac:p-3"])
+        XCTAssertEqual(bar.unreadItems.map(\.key), ["mac:p-4"])
+        XCTAssertEqual(bar.workingItems.map(\.key), ["mac:p-1"])
+
+        // Toggling showChildAgents reveals all children.
+        state.showChildAgents = true
+        XCTAssertEqual(state.projection.filteredItems.count, 4)
+        XCTAssertEqual(state.projection.hiddenChildCount, 0)
+
+        // NotificationEvaluator suppresses routine child unreadDone while still alerting on child waiting.
+        var evaluator = NotificationEvaluator()
+        evaluator.prime(items: [
+            makePane(key: "mac:p-2", paneID: "p-2", name: "helper-done", state: .running, parentPaneKey: "mac:p-1"),
+            makePane(key: "mac:p-3", paneID: "p-3", name: "helper-confirm", state: .running, parentPaneKey: "mac:p-1"),
+        ])
+        let events = evaluator.evaluate(
+            items: [childDone, childWaiting],
+            isMuted: false,
+            activeKey: nil,
+            isAppActive: false,
+            hiddenKeys: [],
+            suppressedUnreadKeys: Set(["mac:p-2", "mac:p-3"])
+        )
+        XCTAssertEqual(events.map(\.itemKey), ["mac:p-3"])
+        XCTAssertEqual(events.first?.reason, .waiting)
+    }
+
+    func testChildSummaryCycleSafety() {
+        let a = makePane(key: "mac:a", paneID: "a", name: "a", state: .running, parentPaneKey: "mac:b")
+        let b = makePane(key: "mac:b", paneID: "b", name: "b", state: .waiting, parentPaneKey: "mac:a")
+        let summaries = AppState.buildChildSummaries(from: [a, b])
+        XCTAssertEqual(summaries["mac:a"]?.totalCount, 1)
+        XCTAssertEqual(summaries["mac:b"]?.totalCount, 1)
+    }
+
+    func testGraphLayoutDeduplicatesAndScopesAndHandlesCycles() {
+        let root = makePane(key: "mac:p-1", paneID: "p-1", name: "lead", state: .running)
+        let child = makePane(key: "mac:p-2", paneID: "p-2", name: "worker", state: .waiting, parentPaneKey: "mac:p-1")
+        let peer = makePane(key: "linux:p-3", hostID: "linux", paneID: "p-3", name: "ios", state: .done)
+        let unrelatedA = makePane(key: "mac:p-9", paneID: "p-9", name: "other-a", state: .idle)
+        let unrelatedB = makePane(key: "mac:p-10", paneID: "p-10", name: "other-b", state: .idle, parentPaneKey: "mac:p-9")
+
+        let edges = [
+            // Same pair as spawned child -> should merge headline onto spawned edge instead of duplicating.
+            AxonDispatchEdge(dispatchId: "d-spawn", senderPaneKey: "mac:p-1", targetPaneKey: "mac:p-2", headline: "Refactor parser", status: "delivered"),
+            // Cross-window peer dispatch -> dashed edge.
+            AxonDispatchEdge(dispatchId: "d-peer", senderPaneKey: "mac:p-1", targetPaneKey: "linux:p-3", headline: "Sync iOS", status: "delivered"),
+            // Cycle back-edge -> layout must terminate cleanly.
+            AxonDispatchEdge(dispatchId: "d-cycle", senderPaneKey: "linux:p-3", targetPaneKey: "mac:p-1", headline: "Reply check", status: "delivered"),
+        ]
+
+        let scoped = DispatchGraphLayout.build(
+            items: [root, child, peer, unrelatedA, unrelatedB],
+            dispatches: edges,
+            rootFocusKey: "mac:p-1"
+        )
+        XCTAssertEqual(Set(scoped.nodes.map(\.id)), Set(["mac:p-1", "mac:p-2", "linux:p-3"]))
+        XCTAssertEqual(scoped.edges.count, 3)
+        let spawnEdge = scoped.edges.first(where: { $0.fromKey == "mac:p-1" && $0.toKey == "mac:p-2" })
+        XCTAssertEqual(spawnEdge?.kind, .spawned)
+        XCTAssertEqual(spawnEdge?.headline, "Refactor parser")
+        let peerEdge = scoped.edges.first(where: { $0.fromKey == "mac:p-1" && $0.toKey == "linux:p-3" })
+        XCTAssertEqual(peerEdge?.kind, .dispatched)
+
+        let global = DispatchGraphLayout.build(
+            items: [root, child, peer, unrelatedA, unrelatedB],
+            dispatches: edges,
+            rootFocusKey: nil
+        )
+        XCTAssertEqual(global.nodes.count, 5)
+    }
+
+    func testFocusRouterBindingsForDispatchGraph() {
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: UInt16(kVK_ANSI_G), modifierFlags: [.command], charactersIgnoringModifiers: "g"), zone: .terminal),
+            .openDispatchGraph
+        )
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: UInt16(kVK_ANSI_D), modifierFlags: [], charactersIgnoringModifiers: "d"), zone: .sidebar),
+            .sidebarOpenDispatchGraph
+        )
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: UInt16(kVK_ANSI_H), modifierFlags: [], charactersIgnoringModifiers: "h"), zone: .overlay(.dispatchGraph)),
+            .overlayMoveLeft
+        )
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: UInt16(kVK_ANSI_L), modifierFlags: [], charactersIgnoringModifiers: "l"), zone: .overlay(.dispatchGraph)),
+            .overlayMoveRight
+        )
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: UInt16(kVK_ANSI_V), modifierFlags: [], charactersIgnoringModifiers: "v"), zone: .overlay(.dispatchGraph)),
+            .overlayPullSplit
+        )
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: UInt16(kVK_ANSI_R), modifierFlags: [], charactersIgnoringModifiers: "r"), zone: .overlay(.dispatchGraph)),
+            .overlayRefresh
+        )
+        XCTAssertEqual(
+            FocusRouter.route(KeyEventSnapshot(keyCode: UInt16(kVK_Escape), modifierFlags: [], charactersIgnoringModifiers: nil), zone: .overlay(.dispatchGraph)),
+            .overlayDismiss
+        )
+    }
+}

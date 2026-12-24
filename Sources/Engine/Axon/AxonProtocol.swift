@@ -305,13 +305,14 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var pinned: Bool
     public var persisted: Bool
     public var attached: Bool
+    public var parentPaneKey: String?
 
     enum CodingKeys: String, CodingKey {
         case key, backend, paneId, instanceId, session, windowId, windowIndex, windowName
         case paneIndex, windowPaneCount, panePid, paneTty, fgCommand, cwd, title
         case provider, state, unreadDone, doneRev, readThrough, hookMsg
         case displayName, dirName, summary, ctxPct, modelId, modelLabel, quotaText, quotaPct
-        case pinned, persisted, attached
+        case pinned, persisted, attached, parentPaneKey
     }
 
     public init(from decoder: any Decoder) throws {
@@ -348,6 +349,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         self.persisted = try c.decodeIfPresent(Bool.self, forKey: .persisted) ?? false
         self.attached = try c.decodeIfPresent(Bool.self, forKey: .attached) ?? false
+        self.parentPaneKey = try c.decodeIfPresent(String.self, forKey: .parentPaneKey)
     }
 
     public init(
@@ -382,7 +384,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         quotaPct: Int32 = -1,
         pinned: Bool = false,
         persisted: Bool = false,
-        attached: Bool = false
+        attached: Bool = false,
+        parentPaneKey: String? = nil
     ) {
         self.key = key
         self.backend = backend
@@ -416,6 +419,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.pinned = pinned
         self.persisted = persisted
         self.attached = attached
+        self.parentPaneKey = parentPaneKey
     }
 
     public var hostID: String {
@@ -469,7 +473,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             ctxPct: Int(ctxPct),
             screenHash: "",
             pinned: pinned,
-            persisted: persisted
+            persisted: persisted,
+            parentPaneKey: parentPaneKey
         )
     }
 }
@@ -663,9 +668,10 @@ public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
     public var persisted: Bool
     public var windowName: String
     public var session: String
+    public var parentPaneKey: String?
 
     enum CodingKeys: String, CodingKey {
-        case paneKey, displayName, pinned, persisted, windowName, session
+        case paneKey, displayName, pinned, persisted, windowName, session, parentPaneKey
     }
 
     public init(
@@ -674,7 +680,8 @@ public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
         pinned: Bool = false,
         persisted: Bool = false,
         windowName: String = "",
-        session: String = ""
+        session: String = "",
+        parentPaneKey: String? = nil
     ) {
         self.paneKey = paneKey
         self.displayName = displayName
@@ -682,6 +689,7 @@ public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
         self.persisted = persisted
         self.windowName = windowName
         self.session = session
+        self.parentPaneKey = parentPaneKey
     }
 
     public init(from decoder: any Decoder) throws {
@@ -692,6 +700,110 @@ public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
         self.persisted = try c.decodeIfPresent(Bool.self, forKey: .persisted) ?? false
         self.windowName = try c.decodeIfPresent(String.self, forKey: .windowName) ?? ""
         self.session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+        self.parentPaneKey = try c.decodeIfPresent(String.self, forKey: .parentPaneKey)
+    }
+}
+
+public struct AxonDispatchEdge: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { dispatchId }
+    public var dispatchId: String
+    public var senderNodeId: String
+    public var senderPaneKey: String
+    public var targetPaneKey: String
+    public var headline: String
+    public var channelId: String
+    public var round: Int
+    public var status: String
+    public var watchClosed: Bool
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case dispatchId, senderNodeId, senderPaneKey, targetPaneKey
+        case headline, channelId, round, status, watchClosed, createdAt, updatedAt
+    }
+
+    public init(
+        dispatchId: String,
+        senderNodeId: String = "",
+        senderPaneKey: String = "",
+        targetPaneKey: String = "",
+        headline: String = "",
+        channelId: String = "",
+        round: Int = 0,
+        status: String = "",
+        watchClosed: Bool = false,
+        createdAt: String = "",
+        updatedAt: String = ""
+    ) {
+        self.dispatchId = dispatchId
+        self.senderNodeId = senderNodeId
+        self.senderPaneKey = senderPaneKey
+        self.targetPaneKey = targetPaneKey
+        self.headline = headline
+        self.channelId = channelId
+        self.round = round
+        self.status = status
+        self.watchClosed = watchClosed
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.dispatchId = try c.decode(String.self, forKey: .dispatchId)
+        self.senderNodeId = try c.decodeIfPresent(String.self, forKey: .senderNodeId) ?? ""
+        self.senderPaneKey = try c.decodeIfPresent(String.self, forKey: .senderPaneKey) ?? ""
+        self.targetPaneKey = try c.decodeIfPresent(String.self, forKey: .targetPaneKey) ?? ""
+        self.headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? ""
+        self.channelId = try c.decodeIfPresent(String.self, forKey: .channelId) ?? ""
+        self.round = try c.decodeIfPresent(Int.self, forKey: .round) ?? 0
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        self.watchClosed = try c.decodeIfPresent(Bool.self, forKey: .watchClosed) ?? false
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        self.updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+
+    public var isInternalReply: Bool {
+        dispatchId.hasPrefix("reply-")
+    }
+
+    public var isActive: Bool {
+        if watchClosed { return false }
+        let lowered = status.lowercased()
+        return lowered != "failed" && lowered != "cancelled" && lowered != "expired"
+    }
+
+    public func merged(with incoming: AxonDispatchEdge) -> AxonDispatchEdge {
+        AxonDispatchEdge(
+            dispatchId: dispatchId,
+            senderNodeId: !incoming.senderNodeId.isEmpty ? incoming.senderNodeId : senderNodeId,
+            senderPaneKey: !incoming.senderPaneKey.isEmpty ? incoming.senderPaneKey : senderPaneKey,
+            targetPaneKey: !incoming.targetPaneKey.isEmpty ? incoming.targetPaneKey : targetPaneKey,
+            headline: !incoming.headline.isEmpty ? incoming.headline : headline,
+            channelId: !incoming.channelId.isEmpty ? incoming.channelId : channelId,
+            round: max(round, incoming.round),
+            status: !incoming.status.isEmpty ? incoming.status : status,
+            watchClosed: watchClosed || incoming.watchClosed,
+            createdAt: {
+                if createdAt.isEmpty { return incoming.createdAt }
+                if incoming.createdAt.isEmpty { return createdAt }
+                return min(createdAt, incoming.createdAt)
+            }(),
+            updatedAt: {
+                if updatedAt.isEmpty { return incoming.updatedAt }
+                if incoming.updatedAt.isEmpty { return updatedAt }
+                return max(updatedAt, incoming.updatedAt)
+            }()
+        )
+    }
+}
+
+public struct AxonDispatchesResponse: Codable, Sendable, Equatable {
+    public var dispatches: [AxonDispatchEdge]
+
+    public init(dispatches: [AxonDispatchEdge] = []) {
+        self.dispatches = dispatches
     }
 }
 
@@ -1381,6 +1493,24 @@ public struct AxonTopologyProjector: Sendable {
     public private(set) var sessionsByKey: [String: AxonSessionSummary] = [:]
     public private(set) var windowsByKey: [String: AxonWindowSummary] = [:]
     public private(set) var panesByKey: [String: AxonPaneSummary] = [:]
+    public private(set) var dispatchesByID: [String: AxonDispatchEdge] = [:]
+
+    public var dispatchEdges: [AxonDispatchEdge] {
+        dispatchesByID.values
+            .filter { !$0.isInternalReply }
+            .sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+                return lhs.dispatchId > rhs.dispatchId
+            }
+    }
+
+    public mutating func replaceDispatches(_ edges: [AxonDispatchEdge]) {
+        dispatchesByID.removeAll(keepingCapacity: true)
+        for edge in edges where !edge.isInternalReply {
+            dispatchesByID[edge.dispatchId] = edge
+        }
+    }
 
     public init() {}
 
@@ -1506,10 +1636,22 @@ public struct AxonTopologyProjector: Sendable {
             pane.persisted = payload.persisted
             pane.windowName = payload.windowName
             pane.session = payload.session
+            if let parent = payload.parentPaneKey {
+                pane.parentPaneKey = parent.isEmpty ? nil : parent
+            }
             panesByKey[payload.paneKey] = pane
             if !payload.windowName.isEmpty {
                 let winKey = "\(pane.hostID):\(pane.windowId)"
                 windowsByKey[winKey]?.windowName = payload.windowName
+            }
+        case "dispatch.status":
+            guard let edge = try? event.payload.decode(AxonDispatchEdge.self),
+                  !edge.isInternalReply
+            else { return false }
+            if let existing = dispatchesByID[edge.dispatchId] {
+                dispatchesByID[edge.dispatchId] = existing.merged(with: edge)
+            } else {
+                dispatchesByID[edge.dispatchId] = edge
             }
         case "window.renamed":
             guard let payload = try? event.payload.decode(AxonWindowRenamedEvent.self) else { return false }

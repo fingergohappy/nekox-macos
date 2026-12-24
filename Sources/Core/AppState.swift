@@ -98,6 +98,22 @@ public struct StatusGroup: Sendable, Equatable, Identifiable {
     public let items: [ProjectedItem]
 }
 
+public struct ChildAgentSummary: Sendable, Equatable {
+    public let totalCount: Int
+    public let runningCount: Int
+    public let waitingCount: Int
+    public let doneCount: Int
+
+    public var hasWaiting: Bool { waitingCount > 0 }
+
+    public init(totalCount: Int, runningCount: Int, waitingCount: Int, doneCount: Int) {
+        self.totalCount = totalCount
+        self.runningCount = runningCount
+        self.waitingCount = waitingCount
+        self.doneCount = doneCount
+    }
+}
+
 public struct SidebarProjection: Sendable, Equatable {
     public let allItems: [AgentItem]
     public let filteredItems: [ProjectedItem]
@@ -108,9 +124,37 @@ public struct SidebarProjection: Sendable, Equatable {
     public let statusGroups: [StatusGroup]
     public let hasWaitingUnread: Bool
     public let hiddenItemCount: Int
+    public let childSummaries: [String: ChildAgentSummary]
+    public let hiddenChildCount: Int
 
     public var attentionCount: Int {
         unreadItems.count
+    }
+
+    public init(
+        allItems: [AgentItem],
+        filteredItems: [ProjectedItem],
+        visibleItems: [ProjectedItem],
+        pinnedItems: [ProjectedItem],
+        unreadItems: [ProjectedItem],
+        hostGroups: [HostGroup],
+        statusGroups: [StatusGroup],
+        hasWaitingUnread: Bool,
+        hiddenItemCount: Int,
+        childSummaries: [String: ChildAgentSummary] = [:],
+        hiddenChildCount: Int = 0
+    ) {
+        self.allItems = allItems
+        self.filteredItems = filteredItems
+        self.visibleItems = visibleItems
+        self.pinnedItems = pinnedItems
+        self.unreadItems = unreadItems
+        self.hostGroups = hostGroups
+        self.statusGroups = statusGroups
+        self.hasWaitingUnread = hasWaitingUnread
+        self.hiddenItemCount = hiddenItemCount
+        self.childSummaries = childSummaries
+        self.hiddenChildCount = hiddenChildCount
     }
 }
 
@@ -133,7 +177,9 @@ public final class AppState {
     public var showBareShells: Bool
     public var searchQuery: String = ""
     public var peekHidden: Bool = false
+    public var showChildAgents: Bool = false
     public var notificationsMuted: Bool
+    public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
 
     public var activeKey: String = ""
@@ -147,6 +193,9 @@ public final class AppState {
 
     @ObservationIgnored
     public var onSnapshotsUpdated: (@MainActor ([HostSnapshot]) -> Void)?
+
+    @ObservationIgnored
+    public var onDispatchesUpdated: (@MainActor ([AxonDispatchEdge]) -> Void)?
 
     @ObservationIgnored
     public var axonPinPatchHandler: (@Sendable (String, Bool) async throws -> Void)?
@@ -184,6 +233,11 @@ public final class AppState {
                         self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
                     }
                 }
+                await client.setOnDispatchesUpdate { [weak self] edges in
+                    Task { @MainActor [weak self] in
+                        self?.applyAxonDispatches(edges)
+                    }
+                }
             }
         }
     }
@@ -192,6 +246,61 @@ public final class AppState {
         axonSnapshots = nextAxon
         axonWindowsByKey = windows
         rebuildMergedSnapshots()
+    }
+
+    public func applyAxonDispatches(_ edges: [AxonDispatchEdge]) {
+        dispatchEdges = edges
+        onDispatchesUpdated?(edges)
+    }
+
+    public static func buildChildSummaries(from items: [AgentItem]) -> [String: ChildAgentSummary] {
+        var childrenByParent: [String: [AgentItem]] = [:]
+        for item in items where item.isSpawnedChildAgent {
+            guard let parent = item.parentPaneKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !parent.isEmpty,
+                  parent != item.key
+            else { continue }
+            childrenByParent[parent, default: []].append(item)
+        }
+        guard !childrenByParent.isEmpty else { return [:] }
+
+        var summaries: [String: ChildAgentSummary] = [:]
+        summaries.reserveCapacity(childrenByParent.count)
+
+        for parentKey in childrenByParent.keys {
+            var visited = Set<String>([parentKey])
+            var queue: [AgentItem] = childrenByParent[parentKey] ?? []
+            var total = 0
+            var running = 0
+            var waiting = 0
+            var done = 0
+            var idx = 0
+            while idx < queue.count {
+                let child = queue[idx]
+                idx += 1
+                guard visited.insert(child.key).inserted else { continue }
+                total += 1
+                if child.isWaitingForConfirmation {
+                    waiting += 1
+                } else if child.state == .running {
+                    running += 1
+                } else if child.isUnreadCompletion {
+                    done += 1
+                }
+                if let grandChildren = childrenByParent[child.key] {
+                    queue.append(contentsOf: grandChildren)
+                }
+            }
+            if total > 0 {
+                summaries[parentKey] = ChildAgentSummary(
+                    totalCount: total,
+                    runningCount: running,
+                    waitingCount: waiting,
+                    doneCount: done
+                )
+            }
+        }
+        return summaries
     }
 
     public func reconfigureAxon() {
@@ -216,6 +325,11 @@ public final class AppState {
             await client.setOnUpdate { [weak self] nextSnapshots, nextWindows in
                 Task { @MainActor [weak self] in
                     self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
+                }
+            }
+            await client.setOnDispatchesUpdate { [weak self] edges in
+                Task { @MainActor [weak self] in
+                    self?.applyAxonDispatches(edges)
                 }
             }
             await client.startEventStream()
@@ -431,9 +545,12 @@ public final class AppState {
             uniqueKeysWithValues: config.hosts.enumerated().map { ($1.id, $0) }
         )
 
+        let childSummaries = Self.buildChildSummaries(from: allItems)
+
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         decorated.reserveCapacity(allItems.count)
         var hiddenItemCount = 0
+        var hiddenChildCount = 0
 
         for item in allItems {
             if filter != .shells && !showBareShells && !item.provider.isAgent {
@@ -451,6 +568,17 @@ public final class AppState {
             }
             if isHidden && !peekHidden {
                 continue
+            }
+            let isFoldedChild = item.isSpawnedChildAgent && !showChildAgents && !peekHidden
+            if isFoldedChild && !isHidden {
+                hiddenChildCount += 1
+            }
+            if isFoldedChild {
+                // Always surface spawned children waiting for user confirmation in the Confirm tab.
+                let surfaceForConfirmation = (filter == .waiting && item.isWaitingForConfirmation)
+                if !surfaceForConfirmation {
+                    continue
+                }
             }
             if !filter.matches(item) {
                 continue
@@ -484,8 +612,13 @@ public final class AppState {
             }
         }
 
+        let showChildren = self.showChildAgents
         let isUnreadEntry: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> Bool = { entry in
-            entry.hiddenReason == nil && entry.item.needsAttention
+            guard entry.hiddenReason == nil, entry.item.needsAttention else { return false }
+            if entry.item.isSpawnedChildAgent && !showChildren && !entry.item.isWaitingForConfirmation {
+                return false
+            }
+            return true
         }
 
         var pinnedItems: [ProjectedItem] = []
@@ -566,7 +699,9 @@ public final class AppState {
                 hostGroups: [],
                 statusGroups: groups,
                 hasWaitingUnread: hasWaitingUnread,
-                hiddenItemCount: hiddenItemCount
+                hiddenItemCount: hiddenItemCount,
+                childSummaries: childSummaries,
+                hiddenChildCount: hiddenChildCount
             )
         }
 
@@ -717,7 +852,9 @@ public final class AppState {
             hostGroups: hostGroups,
             statusGroups: [],
             hasWaitingUnread: hasWaitingUnread,
-            hiddenItemCount: hiddenItemCount
+            hiddenItemCount: hiddenItemCount,
+            childSummaries: childSummaries,
+            hiddenChildCount: hiddenChildCount
         )
     }
 
