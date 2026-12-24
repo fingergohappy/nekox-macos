@@ -1428,25 +1428,14 @@ public final class TabSurfacePool {
             return
         }
         let paneCommands = TmuxLayoutParser.paneResizeCommands(root: layout.root, leafSizes: leafSizes)
-        let shouldRehydrate = tab.needsPostSplitRehydrate
-        if shouldRehydrate {
-            tab.needsPostSplitRehydrate = false
-        }
-        let slotsToRehydrate = shouldRehydrate ? tab.tmuxPaneSlots.values.compactMap { $0 as? TmuxCCSlot } : []
-        Task { @MainActor [weak self] in
+        tab.needsPostSplitRehydrate = false
+        Task {
             await connection.setSplitWindowLayoutSize(
                 windowID: winID,
                 columns: agg.columns,
                 rows: agg.rows,
                 paneResizeCommands: paneCommands
             )
-            guard !slotsToRehydrate.isEmpty else { return }
-            try? await Task.sleep(for: .milliseconds(180))
-            guard let self, let tab = self.tabs.first(where: { $0.id == tabID }) else { return }
-            let liveIDs = Set(tab.tmuxPaneSlots.values.map(\.id))
-            for paneSlot in slotsToRehydrate where liveIDs.contains(paneSlot.id) {
-                await paneSlot.rehydrate()
-            }
         }
     }
 

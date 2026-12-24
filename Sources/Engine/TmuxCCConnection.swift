@@ -415,13 +415,19 @@ public actor TmuxCCConnection {
     private final class PendingCommand {
         let id = UUID()
         let command: String
-        var continuation: CheckedContinuation<String, Error>?
+        var clearHydrationBufferFor: (tokenID: UUID, generation: UInt64)?
+        var onComplete: ((Result<String, Error>) -> Void)?
         var timeoutTask: Task<Void, Never>?
         var timedOut = false
 
-        init(command: String, continuation: CheckedContinuation<String, Error>?) {
+        init(
+            command: String,
+            clearHydrationBufferFor: (tokenID: UUID, generation: UInt64)? = nil,
+            onComplete: ((Result<String, Error>) -> Void)?
+        ) {
             self.command = command
-            self.continuation = continuation
+            self.clearHydrationBufferFor = clearHydrationBufferFor
+            self.onComplete = onComplete
         }
     }
 
@@ -431,6 +437,7 @@ public actor TmuxCCConnection {
         let onPauseChange: (@Sendable (Bool) -> Void)?
         let onConnectionStateChange: (@Sendable (CCConnectionState) -> Void)?
         var isHydrating: Bool
+        var hydrationGeneration: UInt64 = 0
         var bufferedChunks: [Data]
         var passthroughUnwrapper = TmuxPassthroughUnwrapper()
     }
@@ -567,7 +574,9 @@ public actor TmuxCCConnection {
         }
 
         return try await withCheckedThrowingContinuation { continuation in
-            let entry = PendingCommand(command: cleanCmd, continuation: continuation)
+            let entry = PendingCommand(command: cleanCmd) { result in
+                continuation.resume(with: result)
+            }
             let entryID = entry.id
             if timeout > 0 {
                 entry.timeoutTask = Task { [weak self] in
@@ -581,6 +590,99 @@ public actor TmuxCCConnection {
             }
             pendingCommands.append(entry)
             currentTransport.write(Data((cleanCmd + "\n").utf8))
+        }
+    }
+
+    /// Writes two commands in a single buffer so `tmux -C` executes them back-to-back on its
+    /// single-threaded event loop with zero interleaved PTY output between snapshot and cursor query.
+    private func sendCommandPair(
+        _ first: String,
+        _ second: String,
+        clearBufferOnSecond: (tokenID: UUID, generation: UInt64)? = nil,
+        timeout: TimeInterval = 5.0
+    ) async throws -> (String, String) {
+        let cleanFirst = first.trimmingCharacters(in: .newlines)
+        let cleanSecond = second.trimmingCharacters(in: .newlines)
+        guard let currentTransport = transport else {
+            throw TmuxCCError.notConnected
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            var firstValue: String?
+            var secondValue: String?
+            var finished = false
+            var firstEntryRef: PendingCommand?
+            var secondEntryRef: PendingCommand?
+
+            func cancelTimeouts() {
+                firstEntryRef?.timeoutTask?.cancel()
+                firstEntryRef?.timeoutTask = nil
+                secondEntryRef?.timeoutTask?.cancel()
+                secondEntryRef?.timeoutTask = nil
+            }
+
+            func finishFailure(_ error: Error) {
+                guard !finished else { return }
+                finished = true
+                cancelTimeouts()
+                continuation.resume(throwing: error)
+            }
+
+            func finishIfReady() {
+                guard !finished, let a = firstValue, let b = secondValue else { return }
+                finished = true
+                cancelTimeouts()
+                continuation.resume(returning: (a, b))
+            }
+
+            let firstEntry = PendingCommand(command: cleanFirst) { result in
+                switch result {
+                case let .success(text):
+                    firstValue = text
+                    finishIfReady()
+                case let .failure(error):
+                    finishFailure(error)
+                }
+            }
+            let secondEntry = PendingCommand(
+                command: cleanSecond,
+                clearHydrationBufferFor: clearBufferOnSecond
+            ) { result in
+                switch result {
+                case let .success(text):
+                    secondValue = text
+                    finishIfReady()
+                case let .failure(error):
+                    finishFailure(error)
+                }
+            }
+            firstEntryRef = firstEntry
+            secondEntryRef = secondEntry
+
+            if timeout > 0 {
+                let firstID = firstEntry.id
+                let secondID = secondEntry.id
+                firstEntry.timeoutTask = Task { [weak self] in
+                    do {
+                        try await Task.sleep(for: .milliseconds(max(1, Int(timeout * 1000))))
+                    } catch {
+                        return
+                    }
+                    await self?.expirePendingCommand(id: firstID, timeout: timeout)
+                }
+                secondEntry.timeoutTask = Task { [weak self] in
+                    do {
+                        try await Task.sleep(for: .milliseconds(max(1, Int(timeout * 1000))))
+                    } catch {
+                        return
+                    }
+                    await self?.expirePendingCommand(id: secondID, timeout: timeout)
+                }
+            }
+
+            pendingCommands.append(firstEntry)
+            pendingCommands.append(secondEntry)
+            currentTransport.write(Data((cleanFirst + "\n" + cleanSecond + "\n").utf8))
         }
     }
 
@@ -609,12 +711,14 @@ public actor TmuxCCConnection {
         }
 
         let token = PaneSubscriptionToken(paneID: paneID)
+        let initialGeneration: UInt64 = hydrate ? 1 : 0
         subscribers[token.id] = PaneSubscriber(
             token: token,
             onOutput: onOutput,
             onPauseChange: onPauseChange,
             onConnectionStateChange: onConnectionStateChange,
             isHydrating: hydrate,
+            hydrationGeneration: initialGeneration,
             bufferedChunks: []
         )
 
@@ -624,7 +728,12 @@ public actor TmuxCCConnection {
         }
 
         if hydrate {
-            await hydrateSubscriber(tokenID: token.id, paneID: paneID, initialViewport: initialViewport)
+            await hydrateSubscriber(
+                tokenID: token.id,
+                paneID: paneID,
+                initialViewport: initialViewport,
+                generation: initialGeneration
+            )
         } else if state == .connected {
             if let metaRaw = try? await sendCommand(
                 "display-message -p -t \(paneID) \"#{window_id}\"",
@@ -642,10 +751,12 @@ public actor TmuxCCConnection {
 
     public func rehydrate(token: PaneSubscriptionToken) async {
         guard state == .connected, var sub = subscribers[token.id] else { return }
+        sub.hydrationGeneration &+= 1
+        let gen = sub.hydrationGeneration
         sub.isHydrating = true
         sub.bufferedChunks.removeAll(keepingCapacity: false)
         subscribers[token.id] = sub
-        await hydrateSubscriber(tokenID: token.id, paneID: token.paneID, initialViewport: nil)
+        await hydrateSubscriber(tokenID: token.id, paneID: token.paneID, initialViewport: nil, generation: gen)
     }
 
     private struct PaneHydrationMeta {
@@ -661,23 +772,17 @@ public actor TmuxCCConnection {
         var alternateOn: Bool
     }
 
-    private func fetchHydrationMeta(paneID: String) async -> PaneHydrationMeta? {
-        guard state == .connected else { return nil }
-        guard let metaRaw = try? await sendCommand(
-            "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag} #{alternate_on} #{pane_width} #{window_width} #{window_height} #{window_panes}\"",
-            timeout: 2.0
-        ) else {
-            return nil
-        }
+    private static func hydrationMetaCommand(for paneID: String) -> String {
+        "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag} #{alternate_on} #{pane_width} #{window_width} #{window_height} #{window_panes}\""
+    }
+
+    private static func parseHydrationMeta(_ metaRaw: String) -> PaneHydrationMeta? {
         let parts = metaRaw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: { $0 == " " || $0 == "\t" })
         guard let first = parts.first else { return nil }
         let winID = String(first)
         let validWinID = DiscoveryScripts.isValidWindowID(winID) ? winID : nil
-        if let validWinID {
-            paneToWindowID[paneID] = validWinID
-        }
         guard parts.count >= 5,
               let cx = Int(parts[1]),
               let cy = Int(parts[2]),
@@ -705,6 +810,21 @@ public actor TmuxCCConnection {
         )
     }
 
+    private func fetchHydrationMeta(paneID: String) async -> PaneHydrationMeta? {
+        guard state == .connected else { return nil }
+        guard let metaRaw = try? await sendCommand(
+            Self.hydrationMetaCommand(for: paneID),
+            timeout: 2.0
+        ) else {
+            return nil
+        }
+        let parsed = Self.parseHydrationMeta(metaRaw)
+        if let validWinID = parsed?.windowID {
+            paneToWindowID[paneID] = validWinID
+        }
+        return parsed
+    }
+
     private func wrapSynchronizedFrame(_ payload: Data) -> Data {
         guard !payload.isEmpty else { return payload }
         let begin = Data("\u{1B}[?2026h".utf8)
@@ -716,10 +836,40 @@ public actor TmuxCCConnection {
         return wrapped
     }
 
+    private static func formatSnapshotPayload(
+        rawSnapshot: String,
+        meta: PaneHydrationMeta?,
+        alternateOn: Bool
+    ) -> Data {
+        if alternateOn, let meta {
+            return TmuxCCParser.formatAlternateScreenHydrationOutput(
+                rawSnapshot,
+                cursorX: meta.cursorX,
+                cursorY: meta.cursorY,
+                paneHeight: meta.paneHeight,
+                cursorVisible: meta.cursorVisible
+            )
+        }
+        var buffer = Data("\u{1B}[?1049l\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8)
+        if let meta {
+            buffer.append(TmuxCCParser.formatHydrationOutput(
+                rawSnapshot,
+                cursorX: meta.cursorX,
+                cursorY: meta.cursorY,
+                paneHeight: meta.paneHeight,
+                cursorVisible: meta.cursorVisible
+            ))
+        } else {
+            buffer.append(TmuxCCParser.formatHydrationOutput(rawSnapshot))
+        }
+        return buffer
+    }
+
     private func hydrateSubscriber(
         tokenID: UUID,
         paneID: String,
-        initialViewport: (columns: Int, rows: Int)?
+        initialViewport: (columns: Int, rows: Int)?,
+        generation: UInt64
     ) async {
         var meta = await fetchHydrationMeta(paneID: paneID)
 
@@ -738,8 +888,7 @@ public actor TmuxCCConnection {
                 if let refreshed = await fetchHydrationMeta(paneID: paneID) {
                     meta = refreshed
                 }
-                // Drop pre-capture SIGWINCH redraw chunks so they aren't replayed on top of the post-resize snapshot.
-                if var sub = subscribers[tokenID] {
+                if var sub = subscribers[tokenID], sub.hydrationGeneration == generation {
                     sub.bufferedChunks.removeAll(keepingCapacity: true)
                     subscribers[tokenID] = sub
                 }
@@ -749,61 +898,70 @@ public actor TmuxCCConnection {
             }
         }
 
-        let alternateOn = meta?.alternateOn ?? false
+        let assumedAlternateOn = meta?.alternateOn ?? false
+        let metaCmd = Self.hydrationMetaCommand(for: paneID)
 
         do {
-            let hydratedData: Data
-            if alternateOn, let meta {
-                let rawSnapshot = try await sendCommand(
-                    "capture-pane -e -p -t \(paneID)",
-                    timeout: handshakeTimeout
-                )
-                hydratedData = TmuxCCParser.formatAlternateScreenHydrationOutput(
-                    rawSnapshot,
-                    cursorX: meta.cursorX,
-                    cursorY: meta.cursorY,
-                    paneHeight: meta.paneHeight,
-                    cursorVisible: meta.cursorVisible
-                )
-            } else {
-                let rawSnapshot = try await sendCommand(
-                    "capture-pane -e -p -S -300 -t \(paneID)",
-                    timeout: handshakeTimeout
-                )
-                var buffer = Data("\u{1B}[?1049l\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8)
-                if let meta {
-                    buffer.append(TmuxCCParser.formatHydrationOutput(
-                        rawSnapshot,
-                        cursorX: meta.cursorX,
-                        cursorY: meta.cursorY,
-                        paneHeight: meta.paneHeight,
-                        cursorVisible: meta.cursorVisible
-                    ))
-                } else {
-                    buffer.append(TmuxCCParser.formatHydrationOutput(rawSnapshot))
-                }
-                hydratedData = buffer
+            var captureCmd = assumedAlternateOn
+                ? "capture-pane -e -p -t \(paneID)"
+                : "capture-pane -e -p -S -300 -t \(paneID)"
+            var (rawSnapshot, metaRaw) = try await sendCommandPair(
+                captureCmd,
+                metaCmd,
+                clearBufferOnSecond: (tokenID: tokenID, generation: generation),
+                timeout: handshakeTimeout
+            )
+            var postMeta = Self.parseHydrationMeta(metaRaw)
+            if let validWinID = postMeta?.windowID {
+                paneToWindowID[paneID] = validWinID
             }
-            flushHydration(tokenID: tokenID, snapshot: wrapSynchronizedFrame(hydratedData))
-        } catch {
-            // Retry once with a lightweight visible-only capture so a slow scrollback capture
-            // never leaves a blank screen with only the statusline.
-            if let fallbackRaw = try? await sendCommand("capture-pane -e -p -t \(paneID)", timeout: 3.0) {
-                var buffer = Data("\u{1B}[?1049l\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8)
-                if let meta {
-                    buffer.append(TmuxCCParser.formatHydrationOutput(
-                        fallbackRaw,
-                        cursorX: meta.cursorX,
-                        cursorY: meta.cursorY,
-                        paneHeight: meta.paneHeight,
-                        cursorVisible: meta.cursorVisible
-                    ))
-                } else {
-                    buffer.append(TmuxCCParser.formatHydrationOutput(fallbackRaw))
+
+            // If the pane switched between main/alternate screen during the split race, recapture once atomically.
+            if let resolvedAlt = postMeta?.alternateOn, resolvedAlt != assumedAlternateOn {
+                captureCmd = resolvedAlt
+                    ? "capture-pane -e -p -t \(paneID)"
+                    : "capture-pane -e -p -S -300 -t \(paneID)"
+                (rawSnapshot, metaRaw) = try await sendCommandPair(
+                    captureCmd,
+                    metaCmd,
+                    clearBufferOnSecond: (tokenID: tokenID, generation: generation),
+                    timeout: handshakeTimeout
+                )
+                postMeta = Self.parseHydrationMeta(metaRaw)
+                if let validWinID = postMeta?.windowID {
+                    paneToWindowID[paneID] = validWinID
                 }
-                flushHydration(tokenID: tokenID, snapshot: wrapSynchronizedFrame(buffer))
+            }
+
+            let resolvedMeta = postMeta ?? meta
+            let resolvedAlt = resolvedMeta?.alternateOn ?? assumedAlternateOn
+            let hydratedData = Self.formatSnapshotPayload(
+                rawSnapshot: rawSnapshot,
+                meta: resolvedMeta,
+                alternateOn: resolvedAlt
+            )
+            flushHydration(tokenID: tokenID, generation: generation, snapshot: wrapSynchronizedFrame(hydratedData))
+        } catch {
+            // Retry once with a lightweight visible-only atomic capture so a slow scrollback capture
+            // never leaves a blank screen with only the statusline.
+            if let (fallbackRaw, fallbackMetaRaw) = try? await sendCommandPair(
+                "capture-pane -e -p -t \(paneID)",
+                metaCmd,
+                clearBufferOnSecond: (tokenID: tokenID, generation: generation),
+                timeout: 3.0
+            ) {
+                let fallbackMeta = Self.parseHydrationMeta(fallbackMetaRaw) ?? meta
+                if let validWinID = fallbackMeta?.windowID {
+                    paneToWindowID[paneID] = validWinID
+                }
+                let buffer = Self.formatSnapshotPayload(
+                    rawSnapshot: fallbackRaw,
+                    meta: fallbackMeta,
+                    alternateOn: fallbackMeta?.alternateOn ?? false
+                )
+                flushHydration(tokenID: tokenID, generation: generation, snapshot: wrapSynchronizedFrame(buffer))
             } else {
-                flushHydration(tokenID: tokenID, snapshot: Data())
+                flushHydration(tokenID: tokenID, generation: generation, snapshot: Data())
             }
         }
     }
@@ -894,12 +1052,13 @@ public actor TmuxCCConnection {
         pendingResizeTasks[key]?.cancel()
         pendingResizeTasks.removeValue(forKey: key)
         lastWindowSizes[key] = (cols, rws)
+        lastSplitSpecs.removeValue(forKey: key)
+        lastSentSplitSpecs.removeValue(forKey: key)
 
         guard transport != nil, state == .connected else { return }
 
         lastResizeSentAt[key] = .now
         lastSentWindowSizes[key] = (cols, rws)
-        lastSentSplitSpecs.removeValue(forKey: key)
 
         let cmd = validWinID.map { "refresh-client -C \($0):\(cols)x\(rws)" }
             ?? "refresh-client -C \(cols)x\(rws)"
@@ -912,6 +1071,8 @@ public actor TmuxCCConnection {
         let validWinID = windowID.flatMap { DiscoveryScripts.isValidWindowID($0) ? $0 : nil }
         let key = validWinID ?? "__client__"
         lastWindowSizes[key] = (cols, rws)
+        lastSplitSpecs.removeValue(forKey: key)
+        lastSentSplitSpecs.removeValue(forKey: key)
 
         guard transport != nil, state == .connected else { return }
 
@@ -1123,7 +1284,7 @@ public actor TmuxCCConnection {
 
     private func enqueueFireAndForget(_ command: String) {
         guard let currentTransport = transport else { return }
-        pendingCommands.append(PendingCommand(command: command, continuation: nil))
+        pendingCommands.append(PendingCommand(command: command, onComplete: nil))
         currentTransport.write(Data((command + "\n").utf8))
     }
 
@@ -1146,6 +1307,7 @@ public actor TmuxCCConnection {
         guard transport != nil else { return }
         lastResizeSentAt[key] = .now
         lastSentWindowSizes[key] = (columns, rows)
+        lastSplitSpecs.removeValue(forKey: key)
         lastSentSplitSpecs.removeValue(forKey: key)
         if let windowID, DiscoveryScripts.isValidWindowID(windowID) {
             enqueueFireAndForget("refresh-client -C \(windowID):\(columns)x\(rows)")
@@ -1201,15 +1363,26 @@ public actor TmuxCCConnection {
             let entry = pendingCommands.removeFirst()
             entry.timeoutTask?.cancel()
             entry.timeoutTask = nil
-            guard !entry.timedOut, let continuation = entry.continuation else { return }
-            entry.continuation = nil
+            // Clear pre-capture buffered %output synchronously on the parser loop right at the
+            // atomic capture/meta boundary so chunks arriving AFTER %end (even in the same read)
+            // are preserved while pre-capture output already baked into the snapshot is dropped.
+            if !response.isError,
+               let target = entry.clearHydrationBufferFor,
+               var sub = subscribers[target.tokenID],
+               sub.hydrationGeneration == target.generation
+            {
+                sub.bufferedChunks.removeAll(keepingCapacity: true)
+                subscribers[target.tokenID] = sub
+            }
+            guard !entry.timedOut, let onComplete = entry.onComplete else { return }
+            entry.onComplete = nil
             if response.isError {
-                continuation.resume(throwing: TmuxCCError.commandFailed(
+                onComplete(.failure(TmuxCCError.commandFailed(
                     command: entry.command,
                     message: response.text
-                ))
+                )))
             } else {
-                continuation.resume(returning: response.text)
+                onComplete(.success(response.text))
             }
 
         case let .output(paneID, data):
@@ -1299,8 +1472,8 @@ public actor TmuxCCConnection {
         }
     }
 
-    private func flushHydration(tokenID: UUID, snapshot: Data) {
-        guard var sub = subscribers[tokenID] else { return }
+    private func flushHydration(tokenID: UUID, generation: UInt64, snapshot: Data) {
+        guard var sub = subscribers[tokenID], sub.hydrationGeneration == generation else { return }
         let pending = sub.bufferedChunks
         sub.bufferedChunks.removeAll(keepingCapacity: false)
         sub.isHydrating = false
@@ -1345,12 +1518,12 @@ public actor TmuxCCConnection {
     private func expirePendingCommand(id: UUID, timeout: TimeInterval) {
         guard let idx = pendingCommands.firstIndex(where: { $0.id == id }) else { return }
         let entry = pendingCommands[idx]
-        guard !entry.timedOut, let continuation = entry.continuation else { return }
+        guard !entry.timedOut, let onComplete = entry.onComplete else { return }
         // Keep a tombstone in `pendingCommands` so later `%end` frames stay FIFO-aligned.
         entry.timedOut = true
         entry.timeoutTask = nil
-        entry.continuation = nil
-        continuation.resume(throwing: TmuxCCError.commandTimedOut(command: entry.command, timeout: timeout))
+        entry.onComplete = nil
+        onComplete(.failure(TmuxCCError.commandTimedOut(command: entry.command, timeout: timeout)))
     }
 
     private func failAllPendingCommands(with error: Error) {
@@ -1359,11 +1532,54 @@ public actor TmuxCCConnection {
         for entry in pending {
             entry.timeoutTask?.cancel()
             entry.timeoutTask = nil
-            if !entry.timedOut, let cont = entry.continuation {
-                entry.continuation = nil
-                cont.resume(throwing: error)
+            if !entry.timedOut, let onComplete = entry.onComplete {
+                entry.onComplete = nil
+                onComplete(.failure(error))
             }
         }
+    }
+
+    // MARK: - Internal Test Hooks
+
+    func testRegisterHydratingSubscriber(
+        paneID: String,
+        generation: UInt64,
+        onOutput: @escaping @Sendable (Data) -> Void
+    ) -> PaneSubscriptionToken {
+        let token = PaneSubscriptionToken(paneID: paneID)
+        subscribers[token.id] = PaneSubscriber(
+            token: token,
+            onOutput: onOutput,
+            onPauseChange: nil,
+            onConnectionStateChange: nil,
+            isHydrating: true,
+            hydrationGeneration: generation,
+            bufferedChunks: []
+        )
+        return token
+    }
+
+    func testEnqueuePendingCommand(
+        _ command: String,
+        clearHydrationBufferFor target: (tokenID: UUID, generation: UInt64)? = nil
+    ) {
+        pendingCommands.append(PendingCommand(
+            command: command,
+            clearHydrationBufferFor: target,
+            onComplete: nil
+        ))
+    }
+
+    func testFeedEvent(_ event: TmuxCCEvent) {
+        handleParsedEvent(event, generation: generation)
+    }
+
+    func testFlushHydration(tokenID: UUID, generation: UInt64, snapshot: Data) {
+        flushHydration(tokenID: tokenID, generation: generation, snapshot: snapshot)
+    }
+
+    func testHasSplitSpec(windowID: String) -> Bool {
+        lastSplitSpecs[windowID] != nil || lastSentSplitSpecs[windowID] != nil
     }
 
     private func handleUnexpectedDisconnect(error: Error, generation activeGen: UInt64) {

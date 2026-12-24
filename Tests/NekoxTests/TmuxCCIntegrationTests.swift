@@ -266,4 +266,77 @@ final class TmuxCCIntegrationTests: XCTestCase {
 
         await manager.shutdown()
     }
+
+    func testAtomicHydrationDropsPreCaptureOutputAndIgnoresStaleGeneration() async {
+        let host = HostConfig(id: "local", label: "mock", local: true, tmuxBin: "tmux")
+        let conn = TmuxCCConnection(host: host, session: "mock", controlDir: "/tmp")
+        let out = LockedDataBuffer()
+
+        let token = await conn.testRegisterHydratingSubscriber(paneID: "%9", generation: 2) { data in
+            out.append(data)
+        }
+        await conn.testEnqueuePendingCommand("capture-pane -e -p -S -300 -t %9")
+        await conn.testEnqueuePendingCommand(
+            "display-message -p -t %9 meta",
+            clearHydrationBufferFor: (tokenID: token.id, generation: 2)
+        )
+
+        // 1. Pre-capture %output arrives before capture/meta %end -> MUST be dropped.
+        await conn.testFeedEvent(.output(paneID: "%9", data: Data("STALE_PRE_CAPTURE".utf8)))
+
+        // 2. capture-pane %end finishes (first command in pair).
+        await conn.testFeedEvent(.commandResponse(TmuxCCCommandResponse(
+            timestamp: 1, number: 1, flags: 1, body: Data("SNAP_BODY".utf8), isError: false
+        )))
+
+        // 3. Another %output arriving before the second command's %end -> still dropped.
+        await conn.testFeedEvent(.output(paneID: "%9", data: Data("STALE_BETWEEN_PAIR".utf8)))
+
+        // 4. display-message %end finishes -> synchronously clears bufferedChunks.
+        await conn.testFeedEvent(.commandResponse(TmuxCCCommandResponse(
+            timestamp: 1, number: 2, flags: 1, body: Data("@1 2 4 10 1 0 80 80 10 2".utf8), isError: false
+        )))
+
+        // 5. Post-capture %output (even before flushHydration runs) -> MUST be preserved!
+        await conn.testFeedEvent(.output(paneID: "%9", data: Data("LIVE_AFTER_END".utf8)))
+
+        // 6. Stale generation flush must be completely ignored.
+        await conn.testFlushHydration(tokenID: token.id, generation: 1, snapshot: Data("WRONG_GEN".utf8))
+        XCTAssertEqual(out.string(), "")
+
+        // 7. Matching generation flush emits snapshot followed strictly by LIVE_AFTER_END.
+        await conn.testFlushHydration(tokenID: token.id, generation: 2, snapshot: Data("SNAPSHOT|".utf8))
+        XCTAssertEqual(out.string(), "SNAPSHOT|LIVE_AFTER_END")
+    }
+
+    func testSinglePaneResizeClearsStaleSplitSpec() async {
+        let host = HostConfig(id: "local", label: "mock", local: true, tmuxBin: "tmux")
+        let conn = TmuxCCConnection(host: host, session: "mock", controlDir: "/tmp")
+
+        await conn.setSplitWindowLayoutSize(
+            windowID: "@4",
+            columns: 126,
+            rows: 39,
+            paneResizeCommands: ["resize-pane -t %1 -x 62 -y 39"]
+        )
+        let hasAfterSplit = await conn.testHasSplitSpec(windowID: "@4")
+        XCTAssertTrue(hasAfterSplit)
+
+        await conn.setWindowSize(windowID: "@4", columns: 130, rows: 39)
+        let hasAfterCollapse = await conn.testHasSplitSpec(windowID: "@4")
+        XCTAssertFalse(hasAfterCollapse)
+
+        await conn.setSplitWindowLayoutSize(
+            windowID: "@4",
+            columns: 126,
+            rows: 39,
+            paneResizeCommands: ["resize-pane -t %1 -x 62 -y 39"]
+        )
+        let hasAfterSplitAgain = await conn.testHasSplitSpec(windowID: "@4")
+        XCTAssertTrue(hasAfterSplitAgain)
+
+        await conn.setPaneViewportSizeAndWait(paneID: "%999", columns: 130, rows: 39)
+        let hasClientAfterWait = await conn.testHasSplitSpec(windowID: "__client__")
+        XCTAssertFalse(hasClientAfterWait)
+    }
 }

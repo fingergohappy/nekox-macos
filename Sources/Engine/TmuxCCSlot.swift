@@ -403,7 +403,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             }
             let waitStart = ContinuousClock.now
             let maxWaitMs = isEntering ? 1050 : 950
-            let noOutputTimeoutMs = isEntering ? 450 : 300
+            let noOutputTimeoutMs = 450
             while !self.didTerminate {
                 let now = ContinuousClock.now
                 if waitStart.duration(to: now) >= .milliseconds(maxWaitMs) {

@@ -1482,24 +1482,42 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         created.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
                     ])
                     singlePaneCards[slot.id] = created
+                    created.frame = stageHost.bounds
                     stageHost.layoutSubtreeIfNeeded()
                     card = created
                 }
                 card.isHidden = false
                 incomingStageView = card
                 pruneOrphanSinglePaneCards()
-                let wasDockedSplit = (mountedDockedRoot != nil)
+                let wasAnySplit = (mountedTmuxRoot != nil || mountedDockedRoot != nil)
+                let skipExtraFit = didChangeSameTabLayout
                 mountedTabID = tab.id
                 mountedSlotID = slot.id
                 mountedLocalRoot = nil
                 mountedTmuxRoot = nil
                 mountedDockedRoot = nil
-                if wasDockedSplit && !didChangeSameTabLayout, let ccSlot = slot as? TmuxCCSlot {
-                    DispatchQueue.main.async { [weak self, weak ccSlot] in
-                        guard let self, let ccSlot else { return }
+                if wasAnySplit {
+                    card.frame = stageHost.bounds
+                    stageHost.layoutSubtreeIfNeeded()
+                    DispatchQueue.main.async { [weak self, weak slot] in
+                        guard let self else { return }
                         self.pool.syncVisibility()
-                        ccSlot.fitToSize()
-                        ccSlot.syncViewportNowAndRehydrate()
+                        if !skipExtraFit, let slot {
+                            slot.fitToSize()
+                            if let ccSlot = slot as? TmuxCCSlot {
+                                ccSlot.syncViewportNowAndRehydrate()
+                            }
+                        }
+                        if self.focusZone == .terminal {
+                            self.focusActiveTerminal()
+                        } else {
+                            self.syncSplitSurfaceCursors()
+                        }
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(50))
+                            guard let self else { return }
+                            self.syncSplitSurfaceCursors()
+                        }
                     }
                 }
             }
@@ -1992,7 +2010,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               stageHost.bounds.width > 10,
               !previousFrames.isEmpty
-        else { return }
+        else {
+            pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+            return
+        }
 
         stageHost.wantsLayer = true
         let stageBounds = stageHost.bounds
@@ -2011,7 +2032,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
 
         var didRevealAll = false
-        let revealAllOnce: @MainActor () -> Void = {
+        let revealAllOnce: @MainActor () -> Void = { [weak self] in
             guard !didRevealAll else { return }
             didRevealAll = true
             for view in coveredViews {
@@ -2020,6 +2041,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 } else if let singleCard = view as? SinglePaneCardView {
                     singleCard.endReflowCurtain(animated: true)
                 }
+            }
+            if let self, self.focusZone == .terminal {
+                self.syncSplitSurfaceCursors()
             }
         }
 
@@ -2831,7 +2855,17 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
 
             if let tab = self.pool.activeTab {
-                if tab.kind == .localNative {
+                if let dockedTree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty, dockedTree.paneCount > 0 {
+                    for (paneID, container) in self.dockedPaneContainers where tab.dockedSlots[paneID] != nil {
+                        let point = container.convert(location, from: nil)
+                        if container.bounds.contains(point) {
+                            self.pool.focusDockedPane(paneID: paneID, in: tab.id)
+                            self.updateActivePaneStyles()
+                            self.onActiveTabChanged?(tab)
+                            break
+                        }
+                    }
+                } else if tab.kind == .localNative {
                     for (paneID, container) in self.paneContainers where tab.localSlots[paneID] != nil {
                         let point = container.convert(location, from: nil)
                         if container.bounds.contains(point) {
