@@ -33,6 +33,13 @@ private final class SidebarContainerViewController: NSViewController {
 private final class NekoxSplitViewController: NSSplitViewController {
     var onDividerDidMove: ((CGFloat) -> Void)?
 
+    override func splitView(_ splitView: NSSplitView, shouldAdjustSizeOfSubview view: NSView) -> Bool {
+        if view === splitView.arrangedSubviews.first {
+            return false
+        }
+        return true
+    }
+
     override func splitViewDidResizeSubviews(_ notification: Notification) {
         super.splitViewDidResizeSubviews(notification)
         guard let firstItem = splitViewItems.first, !firstItem.isCollapsed else { return }
@@ -185,12 +192,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         sidebarItem.canCollapse = true
         sidebarItem.allowsFullHeightLayout = true
         sidebarItem.titlebarSeparatorStyle = .none
-        sidebarItem.holdingPriority = .defaultLow
+        sidebarItem.holdingPriority = NSLayoutConstraint.Priority(260)
 
         let stageItem = NSSplitViewItem(viewController: stage)
         stageItem.minimumThickness = 360
         stageItem.canCollapse = false
         stageItem.titlebarSeparatorStyle = .none
+        stageItem.holdingPriority = .defaultLow
 
         splitViewController.splitView.dividerStyle = .thin
         splitViewController.addSplitViewItem(sidebarItem)
@@ -624,7 +632,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     cwd: cwd
                 )
                 guard let self else { return }
-                await self.appState.refreshNow()
+                await self.appState.syncAxonProjectionFromClient()
+                _ = self.syncAxonLayoutsIfNeeded()
                 if let spawned,
                    let spawnedPaneID = spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init),
                    let activeTab = self.tabPool.activeTab,
@@ -1283,7 +1292,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             do {
                 let createdKey: String
-                if model?.isAxon == true, let axonClient = self.appState.axonClient {
+                let usedAxon = (model?.isAxon == true && self.appState.axonClient != nil)
+                if usedAxon, let axonClient = self.appState.axonClient {
                     let axonHostID = self.appState.resolveAxonHostID(for: targetHost) ?? targetHost.id
                     if let sessionID = await axonClient.resolveSessionID(hostID: axonHostID, sessionName: targetSession) {
                         let created = try await axonClient.createWindow(
@@ -1323,9 +1333,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if stillActive {
                     self.clearOverlayState()
                 }
-                await self.appState.refreshNow()
+                if usedAxon {
+                    await self.appState.syncAxonProjectionFromClient()
+                } else {
+                    await self.appState.refreshNow()
+                }
                 if stillActive {
-                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
+                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true)
+                        ?? self.appState.projection.allItems.first(where: { $0.key == createdKey })
+                    {
                         self.handleSidebarCommand(.commitAndFocus(createdItem))
                     } else {
                         self.focusSidebar()
@@ -1993,20 +2009,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     self.clearOverlayState()
                 }
 
-                var matchedItem: AgentItem?
-                for attempt in 0 ..< 4 {
-                    await self.appState.refreshNow()
-                    if let found = self.appState.snapshots.lazy.flatMap(\.items).first(where: { $0.key == created.paneKey }) {
-                        matchedItem = found
-                        break
-                    }
-                    if attempt < 3 {
-                        try? await Task.sleep(for: .milliseconds(160))
-                    }
-                }
-
-                if let item = matchedItem {
-                    _ = self.sidebarNav.selectItem(key: item.key, appState: self.appState, persist: true)
+                await self.appState.syncAxonProjectionFromClient()
+                if let item = self.sidebarNav.selectItem(key: created.paneKey, appState: self.appState, persist: true)
+                    ?? self.appState.projection.allItems.first(where: { $0.key == created.paneKey })
+                {
                     self.handleSidebarCommand(.commitAndFocus(item))
                 } else {
                     self.refreshAllChrome()
@@ -2370,8 +2376,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         createdKey = "\(host.id):\(createdPane.paneID)"
                     }
                     self.clearOverlayState()
-                    await self.appState.refreshNow()
-                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
+                    if isAxon {
+                        await self.appState.syncAxonProjectionFromClient()
+                    } else {
+                        await self.appState.refreshNow()
+                    }
+                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true)
+                        ?? self.appState.projection.allItems.first(where: { $0.key == createdKey })
+                    {
                         self.handleSidebarCommand(.commitAndFocus(createdItem))
                     } else {
                         self.focusSidebar()
@@ -2409,8 +2421,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         createdKey = "\(host.id):\(createdPane.paneID)"
                     }
                     self.clearOverlayState()
-                    await self.appState.refreshNow()
-                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true) {
+                    if useAxon {
+                        await self.appState.syncAxonProjectionFromClient()
+                    } else {
+                        await self.appState.refreshNow()
+                    }
+                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true)
+                        ?? self.appState.projection.allItems.first(where: { $0.key == createdKey })
+                    {
                         self.handleSidebarCommand(.commitAndFocus(createdItem))
                     } else {
                         self.focusSidebar()
@@ -2470,8 +2488,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         cwd: nil
                     )
                 }
-                _ = try? await axonClient.fetchTopology()
-                await self.appState.refreshNow()
+                await self.appState.syncAxonProjectionFromClient()
                 if let createdItem = self.sidebarNav.selectItem(key: created.paneKey, appState: self.appState, persist: true)
                     ?? self.appState.projection.allItems.first(where: { $0.key == created.paneKey })
                 {

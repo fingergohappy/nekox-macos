@@ -296,6 +296,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 _ = await conn.unsubscribe(oldToken)
                 activeToken = nil
             }
+            memorySession?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
             await subscribe(on: conn, key: targetKey, item: item)
         } else {
             // Cross-session switch: release old subscriber and acquire target session's connection.
@@ -307,13 +308,19 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 ioBridge.update(connection: nil, paneID: "")
                 await sessionManager.releaseSubscriber(for: oldKey, token: oldToken)
             }
+            memorySession?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
             await attachControlMode(to: item)
         }
     }
 
     public func updateMetadata(from item: AgentItem) {
+        let sameKey = (target.key == item.key)
+        let wasAgent = target.provider.isAgent
         let newTitle = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         target = item
+        if sameKey && wasAgent && !item.provider.isAgent {
+            memorySession?.receive(AxonTerminalSlot.keyboardProtocolResetBytes)
+        }
         if !newTitle.isEmpty && newTitle != title {
             title = newTitle
             terminalView.setAccessibilityLabel("Tmux Terminal \(newTitle)")

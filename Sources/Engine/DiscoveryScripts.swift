@@ -98,6 +98,7 @@ public enum DiscoveryScripts: Sendable {
             "#{@nx_state}",
             "#{@nx_state_ts}",
             "#{@nx_state_msg}",
+            "#{@axon_pane}",
         ].joined(separator: paneFieldSep)
         let fmtQ = ShellRunner.shellQuote(paneFmt)
 

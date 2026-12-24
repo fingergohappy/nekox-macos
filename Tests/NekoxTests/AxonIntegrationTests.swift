@@ -1814,6 +1814,613 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertTrue(capturedError?.contains("only agent panes can be persisted") ?? false)
     }
 
+    @MainActor
+    func testOptimisticCreateSessionAndCreateWindowProjection() throws {
+        var projector = AxonTopologyProjector()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        let firstSpawn = AxonSpawnedPaneResponse(
+            paneKey: "mac:p-1",
+            instanceId: "inst-1",
+            sessionId: "s-1",
+            windowId: "w-1",
+            childPid: 1001
+        )
+        let firstPane = projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            sessionName: "default",
+            windowName: "shell",
+            cwd: "/tmp/project",
+            spawned: firstSpawn,
+            now: t0
+        )
+        XCTAssertEqual(firstPane.key, "mac:p-1")
+        XCTAssertEqual(firstPane.session, "default")
+        XCTAssertEqual(firstPane.windowIndex, 0)
+        XCTAssertEqual(firstPane.dirName, "project")
+        XCTAssertEqual(projector.hostsByID["mac"]?.snapshotComplete, false)
+        XCTAssertEqual(projector.sessionsByKey["mac:default"]?.sessionId, "s-1")
+        XCTAssertEqual(projector.sessionsByKey["mac:default"]?.windowCount, 1)
+        XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.splitTree.paneIDs, ["p-1"])
+        XCTAssertEqual(projector.makeSnapshots().first?.items.map(\.key), ["mac:p-1"])
+        XCTAssertEqual(projector.makeSnapshots().first?.online, false)
+
+        // Second window by sessionID resolves the existing session name and increments windowIndex.
+        let secondSpawn = AxonSpawnedPaneResponse(
+            paneKey: "mac:p-2",
+            instanceId: "inst-2",
+            sessionId: "s-1",
+            windowId: "w-2",
+            childPid: 1002
+        )
+        let secondPane = projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            sessionName: nil,
+            windowName: "logs",
+            cwd: "/tmp/logs",
+            spawned: secondSpawn,
+            now: t0
+        )
+        XCTAssertEqual(secondPane.session, "default")
+        XCTAssertEqual(secondPane.windowIndex, 1)
+        XCTAssertEqual(projector.sessionsByKey["mac:default"]?.windowCount, 2)
+        XCTAssertEqual(projector.windowsByKey["mac:w-2"]?.splitTree.paneIDs, ["p-2"])
+
+        // WS-before-HTTP race: existing authoritative pane must not be overwritten.
+        let authoritative = AxonPaneSummary(
+            key: "mac:p-3",
+            paneId: "p-3",
+            session: "default",
+            windowId: "w-3",
+            windowIndex: 2,
+            windowName: "agent-ws",
+            fgCommand: "claude",
+            cwd: "/tmp/repo",
+            provider: .claude,
+            state: .running,
+            displayName: "ws-lead"
+        )
+        projector.replace(with: AxonTopologyResponse(
+            latestSeq: 5,
+            hosts: [AxonHostSummary(id: "mac", label: "mac", online: true, snapshotComplete: true)],
+            sessions: [AxonSessionSummary(hostId: "mac", sessionId: "s-1", name: "default", windowCount: 3)],
+            windows: [],
+            panes: [authoritative]
+        ), now: t0)
+        let returned = projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            sessionName: "default",
+            windowName: "shell",
+            cwd: "/tmp/other",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-3", sessionId: "s-1", windowId: "w-3"),
+            now: t0
+        )
+        XCTAssertEqual(returned.displayName, "ws-lead")
+        XCTAssertEqual(returned.provider, .claude)
+        XCTAssertEqual(returned.fgCommand, "claude")
+        XCTAssertEqual(projector.panesByKey["mac:p-3"]?.displayName, "ws-lead")
+    }
+
+    @MainActor
+    func testOptimisticSpawnSurvivesStaleTopologyAndClearsOnConfirmExitOrExpiry() throws {
+        var projector = AxonTopologyProjector()
+        let t0 = Date(timeIntervalSince1970: 2_000)
+
+        let baseTopology = AxonTopologyResponse(
+            latestSeq: 10,
+            hosts: [AxonHostSummary(id: "mac", label: "mac", online: true, snapshotComplete: true)],
+            sessions: [AxonSessionSummary(hostId: "mac", sessionId: "s-1", name: "default", windowCount: 1)],
+            windows: [
+                AxonWindowSummary(
+                    hostId: "mac",
+                    sessionId: "s-1",
+                    windowId: "w-1",
+                    windowIndex: 0,
+                    windowName: "main",
+                    splitTree: AxonSplitTree(root: .leaf(paneId: "p-1"), focusedPaneId: "p-1"),
+                    activePaneId: "p-1"
+                ),
+            ],
+            panes: [
+                AxonPaneSummary(
+                    key: "mac:p-1",
+                    paneId: "p-1",
+                    session: "default",
+                    windowId: "w-1",
+                    windowIndex: 0,
+                    windowName: "main"
+                ),
+            ]
+        )
+        projector.replace(with: baseTopology, now: t0)
+        projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            windowName: "new-tab",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-new", sessionId: "s-1", windowId: "w-new"),
+            now: t0
+        )
+
+        // Stale topology missing `mac:p-new` within grace window preserves pane and window.
+        projector.replace(with: baseTopology, now: t0.addingTimeInterval(1.0))
+        XCTAssertNotNil(projector.panesByKey["mac:p-new"])
+        XCTAssertNotNil(projector.windowsByKey["mac:w-new"])
+
+        // Confirm TabSurfacePool does not prune the brand-new tab on stale topology snapshots.
+        final class MockSlot: TmuxSlotHandle {
+            let id = UUID()
+            let kind: TerminalBackendKind
+            let deckID: String
+            var target: AgentItem
+            var title: String
+            var workingDirectory: String?
+            var isLoading = false
+            var isRunning = true
+            var nsView: NSView?
+            var onTitleChange: ((String) -> Void)?
+            var onWorkingDirectoryChange: ((String) -> Void)?
+            var onFocusChange: ((Bool) -> Void)?
+            var onExit: ((Int32) -> Void)?
+            var onLoadingChange: ((Bool) -> Void)?
+            var onHoverLinkChange: ((String?) -> Void)?
+
+            init(kind: TerminalBackendKind, target: AgentItem, deckID: String) {
+                self.kind = kind
+                self.target = target
+                self.deckID = deckID
+                self.title = target.displayName
+            }
+            func start() throws {}
+            func setVisible(_: Bool) {}
+            func fitToSize() {}
+            func focus(in _: NSWindow?) {}
+            func sendInput(_: Data) {}
+            func terminate() { isRunning = false }
+            func switchTarget(to item: AgentItem) async { target = item }
+            func updateMetadata(from item: AgentItem) { target = item }
+        }
+        final class MockFactory: TabSurfaceSlotFactory {
+            func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                let p = AgentItem(key: "local:%0", pane: PaneInfo(hostID: "local", local: true, paneID: "%0"), provider: .shell, state: .idle, displayName: initialTitle)
+                return MockSlot(kind: .localNative, target: p, deckID: "l")
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                MockSlot(kind: item.isAxonBacked ? .axonNative : .remoteTmux, target: item, deckID: deckID)
+            }
+        }
+        let pool = TabSurfacePool(
+            slotFactory: MockFactory(),
+            maxCommittedTmuxSurfaces: 4
+        )
+        let newItem = try XCTUnwrap(projector.makeSnapshots().first?.items.first(where: { $0.key == "mac:p-new" }))
+        let tab = pool.commit(item: newItem, activate: true)
+        let closed = pool.syncSnapshots(projector.makeSnapshots(), hiddenStore: HiddenStore())
+        XCTAssertFalse(closed)
+        XCTAssertTrue(pool.tabs.contains(where: { $0.id == tab.id }))
+
+        // Fresh authoritative topology confirms the pane and clears pending status.
+        var freshTopology = baseTopology
+        freshTopology.latestSeq = 11
+        freshTopology.panes.append(AxonPaneSummary(
+            key: "mac:p-new",
+            paneId: "p-new",
+            session: "default",
+            windowId: "w-new",
+            windowIndex: 1,
+            windowName: "authoritative",
+            displayName: "server-name"
+        ))
+        projector.replace(with: freshTopology, now: t0.addingTimeInterval(2.0))
+        XCTAssertEqual(projector.panesByKey["mac:p-new"]?.displayName, "server-name")
+
+        // Once confirmed, a later topology omitting it removes it normally.
+        projector.replace(with: baseTopology, now: t0.addingTimeInterval(2.5))
+        XCTAssertNil(projector.panesByKey["mac:p-new"])
+
+        // pane.exited removes a pending spawn immediately even within grace window.
+        projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            windowName: "ephemeral",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-exit", sessionId: "s-1", windowId: "w-exit"),
+            now: t0
+        )
+        let exitEvent = AxonEventEnvelope(
+            seq: 12,
+            ts: "2026-12-24T00:00:00Z",
+            type: "pane.exited",
+            payload: AxonJSONValue(rawData: try JSONEncoder().encode(AxonPaneExitedEvent(paneKey: "mac:p-exit", exitCode: 0, reason: "eof")))
+        )
+        _ = projector.apply(exitEvent)
+        projector.replace(with: baseTopology, now: t0.addingTimeInterval(1.0))
+        XCTAssertNil(projector.panesByKey["mac:p-exit"])
+
+        // clearPendingSpawn clears pending status immediately.
+        projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            windowName: "cleared",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-clear", sessionId: "s-1", windowId: "w-clear"),
+            now: t0
+        )
+        projector.clearPendingSpawn(paneKey: "mac:p-clear")
+        projector.replace(with: baseTopology, now: t0.addingTimeInterval(1.0))
+        XCTAssertNil(projector.panesByKey["mac:p-clear"])
+
+        // After optimisticSpawnGraceInterval, an unconfirmed spawn expires on next replace.
+        projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            windowName: "expired",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-exp", sessionId: "s-1", windowId: "w-exp"),
+            now: t0
+        )
+        projector.replace(with: baseTopology, now: t0.addingTimeInterval(AxonTopologyProjector.optimisticSpawnGraceInterval + 1.0))
+        XCTAssertNil(projector.panesByKey["mac:p-exp"])
+    }
+
+    @MainActor
+    func testOptimisticSplitPaneUpdatesWindowLayoutAndSurvivesStaleTopology() throws {
+        var projector = AxonTopologyProjector()
+        let t0 = Date(timeIntervalSince1970: 3_000)
+
+        let baseTopology = AxonTopologyResponse(
+            latestSeq: 20,
+            hosts: [AxonHostSummary(id: "mac", label: "mac", online: true, snapshotComplete: true)],
+            sessions: [AxonSessionSummary(hostId: "mac", sessionId: "s-1", name: "default", windowCount: 1)],
+            windows: [
+                AxonWindowSummary(
+                    hostId: "mac",
+                    sessionId: "s-1",
+                    windowId: "w-1",
+                    windowIndex: 0,
+                    windowName: "main",
+                    splitTree: AxonSplitTree(root: .leaf(paneId: "p-1"), focusedPaneId: "p-1"),
+                    activePaneId: "p-1"
+                ),
+            ],
+            panes: [
+                AxonPaneSummary(
+                    key: "mac:p-1",
+                    paneId: "p-1",
+                    session: "default",
+                    windowId: "w-1",
+                    windowIndex: 0,
+                    windowName: "main",
+                    paneIndex: 0,
+                    windowPaneCount: 1,
+                    cwd: "/tmp/work"
+                ),
+            ]
+        )
+        projector.replace(with: baseTopology, now: t0)
+
+        let splitPane = try XCTUnwrap(projector.insertSpawnedSplitLocal(
+            sourcePaneKey: "mac:p-1",
+            axis: .horizontal,
+            cwd: "/tmp/split",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-2", sessionId: "s-1", windowId: "w-1"),
+            now: t0
+        ))
+        XCTAssertEqual(splitPane.key, "mac:p-2")
+        XCTAssertEqual(splitPane.windowPaneCount, 2)
+        XCTAssertEqual(projector.panesByKey["mac:p-1"]?.windowPaneCount, 2)
+        XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.activePaneId, "p-2")
+        XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.splitTree.focusedPaneId, "p-2")
+        XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.splitTree.paneIDs, ["p-1", "p-2"])
+
+        // Stale topology without p-2 preserves both the split pane and the split window tree.
+        projector.replace(with: baseTopology, now: t0.addingTimeInterval(1.0))
+        XCTAssertNotNil(projector.panesByKey["mac:p-2"])
+        XCTAssertEqual(projector.panesByKey["mac:p-1"]?.windowPaneCount, 2)
+        XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.splitTree.paneIDs, ["p-1", "p-2"])
+    }
+
+    @MainActor
+    func testSyncAxonProjectionFromClientBypassesIsPolling() async throws {
+        let serverScript = """
+        import json, os, socket, sys
+
+        sock_path = sys.argv[1]
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(4)
+
+        conn, _ = srv.accept()
+        buf = b""
+        while b"\\r\\n\\r\\n" not in buf:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        header, _, rest = buf.partition(b"\\r\\n\\r\\n")
+        content_len = 0
+        for line in header.split(b"\\r\\n"):
+            if line.lower().startswith(b"content-length:"):
+                content_len = int(line.split(b":", 1)[1].strip())
+        while len(rest) < content_len:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            rest += chunk
+
+        body = json.dumps({
+            "paneKey": "mac:p-opt",
+            "instanceId": "inst-opt",
+            "sessionId": "s-opt",
+            "windowId": "w-opt",
+            "childPid": 4242,
+        }).encode("utf-8")
+        resp = (
+            b"HTTP/1.1 200 OK\\r\\n"
+            b"Content-Type: application/json\\r\\n"
+            + f"Content-Length: {len(body)}\\r\\n".encode("ascii")
+            + b"Connection: close\\r\\n\\r\\n"
+            + body
+        )
+        conn.sendall(resp)
+        conn.close()
+        srv.close()
+        """
+
+        let tmpDir = URL(fileURLWithPath: "/tmp/nx-opt-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let sockPath = tmpDir.appendingPathComponent("a.sock").path
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", serverScript, sockPath]
+        try proc.run()
+        defer {
+            if proc.isRunning { proc.terminate() }
+            proc.waitUntilExit()
+        }
+
+        for _ in 0 ..< 50 {
+            if FileManager.default.fileExists(atPath: sockPath) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let client = AxonControlClient(endpoint: .unixSocket(path: sockPath))
+        let state = AppState(
+            config: NekoxConfig(hosts: [HostConfig(id: "mac", label: "mac", local: true)]),
+            axonClient: client
+        )
+
+        let created = try await client.createSession(hostID: "mac", name: "default", windowName: "shell")
+        XCTAssertEqual(created.paneKey, "mac:p-opt")
+
+        // Synchronous in-memory pull immediately makes the pane visible & selectable without refreshNow().
+        await state.syncAxonProjectionFromClient()
+        XCTAssertTrue(state.projection.allItems.contains(where: { $0.key == "mac:p-opt" }))
+        let nav = SidebarNavigationModel()
+        let selected = nav.selectItem(key: "mac:p-opt", appState: state, persist: false)
+        XCTAssertEqual(selected?.key, "mac:p-opt")
+    }
+
+    @MainActor
+    func testAxonTerminalSlotResetsKittyKeyboardModeOnPaneSwitchAndAgentExit() async throws {
+        final class RecordingTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var sentFrames: [AxonTermFrame] = []
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if let w = waiter {
+                        waiter = nil
+                        return w
+                    }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func sent() -> [AxonTermFrame] {
+                lock.withLock { sentFrames }
+            }
+
+            func clearSent() {
+                lock.withLock { sentFrames.removeAll() }
+            }
+
+            func inputBytes(forStreamID streamID: UInt32) -> Data {
+                let frames = lock.withLock { sentFrames }
+                var out = Data()
+                for frame in frames where frame.streamID == streamID {
+                    if case let .input(data) = frame.payload {
+                        out.append(data)
+                    }
+                }
+                return out
+            }
+
+            func connect() async throws {}
+            func send(_ frame: AxonTermFrame) async throws {
+                lock.withLock { sentFrames.append(frame) }
+            }
+            func receive() async throws -> AxonTermFrame {
+                if let next = lock.withLock({ incomingQueue.isEmpty ? nil : incomingQueue.removeFirst() }) {
+                    return next
+                }
+                return try await withCheckedThrowingContinuation { cont in
+                    lock.withLock { waiter = cont }
+                }
+            }
+            func close() {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    let w = waiter
+                    waiter = nil
+                    return w
+                }
+                pending?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        let recording = RecordingTransport()
+        let controller = TerminalController(
+            configuration: ThemePresets.baseGhosttyConfiguration,
+            theme: ThemeRegistry().terminalTheme
+        )
+        let agyItem = AgentItem(
+            key: "alpha:p-agy",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-agy", session: "agents", backendKind: .native),
+            provider: .agy,
+            state: .running,
+            displayName: "agy"
+        )
+        let shellItem = AgentItem(
+            key: "alpha:p-shell",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-shell", session: "default", backendKind: .native),
+            provider: .shell,
+            state: .idle,
+            displayName: "zsh"
+        )
+        let slot = AxonTerminalSlot(
+            target: agyItem,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in recording }
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = slot.terminalView
+        window.makeFirstResponder(slot.terminalView)
+        defer {
+            window.contentView = nil
+            slot.terminate()
+        }
+
+        func waitForSubscribe(afterCount prevCount: Int) async throws -> UInt32 {
+            for _ in 0 ..< 100 {
+                let frames = recording.sent()
+                if frames.count > prevCount {
+                    for frame in frames[prevCount...] {
+                        if case .subscribe = frame.payload {
+                            return frame.streamID
+                        }
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("timed out waiting for subscribe frame")
+            return 0
+        }
+
+        func waitForParsedOutput(streamID: UInt32) async throws {
+            let before = recording.inputBytes(forStreamID: streamID).count
+            recording.enqueue(AxonTermFrame(streamID: streamID, payload: .output(Data("\u{1B}[c".utf8))))
+            for _ in 0 ..< 150 {
+                let bytes = recording.inputBytes(forStreamID: streamID)
+                if bytes.count > before, bytes.range(of: Data("\u{1B}[?".utf8)) != nil {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("timed out waiting for Ghostty DA reply on stream \(streamID)")
+        }
+
+        func pressCtrlKey(_ letter: String, keyCode: UInt16, controlByte: String) {
+            let event = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: controlByte,
+                charactersIgnoringModifiers: letter,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+            NSApp.setValue(event, forKey: "currentEvent")
+            defer { NSApp.setValue(nil, forKey: "currentEvent") }
+            slot.terminalView.keyDown(with: event)
+        }
+
+        func waitForInputBytes(streamID: UInt32, expected: Data) async throws {
+            for _ in 0 ..< 100 {
+                let got = recording.inputBytes(forStreamID: streamID)
+                if got == expected { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(recording.inputBytes(forStreamID: streamID), expected)
+        }
+
+        try slot.start()
+        let stream1 = try await waitForSubscribe(afterCount: 0)
+        recording.enqueue(AxonTermFrame(
+            streamID: stream1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: agyItem.key, leaseGranted: true, leaseGen: 1))
+        ))
+        // Simulate agy enabling Kitty keyboard protocol (CSI > 5 u) + xterm modifyOtherKeys.
+        recording.enqueue(AxonTermFrame(streamID: stream1, payload: .output(Data("\u{1B}[>5u\u{1B}[>4;2m".utf8))))
+        try await waitForParsedOutput(streamID: stream1)
+
+        // Confirm Kitty mode is active: Ctrl+L and Ctrl+C encode as CSI u.
+        recording.clearSent()
+        pressCtrlKey("l", keyCode: 37, controlByte: "\u{0C}")
+        pressCtrlKey("c", keyCode: 8, controlByte: "\u{03}")
+        try await waitForInputBytes(streamID: stream1, expected: Data("\u{1B}[108;5u\u{1B}[99;5u".utf8))
+
+        // Switch the reused slot to a bare zsh pane whose vt100 snapshot lacks Kitty reset sequences.
+        let countBeforeSwitch = recording.sent().count
+        await slot.switchTarget(to: shellItem)
+        let stream2 = try await waitForSubscribe(afterCount: countBeforeSwitch)
+        recording.enqueue(AxonTermFrame(
+            streamID: stream2,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: shellItem.key, leaseGranted: true, leaseGen: 2))
+        ))
+        let plainSnapshot = Data("\u{1B}[?2026h\u{1B}[?1049l\u{1B}[2J\u{1B}[Hzsh%\u{1B}[?2026l".utf8)
+        recording.enqueue(AxonTermFrame(
+            flags: AxonTermFrame.flagSyncFrame,
+            streamID: stream2,
+            payload: .hydrateSnapshot(cursorX: 4, cursorY: 0, cols: 80, rows: 24, rawBytes: plainSnapshot)
+        ))
+        try await waitForParsedOutput(streamID: stream2)
+
+        // All Ctrl+* chords must now emit raw C0 bytes, NOT CSI u.
+        recording.clearSent()
+        pressCtrlKey("l", keyCode: 37, controlByte: "\u{0C}")
+        pressCtrlKey("c", keyCode: 8, controlByte: "\u{03}")
+        pressCtrlKey("a", keyCode: 0, controlByte: "\u{01}")
+        try await waitForInputBytes(streamID: stream2, expected: Data([0x0C, 0x03, 0x01]))
+
+        // Re-enable Kitty mode as an agent on stream2, then simulate agent exit back to bare shell.
+        slot.updateMetadata(from: AgentItem(
+            key: shellItem.key,
+            pane: shellItem.pane,
+            provider: .agy,
+            state: .running,
+            displayName: "agy-inline"
+        ))
+        recording.enqueue(AxonTermFrame(streamID: stream2, payload: .output(Data("\u{1B}[>5u".utf8))))
+        try await waitForParsedOutput(streamID: stream2)
+        recording.clearSent()
+        pressCtrlKey("l", keyCode: 37, controlByte: "\u{0C}")
+        try await waitForInputBytes(streamID: stream2, expected: Data("\u{1B}[108;5u".utf8))
+
+        // Agent exits to shell on the same pane -> updateMetadata resets Kitty keyboard protocol.
+        slot.updateMetadata(from: shellItem)
+        try await waitForParsedOutput(streamID: stream2)
+        recording.clearSent()
+        pressCtrlKey("l", keyCode: 37, controlByte: "\u{0C}")
+        pressCtrlKey("c", keyCode: 8, controlByte: "\u{03}")
+        try await waitForInputBytes(streamID: stream2, expected: Data([0x0C, 0x03]))
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",

@@ -527,4 +527,75 @@ final class AppStateTests: XCTestCase {
         let newerTS = await engine.buildItems(host: host, raw: rawOutput(hookTS: 1005))
         XCTAssertEqual(newerTS.first?.state, .waiting)
     }
+
+    func testWrappedTmuxPaneDeduplicatedToAxonOnly() {
+        let localHost = HostConfig(id: "local", label: "mac-box", local: true, ssh: "")
+        let sep = DiscoveryScripts.paneFieldSep
+
+        let row14 = ["%4", "ios", "0", "agy", "0", "100", "/dev/ttys001", "axon", "/tmp", "agy", "idle", "10", "", "mac-box:p-99"].joined(separator: sep)
+        let row13 = ["%5", "work", "0", "zsh", "0", "101", "/dev/ttys002", "zsh", "/tmp", "zsh", "idle", "11", ""].joined(separator: sep)
+        let parsed = DiscoveryEngine.parseHostOutput(
+            host: localHost,
+            raw: "\(DiscoveryScripts.markerPanes)\n\(row14)\n\(row13)\n\(DiscoveryScripts.markerPS)\n"
+        )
+        XCTAssertEqual(parsed.panes.count, 2)
+        XCTAssertEqual(parsed.panes[0].wrappedAxonKey, "mac-box:p-99")
+        XCTAssertEqual(parsed.panes[1].wrappedAxonKey, "")
+
+        let state = AppState(config: NekoxConfig(hosts: [localHost]))
+        let axonHost = HostConfig(id: "mac-box", label: "mac-box", local: false, ssh: "")
+
+        let wrappedTmux = AgentItem(
+            key: "local:%4",
+            pane: PaneInfo(hostID: "local", hostLabel: "mac-box", local: true, paneID: "%4", session: "ios", windowName: "agy", wrappedAxonKey: "mac-box:p-99"),
+            provider: .agy,
+            state: .idle,
+            displayName: "agy-tmux"
+        )
+        let plainTmux = AgentItem(
+            key: "local:%5",
+            pane: PaneInfo(hostID: "local", hostLabel: "mac-box", local: true, paneID: "%5", session: "work", windowName: "zsh"),
+            provider: .shell,
+            state: .idle,
+            displayName: "zsh"
+        )
+        let samePaneIDTmux = AgentItem(
+            key: "local:%6",
+            pane: PaneInfo(hostID: "local", hostLabel: "mac-box", local: true, paneID: "%6", session: "work", windowName: "dup"),
+            provider: .claude,
+            state: .idle,
+            displayName: "dup-tmux"
+        )
+        let axonWrapped = AgentItem(
+            key: "mac-box:p-99",
+            pane: PaneInfo(hostID: "mac-box", hostLabel: "mac-box", paneID: "p-99", session: "ios", windowName: "agy", backendKind: .native),
+            provider: .agy,
+            state: .idle,
+            displayName: "agy-axon"
+        )
+        let axonSamePaneID = AgentItem(
+            key: "mac-box:%6",
+            pane: PaneInfo(hostID: "mac-box", hostLabel: "mac-box", paneID: "%6", session: "work", windowName: "dup", backendKind: .tmux),
+            provider: .claude,
+            state: .idle,
+            displayName: "dup-axon"
+        )
+
+        // When Axon counterparts are live, keep only Axon entries + unwrapped tmux panes.
+        state.applyTmuxSnapshotsForTesting([
+            HostSnapshot(host: localHost, online: true, items: [wrappedTmux, plainTmux, samePaneIDTmux]),
+        ])
+        state.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: axonHost, online: true, items: [axonWrapped, axonSamePaneID])],
+            windows: [:]
+        )
+        XCTAssertEqual(Set(state.projection.allItems.map(\.key)), Set(["mac-box:p-99", "mac-box:%6", "local:%5"]))
+
+        // When wrapped Axon pane disappears, the tmux pane falls back and becomes visible again.
+        state.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: axonHost, online: true, items: [])],
+            windows: [:]
+        )
+        XCTAssertEqual(Set(state.projection.allItems.map(\.key)), Set(["local:%4", "local:%5", "local:%6"]))
+    }
 }

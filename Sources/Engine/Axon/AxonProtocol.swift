@@ -75,6 +75,38 @@ public indirect enum AxonSplitNode: Sendable, Equatable {
             return first.paneIDs + second.paneIDs
         }
     }
+
+    public func splitting(
+        paneID targetPaneID: String,
+        newPaneID: String,
+        axis: AxonSplitAxis
+    ) -> (node: AxonSplitNode, didSplit: Bool) {
+        switch self {
+        case let .leaf(paneId):
+            if paneId == targetPaneID {
+                return (
+                    .split(
+                        axis: axis,
+                        ratio: 0.5,
+                        first: .leaf(paneId: paneId),
+                        second: .leaf(paneId: newPaneID)
+                    ),
+                    true
+                )
+            }
+            return (self, false)
+        case let .split(existingAxis, ratio, first, second):
+            let firstResult = first.splitting(paneID: targetPaneID, newPaneID: newPaneID, axis: axis)
+            if firstResult.didSplit {
+                return (.split(axis: existingAxis, ratio: ratio, first: firstResult.node, second: second), true)
+            }
+            let secondResult = second.splitting(paneID: targetPaneID, newPaneID: newPaneID, axis: axis)
+            if secondResult.didSplit {
+                return (.split(axis: existingAxis, ratio: ratio, first: first, second: secondResult.node), true)
+            }
+            return (self, false)
+        }
+    }
 }
 
 extension AxonSplitNode: Codable {
@@ -1053,6 +1085,22 @@ public struct AxonSpawnedPaneResponse: Codable, Sendable, Equatable {
     public var windowId: String?
     public var childPid: UInt32?
     public var lifecycleState: String?
+
+    public init(
+        paneKey: String,
+        instanceId: String? = nil,
+        sessionId: String? = nil,
+        windowId: String? = nil,
+        childPid: UInt32? = nil,
+        lifecycleState: String? = nil
+    ) {
+        self.paneKey = paneKey
+        self.instanceId = instanceId
+        self.sessionId = sessionId
+        self.windowId = windowId
+        self.childPid = childPid
+        self.lifecycleState = lifecycleState
+    }
 }
 
 // MARK: - 12-byte Big-Endian Binary Terminal Frame Codec (/v1/ws/term)
@@ -1521,6 +1569,15 @@ public struct AxonLeaseStateMachine: Sendable, Equatable {
 // MARK: - Topology Snapshot & Delta Projector
 
 public struct AxonTopologyProjector: Sendable {
+    public static let optimisticSpawnGraceInterval: TimeInterval = 5.0
+
+    private struct PendingOptimisticSpawn: Sendable {
+        var pane: AxonPaneSummary
+        var session: AxonSessionSummary?
+        var window: AxonWindowSummary?
+        var insertedAt: Date
+    }
+
     public private(set) var latestSeq: Int64 = 0
     public private(set) var hostsByID: [String: AxonHostSummary] = [:]
     public private(set) var hostOrder: [String] = []
@@ -1529,6 +1586,16 @@ public struct AxonTopologyProjector: Sendable {
     public private(set) var panesByKey: [String: AxonPaneSummary] = [:]
     public private(set) var dispatchesByID: [String: AxonDispatchEdge] = [:]
     private var paneStateUpdatedAt: [String: Date] = [:]
+    private var pendingSpawnsByPaneKey: [String: PendingOptimisticSpawn] = [:]
+
+    private static func splitPaneKey(_ paneKey: String, fallbackHostID: String) -> (hostID: String, paneID: String) {
+        if let idx = paneKey.firstIndex(of: ":") {
+            let host = String(paneKey[..<idx])
+            let pane = String(paneKey[paneKey.index(after: idx)...])
+            return (host.isEmpty ? fallbackHostID : host, pane)
+        }
+        return (fallbackHostID, paneKey)
+    }
 
     private static func parseISO8601Date(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1562,7 +1629,33 @@ public struct AxonTopologyProjector: Sendable {
 
     public init() {}
 
-    public mutating func replace(with topology: AxonTopologyResponse) {
+    public mutating func replace(with topology: AxonTopologyResponse, now: Date = Date()) {
+        var preservedHosts: [String: AxonHostSummary] = [:]
+        var preservedSessions: [String: AxonSessionSummary] = [:]
+        var preservedWindows: [String: AxonWindowSummary] = [:]
+        var preservedPanes: [String: AxonPaneSummary] = [:]
+        if !pendingSpawnsByPaneKey.isEmpty {
+            for (key, pending) in pendingSpawnsByPaneKey {
+                let pane = panesByKey[key] ?? pending.pane
+                preservedPanes[key] = pane
+                if let host = hostsByID[pane.hostID] {
+                    preservedHosts[pane.hostID] = host
+                }
+                if !pane.session.isEmpty {
+                    let sKey = "\(pane.hostID):\(pane.session)"
+                    if let session = sessionsByKey[sKey] ?? pending.session {
+                        preservedSessions[sKey] = session
+                    }
+                }
+                if !pane.windowId.isEmpty {
+                    let wKey = "\(pane.hostID):\(pane.windowId)"
+                    if let window = windowsByKey[wKey] ?? pending.window {
+                        preservedWindows[wKey] = window
+                    }
+                }
+            }
+        }
+
         latestSeq = topology.latestSeq
         hostsByID.removeAll(keepingCapacity: true)
         hostOrder.removeAll(keepingCapacity: true)
@@ -1585,6 +1678,49 @@ public struct AxonTopologyProjector: Sendable {
         for pane in topology.panes {
             panesByKey[pane.key] = pane
         }
+
+        guard !pendingSpawnsByPaneKey.isEmpty else { return }
+        var remainingPending: [String: PendingOptimisticSpawn] = [:]
+        for (key, pending) in pendingSpawnsByPaneKey {
+            if panesByKey[key] != nil {
+                continue
+            }
+            guard now.timeIntervalSince(pending.insertedAt) < Self.optimisticSpawnGraceInterval else {
+                continue
+            }
+            let pane = preservedPanes[key] ?? pending.pane
+            panesByKey[key] = pane
+            remainingPending[key] = pending
+
+            if hostsByID[pane.hostID] == nil, let preservedHost = preservedHosts[pane.hostID] {
+                hostOrder.append(pane.hostID)
+                hostsByID[pane.hostID] = preservedHost
+            }
+            if !pane.session.isEmpty {
+                let sKey = "\(pane.hostID):\(pane.session)"
+                if sessionsByKey[sKey] == nil, let preservedSession = preservedSessions[sKey] {
+                    sessionsByKey[sKey] = preservedSession
+                }
+            }
+            if !pane.windowId.isEmpty {
+                let wKey = "\(pane.hostID):\(pane.windowId)"
+                if windowsByKey[wKey] == nil, let preservedWindow = preservedWindows[wKey] {
+                    windowsByKey[wKey] = preservedWindow
+                } else if let serverWindow = windowsByKey[wKey],
+                          !serverWindow.splitTree.paneIDs.contains(pane.paneId),
+                          let preservedWindow = preservedWindows[wKey],
+                          preservedWindow.splitTree.paneIDs.contains(pane.paneId)
+                {
+                    windowsByKey[wKey] = preservedWindow
+                    let count = UInt32(max(1, preservedWindow.splitTree.paneIDs.count))
+                    for (k, var sibling) in panesByKey where sibling.hostID == pane.hostID && sibling.windowId == pane.windowId {
+                        sibling.windowPaneCount = count
+                        panesByKey[k] = sibling
+                    }
+                }
+            }
+        }
+        pendingSpawnsByPaneKey = remainingPending
     }
 
     /// Applies an ordered event envelope. Returns `true` if a full topology resync is required.
@@ -1623,6 +1759,7 @@ public struct AxonTopologyProjector: Sendable {
             guard let payload = try? event.payload.decode(AxonTopologyDeltaEvent.self) else { return false }
             for pane in payload.upsertedPanes {
                 panesByKey[pane.key] = pane
+                pendingSpawnsByPaneKey.removeValue(forKey: pane.key)
             }
             for removedKey in payload.removedPaneKeys {
                 let hostID = removedKey.firstIndex(of: ":").map { String(removedKey[..<$0]) } ?? removedKey
@@ -1630,6 +1767,7 @@ public struct AxonTopologyProjector: Sendable {
                 if let host = hostsByID[hostID], host.isTrustworthyOnline {
                     panesByKey.removeValue(forKey: removedKey)
                     paneStateUpdatedAt.removeValue(forKey: removedKey)
+                    pendingSpawnsByPaneKey.removeValue(forKey: removedKey)
                 }
             }
         case "pane.state":
@@ -1675,6 +1813,7 @@ public struct AxonTopologyProjector: Sendable {
             guard let payload = try? event.payload.decode(AxonPaneExitedEvent.self) else { return false }
             panesByKey.removeValue(forKey: payload.paneKey)
             paneStateUpdatedAt.removeValue(forKey: payload.paneKey)
+            pendingSpawnsByPaneKey.removeValue(forKey: payload.paneKey)
         case "pane.read":
             guard let payload = try? event.payload.decode(AxonPaneReadEvent.self),
                   var pane = panesByKey[payload.paneKey]
@@ -1797,6 +1936,248 @@ public struct AxonTopologyProjector: Sendable {
             pane.state = .idle
         }
         panesByKey[paneKey] = pane
+    }
+
+    public mutating func clearPendingSpawn(paneKey: String) {
+        pendingSpawnsByPaneKey.removeValue(forKey: paneKey)
+    }
+
+    /// Optimistically inserts a newly created window/session pane returned by HTTP POST.
+    /// Does not overwrite an already-present authoritative pane (e.g., WS-before-HTTP race).
+    @discardableResult
+    public mutating func insertSpawnedWindowLocal(
+        hostID: String,
+        sessionID: String? = nil,
+        sessionName: String? = nil,
+        windowName: String? = nil,
+        cwd: String? = nil,
+        spawned: AxonSpawnedPaneResponse,
+        now: Date = Date()
+    ) -> AxonPaneSummary {
+        let (resolvedHostID, resolvedPaneID) = Self.splitPaneKey(spawned.paneKey, fallbackHostID: hostID)
+        if hostsByID[resolvedHostID] == nil {
+            hostOrder.append(resolvedHostID)
+            // Keep snapshotComplete false so placeholder host never triggers dead-tab pruning.
+            hostsByID[resolvedHostID] = AxonHostSummary(
+                id: resolvedHostID,
+                label: resolvedHostID,
+                online: true,
+                snapshotComplete: false
+            )
+        }
+
+        let trimmedSpawnedSessionID = spawned.sessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedArgSessionID = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveSessionID = !trimmedSpawnedSessionID.isEmpty ? trimmedSpawnedSessionID : trimmedArgSessionID
+        let trimmedArgSessionName = sessionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        let existingSession: AxonSessionSummary? = {
+            if !trimmedArgSessionName.isEmpty, let byName = sessionsByKey["\(resolvedHostID):\(trimmedArgSessionName)"] {
+                return byName
+            }
+            if !effectiveSessionID.isEmpty {
+                return sessionsByKey.values.first {
+                    $0.hostId == resolvedHostID && $0.sessionId == effectiveSessionID
+                }
+            }
+            return nil
+        }()
+
+        let resolvedSessionName = !trimmedArgSessionName.isEmpty ? trimmedArgSessionName : (existingSession?.name ?? "")
+        let finalSessionID = !effectiveSessionID.isEmpty ? effectiveSessionID : (existingSession?.sessionId ?? "")
+
+        var sessionSummary: AxonSessionSummary?
+        if !resolvedSessionName.isEmpty && !finalSessionID.isEmpty {
+            let sKey = "\(resolvedHostID):\(resolvedSessionName)"
+            if var updated = existingSession {
+                if panesByKey[spawned.paneKey] == nil {
+                    updated.windowCount += 1
+                }
+                updated.sessionId = finalSessionID
+                updated.name = resolvedSessionName
+                sessionsByKey[sKey] = updated
+                sessionSummary = updated
+            } else {
+                let created = AxonSessionSummary(
+                    hostId: resolvedHostID,
+                    sessionId: finalSessionID,
+                    name: resolvedSessionName,
+                    windowCount: 1
+                )
+                sessionsByKey[sKey] = created
+                sessionSummary = created
+            }
+        }
+
+        if let existing = panesByKey[spawned.paneKey] {
+            return existing
+        }
+
+        let resolvedWindowID = spawned.windowId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedWindowIndex = panesByKey.values
+            .filter { $0.hostID == resolvedHostID && $0.session == resolvedSessionName }
+            .map(\.windowIndex)
+            .max()
+            .map { $0 + 1 } ?? 0
+        let trimmedWindowName = windowName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedWindowName = trimmedWindowName.isEmpty ? "shell" : trimmedWindowName
+        let resolvedCwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedDirName = DiscoveryEngine.dirBasename(resolvedCwd)
+
+        var windowSummary: AxonWindowSummary?
+        if !resolvedWindowID.isEmpty {
+            let win = AxonWindowSummary(
+                hostId: resolvedHostID,
+                sessionId: finalSessionID,
+                windowId: resolvedWindowID,
+                windowIndex: resolvedWindowIndex,
+                windowName: resolvedWindowName,
+                splitTree: AxonSplitTree(root: .leaf(paneId: resolvedPaneID), focusedPaneId: resolvedPaneID),
+                paneRects: [],
+                activePaneId: resolvedPaneID
+            )
+            windowsByKey["\(resolvedHostID):\(resolvedWindowID)"] = win
+            windowSummary = win
+        }
+
+        let pane = AxonPaneSummary(
+            key: spawned.paneKey,
+            backend: .native,
+            paneId: resolvedPaneID,
+            instanceId: spawned.instanceId,
+            session: resolvedSessionName,
+            windowId: resolvedWindowID,
+            windowIndex: resolvedWindowIndex,
+            windowName: resolvedWindowName,
+            paneIndex: 0,
+            windowPaneCount: 1,
+            panePid: spawned.childPid ?? 0,
+            cwd: resolvedCwd,
+            provider: .shell,
+            state: .idle,
+            displayName: trimmedWindowName,
+            dirName: resolvedDirName
+        )
+        panesByKey[spawned.paneKey] = pane
+        pendingSpawnsByPaneKey[spawned.paneKey] = PendingOptimisticSpawn(
+            pane: pane,
+            session: sessionSummary,
+            window: windowSummary,
+            insertedAt: now
+        )
+        return pane
+    }
+
+    /// Optimistically inserts a newly split pane returned by HTTP POST and updates the window split tree.
+    @discardableResult
+    public mutating func insertSpawnedSplitLocal(
+        sourcePaneKey: String,
+        axis: AxonSplitAxis,
+        cwd: String? = nil,
+        spawned: AxonSpawnedPaneResponse,
+        now: Date = Date()
+    ) -> AxonPaneSummary? {
+        if let existing = panesByKey[spawned.paneKey] {
+            return existing
+        }
+        let sourcePane = panesByKey[sourcePaneKey]
+        let (resolvedHostID, resolvedPaneID) = Self.splitPaneKey(
+            spawned.paneKey,
+            fallbackHostID: sourcePane?.hostID ?? ""
+        )
+        guard !resolvedHostID.isEmpty else { return nil }
+
+        if hostsByID[resolvedHostID] == nil {
+            hostOrder.append(resolvedHostID)
+            hostsByID[resolvedHostID] = AxonHostSummary(
+                id: resolvedHostID,
+                label: resolvedHostID,
+                online: true,
+                snapshotComplete: false
+            )
+        }
+
+        let spawnedWindowID = spawned.windowId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedWindowID = !spawnedWindowID.isEmpty ? spawnedWindowID : (sourcePane?.windowId ?? "")
+        let resolvedSessionName = sourcePane?.session ?? ""
+        let spawnedSessionID = spawned.sessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedSessionID = !spawnedSessionID.isEmpty
+            ? spawnedSessionID
+            : (sessionsByKey["\(resolvedHostID):\(resolvedSessionName)"]?.sessionId
+                ?? windowsByKey["\(resolvedHostID):\(resolvedWindowID)"]?.sessionId
+                ?? "")
+        let resolvedWindowIndex = sourcePane?.windowIndex ?? 0
+        let resolvedWindowName = sourcePane?.windowName ?? "shell"
+        let trimmedCwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedCwd = !trimmedCwd.isEmpty ? trimmedCwd : (sourcePane?.cwd ?? "")
+        let resolvedDirName = DiscoveryEngine.dirBasename(resolvedCwd)
+
+        var windowSummary: AxonWindowSummary?
+        if !resolvedWindowID.isEmpty {
+            let winKey = "\(resolvedHostID):\(resolvedWindowID)"
+            var window = windowsByKey[winKey] ?? AxonWindowSummary(
+                hostId: resolvedHostID,
+                sessionId: resolvedSessionID,
+                windowId: resolvedWindowID,
+                windowIndex: resolvedWindowIndex,
+                windowName: resolvedWindowName,
+                splitTree: AxonSplitTree(
+                    root: .leaf(paneId: sourcePane?.paneId ?? resolvedPaneID),
+                    focusedPaneId: sourcePane?.paneId ?? resolvedPaneID
+                ),
+                paneRects: [],
+                activePaneId: sourcePane?.paneId ?? resolvedPaneID
+            )
+            if !window.splitTree.paneIDs.contains(resolvedPaneID) {
+                let targetLeaf = sourcePane?.paneId ?? window.activePaneId
+                let result = window.splitTree.root.splitting(
+                    paneID: targetLeaf,
+                    newPaneID: resolvedPaneID,
+                    axis: axis
+                )
+                if result.didSplit {
+                    window.splitTree = AxonSplitTree(root: result.node, focusedPaneId: resolvedPaneID)
+                    window.activePaneId = resolvedPaneID
+                }
+            }
+            windowsByKey[winKey] = window
+            windowSummary = window
+        }
+
+        let paneCount = UInt32(max(2, windowSummary?.splitTree.paneIDs.count ?? 2))
+        if !resolvedWindowID.isEmpty {
+            for (k, var sibling) in panesByKey where sibling.hostID == resolvedHostID && sibling.windowId == resolvedWindowID {
+                sibling.windowPaneCount = paneCount
+                panesByKey[k] = sibling
+            }
+        }
+
+        let pane = AxonPaneSummary(
+            key: spawned.paneKey,
+            backend: .native,
+            paneId: resolvedPaneID,
+            instanceId: spawned.instanceId,
+            session: resolvedSessionName,
+            windowId: resolvedWindowID,
+            windowIndex: resolvedWindowIndex,
+            windowName: resolvedWindowName,
+            paneIndex: paneCount - 1,
+            windowPaneCount: paneCount,
+            panePid: spawned.childPid ?? 0,
+            cwd: resolvedCwd,
+            provider: .shell,
+            state: .idle,
+            displayName: "",
+            dirName: resolvedDirName
+        )
+        panesByKey[spawned.paneKey] = pane
+        pendingSpawnsByPaneKey[spawned.paneKey] = PendingOptimisticSpawn(
+            pane: pane,
+            session: sessionsByKey["\(resolvedHostID):\(resolvedSessionName)"],
+            window: windowSummary,
+            insertedAt: now
+        )
+        return pane
     }
 
     public func makeSnapshots() -> [HostSnapshot] {

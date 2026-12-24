@@ -6,6 +6,19 @@ import GhosttyTerminal
 /// (Unix domain socket `Upgrade: axon-term` locally, WSS remotely).
 @MainActor
 public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateReporting {
+    /// Emitted inside a DEC 2026 synchronized frame when switching a reused slot to a different
+    /// pane so leaked Kitty keyboard stacks, xterm `modifyOtherKeys`, focus reporting, bracketed
+    /// paste, and DECCKM from the previous pane cannot bleed into the next pane.
+    public static let paneSwitchModeResetBytes = Data(
+        "\u{1B}[?2026h\u{1B}[?1049h\u{1B}[<99u\u{1B}[=0;1u\u{1B}[>4;0m\u{1B}[?1049l\u{1B}[<99u\u{1B}[=0;1u\u{1B}[>4;0m\u{1B}[?1004l\u{1B}[?2004l\u{1B}[?1l\u{1B}[?2026l".utf8
+    )
+
+    /// Emitted in-place when an agent exits back to a bare shell on the same pane without popping
+    /// its Kitty keyboard stack or disabling `modifyOtherKeys`.
+    public static let keyboardProtocolResetBytes = Data(
+        "\u{1B}[<99u\u{1B}[=0;1u\u{1B}[>4;0m".utf8
+    )
+
     public let id: UUID
     public let kind: TerminalBackendKind = .axonNative
     public let deckID: String
@@ -118,6 +131,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             leaseMachine.markDisconnected()
             try? await active.send(AxonTermFrame(streamID: oldID, payload: .unsubscribe))
         }
+        if !sameKey {
+            memorySession?.receive(Self.paneSwitchModeResetBytes)
+        }
 
         setLoading(true)
         if transport == nil {
@@ -128,7 +144,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     public func updateMetadata(from item: AgentItem) {
+        let sameKey = (target.key == item.key)
+        let wasAgent = target.provider.isAgent
         target = item
+        if sameKey && wasAgent && !item.provider.isAgent {
+            memorySession?.receive(Self.keyboardProtocolResetBytes)
+        }
         let nextTitle = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         if !nextTitle.isEmpty && nextTitle != title {
             title = nextTitle

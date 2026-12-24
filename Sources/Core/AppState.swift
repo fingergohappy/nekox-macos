@@ -461,7 +461,17 @@ public final class AppState {
                 consumedCanonicalHosts.insert(canonical)
                 var combinedItems = axonSnap.items
                 let axonKeys = Set(axonSnap.items.map(\.key))
-                for item in tmuxSnap.items where !axonKeys.contains(item.key) {
+                let axonPaneIDs = Set(axonSnap.items.map(\.pane.paneID))
+                for item in tmuxSnap.items {
+                    if axonKeys.contains(item.key) {
+                        continue
+                    }
+                    if !item.pane.wrappedAxonKey.isEmpty && axonKeys.contains(item.pane.wrappedAxonKey) {
+                        continue
+                    }
+                    if !item.pane.paneID.isEmpty && axonPaneIDs.contains(item.pane.paneID) {
+                        continue
+                    }
                     combinedItems.append(item)
                 }
                 let isOnline = tmuxSnap.online || axonSnap.online
@@ -906,6 +916,16 @@ public final class AppState {
         )
     }
 
+    /// Pulls the latest in-memory Axon projection onto `@MainActor` without any network/SSH I/O
+    /// or `isPolling` gating (used immediately after optimistic local mutations).
+    public func syncAxonProjectionFromClient() async {
+        guard let axonClient else { return }
+        let (nextSnapshots, nextWindows) = await axonClient.currentProjection()
+        if nextSnapshots != axonSnapshots || nextWindows != axonWindowsByKey {
+            applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
+        }
+    }
+
     // MARK: - Polling
 
     public func refreshNow() async {
@@ -913,10 +933,17 @@ public final class AppState {
         isPolling = true
         defer { isPolling = false }
 
-        if let axonClient {
-            _ = try? await axonClient.fetchTopology()
-        }
-        let result = await discoveryEngine.pollAll(hosts: config.hosts, activeKey: activeKey)
+        let client = axonClient
+        let hosts = config.hosts
+        let currentActiveKey = activeKey
+        async let axonRefresh: Void = {
+            if let client {
+                _ = try? await client.fetchTopology()
+            }
+        }()
+        async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey)
+        _ = await axonRefresh
+        let result = await tmuxResult
         tmuxSnapshots = result
         rebuildMergedSnapshots()
     }

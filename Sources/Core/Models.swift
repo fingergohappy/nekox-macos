@@ -490,6 +490,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var windowID: String
     public var sessionID: String
     public var doneRev: UInt64
+    public var wrappedAxonKey: String
 
     public init(
         hostID: String = "",
@@ -516,7 +517,8 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         backendKind: PaneBackendKind = .tmux,
         windowID: String = "",
         sessionID: String = "",
-        doneRev: UInt64 = 0
+        doneRev: UInt64 = 0,
+        wrappedAxonKey: String = ""
     ) {
         self.hostID = hostID
         self.hostLabel = hostLabel
@@ -543,6 +545,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         self.windowID = windowID
         self.sessionID = sessionID
         self.doneRev = doneRev
+        self.wrappedAxonKey = wrappedAxonKey
     }
 
     public var hostConfig: HostConfig {

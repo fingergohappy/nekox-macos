@@ -177,7 +177,7 @@ public actor DiscoveryEngine {
         var panes: [PaneInfo] = []
         var seenPaneIDs = Set<String>()
         for line in paneLines {
-            let cols = splitMax(line, separator: DiscoveryScripts.paneFieldSep, maxParts: 13)
+            let cols = splitMax(line, separator: DiscoveryScripts.paneFieldSep, maxParts: 14)
             guard cols.count >= 9 else { continue }
             let paneID = cols[0].trimmingCharacters(in: .whitespacesAndNewlines)
             let session = cols[1]
@@ -194,6 +194,7 @@ public actor DiscoveryEngine {
             let hookState = cols.count >= 11 ? cols[10].trimmingCharacters(in: .whitespacesAndNewlines) : ""
             let hookTS = cols.count >= 12 ? (Int64(cols[11].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) : 0
             let hookMsg = cols.count >= 13 ? cols[12].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let wrappedAxonKey = cols.count >= 14 ? cols[13].trimmingCharacters(in: .whitespacesAndNewlines) : ""
 
             panes.append(PaneInfo(
                 hostID: host.id,
@@ -215,7 +216,8 @@ public actor DiscoveryEngine {
                 title: title,
                 hookState: hookState,
                 hookStateTS: hookTS,
-                hookMsg: hookMsg
+                hookMsg: hookMsg,
+                wrappedAxonKey: wrappedAxonKey
             ))
         }
 

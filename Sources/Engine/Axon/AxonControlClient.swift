@@ -222,7 +222,17 @@ public actor AxonControlClient {
             cwd: cwd
         )
         let data = try await sendJSON(method: "POST", pathAndQuery: "/v1/machines/\(h)/sessions", body: req)
-        return try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+        let spawned = try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+        projector.insertSpawnedWindowLocal(
+            hostID: hostID,
+            sessionID: spawned.sessionId,
+            sessionName: name,
+            windowName: windowName,
+            cwd: cwd,
+            spawned: spawned
+        )
+        emitProjection()
+        return spawned
     }
 
     public func createWindow(
@@ -236,7 +246,17 @@ public actor AxonControlClient {
         let s = Self.escapePathSegment(sessionID)
         let req = AxonCreateWindowRequest(name: name, command: command, cwd: cwd)
         let data = try await sendJSON(method: "POST", pathAndQuery: "/v1/machines/\(h)/sessions/\(s)/windows", body: req)
-        return try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+        let spawned = try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+        projector.insertSpawnedWindowLocal(
+            hostID: hostID,
+            sessionID: sessionID,
+            sessionName: nil,
+            windowName: name,
+            cwd: cwd,
+            spawned: spawned
+        )
+        emitProjection()
+        return spawned
     }
 
     public func renameSession(hostID: String, sessionID: String, newName: String) async throws {
@@ -321,12 +341,21 @@ public actor AxonControlClient {
             pathAndQuery: "/v1/panes/\(k)/split",
             body: AxonSplitPaneRequest(axis: axis, command: command, cwd: cwd)
         )
-        return try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+        let spawned = try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+        projector.insertSpawnedSplitLocal(
+            sourcePaneKey: paneKey,
+            axis: axis,
+            cwd: cwd,
+            spawned: spawned
+        )
+        emitProjection()
+        return spawned
     }
 
     public func closeSplitPane(paneKey: String) async throws {
         let k = Self.escapePathSegment(paneKey)
         _ = try await request(method: "DELETE", pathAndQuery: "/v1/panes/\(k)/split")
+        projector.clearPendingSpawn(paneKey: paneKey)
     }
 
     public func killPane(paneKey: String, killTree: Bool = true) async throws {
@@ -336,6 +365,7 @@ public actor AxonControlClient {
             pathAndQuery: "/v1/panes/\(k)",
             body: AxonKillPaneRequest(killTree: killTree)
         )
+        projector.clearPendingSpawn(paneKey: paneKey)
     }
 
     public func focusPane(paneKey: String) async throws {
@@ -386,6 +416,10 @@ public actor AxonControlClient {
 
     public func currentWindows() -> [String: AxonWindowSummary] {
         projector.windowsByKey
+    }
+
+    public func currentProjection() -> (snapshots: [HostSnapshot], windows: [String: AxonWindowSummary]) {
+        (projector.makeSnapshots(), projector.windowsByKey)
     }
 
     public func currentDispatches() -> [AxonDispatchEdge] {
