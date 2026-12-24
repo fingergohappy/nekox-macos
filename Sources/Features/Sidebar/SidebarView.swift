@@ -72,6 +72,7 @@ public struct SidebarView: View {
     public let chromeState: SidebarChromeState
 
     @Namespace private var primaryFilterNS
+    @Namespace private var statusFilterNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let onSelectRow: (String) -> Void
@@ -459,7 +460,7 @@ public struct SidebarView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isShellActive)
         .padding(.horizontal, 10)
         .padding(.top, 2)
-        .padding(.bottom, 6)
+        .padding(.bottom, 2)
     }
 
     private func kindSegmentedControl(
@@ -468,7 +469,7 @@ public struct SidebarView: View {
         isShellActive: Bool,
         kindKey: String
     ) -> some View {
-        let trackShape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        let trackShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return HStack(spacing: 0) {
             kindSegmentButton(label: "All", active: isAllActive) {
                 if !appState.showBareShells {
@@ -507,15 +508,15 @@ public struct SidebarView: View {
         .background(
             trackShape.fill(
                 palette.isDark
-                    ? Color.white.opacity(0.07)
-                    : Color.black.opacity(0.055)
+                    ? Color.white.opacity(0.065)
+                    : Color.black.opacity(0.048)
             )
         )
         .overlay(
             trackShape.strokeBorder(
                 palette.isDark
-                    ? Color.white.opacity(0.08)
-                    : Color.black.opacity(0.05),
+                    ? Color.white.opacity(0.07)
+                    : Color.black.opacity(0.04),
                 lineWidth: 0.5
             )
         )
@@ -523,8 +524,8 @@ public struct SidebarView: View {
 
     private var segmentDivider: some View {
         Rectangle()
-            .fill(Color.primary.opacity(palette.isDark ? 0.14 : 0.12))
-            .frame(width: 0.5, height: 11)
+            .fill(Color.primary.opacity(palette.isDark ? 0.14 : 0.11))
+            .frame(width: 0.5, height: 10)
     }
 
     private func kindSegmentButton(
@@ -532,10 +533,10 @@ public struct SidebarView: View {
         active: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let thumbShape = RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+        let thumbShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         return Button(action: action) {
             Text(label)
-                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
                 .lineLimit(1)
                 .foregroundStyle(
                     active
@@ -550,22 +551,22 @@ public struct SidebarView: View {
                         thumbShape
                             .fill(
                                 palette.isDark
-                                    ? Color.white.opacity(0.16)
+                                    ? Color.white.opacity(0.14)
                                     : Color.white
                             )
                             .overlay(
                                 thumbShape.strokeBorder(
                                     palette.isDark
-                                        ? Color.white.opacity(0.14)
-                                        : Color.black.opacity(0.06),
+                                        ? Color.white.opacity(0.12)
+                                        : Color.black.opacity(0.05),
                                     lineWidth: 0.5
                                 )
                             )
                             .shadow(
-                                color: Color.black.opacity(palette.isDark ? 0.25 : 0.08),
-                                radius: 1.5,
+                                color: Color.black.opacity(palette.isDark ? 0.22 : 0.065),
+                                radius: 2,
                                 x: 0,
-                                y: 0.5
+                                y: 0.75
                             )
                             .matchedGeometryEffect(id: "kindFilterThumb", in: primaryFilterNS)
                     }
@@ -582,94 +583,93 @@ public struct SidebarView: View {
         isPendingActive: Bool,
         isWorkingActive: Bool
     ) -> some View {
-        HStack(spacing: 4) {
-            statusFilterChip(
-                label: "All",
-                active: isAllActive,
-                accent: palette.borderFocusSidebar.swiftUIColor,
-                showsDot: false,
-                count: totalCount > 0 ? totalCount : nil,
-                countTint: isAllActive ? nil : palette.textSecondary.swiftUIColor
-            ) {
-                onFilterChange(.all)
+        let statusKey = isPendingActive ? "pending" : (isWorkingActive ? "working" : "all")
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                statusFilterTab(
+                    label: "All",
+                    active: isAllActive,
+                    accent: palette.borderFocusSidebar.swiftUIColor,
+                    showsDot: false,
+                    count: totalCount > 0 ? totalCount : nil
+                ) {
+                    onFilterChange(.all)
+                }
+                statusFilterTab(
+                    label: "Pending",
+                    active: isPendingActive,
+                    accent: palette.stateWaiting.swiftUIColor,
+                    showsDot: attentionCount > 0 || isPendingActive,
+                    count: attentionCount > 0 ? attentionCount : nil
+                ) {
+                    onFilterChange(.attention)
+                }
+                statusFilterTab(
+                    label: "Working",
+                    active: isWorkingActive,
+                    accent: palette.stateRunning.swiftUIColor,
+                    showsDot: workingCount > 0 || isWorkingActive,
+                    count: workingCount > 0 ? workingCount : nil
+                ) {
+                    onFilterChange(.running)
+                }
             }
-            statusFilterChip(
-                label: "Pending",
-                active: isPendingActive,
-                accent: palette.stateWaiting.swiftUIColor,
-                showsDot: attentionCount > 0 || isPendingActive,
-                count: attentionCount > 0 ? attentionCount : nil
-            ) {
-                onFilterChange(.attention)
-            }
-            statusFilterChip(
-                label: "Working",
-                active: isWorkingActive,
-                accent: palette.stateRunning.swiftUIColor,
-                showsDot: workingCount > 0 || isWorkingActive,
-                count: workingCount > 0 ? workingCount : nil
-            ) {
-                onFilterChange(.running)
-            }
-            Spacer(minLength: 0)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: statusKey)
+
+            Rectangle()
+                .fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.08))
+                .frame(height: 0.5)
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: appState.filter)
     }
 
-    private func statusFilterChip(
+    private func statusFilterTab(
         label: String,
         active: Bool,
         accent: Color,
         showsDot: Bool,
         count: Int?,
-        countTint: Color? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        let chipShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        return Button(action: action) {
-            HStack(spacing: 4) {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
                 if showsDot {
                     Circle()
                         .fill(accent)
-                        .frame(width: 5, height: 5)
+                        .frame(width: 4.5, height: 4.5)
                 }
                 Text(label)
-                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .font(.system(size: 11, weight: active ? .semibold : .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.88)
                     .foregroundStyle(
                         active
-                            ? (palette.isDark ? palette.textPrimary.swiftUIColor : accent)
-                            : palette.textSecondary.swiftUIColor
+                            ? palette.textPrimary.swiftUIColor
+                            : palette.textSecondary.swiftUIColor.opacity(0.82)
                     )
                 if let count {
                     Text("\(count)")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(
-                            countTint ?? (
-                                active && palette.isDark
-                                    ? palette.textPrimary.swiftUIColor.opacity(0.92)
-                                    : accent.opacity(0.92)
-                            )
+                            active
+                                ? palette.textSecondary.swiftUIColor
+                                : palette.textMuted.swiftUIColor.opacity(0.88)
                         )
                         .contentTransition(.numericText())
                         .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
                 }
             }
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background {
+            .frame(maxWidth: .infinity)
+            .frame(height: 26)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
                 if active {
-                    chipShape
-                        .fill(accent.opacity(palette.isDark ? 0.24 : 0.13))
-                        .overlay(
-                            chipShape.strokeBorder(
-                                accent.opacity(palette.isDark ? 0.45 : 0.30),
-                                lineWidth: 0.75
-                            )
-                        )
+                    Capsule(style: .continuous)
+                        .fill(accent)
+                        .frame(height: 2)
+                        .padding(.horizontal, 10)
+                        .matchedGeometryEffect(id: "statusFilterUnderline", in: statusFilterNS)
                 }
             }
-            .contentShape(chipShape)
         }
         .buttonStyle(.plain)
     }
