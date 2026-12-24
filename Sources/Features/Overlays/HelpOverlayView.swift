@@ -82,6 +82,7 @@ public struct HelpOverlayView: View {
                     ("Tab", "跳下一个待办 Agent"),
                     ("1..9", "直达第 1..9 个可见项"),
                     ("p", "置顶 / 取消置顶"),
+                    ("y", "复制选中项 Pane ID"),
                     ("a / s / b / w / i", "全部 / 仅Agent / 等 / 运 / 闲"),
                     ("f / o", "切换主机过滤 / 分组模式"),
                 ])

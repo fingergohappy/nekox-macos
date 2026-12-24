@@ -775,7 +775,7 @@ private final class NotificationToastView: NSView {
         }
     }
 
-    func present(event: NotificationEvent, palette: NekoxThemePalette) {
+    func present(event: NotificationEvent, palette: NekoxThemePalette, durationMs: Int = 5500) {
         currentEvent = event
         titleLabel.stringValue = event.title
         bodyLabel.stringValue = event.body
@@ -815,7 +815,7 @@ private final class NotificationToastView: NSView {
         }
 
         dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(5500))
+            try? await Task.sleep(for: .milliseconds(durationMs))
             guard !Task.isCancelled, let self, self.animationGeneration == gen else { return }
             self.dismiss(animated: true)
         }
@@ -1341,12 +1341,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         refreshTabBar()
     }
 
-    public func showNotificationToast(_ event: NotificationEvent) {
+    public func showNotificationToast(_ event: NotificationEvent, durationMs: Int = 5500) {
         guard isViewLoaded else { return }
         notificationToast.onClick = { [weak self] itemKey in
             self?.onNotificationToastClicked?(itemKey)
         }
-        notificationToast.present(event: event, palette: themeRegistry.activePalette)
+        notificationToast.present(event: event, palette: themeRegistry.activePalette, durationMs: durationMs)
     }
 
     public func refreshUI() {
@@ -1383,6 +1383,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             )
         }
 
+        let paneInfo = pool.activeTab?.activePaneIDInfo
         let tabBar = TabBarView(
             tabs: models,
             palette: palette,
@@ -1392,6 +1393,23 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             focusZone: focusZone,
             isZenMode: isZenMode,
             attentionCount: attentionCount,
+            activePaneFullID: paneInfo?.fullID,
+            activePaneDisplayID: paneInfo.map { AgentRowView.displayPaneID(for: $0.fullID) },
+            activePaneIsAxon: paneInfo?.isAxon ?? false,
+            onCopyPaneID: { [weak self] fullID in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(fullID, forType: .string)
+                self?.showNotificationToast(
+                    NotificationEvent(
+                        itemKey: "",
+                        title: L10n.s("已复制 Pane ID", "Copied Pane ID"),
+                        body: fullID,
+                        reason: .unreadDone,
+                        paneID: fullID
+                    ),
+                    durationMs: 2000
+                )
+            },
             onSelectTab: { [weak self] id in
                 guard let self else { return }
                 self.activateTab(id: id, focusTerminal: true)
@@ -2944,6 +2962,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     self.pool.focusDockedPane(paneID: clickedPaneID, in: tab.id)
                     self.onFocusTerminal?()
                     self.updateActivePaneStyles()
+                    self.refreshTabBar()
                 }
                 dockedPaneContainers[paneID] = created
                 container = created
@@ -3035,6 +3054,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
                     self.onFocusTerminal?()
                     self.updateActivePaneStyles()
+                    self.refreshTabBar()
                 }
                 tmuxPaneContainers[containerKey] = created
                 container = created
@@ -3267,6 +3287,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         if container.bounds.contains(point) {
                             self.pool.focusDockedPane(paneID: paneID, in: tab.id)
                             self.updateActivePaneStyles()
+                            self.refreshTabBar()
                             self.onActiveTabChanged?(tab)
                             break
                         }
@@ -3289,6 +3310,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                         if container.bounds.contains(point) {
                             self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
                             self.updateActivePaneStyles()
+                            self.refreshTabBar()
                             self.onActiveTabChanged?(tab)
                             break
                         }

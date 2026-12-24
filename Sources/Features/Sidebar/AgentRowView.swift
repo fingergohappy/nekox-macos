@@ -153,12 +153,27 @@ public struct AgentRowView: View {
             : "\(winPane) \(paneID)"
     }
 
+    public static func displayPaneID(for paneID: String) -> String {
+        let trimmed = paneID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.count <= 10 {
+            return trimmed
+        }
+        return String(trimmed.prefix(8))
+    }
+
+    public static func copyablePaneID(for item: AgentItem) -> String {
+        let trimmed = item.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? item.key : trimmed
+    }
+
     public static func compactPaneTag(for item: AgentItem, includeHost: Bool) -> String {
         let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
-        if item.isAxonBacked {
+        let shortID = Self.displayPaneID(for: item.pane.paneID)
+        if shortID.isEmpty {
             return includeHost ? host : ""
         }
-        return includeHost ? "\(host) · \(item.pane.paneID)" : item.pane.paneID
+        return includeHost ? "\(host) · \(shortID)" : shortID
     }
 
     private var isRaisedGlass: Bool {
@@ -254,6 +269,7 @@ public struct AgentRowView: View {
                             .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(raised ? 0.90 : 0.78))
                             .lineLimit(1)
                             .fixedSize()
+                            .help(item.pane.paneID.isEmpty ? tag : item.pane.paneID)
                     }
                 }
             }

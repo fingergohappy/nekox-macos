@@ -2421,6 +2421,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.handleToggleCollapseAll(appState: appState))
         case .sidebarTogglePin:
             handleSidebarCommand(sidebarNav.handleTogglePin(appState: appState))
+        case .sidebarCopyPaneID:
+            copySelectedSidebarID()
         case .sidebarForceRefresh:
             Task { @MainActor [weak self] in
                 await self?.appState.refreshNow()
@@ -2823,6 +2825,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Helpers
+
+    private func copySelectedSidebarID() {
+        let id: String
+        let label: String
+        if let item = sidebarNav.selectedItem {
+            id = AgentRowView.copyablePaneID(for: item)
+            label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
+        } else if case let .session(group) = sidebarNav.selectedRow {
+            let sid = group.items.first?.item.pane.sessionID.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            id = sid.isEmpty ? group.name : sid
+            label = group.name
+        } else if case let .host(group) = sidebarNav.selectedRow {
+            id = group.id
+            label = group.host.effectiveLabel
+        } else {
+            return
+        }
+        guard !id.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(id, forType: .string)
+        stageViewController.showNotificationToast(
+            NotificationEvent(
+                itemKey: "",
+                title: L10n.s("已复制 ID", "Copied ID"),
+                body: "\(label) · \(id)",
+                reason: .unreadDone,
+                paneID: id
+            ),
+            durationMs: 2200
+        )
+    }
 
     private static func clampSidebarWidth(_ width: CGFloat) -> CGFloat {
         min(max(width, minSidebarWidth), maxSidebarWidth)

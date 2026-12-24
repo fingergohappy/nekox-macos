@@ -46,6 +46,10 @@ public struct TabBarView: View {
     public let focusZone: FocusZone
     public let isZenMode: Bool
     public let attentionCount: Int
+    public let activePaneFullID: String?
+    public let activePaneDisplayID: String?
+    public let activePaneIsAxon: Bool
+    public let onCopyPaneID: ((String) -> Void)?
     public let onSelectTab: (UUID) -> Void
     public let onCloseTab: (UUID) -> Void
     public let onNewTab: () -> Void
@@ -67,6 +71,10 @@ public struct TabBarView: View {
         focusZone: FocusZone = .terminal,
         isZenMode: Bool = false,
         attentionCount: Int = 0,
+        activePaneFullID: String? = nil,
+        activePaneDisplayID: String? = nil,
+        activePaneIsAxon: Bool = false,
+        onCopyPaneID: ((String) -> Void)? = nil,
         onSelectTab: @escaping (UUID) -> Void,
         onCloseTab: @escaping (UUID) -> Void,
         onNewTab: @escaping () -> Void,
@@ -84,6 +92,10 @@ public struct TabBarView: View {
         self.focusZone = focusZone
         self.isZenMode = isZenMode
         self.attentionCount = attentionCount
+        self.activePaneFullID = activePaneFullID
+        self.activePaneDisplayID = activePaneDisplayID
+        self.activePaneIsAxon = activePaneIsAxon
+        self.onCopyPaneID = onCopyPaneID
         self.onSelectTab = onSelectTab
         self.onCloseTab = onCloseTab
         self.onNewTab = onNewTab
@@ -159,7 +171,22 @@ public struct TabBarView: View {
             Spacer(minLength: 8)
 
             // Trailing unified macOS 26 toolbar capsule
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
+                if !isThemePreviewing,
+                   let fullID = activePaneFullID,
+                   let displayID = activePaneDisplayID,
+                   !displayID.isEmpty
+                {
+                    PaneIDPillButton(
+                        fullID: fullID,
+                        displayID: displayID,
+                        isAxon: activePaneIsAxon,
+                        palette: palette
+                    ) { copiedID in
+                        onCopyPaneID?(copiedID)
+                    }
+                }
+
                 if isThemePreviewing {
                     Text("Preview · \(palette.name)")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -229,6 +256,54 @@ public struct TabBarView: View {
         Rectangle()
             .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.68))
             .frame(width: 0.5, height: 13)
+    }
+}
+
+private struct PaneIDPillButton: View {
+    let fullID: String
+    let displayID: String
+    let isAxon: Bool
+    let palette: NekoxThemePalette
+    let onCopy: (String) -> Void
+
+    @State private var isHovered = false
+    @State private var didCopy = false
+
+    var body: some View {
+        Button {
+            onCopy(fullID)
+            didCopy = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1400))
+                didCopy = false
+            }
+        } label: {
+            HStack(spacing: 4.5) {
+                if isAxon {
+                    Image(systemName: "bolt.horizontal.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                }
+                Text(displayID)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isHovered ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                    .lineLimit(1)
+                Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(didCopy ? palette.stateDone.swiftUIColor : palette.textMuted.swiftUIColor)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .modifier(ToolbarCapsuleGlassModifier(palette: palette))
+        .help(L10n.s("点击复制完整 ID：\(fullID)", "Click to copy full ID: \(fullID)"))
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
     }
 }
 

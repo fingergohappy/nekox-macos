@@ -1600,8 +1600,8 @@ public struct SettingsView: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
-            LabeledContent("搜索 / 置顶 / 结束进程") {
-                Text("/  ·  p  ·  K")
+            LabeledContent("搜索 / 置顶 / 复制 ID / 结束进程") {
+                Text("/  ·  p  ·  y  ·  K")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(.secondary)
             }

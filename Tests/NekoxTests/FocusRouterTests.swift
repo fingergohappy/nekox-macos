@@ -337,4 +337,10 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertNil(FocusRouter.route(snap(kVK_LeftArrow, mods: [.command], hasMarkedText: true), zone: .overlay(.pullPane)))
         XCTAssertNil(FocusRouter.route(snap(kVK_Tab, hasMarkedText: true), zone: .overlay(.pullPane)))
     }
+
+    func testSidebarCopyPaneIDShortcut() {
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, chars: "y"), zone: .sidebar), .sidebarCopyPaneID)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, chars: "我"), zone: .sidebar), .sidebarCopyPaneID)
+        XCTAssertEqual(FocusRouter.route(snap(0xFFFF, charsIgnoringMods: "y"), zone: .sidebar), .sidebarCopyPaneID)
+    }
 }

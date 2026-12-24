@@ -625,8 +625,10 @@ final class AxonIntegrationTests: XCTestCase {
             displayName: "lead"
         )
 
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: false), "")
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: true), "alpha")
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: false), "p-238287")
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: true), "alpha · p-238287")
+        XCTAssertEqual(AgentRowView.displayPaneID(for: "p-1"), "p-1")
+        XCTAssertEqual(AgentRowView.copyablePaneID(for: axonItem), "p-238287dac5984357")
         XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: false), "%42")
         XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: true), "alpha · %42")
 

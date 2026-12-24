@@ -211,6 +211,26 @@ public final class ManagedTab: Identifiable {
         item?.key
     }
 
+    public var activePaneIDInfo: (fullID: String, isAxon: Bool)? {
+        if isDockedComposite, let slot = focusedDockedSlot as? any TmuxSlotHandle {
+            let id = slot.target.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? nil : (id, slot.target.isAxonBacked)
+        }
+        if let tree = tmuxSplitTree {
+            if let slot = tmuxPaneSlots[tree.focusedPaneID] {
+                let id = slot.target.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
+                return id.isEmpty ? nil : (id, slot.target.isAxonBacked)
+            }
+            let id = tree.focusedPaneID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? nil : (id, item?.isAxonBacked ?? false)
+        }
+        if let item {
+            let id = item.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? nil : (id, item.isAxonBacked)
+        }
+        return nil
+    }
+
     public var focusedLocalSlot: (any SurfaceSlotHandle)? {
         guard kind == .localNative, let focusedID = splitTree?.focusedPaneID else { return nil }
         return localSlots[focusedID]
