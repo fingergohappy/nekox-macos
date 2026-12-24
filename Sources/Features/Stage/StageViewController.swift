@@ -1100,6 +1100,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var isCommandBadgesVisible: Bool = false
     private var commandHoldDelayTask: Task<Void, Never>?
     private var zenReflowGeneration: UInt64 = 0
+    private var isHoldingStageReflow: Bool = false
+    private nonisolated(unsafe) var interactiveReflowEndTask: Task<Void, Never>?
     public private(set) var terminalFocusGlowEnabled: Bool = true
     public private(set) var terminalFocusGlowColor: String = NekoxConfig.defaultTerminalFocusGlowColor
 
@@ -1147,6 +1149,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         if let observer = resignActiveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        interactiveReflowEndTask?.cancel()
     }
 
     override public func loadView() {
@@ -1168,6 +1171,18 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         super.viewDidLayout()
         let size = stageHost.bounds.size
         guard size.width > 10, size.height > 10, size != lastFittedStageSize else { return }
+        if isHoldingStageReflow || view.window?.inLiveResize == true {
+            if !isHoldingStageReflow {
+                beginStageReflowTransition(holdFitToSize: true)
+            }
+            return
+        }
+        if lastFittedStageSize != .zero,
+           abs(size.width - lastFittedStageSize.width) >= 6 || abs(size.height - lastFittedStageSize.height) >= 6
+        {
+            beginInteractiveStageReflow(debounceMs: 90, settleMs: 95)
+            return
+        }
         lastFittedStageSize = size
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
     }
@@ -1390,8 +1405,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         notificationToast.present(event: event, palette: themeRegistry.activePalette, durationMs: durationMs)
     }
 
-    public func beginStageReflowTransition() {
-        guard isViewLoaded, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    public func beginStageReflowTransition(holdFitToSize: Bool = true) {
+        interactiveReflowEndTask?.cancel()
+        interactiveReflowEndTask = nil
+        guard isViewLoaded else { return }
+        isHoldingStageReflow = holdFitToSize
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         zenReflowGeneration &+= 1
         let palette = themeRegistry.activePalette
         for card in collectVisibleCardViews(in: stageHost) {
@@ -1403,9 +1422,27 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
-    public func endStageReflowTransition(settleMs: Int = 95) {
+    public func beginInteractiveStageReflow(debounceMs: Int = 140, settleMs: Int = 95) {
         guard isViewLoaded else { return }
-        pool.activeSurfaceSlots().forEach { $0.fitToSize() }
+        if !isHoldingStageReflow {
+            beginStageReflowTransition(holdFitToSize: true)
+        }
+        interactiveReflowEndTask?.cancel()
+        interactiveReflowEndTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(debounceMs))
+            guard !Task.isCancelled, let self else { return }
+            self.endStageReflowTransition(settleMs: settleMs)
+        }
+    }
+
+    public func endStageReflowTransition(settleMs: Int = 95) {
+        interactiveReflowEndTask?.cancel()
+        interactiveReflowEndTask = nil
+        isHoldingStageReflow = false
+        guard isViewLoaded else { return }
+        lastFittedStageSize = stageHost.bounds.size
+        let activeSlots = pool.activeSurfaceSlots()
+        activeSlots.forEach { $0.fitToSize() }
         let gen = zenReflowGeneration
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             for card in collectVisibleCardViews(in: stageHost) {
@@ -1417,9 +1454,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
             return
         }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(settleMs))
-            guard !Task.isCancelled, let self, self.zenReflowGeneration == gen else { return }
+
+        let revealAll: @MainActor () -> Void = { [weak self] in
+            guard let self, self.zenReflowGeneration == gen else { return }
             for card in self.collectVisibleCardViews(in: self.stageHost) {
                 if let splitContainer = card as? SplitPaneContainerView {
                     splitContainer.endReflowCurtain(animated: true)
@@ -1427,6 +1464,54 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     singleCard.endReflowCurtain(animated: true)
                 }
             }
+        }
+
+        let maxCapMs = max(settleMs + 140, 240)
+        if activeSlots.isEmpty {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(settleMs))
+                guard !Task.isCancelled, self != nil else { return }
+                revealAll()
+            }
+            return
+        }
+
+        var remaining = activeSlots.count
+        var minElapsed = false
+        var didReveal = false
+        let tryReveal: @MainActor () -> Void = {
+            guard !didReveal, minElapsed, remaining <= 0 else { return }
+            didReveal = true
+            revealAll()
+        }
+
+        for slot in activeSlots {
+            let onSettled: @MainActor () -> Void = {
+                remaining -= 1
+                tryReveal()
+            }
+            if let ccSlot = slot as? TmuxCCSlot {
+                ccSlot.syncViewportNowAndRehydrate(isEntering: false, onSettled: onSettled)
+            } else if let axonSlot = slot as? AxonTerminalSlot {
+                axonSlot.syncViewportNowAndWait(isEntering: false, onSettled: onSettled)
+            } else if let localSlot = slot as? LocalTerminalSlot {
+                localSlot.syncViewportNowAndWait(isEntering: false, onSettled: onSettled)
+            } else {
+                remaining -= 1
+            }
+        }
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(settleMs))
+            guard !Task.isCancelled, self != nil else { return }
+            minElapsed = true
+            tryReveal()
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(maxCapMs))
+            guard !Task.isCancelled, self != nil, !didReveal else { return }
+            didReveal = true
+            revealAll()
         }
     }
 
@@ -3186,6 +3271,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard !isHandlingSplitResize else { return }
         isHandlingSplitResize = true
         defer { isHandlingSplitResize = false }
+        if isHoldingStageReflow || view.window?.inLiveResize == true {
+            return
+        }
+        if NSApp.currentEvent?.type == .leftMouseDragged {
+            beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
+            return
+        }
         pool.activeSurfaceSlots().forEach { $0.fitToSize() }
     }
 

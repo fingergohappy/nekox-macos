@@ -256,6 +256,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, !self.isProgrammaticResize, !self.isZenMode else { return }
             let clamped = Self.clampSidebarWidth(width)
             if abs(clamped - self.sidebarWidth) >= 1 {
+                self.stageViewController.beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
                 let crossedHostTagBreakpoint = (self.sidebarWidth >= 245) != (clamped >= 245)
                 self.sidebarWidth = clamped
                 self.sidebarWidthPersistTask?.cancel()
@@ -937,6 +938,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public func setSidebarWidth(_ width: CGFloat, persist: Bool) {
         let clamped = Self.clampSidebarWidth(width)
+        let widthChanged = abs(clamped - sidebarWidth) >= 0.5
         let crossedHostTagBreakpoint = (sidebarWidth >= 245) != (clamped >= 245)
         sidebarWidth = clamped
         if persist {
@@ -948,6 +950,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         guard !isZenMode else { return }
+        if persist && widthChanged {
+            stageViewController.beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
+        }
         isProgrammaticResize = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1021,6 +1026,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Lifecycle
+
+    public func windowWillStartLiveResize(_: Notification) {
+        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+    }
+
+    public func windowDidEndLiveResize(_: Notification) {
+        stageViewController.endStageReflowTransition(settleMs: 110)
+    }
+
+    public func windowWillEnterFullScreen(_: Notification) {
+        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+    }
+
+    public func windowDidEnterFullScreen(_: Notification) {
+        stageViewController.endStageReflowTransition(settleMs: 120)
+    }
+
+    public func windowWillExitFullScreen(_: Notification) {
+        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+    }
+
+    public func windowDidExitFullScreen(_: Notification) {
+        stageViewController.endStageReflowTransition(settleMs: 120)
+    }
+
+    public func windowShouldZoom(_: NSWindow, toFrame _: NSRect) -> Bool {
+        stageViewController.beginInteractiveStageReflow(debounceMs: 220, settleMs: 100)
+        return true
+    }
 
     public func windowWillClose(_: Notification) {
         shutdown()

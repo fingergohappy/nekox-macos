@@ -1932,8 +1932,8 @@ public struct SettingsView: View {
                                 .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75)
                         )
                     Text(L10n.s(
-                        "用 iPhone 系统相机扫描，点击横幅即可打开 SiliGo 自动导入连接配置",
-                        "Scan with iPhone Camera to open SiliGo and import this connection automatically"
+                        "在 SiliGo iOS 中扫描此二维码，即可自动导入连接配置",
+                        "Scan this QR code in SiliGo iOS to import this connection automatically"
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
