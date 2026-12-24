@@ -630,6 +630,18 @@ public struct AxonWindowRenamedEvent: Codable, Sendable, Equatable {
     }
 }
 
+public struct AxonSessionRenamedEvent: Codable, Sendable, Equatable {
+    public var sessionId: String
+    public var name: String
+    public var hostId: String?
+
+    public init(sessionId: String, name: String, hostId: String? = nil) {
+        self.sessionId = sessionId
+        self.name = name
+        self.hostId = hostId
+    }
+}
+
 // MARK: - Strict Control RPC Requests (matching serde deny_unknown_fields)
 
 public struct AxonCreateSessionRequest: Encodable, Sendable, Equatable {
@@ -1366,10 +1378,41 @@ public struct AxonTopologyProjector: Sendable {
                 pane.windowName = payload.windowName
                 panesByKey[k] = pane
             }
+        case "session.renamed":
+            guard let payload = try? event.payload.decode(AxonSessionRenamedEvent.self) else { return false }
+            renameSessionLocal(hostID: payload.hostId, sessionID: payload.sessionId, newName: payload.name)
         default:
             break
         }
         return false
+    }
+
+    /// Optimistically or reactively updates a session's display name across `sessionsByKey` and `panesByKey`.
+    public mutating func renameSessionLocal(
+        hostID: String? = nil,
+        sessionID: String,
+        newName: String
+    ) {
+        let match: (key: String, value: AxonSessionSummary)? = {
+            if let hostID, !hostID.isEmpty,
+               let exact = sessionsByKey.first(where: { $0.value.hostId == hostID && $0.value.sessionId == sessionID })
+            {
+                return exact
+            }
+            return sessionsByKey.first(where: { $0.value.sessionId == sessionID })
+        }()
+        guard let match else { return }
+        var updated = match.value
+        let oldName = updated.name
+        let targetHostID = updated.hostId
+        guard oldName != newName else { return }
+        sessionsByKey.removeValue(forKey: match.key)
+        updated.name = newName
+        sessionsByKey["\(targetHostID):\(newName)"] = updated
+        for (k, var pane) in panesByKey where pane.hostID == targetHostID && pane.session == oldName {
+            pane.session = newName
+            panesByKey[k] = pane
+        }
     }
 
     /// Optimistically applies a successful PATCH `/v1/panes/{key}` update locally before WS events arrive.

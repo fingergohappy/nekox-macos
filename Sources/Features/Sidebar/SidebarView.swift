@@ -66,6 +66,37 @@ public final class SidebarChromeState {
     }
 }
 
+public struct SidebarContextActions {
+    public var onOpenItemInBackground: (AgentItem) -> Void
+    public var onTogglePinItem: (AgentItem) -> Void
+    public var onRenameItem: (AgentItem) -> Void
+    public var onCopyItemID: (AgentItem) -> Void
+    public var onToggleHideItem: (AgentItem) -> Void
+    public var onKillItem: (AgentItem) -> Void
+    public var onRenameSession: (SessionGroup) -> Void
+    public var onCopySessionID: (SessionGroup) -> Void
+
+    public init(
+        onOpenItemInBackground: @escaping (AgentItem) -> Void = { _ in },
+        onTogglePinItem: @escaping (AgentItem) -> Void = { _ in },
+        onRenameItem: @escaping (AgentItem) -> Void = { _ in },
+        onCopyItemID: @escaping (AgentItem) -> Void = { _ in },
+        onToggleHideItem: @escaping (AgentItem) -> Void = { _ in },
+        onKillItem: @escaping (AgentItem) -> Void = { _ in },
+        onRenameSession: @escaping (SessionGroup) -> Void = { _ in },
+        onCopySessionID: @escaping (SessionGroup) -> Void = { _ in }
+    ) {
+        self.onOpenItemInBackground = onOpenItemInBackground
+        self.onTogglePinItem = onTogglePinItem
+        self.onRenameItem = onRenameItem
+        self.onCopyItemID = onCopyItemID
+        self.onToggleHideItem = onToggleHideItem
+        self.onKillItem = onKillItem
+        self.onRenameSession = onRenameSession
+        self.onCopySessionID = onCopySessionID
+    }
+}
+
 public struct SidebarView: View {
     public let appState: AppState
     public let navModel: SidebarNavigationModel
@@ -91,6 +122,7 @@ public struct SidebarView: View {
     public let onNewSessionForHost: (HostConfig) -> Void
     public let onNewWindowForSession: (SessionGroup) -> Void
     public let onOpenAttentionQueue: () -> Void
+    public let contextActions: SidebarContextActions
 
     private var palette: NekoxThemePalette {
         chromeState.palette
@@ -131,7 +163,8 @@ public struct SidebarView: View {
         onOpenSearch: @escaping () -> Void = {},
         onNewSessionForHost: @escaping (HostConfig) -> Void = { _ in },
         onNewWindowForSession: @escaping (SessionGroup) -> Void = { _ in },
-        onOpenAttentionQueue: @escaping () -> Void = {}
+        onOpenAttentionQueue: @escaping () -> Void = {},
+        contextActions: SidebarContextActions = SidebarContextActions()
     ) {
         self.appState = appState
         self.navModel = navModel
@@ -152,6 +185,7 @@ public struct SidebarView: View {
         self.onNewSessionForHost = onNewSessionForHost
         self.onNewWindowForSession = onNewWindowForSession
         self.onOpenAttentionQueue = onOpenAttentionQueue
+        self.contextActions = contextActions
     }
 
     @ViewBuilder
@@ -770,6 +804,9 @@ public struct SidebarView: View {
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
+                            .contextMenu {
+                                itemContextMenu(for: projected)
+                            }
                             .background {
                                 if isSelected {
                                     RowScrollIntoViewAnchor(rowID: rowID)
@@ -816,6 +853,9 @@ public struct SidebarView: View {
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
+                            .contextMenu {
+                                itemContextMenu(for: projected)
+                            }
                             .background {
                                 if isSelected {
                                     RowScrollIntoViewAnchor(rowID: rowID)
@@ -876,6 +916,9 @@ public struct SidebarView: View {
                                                 onToggle: { onToggleSession(session.id) },
                                                 onNewWindow: { onNewWindowForSession(session) }
                                             )
+                                            .contextMenu {
+                                                sessionContextMenu(for: session)
+                                            }
                                             .padding(.top, sIndex == 0 ? 1 : 5)
                                             .background {
                                                 if isSessSelected {
@@ -903,6 +946,9 @@ public struct SidebarView: View {
                                                             onSelect: { onSelectRow(itemRowID) },
                                                             onCommit: { onCommitItem(projected.item) }
                                                         )
+                                                        .contextMenu {
+                                                            itemContextMenu(for: projected)
+                                                        }
                                                         .background {
                                                             if isItemSelected {
                                                                 RowScrollIntoViewAnchor(rowID: itemRowID)
@@ -948,6 +994,94 @@ public struct SidebarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func itemContextMenu(for projected: ProjectedItem) -> some View {
+        let item = projected.item
+        let shortID = AgentRowView.displayPaneID(for: item.pane.paneID)
+        Button {
+            onCommitItem(item)
+        } label: {
+            Label(L10n.s("打开终端", "Open Terminal"), systemImage: "terminal")
+        }
+        Button {
+            contextActions.onOpenItemInBackground(item)
+        } label: {
+            Label(L10n.s("在后台标签页打开", "Open in Background Tab"), systemImage: "plus.rectangle.on.rectangle")
+        }
+
+        Divider()
+
+        Button {
+            contextActions.onTogglePinItem(item)
+        } label: {
+            Label(
+                projected.isPinned ? L10n.s("取消置顶", "Unpin") : L10n.s("置顶", "Pin"),
+                systemImage: projected.isPinned ? "pin.slash" : "pin"
+            )
+        }
+        Button {
+            contextActions.onRenameItem(item)
+        } label: {
+            Label(L10n.s("重命名…", "Rename…"), systemImage: "pencil")
+        }
+        Button {
+            contextActions.onCopyItemID(item)
+        } label: {
+            Label(
+                shortID.isEmpty
+                    ? L10n.s("复制 ID", "Copy ID")
+                    : L10n.s("复制 Pane ID (\(shortID))", "Copy Pane ID (\(shortID))"),
+                systemImage: "doc.on.doc"
+            )
+        }
+
+        Divider()
+
+        Button {
+            contextActions.onToggleHideItem(item)
+        } label: {
+            Label(
+                projected.isHidden ? L10n.s("取消隐藏", "Unhide") : L10n.s("隐藏", "Hide"),
+                systemImage: projected.isHidden ? "eye" : "eye.slash"
+            )
+        }
+        Button(role: .destructive) {
+            contextActions.onKillItem(item)
+        } label: {
+            Label(L10n.s("结束进程…", "Kill Process…"), systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder
+    private func sessionContextMenu(for session: SessionGroup) -> some View {
+        Button {
+            onNewWindowForSession(session)
+        } label: {
+            Label(L10n.s("新建 Agent / 窗口…", "New Agent / Window…"), systemImage: "plus.square")
+        }
+        Button {
+            contextActions.onRenameSession(session)
+        } label: {
+            Label(L10n.s("重命名 Session…", "Rename Session…"), systemImage: "pencil")
+        }
+        Button {
+            contextActions.onCopySessionID(session)
+        } label: {
+            Label(L10n.s("复制 Session ID", "Copy Session ID"), systemImage: "doc.on.doc")
+        }
+
+        Divider()
+
+        Button {
+            onToggleSession(session.id)
+        } label: {
+            Label(
+                session.isCollapsed ? L10n.s("展开", "Expand") : L10n.s("折叠", "Collapse"),
+                systemImage: session.isCollapsed ? "chevron.down" : "chevron.right"
+            )
+        }
     }
 
     private func insetRowDivider(leading: CGFloat) -> some View {

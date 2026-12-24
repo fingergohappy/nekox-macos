@@ -2151,7 +2151,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 do {
                     if isAxon, let axonClient = self.appState.axonClient {
                         let axonHostID = self.appState.resolveAxonHostID(for: host) ?? host.id
-                        guard let sessionID = await axonClient.resolveSessionID(hostID: axonHostID, sessionName: oldName) else {
+                        var resolvedSessionID = await axonClient.resolveSessionID(hostID: axonHostID, sessionName: oldName)
+                        if resolvedSessionID == nil {
+                            for snap in self.appState.axonSnapshots where snap.host.id == axonHostID {
+                                if let item = snap.items.first(where: { $0.pane.session == oldName && !$0.pane.sessionID.isEmpty }) {
+                                    resolvedSessionID = item.pane.sessionID
+                                    break
+                                }
+                            }
+                        }
+                        guard let sessionID = resolvedSessionID else {
                             throw AxonTransportError.httpStatus(code: 404, body: "Axon session not found: \(oldName)")
                         }
                         try await axonClient.renameSession(hostID: axonHostID, sessionID: sessionID, newName: trimmed)
@@ -2162,7 +2171,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                             newName: trimmed
                         )
                     }
+                    self.sidebarNav.sync(with: self.appState.projection)
+                    self.tabPool.syncSnapshots(self.appState.snapshots, hiddenStore: self.appState.hiddenStore)
                     self.dismissOverlay()
+                    self.refreshAllChrome()
                     await self.appState.refreshNow()
                 } catch {
                     model?.isSubmitting = false
@@ -2820,11 +2832,79 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             onOpenAttentionQueue: { [weak self] in
                 self?.toggleAttentionQueue()
-            }
+            },
+            contextActions: SidebarContextActions(
+                onOpenItemInBackground: { [weak self] item in
+                    guard let self else { return }
+                    self.handleSidebarCommand(.openInBackground(item))
+                },
+                onTogglePinItem: { [weak self] item in
+                    guard let self else { return }
+                    _ = try? self.appState.togglePinned(key: item.key, persist: true)
+                    self.sidebarNav.sync(with: self.appState.projection)
+                    self.refreshAllChrome()
+                },
+                onRenameItem: { [weak self] item in
+                    self?.presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: item))))
+                },
+                onCopyItemID: { [weak self] item in
+                    guard let self else { return }
+                    let id = AgentRowView.copyablePaneID(for: item)
+                    let label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
+                    self.copyIDToPasteboard(id: id, label: label)
+                },
+                onToggleHideItem: { [weak self] item in
+                    guard let self else { return }
+                    if self.appState.hiddenStore.isItemHidden(item).0 {
+                        if let rule = self.appState.hiddenStore.matchingRule(for: item) {
+                            _ = try? self.appState.removeHiddenRule(rule, persist: true)
+                        }
+                    } else {
+                        _ = try? self.appState.hidePane(key: item.key, persist: true)
+                    }
+                    self.sidebarNav.sync(with: self.appState.projection)
+                    self.refreshAllChrome()
+                },
+                onKillItem: { [weak self] item in
+                    guard let self else { return }
+                    let host = self.resolveHostConfig(for: item)
+                    self.presentOverlay(.killConfirm(KillConfirmModel(item: item, host: host)))
+                },
+                onRenameSession: { [weak self] session in
+                    guard let self,
+                          let host = self.appState.resolveHostConfig(hostID: session.hostID)
+                    else { return }
+                    self.presentOverlay(.textPrompt(TextPromptModel(
+                        kind: .renameSession(host: host, oldName: session.name, isAxon: session.isAxon)
+                    )))
+                },
+                onCopySessionID: { [weak self] session in
+                    guard let self else { return }
+                    let sid = session.items.first?.item.pane.sessionID.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let id = sid.isEmpty ? session.name : sid
+                    self.copyIDToPasteboard(id: id, label: session.name)
+                }
+            )
         )
     }
 
     // MARK: - Helpers
+
+    private func copyIDToPasteboard(id: String, label: String) {
+        guard !id.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(id, forType: .string)
+        stageViewController.showNotificationToast(
+            NotificationEvent(
+                itemKey: "",
+                title: L10n.s("已复制 ID", "Copied ID"),
+                body: "\(label) · \(id)",
+                reason: .unreadDone,
+                paneID: id
+            ),
+            durationMs: 2200
+        )
+    }
 
     private func copySelectedSidebarID() {
         let id: String
@@ -2842,19 +2922,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             return
         }
-        guard !id.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(id, forType: .string)
-        stageViewController.showNotificationToast(
-            NotificationEvent(
-                itemKey: "",
-                title: L10n.s("已复制 ID", "Copied ID"),
-                body: "\(label) · \(id)",
-                reason: .unreadDone,
-                paneID: id
-            ),
-            durationMs: 2200
-        )
+        copyIDToPasteboard(id: id, label: label)
     }
 
     private static func clampSidebarWidth(_ width: CGFloat) -> CGFloat {

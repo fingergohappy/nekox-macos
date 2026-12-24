@@ -156,6 +156,10 @@ public struct AgentRowView: View {
     public static func displayPaneID(for paneID: String) -> String {
         let trimmed = paneID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        if trimmed.hasPrefix("p-") && trimmed.count > 2 {
+            let body = String(trimmed.dropFirst(2))
+            return body.count > 6 ? String(body.prefix(6)) : body
+        }
         if trimmed.count <= 10 {
             return trimmed
         }

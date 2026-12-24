@@ -625,9 +625,9 @@ final class AxonIntegrationTests: XCTestCase {
             displayName: "lead"
         )
 
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: false), "p-238287")
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: true), "alpha · p-238287")
-        XCTAssertEqual(AgentRowView.displayPaneID(for: "p-1"), "p-1")
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: false), "238287")
+        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: true), "alpha · 238287")
+        XCTAssertEqual(AgentRowView.displayPaneID(for: "p-1"), "1")
         XCTAssertEqual(AgentRowView.copyablePaneID(for: axonItem), "p-238287dac5984357")
         XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: false), "%42")
         XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: true), "alpha · %42")
@@ -1634,6 +1634,52 @@ final class AxonIntegrationTests: XCTestCase {
         pool.syncSnapshots(updatedSnaps, hiddenStore: staleHidden)
         XCTAssertEqual(tab.title, "ios-renamed")
         XCTAssertEqual(tab.tmuxSlot?.title, "ios-renamed")
+    }
+
+    func testAxonSessionRenamedEventAndLocalProjectionUpdatesSessionsAndPanes() throws {
+        var projector = AxonTopologyProjector()
+        let topology = AxonTopologyResponse(
+            latestSeq: 10,
+            hosts: [
+                AxonHostSummary(id: "alpha", label: "alpha", online: true, snapshotComplete: true),
+            ],
+            sessions: [
+                AxonSessionSummary(hostId: "alpha", sessionId: "s-1", name: "work", windowCount: 1),
+            ],
+            windows: [],
+            panes: [
+                AxonPaneSummary(
+                    key: "alpha:p-1",
+                    backend: .local,
+                    paneId: "p-1",
+                    session: "work",
+                    windowId: "w-1",
+                    windowName: "main",
+                    provider: .claude,
+                    state: .running
+                ),
+            ]
+        )
+        projector.replace(with: topology)
+        XCTAssertEqual(projector.sessionsByKey["alpha:work"]?.sessionId, "s-1")
+        XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.session, "work")
+
+        // 1) Optimistic local rename updates both sessionsByKey and panesByKey.
+        projector.renameSessionLocal(hostID: "alpha", sessionID: "s-1", newName: "dev")
+        XCTAssertNil(projector.sessionsByKey["alpha:work"])
+        XCTAssertEqual(projector.sessionsByKey["alpha:dev"]?.sessionId, "s-1")
+        XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.session, "dev")
+
+        // 2) Incoming WS `session.renamed` event (without hostId, matching Axon daemon payload) also syncs cleanly.
+        let eventJSON = """
+        {"seq":11,"ts":"2026-12-24T00:00:00Z","type":"session.renamed","payload":{"sessionId":"s-1","name":"release"}}
+        """
+        let envelope = try JSONDecoder().decode(AxonEventEnvelope.self, from: Data(eventJSON.utf8))
+        let needsResync = projector.apply(envelope)
+        XCTAssertFalse(needsResync)
+        XCTAssertNil(projector.sessionsByKey["alpha:dev"])
+        XCTAssertEqual(projector.sessionsByKey["alpha:release"]?.name, "release")
+        XCTAssertEqual(projector.panesByKey["alpha:p-1"]?.session, "release")
     }
 
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {

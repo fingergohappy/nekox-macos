@@ -244,6 +244,8 @@ public actor AxonControlClient {
             pathAndQuery: "/v1/machines/\(h)/sessions/\(s)",
             body: AxonRenameSessionRequest(name: newName)
         )
+        projector.renameSessionLocal(hostID: hostID, sessionID: sessionID, newName: newName)
+        emitProjection()
     }
 
     public func patchPane(
