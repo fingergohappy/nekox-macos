@@ -2277,7 +2277,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func resolveHostConfig(for item: AgentItem) -> HostConfig {
-        appState.config.hosts.first(where: { $0.id == item.pane.hostID }) ?? item.pane.hostConfig
+        appState.resolveHostConfig(hostID: appState.canonicalHostID(for: item.pane.hostID)) ?? item.pane.hostConfig
     }
 
     // MARK: - Action Dispatch

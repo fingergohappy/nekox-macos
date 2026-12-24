@@ -190,7 +190,7 @@ public struct SidebarView: View {
         let scopedForCounts = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
                 && appState.backendFilter.matches($0)
-                && (appState.hostFilter.isEmpty || $0.pane.hostID == appState.hostFilter)
+                && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
                 && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
         }
         let attentionTabCount = scopedForCounts.filter {
@@ -201,7 +201,7 @@ public struct SidebarView: View {
         }.count
         let backendScopedItems = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
-                && (appState.hostFilter.isEmpty || $0.pane.hostID == appState.hostFilter)
+                && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
                 && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
         }
         let axonCount = backendScopedItems.filter(\.isAxonBacked).count

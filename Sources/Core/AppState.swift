@@ -215,8 +215,19 @@ public final class AppState {
         }
     }
 
+    public func canonicalHostID(for rawHostID: String) -> String {
+        if config.hosts.contains(where: { $0.id == rawHostID }) {
+            return rawHostID
+        }
+        let lowered = rawHostID.lowercased()
+        if let localMatch = config.hosts.first(where: { $0.local && $0.effectiveLabel.lowercased() == lowered }) {
+            return localMatch.id
+        }
+        return rawHostID
+    }
+
     public func isAxonHost(_ hostID: String) -> Bool {
-        axonSnapshots.contains(where: { $0.host.id == hostID })
+        axonSnapshots.contains(where: { $0.host.id == hostID || canonicalHostID(for: $0.host.id) == hostID })
     }
 
     public func resolveAxonHostID(for host: HostConfig) -> String? {
@@ -254,15 +265,31 @@ public final class AppState {
 
     private func rebuildMergedSnapshots() {
         var merged: [HostSnapshot] = []
-        var axonByHost: [String: HostSnapshot] = [:]
+        var axonByCanonicalHost: [String: HostSnapshot] = [:]
         for snap in axonSnapshots {
-            axonByHost[snap.host.id] = snap
+            let canonical = canonicalHostID(for: snap.host.id)
+            if var existing = axonByCanonicalHost[canonical] {
+                let seenKeys = Set(existing.items.map(\.key))
+                for item in snap.items where !seenKeys.contains(item.key) {
+                    existing.items.append(item)
+                }
+                existing.online = existing.online || snap.online
+                if existing.online {
+                    existing.error = ""
+                } else if existing.error.isEmpty {
+                    existing.error = snap.error
+                }
+                axonByCanonicalHost[canonical] = existing
+            } else {
+                axonByCanonicalHost[canonical] = snap
+            }
         }
-        var consumedAxonHosts = Set<String>()
+        var consumedCanonicalHosts = Set<String>()
 
         for tmuxSnap in tmuxSnapshots {
-            if let axonSnap = axonByHost[tmuxSnap.host.id] {
-                consumedAxonHosts.insert(tmuxSnap.host.id)
+            let canonical = canonicalHostID(for: tmuxSnap.host.id)
+            if let axonSnap = axonByCanonicalHost[canonical] {
+                consumedCanonicalHosts.insert(canonical)
                 var combinedItems = axonSnap.items
                 let axonKeys = Set(axonSnap.items.map(\.key))
                 for item in tmuxSnap.items where !axonKeys.contains(item.key) {
@@ -279,8 +306,21 @@ public final class AppState {
                 merged.append(tmuxSnap)
             }
         }
-        for axonSnap in axonSnapshots where !consumedAxonHosts.contains(axonSnap.host.id) {
-            merged.append(axonSnap)
+        for axonSnap in axonSnapshots {
+            let canonical = canonicalHostID(for: axonSnap.host.id)
+            guard !consumedCanonicalHosts.contains(canonical) else { continue }
+            consumedCanonicalHosts.insert(canonical)
+            let groupedAxon = axonByCanonicalHost[canonical] ?? axonSnap
+            if let configuredHost = config.hosts.first(where: { $0.id == canonical }) {
+                merged.append(HostSnapshot(
+                    host: configuredHost,
+                    online: groupedAxon.online,
+                    error: groupedAxon.error,
+                    items: groupedAxon.items
+                ))
+            } else {
+                merged.append(groupedAxon)
+            }
         }
         snapshots = merged
         lastUpdatedAt = Date()
@@ -371,7 +411,7 @@ public final class AppState {
             if !backendFilter.matches(item) {
                 continue
             }
-            if !hostFilter.isEmpty && item.pane.hostID != hostFilter {
+            if !hostFilter.isEmpty && canonicalHostID(for: item.pane.hostID) != hostFilter {
                 continue
             }
             let (isHidden, reason) = hiddenStore.isItemHidden(item)
@@ -394,8 +434,8 @@ public final class AppState {
             let a = lhs.item
             let b = rhs.item
             if groupingMode == .byHost {
-                let ha = hostOrder[a.pane.hostID] ?? Int.max
-                let hb = hostOrder[b.pane.hostID] ?? Int.max
+                let ha = hostOrder[canonicalHostID(for: a.pane.hostID)] ?? Int.max
+                let hb = hostOrder[canonicalHostID(for: b.pane.hostID)] ?? Int.max
                 if ha != hb { return ha < hb }
                 if a.pane.session != b.pane.session { return a.pane.session < b.pane.session }
                 if a.isAxonBacked != b.isAxonBacked { return a.isAxonBacked && !b.isAxonBacked }
@@ -502,7 +542,7 @@ public final class AppState {
         // GroupingMode.byHost: keep pinned and unread items in place inside WORKSPACES so the tree never jumps.
         var byHost: [String: [(item: AgentItem, hiddenReason: HiddenRuleKind?)]] = [:]
         for entry in decorated {
-            byHost[entry.item.pane.hostID, default: []].append(entry)
+            byHost[canonicalHostID(for: entry.item.pane.hostID), default: []].append(entry)
         }
 
         var snapshotByHost: [String: HostSnapshot] = [:]
@@ -516,9 +556,12 @@ public final class AppState {
 
         var orderedHosts = config.hosts
         var knownHostIDs = Set(config.hosts.map(\.id))
-        for snap in axonSnapshots where !knownHostIDs.contains(snap.host.id) {
-            orderedHosts.append(snap.host)
-            knownHostIDs.insert(snap.host.id)
+        for snap in axonSnapshots {
+            let canonical = canonicalHostID(for: snap.host.id)
+            if !knownHostIDs.contains(canonical) {
+                orderedHosts.append(snap.host)
+                knownHostIDs.insert(canonical)
+            }
         }
 
         for host in orderedHosts {

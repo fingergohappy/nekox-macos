@@ -1089,8 +1089,16 @@ public final class TabSurfacePool {
         for snapshot in snapshots {
             if snapshot.online {
                 onlineHostIDs.insert(snapshot.host.id)
+                if snapshot.host.local {
+                    let label = snapshot.host.effectiveLabel
+                    onlineHostIDs.insert(label)
+                    onlineHostIDs.insert(label.lowercased())
+                }
             }
             for var item in snapshot.items {
+                if snapshot.online {
+                    onlineHostIDs.insert(item.pane.hostID)
+                }
                 if !item.isAxonBacked, let custom = hiddenStore.customName(for: item.key) {
                     item.displayName = custom
                 }
@@ -1117,7 +1125,7 @@ public final class TabSurfacePool {
                                 changed = true
                             }
                         }
-                    } else if onlineHostIDs.contains(tmuxSlot.target.pane.hostID) {
+                    } else if onlineHostIDs.contains(tmuxSlot.target.pane.hostID) || onlineHostIDs.contains(tmuxSlot.target.pane.hostID.lowercased()) {
                         dockedToUndock.append((tabID: tab.id, paneID: slotID))
                     }
                 }
@@ -1144,7 +1152,7 @@ public final class TabSurfacePool {
                 {
                     hostSlot.updateMetadata(from: updated)
                 }
-            } else if onlineHostIDs.contains(hostID) {
+            } else if onlineHostIDs.contains(hostID) || onlineHostIDs.contains(hostID.lowercased()) {
                 // Target pane disappeared on an online host (e.g. `kill-pane`, `ctrl-opt-q`, or exit).
                 if let tree = tab.tmuxSplitTree,
                    let survivorPaneID = tree.root.paneIDs.first(where: { byKey["\(hostID):\($0)"] != nil }),

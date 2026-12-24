@@ -565,15 +565,17 @@ public final class SidebarNavigationModel {
         guard let found = appState.projection.allItems.first(where: { $0.key == key }) else {
             return nil
         }
-        let hostID = found.pane.hostID
-        let hostSession = "\(hostID):\(found.pane.session)"
+        let hostID = appState.canonicalHostID(for: found.pane.hostID)
+        let sessionID = found.isAxonBacked
+            ? "\(hostID):axon:\(found.pane.session)"
+            : "\(hostID):\(found.pane.session)"
         var expanded = false
         if appState.hiddenStore.isHostCollapsed(hostID) {
             appState.hiddenStore.setHostCollapsed(hostID, collapsed: false)
             expanded = true
         }
-        if appState.hiddenStore.isSessionCollapsed(hostSession) {
-            appState.hiddenStore.setSessionCollapsed(hostSession, collapsed: false)
+        if appState.hiddenStore.isSessionCollapsed(sessionID) {
+            appState.hiddenStore.setSessionCollapsed(sessionID, collapsed: false)
             expanded = true
         }
         if expanded && persist {

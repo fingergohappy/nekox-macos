@@ -262,4 +262,47 @@ final class AppStateTests: XCTestCase {
         state.filter = .running
         XCTAssertEqual(state.projection.filteredItems.map(\.id), ["linux:%10"])
     }
+
+    func testLocalTmuxAndAxonAliasMergeIntoSingleHostCard() {
+        let localHost = HostConfig(id: "local", label: "mac-box", local: true)
+        let axonHost = HostConfig(id: "mac-box", label: "mac-box", local: false)
+        let state = AppState(config: NekoxConfig(hosts: [localHost], showBareShells: true), hiddenStore: HiddenStore())
+
+        let axonItem = AgentItem(
+            key: "mac-box:p-1",
+            pane: PaneInfo(hostID: "mac-box", hostLabel: "mac-box", paneID: "p-1", session: "work", windowIndex: 0, windowName: "agent", backendKind: .native),
+            provider: .claude,
+            state: .idle,
+            displayName: "agent"
+        )
+        let tmuxItem = AgentItem(
+            key: "local:%1",
+            pane: PaneInfo(hostID: "local", hostLabel: "mac-box", local: true, paneID: "%1", session: "work", windowIndex: 0, windowName: "shell", backendKind: .tmux),
+            provider: .shell,
+            state: .idle,
+            displayName: "shell"
+        )
+
+        // Axon arrives first before the first tmux poll: must still project under canonical "local" host card.
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: axonHost, online: true, items: [axonItem])], windows: [:])
+        let earlyProj = state.projection
+        XCTAssertEqual(earlyProj.hostGroups.count, 1)
+        XCTAssertEqual(earlyProj.hostGroups[0].id, "local")
+        XCTAssertTrue(earlyProj.hostGroups[0].online)
+        XCTAssertEqual(earlyProj.hostGroups[0].sessions[0].items[0].item.key, "mac-box:p-1")
+        XCTAssertEqual(earlyProj.hostGroups[0].sessions[0].items[0].item.pane.hostID, "mac-box")
+
+        // Once tmux arrives for "local", both backends merge into the single host card as distinct sessions.
+        state.applyTmuxSnapshotsForTesting([HostSnapshot(host: localHost, online: true, items: [tmuxItem])])
+        let mergedProj = state.projection
+        XCTAssertEqual(mergedProj.hostGroups.count, 1)
+        XCTAssertEqual(mergedProj.hostGroups[0].id, "local")
+        XCTAssertEqual(mergedProj.hostGroups[0].sessions.count, 2)
+        XCTAssertEqual(mergedProj.hostGroups[0].sessions.filter(\.isAxon).count, 1)
+        XCTAssertEqual(mergedProj.hostGroups[0].sessions.filter { !$0.isAxon }.count, 1)
+
+        // Filtering by canonical host ID "local" must retain both items.
+        state.hostFilter = "local"
+        XCTAssertEqual(Set(state.projection.filteredItems.map(\.id)), Set(["mac-box:p-1", "local:%1"]))
+    }
 }
