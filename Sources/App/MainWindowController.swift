@@ -19,24 +19,12 @@ private final class SidebarContainerViewController: NSViewController {
         host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
 
-        let effect = NSVisualEffectView()
-        effect.material = .hudWindow
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.translatesAutoresizingMaskIntoConstraints = false
-
-        effect.addSubview(host)
-        view.addSubview(effect)
+        view.addSubview(host)
         NSLayoutConstraint.activate([
-            effect.topAnchor.constraint(equalTo: view.topAnchor),
-            effect.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            effect.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            effect.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            host.topAnchor.constraint(equalTo: effect.topAnchor),
-            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            host.topAnchor.constraint(equalTo: view.topAnchor),
+            host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         hostingView = host
     }
@@ -219,8 +207,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .unifiedCompact
         window.isMovableByWindowBackground = false
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        window.isOpaque = true
+        window.backgroundColor = registry.activePalette.bgHeader.nsColor
         window.contentMinSize = minSize
         window.contentViewController = splitViewController
         window.setContentSize(defaultSize)
@@ -954,7 +942,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
-        window?.backgroundColor = .clear
+        window?.backgroundColor = themeRegistry.activePalette.bgHeader.nsColor
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
@@ -2771,7 +2759,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
-                window?.backgroundColor = .clear
+                window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
                 self.stageViewController.applyTheme()
                 self.refreshSidebar()
             }

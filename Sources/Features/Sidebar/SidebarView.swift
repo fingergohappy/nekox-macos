@@ -155,53 +155,32 @@ public struct SidebarView: View {
 
     @ViewBuilder
     private var sidebarBackdrop: some View {
-        let c = palette.bgSidebar
-        let chroma = Int(max(c.red, max(c.green, c.blue))) - Int(min(c.red, min(c.green, c.blue)))
+        let base = palette.bgSidebar
+        let term = palette.bgTerminal
+        let accent = palette.borderFocusSidebar
+        let topColor = palette.isDark
+            ? base.blended(with: accent, ratio: 0.09)
+            : base.blended(with: accent, ratio: 0.065)
+        let bottomColor = palette.isDark
+            ? base.blended(with: term, ratio: 0.25)
+            : base.blended(with: term, ratio: 0.30).blended(with: accent, ratio: 0.025)
         ZStack {
-            if chroma > 18 {
-                LinearGradient(
-                    colors: [
-                        c.swiftUIColor.opacity(palette.isDark ? 0.34 : 0.32),
-                        c.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.20),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            } else if palette.isDark {
-                LinearGradient(
-                    colors: [
-                        Color.black.opacity(0.26),
-                        Color.black.opacity(0.16),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.025),
-                        .clear,
-                    ],
-                    startPoint: .top,
-                    endPoint: .center
-                )
-            } else {
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.42),
-                        Color.white.opacity(0.28),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
+            LinearGradient(
+                colors: [
+                    topColor.swiftUIColor,
+                    bottomColor.swiftUIColor,
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
             RadialGradient(
                 colors: [
-                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.06 : 0.045),
+                    accent.swiftUIColor.opacity(palette.isDark ? 0.07 : 0.055),
                     .clear,
                 ],
                 center: .topLeading,
                 startRadius: 8,
-                endRadius: 220
+                endRadius: 240
             )
         }
     }
@@ -788,14 +767,14 @@ public struct SidebarView: View {
                                 cardShape.fill(
                                     palette.isDark
                                         ? Color.white.opacity(0.055)
-                                        : Color.white.opacity(0.32)
+                                        : Color.white.opacity(0.68)
                                 )
                             )
                             .overlay(
                                 cardShape.strokeBorder(
                                     palette.isDark
                                         ? Color.white.opacity(0.10)
-                                        : Color.white.opacity(0.58),
+                                        : Color.white.opacity(0.85),
                                     lineWidth: 0.75
                                 )
                             )
