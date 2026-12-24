@@ -19,37 +19,25 @@ private final class SidebarContainerViewController: NSViewController {
         host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
 
-        if #available(macOS 26.0, *) {
-            // Native macOS 26+ floating Liquid Glass sidebar is provided directly by
-            // NSSplitViewItem(sidebarWithViewController:). Do not wrap in NSVisualEffectView.
-            view.addSubview(host)
-            NSLayoutConstraint.activate([
-                host.topAnchor.constraint(equalTo: view.topAnchor),
-                host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
-        } else {
-            let effect = NSVisualEffectView()
-            effect.material = .sidebar
-            effect.blendingMode = .behindWindow
-            effect.state = .followsWindowActiveState
-            effect.translatesAutoresizingMaskIntoConstraints = false
+        let effect = NSVisualEffectView()
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.translatesAutoresizingMaskIntoConstraints = false
 
-            effect.addSubview(host)
-            view.addSubview(effect)
-            NSLayoutConstraint.activate([
-                effect.topAnchor.constraint(equalTo: view.topAnchor),
-                effect.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                effect.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                effect.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        effect.addSubview(host)
+        view.addSubview(effect)
+        NSLayoutConstraint.activate([
+            effect.topAnchor.constraint(equalTo: view.topAnchor),
+            effect.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            effect.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            effect.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-                host.topAnchor.constraint(equalTo: effect.topAnchor),
-                host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-                host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
-            ])
-        }
+            host.topAnchor.constraint(equalTo: effect.topAnchor),
+            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+        ])
         hostingView = host
     }
 }
@@ -195,17 +183,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         poolBox.pool = pool
         let stage = StageViewController(pool: pool, themeRegistry: registry)
 
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
+        let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
         sidebarItem.minimumThickness = Self.minSidebarWidth
         sidebarItem.maximumThickness = Self.maxSidebarWidth
         sidebarItem.canCollapse = true
         sidebarItem.allowsFullHeightLayout = true
+        sidebarItem.titlebarSeparatorStyle = .none
         sidebarItem.holdingPriority = .defaultLow
 
         let stageItem = NSSplitViewItem(viewController: stage)
         stageItem.minimumThickness = 360
         stageItem.canCollapse = false
+        stageItem.titlebarSeparatorStyle = .none
 
+        splitViewController.splitView.dividerStyle = .thin
         splitViewController.addSplitViewItem(sidebarItem)
         splitViewController.addSplitViewItem(stageItem)
 

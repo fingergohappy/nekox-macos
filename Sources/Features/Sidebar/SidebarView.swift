@@ -161,20 +161,42 @@ public struct SidebarView: View {
             if chroma > 18 {
                 LinearGradient(
                     colors: [
-                        c.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.22),
-                        c.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.14),
+                        c.swiftUIColor.opacity(palette.isDark ? 0.34 : 0.32),
+                        c.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.20),
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
+            } else if palette.isDark {
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.26),
+                        Color.black.opacity(0.16),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.025),
+                        .clear,
+                    ],
+                    startPoint: .top,
+                    endPoint: .center
+                )
             } else {
-                // Keep neutral themes completely clear so native macOS 26 Liquid Glass /
-                // behind-window frosted blur shines through without an opaque web-menu backing.
-                Color.clear
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.42),
+                        Color.white.opacity(0.28),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
             }
             RadialGradient(
                 colors: [
-                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.05 : 0.035),
+                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.06 : 0.045),
                     .clear,
                 ],
                 center: .topLeading,
