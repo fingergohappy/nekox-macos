@@ -343,4 +343,13 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_Y, chars: "我"), zone: .sidebar), .sidebarCopyPaneID)
         XCTAssertEqual(FocusRouter.route(snap(0xFFFF, charsIgnoringMods: "y"), zone: .sidebar), .sidebarCopyPaneID)
     }
+
+    func testTabShortcutBadgePolicyOnlyShowsOnCommandAlone() {
+        XCTAssertTrue(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: .command))
+        XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: []))
+        XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: [.command, .shift]))
+        XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: [.command, .option]))
+        XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: [.command, .control]))
+        XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: .control))
+    }
 }

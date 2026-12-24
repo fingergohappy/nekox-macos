@@ -1,4 +1,11 @@
+import AppKit
 import SwiftUI
+
+public enum TabShortcutBadgePolicy {
+    public static func shouldShowBadges(modifierFlags: NSEvent.ModifierFlags) -> Bool {
+        modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+    }
+}
 
 public struct TabBarItemModel: Identifiable, Equatable, Sendable {
     public let id: UUID
@@ -46,6 +53,7 @@ public struct TabBarView: View {
     public let focusZone: FocusZone
     public let isZenMode: Bool
     public let attentionCount: Int
+    public let showCommandBadges: Bool
     public let activePaneFullID: String?
     public let activePaneDisplayID: String?
     public let activePaneIsAxon: Bool
@@ -71,6 +79,7 @@ public struct TabBarView: View {
         focusZone: FocusZone = .terminal,
         isZenMode: Bool = false,
         attentionCount: Int = 0,
+        showCommandBadges: Bool = false,
         activePaneFullID: String? = nil,
         activePaneDisplayID: String? = nil,
         activePaneIsAxon: Bool = false,
@@ -92,6 +101,7 @@ public struct TabBarView: View {
         self.focusZone = focusZone
         self.isZenMode = isZenMode
         self.attentionCount = attentionCount
+        self.showCommandBadges = showCommandBadges
         self.activePaneFullID = activePaneFullID
         self.activePaneDisplayID = activePaneDisplayID
         self.activePaneIsAxon = activePaneIsAxon
@@ -131,6 +141,7 @@ public struct TabBarView: View {
                             tabIndex: index < 9 ? index + 1 : nil,
                             palette: palette,
                             isTerminalFocused: isTerminalFocused,
+                            showCommandBadges: showCommandBadges,
                             activeTabNamespace: activeTabNS,
                             onSelect: { onSelectTab(tab.id) },
                             onClose: { onCloseTab(tab.id) }
@@ -358,10 +369,12 @@ private struct TabChipView: View {
     let tabIndex: Int?
     let palette: NekoxThemePalette
     let isTerminalFocused: Bool
+    let showCommandBadges: Bool
     let activeTabNamespace: Namespace.ID
     let onSelect: () -> Void
     let onClose: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isCloseHovered = false
 
@@ -371,9 +384,11 @@ private struct TabChipView: View {
                 Text("\(tabIndex)")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.45))
+                    .opacity(showCommandBadges ? 0.15 : 1.0)
             }
 
             leadingGlyph
+                .opacity(showCommandBadges && tabIndex != nil ? 0.15 : 1.0)
 
             Text(tab.title)
                 .font(.system(size: 12, weight: tab.isActive ? (isTerminalFocused ? .semibold : .medium) : .regular))
@@ -447,6 +462,43 @@ private struct TabChipView: View {
                 activeTabNamespace: activeTabNamespace
             )
         )
+        .overlay(alignment: .leading) {
+            if let tabIndex {
+                let badgeShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                HStack(spacing: 1.5) {
+                    Text("⌘")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("\(tabIndex)")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(badgeShape.fill(palette.borderFocusSidebar.swiftUIColor))
+                .overlay(
+                    badgeShape.strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75)
+                )
+                .shadow(
+                    color: Color.black.opacity(palette.isDark ? 0.50 : 0.24),
+                    radius: 6,
+                    x: 0,
+                    y: 2
+                )
+                .padding(.leading, 6)
+                .opacity(showCommandBadges ? 1.0 : 0.0)
+                .scaleEffect(showCommandBadges ? 1.0 : (reduceMotion ? 1.0 : 0.76))
+                .offset(y: showCommandBadges ? -1.0 : (reduceMotion ? 0.0 : 3.0))
+                .animation(
+                    reduceMotion
+                        ? nil
+                        : (showCommandBadges
+                            ? .spring(duration: 0.20, bounce: 0.26)
+                            : .easeOut(duration: 0.12)),
+                    value: showCommandBadges
+                )
+                .allowsHitTesting(false)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .animation(.easeOut(duration: 0.20), value: tab.isActive)
         .animation(.easeOut(duration: 0.16), value: isTerminalFocused)

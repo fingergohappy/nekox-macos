@@ -1066,6 +1066,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var lastFittedStageSize: CGSize = .zero
     private var currentHoverURL: String?
     private nonisolated(unsafe) var clickMonitor: Any?
+    private nonisolated(unsafe) var flagsMonitor: Any?
+    private nonisolated(unsafe) var resignActiveObserver: NSObjectProtocol?
+    private var isCommandBadgesVisible: Bool = false
+    private var commandHoldDelayTask: Task<Void, Never>?
     public private(set) var terminalFocusGlowEnabled: Bool = true
     public private(set) var terminalFocusGlowColor: String = NekoxConfig.defaultTerminalFocusGlowColor
 
@@ -1107,6 +1111,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         if let monitor = clickMonitor {
             NSEvent.removeMonitor(monitor)
         }
+        if let monitor = flagsMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     override public func loadView() {
@@ -1119,6 +1129,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         super.viewDidLoad()
         setupLayout()
         installClickFocusMonitor()
+        installCommandHoldMonitor()
         applyTheme()
         refreshUI()
     }
@@ -1393,6 +1404,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             focusZone: focusZone,
             isZenMode: isZenMode,
             attentionCount: attentionCount,
+            showCommandBadges: isCommandBadgesVisible,
             activePaneFullID: paneInfo?.fullID,
             activePaneDisplayID: paneInfo.map { AgentRowView.displayPaneID(for: $0.fullID) },
             activePaneIsAxon: paneInfo?.isAxon ?? false,
@@ -3255,6 +3267,48 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
         for subview in view.subviews {
             updateDividerColors(in: subview, color: color)
+        }
+    }
+
+    private func setCommandBadgesVisible(_ visible: Bool) {
+        if !visible {
+            commandHoldDelayTask?.cancel()
+            commandHoldDelayTask = nil
+        }
+        guard isCommandBadgesVisible != visible else { return }
+        isCommandBadgesVisible = visible
+        refreshTabBar()
+    }
+
+    private func installCommandHoldMonitor() {
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self else { return event }
+            if TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: event.modifierFlags) {
+                if !self.isCommandBadgesVisible && self.commandHoldDelayTask == nil {
+                    self.commandHoldDelayTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(100))
+                        guard !Task.isCancelled, let self else { return }
+                        self.commandHoldDelayTask = nil
+                        guard TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: NSEvent.modifierFlags) else {
+                            return
+                        }
+                        self.setCommandBadgesVisible(true)
+                    }
+                }
+            } else {
+                self.setCommandBadgesVisible(false)
+            }
+            return event
+        }
+
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.setCommandBadgesVisible(false)
+            }
         }
     }
 
