@@ -1,41 +1,459 @@
+import AppKit
 import Foundation
+import QuartzCore
 import SwiftUI
 
-private struct ChrysanthemumSpinnerView: View {
-    let color: Color
-    let size: CGFloat
+struct AnimatedGlyphWindowVisibility {
+    var isWindowVisible: Bool
+    var isOcclusionVisible: Bool
+    var isMiniaturized: Bool
+    var isOnActiveSpace: Bool
+    var isAppHidden: Bool
+}
 
-    private static let spokeCount = 8
+enum AnimatedGlyphVisibilityPolicy {
+    static func shouldAnimate(
+        hasWindow: Bool,
+        isWindowVisible: Bool,
+        isOcclusionVisible: Bool,
+        isMiniaturized: Bool,
+        isOnActiveSpace: Bool,
+        isAppHidden: Bool,
+        isViewHiddenOrHasHiddenAncestor: Bool,
+        reduceMotion: Bool
+    ) -> Bool {
+        hasWindow
+            && isWindowVisible
+            && isOcclusionVisible
+            && !isMiniaturized
+            && isOnActiveSpace
+            && !isAppHidden
+            && !isViewHiddenOrHasHiddenAncestor
+            && !reduceMotion
+    }
+}
 
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.10)) { context in
-            let rawStep = Int(floor(context.date.timeIntervalSinceReferenceDate * 10.0)) % Self.spokeCount
-            let step = (rawStep + Self.spokeCount) % Self.spokeCount
-
-            Canvas { graphics, canvasSize in
-                let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
-                let spokeWidth = max(1.25, size * 0.145)
-                let spokeLength = max(2.6, size * 0.27)
-                let innerRadius = max(1.6, size * 0.5 - spokeLength)
-                let rect = CGRect(
-                    x: -spokeWidth * 0.5,
-                    y: -(innerRadius + spokeLength),
-                    width: spokeWidth,
-                    height: spokeLength
-                )
-                let capsule = Path(roundedRect: rect, cornerRadius: spokeWidth * 0.5)
-
-                for i in 0..<Self.spokeCount {
-                    let distance = (step - i + Self.spokeCount) % Self.spokeCount
-                    let opacity = 0.18 + 0.82 * Double(Self.spokeCount - 1 - distance) / Double(Self.spokeCount - 1)
-                    var ctx = graphics
-                    ctx.translateBy(x: center.x, y: center.y)
-                    ctx.rotate(by: .degrees(Double(i) * (360.0 / Double(Self.spokeCount))))
-                    ctx.fill(capsule, with: .color(color.opacity(opacity)))
-                }
-            }
-            .frame(width: size, height: size)
+class OcclusionAwareAnimatedGlyphView: NSView {
+    var glyphSize: CGFloat {
+        didSet {
+            guard abs(oldValue - glyphSize) > 0.01 else { return }
+            invalidateIntrinsicContentSize()
+            needsLayout = true
+            layoutGlyphLayers()
         }
+    }
+
+    var reduceMotion: Bool = false {
+        didSet {
+            guard oldValue != reduceMotion else { return }
+            syncAnimationState()
+        }
+    }
+
+    private(set) var isAnimating: Bool = false
+    var windowVisibilityOverride: (() -> AnimatedGlyphWindowVisibility)?
+
+    nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var appObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var spaceObserver: NSObjectProtocol?
+
+    override var isFlipped: Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: glyphSize, height: glyphSize)
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    init(size: CGFloat) {
+        self.glyphSize = size
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        // Layer-hosting order: assign `layer` before `wantsLayer = true` so `layer` is guaranteed non-nil.
+        let rootLayer = CALayer()
+        rootLayer.masksToBounds = false
+        self.layer = rootLayer
+        self.wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for token in windowObservers {
+            center.removeObserver(token)
+        }
+        for token in appObservers {
+            center.removeObserver(token)
+        }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        detachObservers()
+        if newWindow == nil {
+            setAnimating(false)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let win = window else {
+            setAnimating(false)
+            return
+        }
+        attachObservers(for: win)
+        updateBackingScale(win.backingScaleFactor)
+        layoutGlyphLayers()
+        syncAnimationState()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        syncAnimationState()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        syncAnimationState()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutGlyphLayers()
+        syncAnimationState()
+    }
+
+    func syncAnimationState() {
+        let winVis = windowVisibilityOverride?() ?? AnimatedGlyphWindowVisibility(
+            isWindowVisible: window?.isVisible ?? false,
+            isOcclusionVisible: window?.occlusionState.contains(.visible) ?? false,
+            isMiniaturized: window?.isMiniaturized ?? false,
+            isOnActiveSpace: window?.isOnActiveSpace ?? false,
+            isAppHidden: NSApp?.isHidden ?? false
+        )
+        let shouldRun = AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: window != nil,
+            isWindowVisible: winVis.isWindowVisible,
+            isOcclusionVisible: winVis.isOcclusionVisible,
+            isMiniaturized: winVis.isMiniaturized,
+            isOnActiveSpace: winVis.isOnActiveSpace,
+            isAppHidden: winVis.isAppHidden,
+            isViewHiddenOrHasHiddenAncestor: isHiddenOrHasHiddenAncestor,
+            reduceMotion: reduceMotion
+        )
+        setAnimating(shouldRun)
+    }
+
+    private func setAnimating(_ next: Bool) {
+        guard next != isAnimating else { return }
+        isAnimating = next
+        if next {
+            startLayerAnimations()
+        } else {
+            stopLayerAnimations()
+        }
+    }
+
+    private func attachObservers(for win: NSWindow) {
+        detachObservers()
+        let center = NotificationCenter.default
+        let handleStateChange: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncAnimationState()
+            }
+        }
+        windowObservers = [
+            center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: win, queue: .main, using: handleStateChange),
+            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: win, queue: .main, using: handleStateChange),
+            center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: win, queue: .main, using: handleStateChange),
+            center.addObserver(forName: NSWindow.didChangeBackingPropertiesNotification, object: win, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let currentWin = self.window else { return }
+                    self.updateBackingScale(currentWin.backingScaleFactor)
+                }
+            },
+        ]
+        if let app = NSApp {
+            appObservers = [
+                center.addObserver(forName: NSApplication.didHideNotification, object: app, queue: .main, using: handleStateChange),
+                center.addObserver(forName: NSApplication.didUnhideNotification, object: app, queue: .main, using: handleStateChange),
+            ]
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main,
+            using: handleStateChange
+        )
+    }
+
+    private func detachObservers() {
+        let center = NotificationCenter.default
+        for token in windowObservers {
+            center.removeObserver(token)
+        }
+        windowObservers.removeAll()
+        for token in appObservers {
+            center.removeObserver(token)
+        }
+        appObservers.removeAll()
+        if let token = spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+            spaceObserver = nil
+        }
+    }
+
+    func layoutGlyphLayers() {}
+    func updateBackingScale(_: CGFloat) {}
+    func startLayerAnimations() {}
+    func stopLayerAnimations() {}
+}
+
+final class CoreAnimationChrysanthemumView: OcclusionAwareAnimatedGlyphView {
+    static let opacityAnimationKey = "nekox.chrysanthemum.opacity"
+    private static let spokeCount = 8
+    private static let cycleDuration: CFTimeInterval = 0.8
+
+    private let replicatorLayer = CAReplicatorLayer()
+    private let spokeLayer = CALayer()
+    private var spokeColor: NSColor
+
+    var hasActiveAnimation: Bool {
+        spokeLayer.animation(forKey: Self.opacityAnimationKey) != nil
+    }
+
+    var hasAttachedLayers: Bool {
+        replicatorLayer.superlayer === layer && spokeLayer.superlayer === replicatorLayer
+    }
+
+    var activeInstanceDelay: CFTimeInterval {
+        replicatorLayer.instanceDelay
+    }
+
+    init(color: NSColor, size: CGFloat, reduceMotion: Bool) {
+        self.spokeColor = color
+        super.init(size: size)
+        self.reduceMotion = reduceMotion
+
+        replicatorLayer.instanceCount = Self.spokeCount
+        replicatorLayer.instanceTransform = CATransform3DMakeRotation((2.0 * .pi) / CGFloat(Self.spokeCount), 0, 0, 1)
+        replicatorLayer.instanceDelay = 0
+        replicatorLayer.masksToBounds = false
+
+        spokeLayer.backgroundColor = color.cgColor
+        spokeLayer.opacity = 0.65
+        replicatorLayer.addSublayer(spokeLayer)
+        layer?.addSublayer(replicatorLayer)
+        layoutGlyphLayers()
+    }
+
+    func update(color: NSColor, size: CGFloat, reduceMotion: Bool) {
+        let colorChanged = spokeColor != color
+        spokeColor = color
+        if colorChanged {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            spokeLayer.backgroundColor = color.cgColor
+            CATransaction.commit()
+        }
+        glyphSize = size
+        self.reduceMotion = reduceMotion
+    }
+
+    override func updateBackingScale(_ scale: CGFloat) {
+        let clamped = max(1.0, scale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = clamped
+        replicatorLayer.contentsScale = clamped
+        spokeLayer.contentsScale = clamped
+        CATransaction.commit()
+    }
+
+    override func layoutGlyphLayers() {
+        let s = glyphSize
+        let spokeWidth = max(1.25, s * 0.145)
+        let spokeLength = max(2.6, s * 0.27)
+        let innerRadius = max(1.6, s * 0.5 - spokeLength)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        replicatorLayer.bounds = CGRect(x: 0, y: 0, width: s, height: s)
+        replicatorLayer.position = center
+        spokeLayer.bounds = CGRect(x: 0, y: 0, width: spokeWidth, height: spokeLength)
+        spokeLayer.position = CGPoint(
+            x: s * 0.5,
+            y: s * 0.5 - (innerRadius + spokeLength * 0.5)
+        )
+        spokeLayer.cornerRadius = spokeWidth * 0.5
+        CATransaction.commit()
+    }
+
+    override func startLayerAnimations() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        replicatorLayer.instanceDelay = Self.cycleDuration / Double(Self.spokeCount)
+        spokeLayer.opacity = 1.0
+        CATransaction.commit()
+
+        let anim = CAKeyframeAnimation(keyPath: "opacity")
+        anim.values = (0 ..< Self.spokeCount).map { idx in
+            NSNumber(value: 0.18 + 0.82 * Double(Self.spokeCount - 1 - idx) / Double(Self.spokeCount - 1))
+        }
+        anim.keyTimes = (0 ..< Self.spokeCount).map { idx in
+            NSNumber(value: Double(idx) / Double(Self.spokeCount))
+        }
+        anim.calculationMode = .discrete
+        anim.duration = Self.cycleDuration
+        anim.beginTime = CACurrentMediaTime() - Self.cycleDuration
+        anim.repeatCount = .infinity
+        anim.isRemovedOnCompletion = false
+        spokeLayer.add(anim, forKey: Self.opacityAnimationKey)
+    }
+
+    override func stopLayerAnimations() {
+        spokeLayer.removeAnimation(forKey: Self.opacityAnimationKey)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        replicatorLayer.instanceDelay = 0
+        spokeLayer.opacity = 0.65
+        CATransaction.commit()
+    }
+}
+
+final class CoreAnimationWaitingPulseView: OcclusionAwareAnimatedGlyphView {
+    static let pulseAnimationKey = "nekox.waiting.pulse"
+
+    private let pulseLayer = CALayer()
+    private let coreDotLayer = CALayer()
+    private var dotColor: NSColor
+    private var isDark: Bool
+
+    var hasActiveAnimation: Bool {
+        pulseLayer.animation(forKey: Self.pulseAnimationKey) != nil
+    }
+
+    var hasAttachedLayers: Bool {
+        pulseLayer.superlayer === layer && coreDotLayer.superlayer === layer
+    }
+
+    init(color: NSColor, isDark: Bool, size: CGFloat, reduceMotion: Bool) {
+        self.dotColor = color
+        self.isDark = isDark
+        super.init(size: size)
+        self.reduceMotion = reduceMotion
+
+        pulseLayer.backgroundColor = color.withAlphaComponent(isDark ? 0.26 : 0.17).cgColor
+        coreDotLayer.backgroundColor = color.cgColor
+        layer?.addSublayer(pulseLayer)
+        layer?.addSublayer(coreDotLayer)
+        layoutGlyphLayers()
+    }
+
+    func update(color: NSColor, isDark: Bool, size: CGFloat, reduceMotion: Bool) {
+        if dotColor != color || self.isDark != isDark {
+            dotColor = color
+            self.isDark = isDark
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pulseLayer.backgroundColor = color.withAlphaComponent(isDark ? 0.26 : 0.17).cgColor
+            coreDotLayer.backgroundColor = color.cgColor
+            CATransaction.commit()
+        }
+        glyphSize = size
+        self.reduceMotion = reduceMotion
+    }
+
+    override func updateBackingScale(_ scale: CGFloat) {
+        let clamped = max(1.0, scale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = clamped
+        pulseLayer.contentsScale = clamped
+        coreDotLayer.contentsScale = clamped
+        CATransaction.commit()
+    }
+
+    override func layoutGlyphLayers() {
+        let s = glyphSize
+        let coreSize = max(5.5, s * 0.58)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pulseLayer.bounds = CGRect(x: 0, y: 0, width: s, height: s)
+        pulseLayer.position = center
+        pulseLayer.cornerRadius = s * 0.5
+        coreDotLayer.bounds = CGRect(x: 0, y: 0, width: coreSize, height: coreSize)
+        coreDotLayer.position = center
+        coreDotLayer.cornerRadius = coreSize * 0.5
+        CATransaction.commit()
+    }
+
+    override func startLayerAnimations() {
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.92
+        scale.toValue = 1.28
+
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = 0.95
+        opacity.toValue = 0.35
+
+        let group = CAAnimationGroup()
+        group.animations = [scale, opacity]
+        group.duration = 1.4
+        group.autoreverses = true
+        group.repeatCount = .infinity
+        group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        group.isRemovedOnCompletion = false
+        pulseLayer.add(group, forKey: Self.pulseAnimationKey)
+    }
+
+    override func stopLayerAnimations() {
+        pulseLayer.removeAnimation(forKey: Self.pulseAnimationKey)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pulseLayer.transform = CATransform3DIdentity
+        pulseLayer.opacity = 1.0
+        CATransaction.commit()
+    }
+}
+
+private struct ChrysanthemumSpinnerView: NSViewRepresentable {
+    let color: NSColor
+    let size: CGFloat
+    let reduceMotion: Bool
+
+    func makeNSView(context _: Context) -> CoreAnimationChrysanthemumView {
+        CoreAnimationChrysanthemumView(color: color, size: size, reduceMotion: reduceMotion)
+    }
+
+    func updateNSView(_ nsView: CoreAnimationChrysanthemumView, context _: Context) {
+        nsView.update(color: color, size: size, reduceMotion: reduceMotion)
+    }
+}
+
+private struct WaitingPulseGlyphView: NSViewRepresentable {
+    let color: NSColor
+    let isDark: Bool
+    let size: CGFloat
+    let reduceMotion: Bool
+
+    func makeNSView(context _: Context) -> CoreAnimationWaitingPulseView {
+        CoreAnimationWaitingPulseView(color: color, isDark: isDark, size: size, reduceMotion: reduceMotion)
+    }
+
+    func updateNSView(_ nsView: CoreAnimationWaitingPulseView, context _: Context) {
+        nsView.update(color: color, isDark: isDark, size: size, reduceMotion: reduceMotion)
     }
 }
 
@@ -45,7 +463,6 @@ public struct AgentStatusGlyph: View {
     public var size: CGFloat = 13
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulseExpanded = false
 
     public init(state: AgentState, palette: NekoxThemePalette, size: CGFloat = 13) {
         self.state = state
@@ -57,28 +474,20 @@ public struct AgentStatusGlyph: View {
         ZStack {
             switch state {
             case .waiting:
-                Circle()
-                    .fill(palette.stateDanger.swiftUIColor.opacity(palette.isDark ? 0.26 : 0.17))
-                    .frame(width: size, height: size)
-                    .scaleEffect(reduceMotion ? 1.0 : (pulseExpanded ? 1.28 : 0.92))
-                    .opacity(reduceMotion ? 1.0 : (pulseExpanded ? 0.35 : 0.95))
-                    .onAppear {
-                        guard !reduceMotion else { return }
-                        withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                            pulseExpanded = true
-                        }
-                    }
-                    .onDisappear {
-                        pulseExpanded = false
-                    }
-                Circle()
-                    .fill(palette.stateDanger.swiftUIColor)
-                    .frame(width: max(5.5, size * 0.58), height: max(5.5, size * 0.58))
+                WaitingPulseGlyphView(
+                    color: palette.stateDanger.nsColor,
+                    isDark: palette.isDark,
+                    size: size,
+                    reduceMotion: reduceMotion
+                )
+                .frame(width: size, height: size)
             case .running:
                 ChrysanthemumSpinnerView(
-                    color: palette.stateRunning.swiftUIColor,
-                    size: size
+                    color: palette.stateRunning.nsColor,
+                    size: size,
+                    reduceMotion: reduceMotion
                 )
+                .frame(width: size, height: size)
             case .done:
                 Circle()
                     .fill(palette.stateDone.swiftUIColor)

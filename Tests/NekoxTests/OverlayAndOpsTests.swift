@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import GhosttyTheme
+import SwiftUI
 @testable import Nekox
 import XCTest
 
@@ -1084,5 +1085,219 @@ final class OverlayAndOpsTests: XCTestCase {
         window.setContentSize(NSSize(width: 900, height: 822))
         splitVC.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(splitVC.splitView.arrangedSubviews[0].frame.width, 310, accuracy: 2.0)
+    }
+
+    @MainActor
+    func testAnimatedStatusGlyphsUseCoreAnimationAndPauseWhenOccludedOrReducedMotion() throws {
+        // 1. Visibility policy truth table.
+        XCTAssertTrue(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true,
+            isWindowVisible: true,
+            isOcclusionVisible: true,
+            isMiniaturized: false,
+            isOnActiveSpace: true,
+            isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: false,
+            reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: false, isWindowVisible: true, isOcclusionVisible: true,
+            isMiniaturized: false, isOnActiveSpace: true, isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: false, reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true, isWindowVisible: false, isOcclusionVisible: true,
+            isMiniaturized: false, isOnActiveSpace: true, isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: false, reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true, isWindowVisible: true, isOcclusionVisible: false,
+            isMiniaturized: false, isOnActiveSpace: true, isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: false, reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true, isWindowVisible: true, isOcclusionVisible: true,
+            isMiniaturized: true, isOnActiveSpace: true, isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: false, reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true, isWindowVisible: true, isOcclusionVisible: true,
+            isMiniaturized: false, isOnActiveSpace: false, isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: false, reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true, isWindowVisible: true, isOcclusionVisible: true,
+            isMiniaturized: false, isOnActiveSpace: true, isAppHidden: true,
+            isViewHiddenOrHasHiddenAncestor: false, reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true, isWindowVisible: true, isOcclusionVisible: true,
+            isMiniaturized: false, isOnActiveSpace: true, isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: true, reduceMotion: false
+        ))
+        XCTAssertFalse(AnimatedGlyphVisibilityPolicy.shouldAnimate(
+            hasWindow: true, isWindowVisible: true, isOcclusionVisible: true,
+            isMiniaturized: false, isOnActiveSpace: true, isAppHidden: false,
+            isViewHiddenOrHasHiddenAncestor: false, reduceMotion: true
+        ))
+
+        // 2. Real SwiftUI AgentStatusGlyph -> Core Animation layer mounting (100% offscreen NSWindow).
+        let palette = ThemePresets.tokyoNight
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+
+        let hostView = NSHostingView(rootView: HStack(spacing: 8) {
+            AgentStatusGlyph(state: .running, palette: palette, size: 12)
+            AgentStatusGlyph(state: .waiting, palette: palette, size: 12)
+        })
+        hostView.frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        window.contentView = hostView
+        hostView.layoutSubtreeIfNeeded()
+
+        func findView<T: NSView>(of type: T.Type, in root: NSView) -> T? {
+            if let match = root as? T { return match }
+            for sub in root.subviews {
+                if let match = findView(of: type, in: sub) { return match }
+            }
+            return nil
+        }
+
+        let spinner = try XCTUnwrap(findView(of: CoreAnimationChrysanthemumView.self, in: hostView))
+        let pulse = try XCTUnwrap(findView(of: CoreAnimationWaitingPulseView.self, in: hostView))
+        XCTAssertTrue(spinner.hasAttachedLayers)
+        XCTAssertTrue(pulse.hasAttachedLayers)
+        XCTAssertFalse(spinner.isAnimating, "offscreen window must not start spinner animation")
+        XCTAssertFalse(spinner.hasActiveAnimation)
+        XCTAssertFalse(pulse.isAnimating, "offscreen window must not start pulse animation")
+        XCTAssertFalse(pulse.hasActiveAnimation)
+
+        // 3. Notification-driven pause/resume lifecycle (100% offscreen, never ordered on screen).
+        final class VisibilityBox: @unchecked Sendable {
+            var state = AnimatedGlyphWindowVisibility(
+                isWindowVisible: true,
+                isOcclusionVisible: true,
+                isMiniaturized: false,
+                isOnActiveSpace: true,
+                isAppHidden: false
+            )
+        }
+        let box = VisibilityBox()
+        spinner.windowVisibilityOverride = { box.state }
+        pulse.windowVisibilityOverride = { box.state }
+
+        func pumpMainRunLoop() {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+
+        // Occlusion visible -> both animate.
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        pumpMainRunLoop()
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertTrue(spinner.hasActiveAnimation)
+        XCTAssertGreaterThan(spinner.activeInstanceDelay, 0)
+        XCTAssertTrue(pulse.isAnimating)
+        XCTAssertTrue(pulse.hasActiveAnimation)
+
+        // Occluded -> both pause.
+        box.state.isOcclusionVisible = false
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        pumpMainRunLoop()
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertFalse(spinner.hasActiveAnimation)
+        XCTAssertEqual(spinner.activeInstanceDelay, 0)
+        XCTAssertFalse(pulse.isAnimating)
+        XCTAssertFalse(pulse.hasActiveAnimation)
+
+        // Unoccluded -> resume.
+        box.state.isOcclusionVisible = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        pumpMainRunLoop()
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertTrue(pulse.isAnimating)
+
+        // Miniaturized -> pause; deminiaturized -> resume.
+        box.state.isMiniaturized = true
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        pumpMainRunLoop()
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertFalse(pulse.isAnimating)
+        box.state.isMiniaturized = false
+        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        pumpMainRunLoop()
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertTrue(pulse.isAnimating)
+
+        // Inactive Space -> pause; active Space -> resume.
+        box.state.isOnActiveSpace = false
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        pumpMainRunLoop()
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertFalse(pulse.isAnimating)
+        box.state.isOnActiveSpace = true
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        pumpMainRunLoop()
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertTrue(pulse.isAnimating)
+
+        // App hidden -> pause; app unhidden -> resume.
+        box.state.isAppHidden = true
+        NotificationCenter.default.post(name: NSApplication.didHideNotification, object: NSApp)
+        pumpMainRunLoop()
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertFalse(pulse.isAnimating)
+        box.state.isAppHidden = false
+        NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: NSApp)
+        pumpMainRunLoop()
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertTrue(pulse.isAnimating)
+
+        // Reduce Motion -> pause; off -> resume.
+        spinner.reduceMotion = true
+        pulse.reduceMotion = true
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertFalse(pulse.isAnimating)
+        spinner.reduceMotion = false
+        pulse.reduceMotion = false
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertTrue(pulse.isAnimating)
+
+        // Hidden view -> pause; unhidden -> resume.
+        spinner.isHidden = true
+        pulse.isHidden = true
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertFalse(pulse.isAnimating)
+        spinner.isHidden = false
+        pulse.isHidden = false
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertTrue(pulse.isAnimating)
+
+        // Detach direct views from offscreen window -> stop cleanly.
+        let directSpinner = CoreAnimationChrysanthemumView(color: .systemGreen, size: 12, reduceMotion: false)
+        let directPulse = CoreAnimationWaitingPulseView(color: .systemRed, isDark: true, size: 12, reduceMotion: false)
+        directSpinner.windowVisibilityOverride = { box.state }
+        directPulse.windowVisibilityOverride = { box.state }
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        container.addSubview(directSpinner)
+        container.addSubview(directPulse)
+        window.contentView = container
+        XCTAssertTrue(directSpinner.hasAttachedLayers)
+        XCTAssertTrue(directPulse.hasAttachedLayers)
+        XCTAssertTrue(directSpinner.isAnimating)
+        XCTAssertTrue(directPulse.isAnimating)
+        directSpinner.removeFromSuperview()
+        directPulse.removeFromSuperview()
+        XCTAssertFalse(directSpinner.isAnimating)
+        XCTAssertFalse(directSpinner.hasActiveAnimation)
+        XCTAssertFalse(directPulse.isAnimating)
+        XCTAssertFalse(directPulse.hasActiveAnimation)
     }
 }
