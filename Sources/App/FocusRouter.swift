@@ -16,6 +16,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case killConfirm
     case hiddenManager
     case help
+    case imageViewer
     case newSession
     case newWindow
     case themePicker
@@ -26,7 +27,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
         switch self {
         case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             true
-        case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .themePicker:
+        case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .imageViewer, .themePicker:
             false
         }
     }
@@ -146,6 +147,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlaySelectIndex(Int)
     case overlayPullSplit
     case overlayRefresh
+    case overlayCopyImage
+    case overlaySaveImage
 }
 
 public struct KeyEventSnapshot: Sendable, Equatable {
@@ -565,6 +568,20 @@ public final class FocusRouter {
                 case "4": return .overlayHiddenAddRule(.provider)
                 default: return nil
                 }
+            }
+
+        case .imageViewer:
+            if mods == [.command] {
+                if keyCode == kVK_ANSI_C || lowerChar == "c" { return .overlayCopyImage }
+                if keyCode == kVK_ANSI_S || lowerChar == "s" { return .overlaySaveImage }
+                return nil
+            }
+            guard mods.isEmpty else { return nil }
+            switch keyCode {
+            case kVK_LeftArrow, kVK_UpArrow, kVK_ANSI_H, kVK_ANSI_K: return .overlayMoveLeft
+            case kVK_RightArrow, kVK_DownArrow, kVK_ANSI_L, kVK_ANSI_J: return .overlayMoveRight
+            case kVK_Escape, kVK_Space, kVK_ANSI_Q: return .overlayDismiss
+            default: return nil
             }
 
         case .help:

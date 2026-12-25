@@ -88,6 +88,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case hiddenManager(HiddenManagerModel)
         case themePicker(ThemePickerModel)
         case help
+        case imageViewer(PaneImagesModel)
 
         @MainActor var kind: OverlayKind {
             switch self {
@@ -104,6 +105,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .hiddenManager: .hiddenManager
             case let .themePicker(model): model.isSearching ? .themePickerSearch : .themePicker
             case .help: .help
+            case .imageViewer: .imageViewer
             }
         }
     }
@@ -325,6 +327,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
+
+        stage.paneImages = appState.paneImages
+        stage.onEnlargeImage = { [weak self] in self?.enlargeImage() }
 
         stage.onNotificationToastClicked = { [weak self] itemKey in
             guard !itemKey.isEmpty else { return }
@@ -660,19 +665,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Sidebar item of the pane that has the focus in the active tab.
-    private var activeTabSelectionKey: String? {
-        guard let tab = tabPool.activeTab else { return nil }
-        if let focusedDocked = tab.focusedDockedSlot as? any TmuxSlotHandle {
-            return focusedDocked.target.key
-        }
-        guard tab.kind != .localNative else { return nil }
-        if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
-           let hostID = tab.item?.pane.hostID
-        {
-            return "\(hostID):\(focusedPaneID)"
-        }
-        return tab.itemKey
-    }
+    private var activeTabSelectionKey: String? { tabPool.focusedItemKey }
 
     /// Hide rules match by name, so something just created can be hidden by an old rule. Show it, and say so.
     private func revealCreatedItem(key: String) {
@@ -1128,6 +1121,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             tabPool.syncVisibility()
             stageViewController.refreshUI()
             stageViewController.focusActiveTerminal()
+        }
+    }
+
+    func enlargeImage() {
+        guard activeOverlay == nil, !appState.paneImages.images.isEmpty else { return }
+        appState.paneImages.isViewing = true
+        presentOverlay(.imageViewer(appState.paneImages))
+    }
+
+    private func copyViewedImage() {
+        Task { [weak self] in
+            guard let self else { return }
+            let copied = await self.appState.paneImages.copySelected()
+            self.showNote(
+                title: copied ? L10n.s("已复制图片", "Picture copied") : L10n.s("复制失败", "Copy failed"),
+                body: self.appState.paneImages.selected?.name ?? ""
+            )
+        }
+    }
+
+    private func saveViewedImage() {
+        let model = appState.paneImages
+        guard let window, let image = model.selected, let source = model.source else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = image.name
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    try await source.data(image).write(to: url, options: .atomic)
+                    self?.showNote(title: L10n.s("已保存图片", "Picture saved"), body: url.lastPathComponent)
+                } catch {
+                    self?.showNote(title: L10n.s("保存失败", "Save failed"), body: error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -1884,6 +1912,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         killPreviewTask?.cancel()
         killPreviewTask = nil
+        if case let .imageViewer(model) = activeOverlay {
+            model.isViewing = false
+        }
         activeOverlay = nil
         stageViewController.setOverlayView(nil)
         if case .overlay = focusZone {
@@ -1966,7 +1997,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.update(items: appState.projection.allItems, dispatches: appState.dispatchEdges)
         case let .hiddenManager(model):
             model.sync(from: appState.hiddenStore)
-        case .agentLauncher, .killConfirm, .textPrompt, .themePicker, .help:
+        case .agentLauncher, .killConfirm, .textPrompt, .themePicker, .help, .imageViewer:
             break
         }
     }
@@ -2186,6 +2217,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
+                )
+            ))
+        case let .imageViewer(model):
+            stageViewController.setOverlayView(AnyView(
+                ImageViewerOverlay(
+                    model: model,
+                    onCopy: { [weak self] in self?.copyViewedImage() },
+                    onSave: { [weak self] in self?.saveViewedImage() },
+                    onDismiss: { [weak self] in self?.dismissOverlay() }
                 )
             ))
         }
@@ -3272,7 +3312,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 executeTextPrompt(model)
             case let .themePicker(model):
                 applyThemePicker(model)
-            case .hiddenManager, .help:
+            case .hiddenManager, .help, .imageViewer:
                 break
             }
         case let .overlaySelectIndex(index):
@@ -3312,7 +3352,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .themePicker(model):
                 model.moveUp()
-            case .killConfirm, .textPrompt, .help:
+            case .killConfirm, .textPrompt, .help, .imageViewer:
                 break
             }
         case .overlayMoveDown:
@@ -3338,7 +3378,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .themePicker(model):
                 model.moveDown()
-            case .killConfirm, .textPrompt, .help:
+            case .killConfirm, .textPrompt, .help, .imageViewer:
                 break
             }
         case .overlayMoveLeft:
@@ -3346,13 +3386,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveLeft()
             } else if case let .dispatchGraph(model) = activeOverlay {
                 model.moveSelection(dx: -1, dy: 0)
+            } else if case let .imageViewer(model) = activeOverlay {
+                model.move(by: -1)
             }
         case .overlayMoveRight:
             if case let .themePicker(model) = activeOverlay {
                 model.moveRight()
             } else if case let .dispatchGraph(model) = activeOverlay {
                 model.moveSelection(dx: 1, dy: 0)
+            } else if case let .imageViewer(model) = activeOverlay {
+                model.move(by: 1)
             }
+        case .overlayCopyImage:
+            copyViewedImage()
+        case .overlaySaveImage:
+            saveViewedImage()
         case .overlayPullSplit:
             if case let .dispatchGraph(model) = activeOverlay,
                let node = model.selectedNode,

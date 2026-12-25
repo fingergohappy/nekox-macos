@@ -226,6 +226,7 @@ public final class AppState {
     public var hiddenStore: HiddenStore
     public let discoveryEngine: DiscoveryEngine
     public var axonClient: AxonControlClient?
+    public let paneImages = PaneImagesModel()
 
     public var snapshots: [HostSnapshot] = []
     public private(set) var tmuxSnapshots: [HostSnapshot] = []
@@ -317,6 +318,20 @@ public final class AppState {
                         self?.applyAxonDispatches(edges)
                     }
                 }
+                await self?.connectImages(client)
+            }
+        }
+    }
+
+    private func connectImages(_ client: AxonControlClient) async {
+        paneImages.source = PaneImagesModel.Source(
+            images: { try await client.sentImages(paneKey: $0) },
+            paneKey: { try await client.paneKey(ofAgentSession: $0) },
+            data: { try await client.imageData($0) }
+        )
+        await client.setOnImages { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.paneImages.handle(event)
             }
         }
     }
@@ -540,6 +555,7 @@ public final class AppState {
                     self?.applyAxonDispatches(edges)
                 }
             }
+            await self?.connectImages(client)
             await client.startEventStream()
         }
     }

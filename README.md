@@ -29,6 +29,7 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
   - Menu bar status popover + in-app frosted banner + macOS system notifications that jump straight back to the target pane (including docked split panes).
 - **Child-Agent Folding & Dispatch Graph Canvas (`⌘G` / `d`)**:
   - The panes of a split window share a box with a split icon. No pane of the window you work in sends a notification.
+  - Pictures an agent sends with `axon send <picture>` open at the top right. Click one to enlarge it, or the button to fold them.
   - Spawned child agents (`parentPaneKey != nil`) are listed, indented, below the agent that opened them (`z` folds them), suppressing routine completion noise while **always surfacing `waiting` confirmation prompts** into the red `Confirm` tab, menu bar, and notifications.
   - Persistent peer windows are never hidden.
   - Interactive frosted-glass graph overlay renders solid edges for spawned children and dashed edges for cross-pane dispatches, with keyboard navigation (`h/j/k/l`), jump (`↵`), and pull-into-split (`v`).

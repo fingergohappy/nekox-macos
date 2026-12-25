@@ -69,6 +69,9 @@ public struct TabBarView: View {
     public let onOpenSearch: () -> Void
     public let onCycleAppearance: () -> Void
     public let onOpenThemePicker: (() -> Void)?
+    var imageCount = 0
+    var isImagesPanelOpen = false
+    var onToggleImages: () -> Void = {}
 
     @Namespace private var activeTabNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -134,6 +137,8 @@ public struct TabBarView: View {
             && activePaneFullID == other.activePaneFullID
             && activePaneDisplayID == other.activePaneDisplayID
             && activePaneIsAxon == other.activePaneIsAxon
+            && imageCount == other.imageCount
+            && isImagesPanelOpen == other.isImagesPanelOpen
     }
 
     private var isTerminalFocused: Bool {
@@ -265,6 +270,10 @@ public struct TabBarView: View {
                                 action: { (onOpenThemePicker ?? onCycleAppearance)() }
                             )
                         }
+                        if imageCount > 0 {
+                            capsuleDivider
+                            imagesButton
+                        }
                     }
                     .padding(.horizontal, 2)
                     .frame(height: 28)
@@ -286,6 +295,29 @@ public struct TabBarView: View {
                 .frame(height: 0.5)
         }
         .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private var imagesButton: some View {
+        let accent = palette.borderFocusSidebar
+        return Button(action: onToggleImages) {
+            HStack(spacing: 3.5) {
+                Image(systemName: isImagesPanelOpen ? "photo.fill" : "photo")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text("\(imageCount)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(
+                isImagesPanelOpen ? (accent.relativeLuminance > 0.30 ? Color.black : .white) : palette.textSecondary.swiftUIColor
+            )
+            .padding(.horizontal, 8)
+            .frame(height: 23)
+            .background(Capsule(style: .continuous).fill(isImagesPanelOpen ? accent.swiftUIColor : .clear))
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L10n.s("这个 Agent 发来的图片", "Pictures from this agent"))
+        .accessibilityLabel(L10n.s("图片 \(imageCount)", "Pictures \(imageCount)"))
     }
 
     private var capsuleDivider: some View {

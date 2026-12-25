@@ -1112,6 +1112,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     var canUserSeeToasts: () -> Bool = { true }
     var onQueuedToastsUnseen: (([NotificationEvent]) -> Void)?
     private let hoverLinkPill = HoverLinkPillView()
+    private var imagesPanelHost: NSHostingView<PaneImagesPanel>?
+    public var paneImages: PaneImagesModel? {
+        didSet {
+            paneImages?.visiblePaneKeys = { [weak self] in self?.pool.visibleItemKeys ?? [] }
+            paneImages?.onChange = { [weak self] in self?.refreshTabBar() }
+        }
+    }
+    public var onEnlargeImage: (() -> Void)?
     private let emptyPlaceholder = EmptyStagePlaceholderView()
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?
@@ -1654,6 +1662,28 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         updateLoadingOverlay()
     }
 
+    private func refreshImagesPanel() {
+        guard let model = paneImages, model.isOpen, !model.isViewing, !model.images.isEmpty else {
+            imagesPanelHost?.removeFromSuperview()
+            imagesPanelHost = nil
+            return
+        }
+        let panel = PaneImagesPanel(model: model, palette: themeRegistry.activePalette) { [weak self] in self?.onEnlargeImage?() }
+        if let host = imagesPanelHost {
+            if host.rootView.palette != panel.palette { host.rootView = panel }
+            return
+        }
+        let host = NSHostingView(rootView: panel)
+        host.safeAreaRegions = []
+        host.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host, positioned: .below, relativeTo: notificationToast)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: stageHost.topAnchor),
+            host.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+        ])
+        imagesPanelHost = host
+    }
+
     public func refreshTabBar() {
         guard isViewLoaded else { return }
         let palette = themeRegistry.activePalette
@@ -1676,7 +1706,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
 
         let paneInfo = pool.activeTab?.activePaneIDInfo
-        let tabBar = TabBarView(
+        paneImages?.focus(paneKey: pool.focusedItemKey)
+        refreshImagesPanel()
+        var tabBar = TabBarView(
             tabs: models,
             palette: palette,
             appearanceMode: themeRegistry.mode,
@@ -1736,6 +1768,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 self?.onOpenThemePicker?()
             }
         )
+
+        tabBar.imageCount = paneImages?.images.count ?? 0
+        tabBar.isImagesPanelOpen = paneImages?.isOpen ?? false
+        tabBar.onToggleImages = { [weak self] in self?.paneImages?.toggle() }
 
         if let host = tabBarHost {
             // Every poll lands here; replacing the root view forces a SwiftUI layout pass.
@@ -3625,6 +3661,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 if self.notificationToast.bounds.contains(pointInToast) {
                     return event
                 }
+            }
+            if let panel = self.imagesPanelHost, panel.bounds.contains(panel.convert(location, from: nil)) {
+                return event
             }
             let pointInStage = self.stageHost.convert(location, from: nil)
             guard self.stageHost.bounds.contains(pointInStage) else {

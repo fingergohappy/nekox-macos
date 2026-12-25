@@ -105,6 +105,8 @@ public actor AxonControlClient {
     private var activeWSStream: URLSessionWebSocketTask?
     private var onUpdate: (@Sendable ([HostSnapshot], [String: AxonWindowSummary]) -> Void)?
     private var onDispatchesUpdate: (@Sendable ([AxonDispatchEdge]) -> Void)?
+    private var onImages: (@Sendable (AxonImageEvent) -> Void)?
+    private var paneKeysByAgentSession: [String: String] = [:]
 
     public init(endpoint: AxonEndpoint, session: URLSession? = nil) {
         self.endpoint = endpoint
@@ -267,6 +269,38 @@ public actor AxonControlClient {
     }
 
     // MARK: - Control Plane REST RPCs
+
+    /// The pane an agent session runs in.
+    public func paneKey(ofAgentSession id: String) async throws -> String? {
+        if let key = paneKeysByAgentSession[id] { return key }
+        try await refreshAgentSessions()
+        return paneKeysByAgentSession[id]
+    }
+
+    private func refreshAgentSessions() async throws {
+        struct Reply: Decodable {
+            struct Session: Decodable { let id, machineId, paneId: String }
+            let sessions: [Session]
+        }
+        let reply = try await getJSON(Reply.self, pathAndQuery: "/v1/bootstrap")
+        paneKeysByAgentSession = Dictionary(
+            reply.sessions.map { ($0.id, "\($0.machineId):\($0.paneId)") }, uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    /// The pictures the agent in this pane sent, as far as the latest part of its timeline goes.
+    public func sentImages(paneKey: String) async throws -> [PaneImage] {
+        struct Reply: Decodable { let items: [AxonTimelineItem] }
+        try await refreshAgentSessions()
+        guard let session = paneKeysByAgentSession.first(where: { $0.value == paneKey })?.key else { return [] }
+        let path = "/v1/sessions/\(Self.escapePathSegment(session))/timeline?limit=1000"
+        return try await getJSON(Reply.self, pathAndQuery: path).items.flatMap(\.sentImages)
+    }
+
+    public func imageData(_ image: PaneImage) async throws -> Data {
+        guard image.url.hasPrefix("/v1/media/") else { throw URLError(.unsupportedURL) }
+        return try await request(method: "GET", pathAndQuery: image.url, timeoutSeconds: 65)
+    }
 
     /// Stores files on the pane's host and returns their absolute paths there.
     public func uploadAttachments(paneKey: String, files: [AxonAttachmentFile]) async throws -> [String] {
@@ -577,6 +611,10 @@ public actor AxonControlClient {
         self.onUpdate = handler
     }
 
+    public func setOnImages(_ handler: (@Sendable (AxonImageEvent) -> Void)?) {
+        onImages = handler
+    }
+
     public func setOnDispatchesUpdate(_ handler: (@Sendable ([AxonDispatchEdge]) -> Void)?) {
         self.onDispatchesUpdate = handler
     }
@@ -607,6 +645,10 @@ public actor AxonControlClient {
         emitProjection()
     }
 
+    private func emitImages(_ event: AxonImageEvent) {
+        onImages?(event)
+    }
+
     private func emitDispatches() {
         guard let onDispatchesUpdate else { return }
         onDispatchesUpdate(projector.dispatchEdges)
@@ -622,6 +664,7 @@ public actor AxonControlClient {
                     let topology = try await self.fetchTopology()
                     _ = try? await self.fetchDispatches(activeOnly: false, limit: 100)
                     backoffMs = 300
+                    await self.emitImages(.connected)
                     try await self.runWebSocketLoop(afterSeq: topology.latestSeq)
                 } catch {
                     if Task.isCancelled { break }
@@ -773,6 +816,10 @@ public actor AxonControlClient {
     private func handleEventData(_ data: Data) async {
         guard let envelope = try? JSONDecoder().decode(AxonEventEnvelope.self, from: data) else {
             return
+        }
+        if envelope.type == "timeline.append", let sessionID = envelope.sessionId {
+            let images = AxonTimelineItem.imagesOfEvent(data)
+            if !images.isEmpty { emitImages(.sent(sessionID: sessionID, images: images)) }
         }
         let needsResync = projector.apply(envelope)
         if needsResync {

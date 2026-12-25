@@ -644,6 +644,29 @@ public struct AxonJSONValue: Codable, Sendable, Equatable {
     }
 }
 
+/// The part of a timeline item that says which pictures an agent sent.
+struct AxonTimelineItem: Decodable {
+    struct Attachment: Decodable { let id, kind, name, url, createdAt: String }
+    let origin: String?
+    let attachments: [Attachment]?
+
+    /// Pictures the user sent to the agent are in the timeline too.
+    var sentImages: [PaneImage] {
+        guard origin == "axon_send" else { return [] }
+        return (attachments ?? []).filter { $0.kind == "image" }.map {
+            PaneImage(id: $0.id, name: $0.name, url: $0.url, date: (try? Date($0.createdAt, strategy: .iso8601)) ?? .distantPast)
+        }
+    }
+
+    static func imagesOfEvent(_ data: Data) -> [PaneImage] {
+        struct Event: Decodable {
+            struct Payload: Decodable { let item: AxonTimelineItem }
+            let payload: Payload
+        }
+        return (try? JSONDecoder().decode(Event.self, from: data))?.payload.item.sentImages ?? []
+    }
+}
+
 public struct AxonEventEnvelope: Codable, Sendable, Equatable {
     public var seq: Int64
     public var ts: String

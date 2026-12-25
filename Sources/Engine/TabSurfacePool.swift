@@ -1160,6 +1160,21 @@ public final class TabSurfacePool {
         }
     }
 
+    /// The agent or shell that has the focus in the active tab. Nil for a local terminal.
+    public var focusedItemKey: String? {
+        guard let tab = activeTab else { return nil }
+        if let focusedDocked = tab.focusedDockedSlot as? any TmuxSlotHandle {
+            return focusedDocked.target.key
+        }
+        guard tab.kind != .localNative else { return nil }
+        if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
+           let hostID = tab.item?.pane.hostID
+        {
+            return "\(hostID):\(focusedPaneID)"
+        }
+        return tab.itemKey
+    }
+
     /// The agents and shells on screen: every pane of the active tab, or only the zoomed one.
     public var visibleItemKeys: Set<String> {
         // The terminal of a preview follows a moment after the tab.
