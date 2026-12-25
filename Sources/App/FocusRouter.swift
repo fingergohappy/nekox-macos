@@ -17,6 +17,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case hiddenManager
     case help
     case imageViewer
+    case workerSteps
     case newSession
     case newWindow
     case themePicker
@@ -27,7 +28,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
         switch self {
         case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             true
-        case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .imageViewer, .themePicker:
+        case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .imageViewer, .workerSteps, .themePicker:
             false
         }
     }
@@ -589,6 +590,15 @@ public final class FocusRouter {
             case kVK_LeftArrow, kVK_UpArrow, kVK_ANSI_H, kVK_ANSI_K: return .overlayMoveLeft
             case kVK_RightArrow, kVK_DownArrow, kVK_ANSI_L, kVK_ANSI_J: return .overlayMoveRight
             case kVK_Escape, kVK_Space, kVK_ANSI_Q: return .overlayDismiss
+            default: return nil
+            }
+
+        case .workerSteps:
+            guard mods.isEmpty else { return nil }
+            switch keyCode {
+            case kVK_DownArrow, kVK_ANSI_J: return .overlayMoveDown
+            case kVK_UpArrow, kVK_ANSI_K: return .overlayMoveUp
+            case kVK_Escape, kVK_ANSI_Q, kVK_ANSI_H, kVK_LeftArrow: return .overlayDismiss
             default: return nil
             }
 

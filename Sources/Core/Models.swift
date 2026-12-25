@@ -655,7 +655,12 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var parentPaneKey: String?
 
     public var canPersist: Bool {
-        isAxonBacked && provider.isAgent
+        isAxonBacked && provider.isAgent && !isWorker
+    }
+
+    /// An agent without a window. There is no terminal to open, only its steps to read.
+    public var isWorker: Bool {
+        isAxonBacked && pane.paneID.hasPrefix("w-")
     }
 
     /// `parentPaneKey` without blanks. Nil when it is empty or names the item itself.

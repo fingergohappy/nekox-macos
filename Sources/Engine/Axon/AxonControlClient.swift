@@ -105,6 +105,9 @@ public actor AxonControlClient {
     private var activeWSStream: URLSessionWebSocketTask?
     private var onUpdate: (@Sendable ([HostSnapshot], [String: AxonWindowSummary]) -> Void)?
     private var onDispatchesUpdate: (@Sendable ([AxonDispatchEdge]) -> Void)?
+    private var onWorkersUpdate: (@Sendable ([AxonWorker]) -> Void)?
+    private var workers: [AxonWorker] = []
+    private var workerRefreshTask: Task<Void, Never>?
     private var onImages: (@Sendable (AxonImageEvent) -> Void)?
     private var paneKeysByAgentSession: [String: String] = [:]
     private var agentSessionsByPaneKey: [String: String] = [:]
@@ -629,6 +632,38 @@ public actor AxonControlClient {
         self.onDispatchesUpdate = handler
     }
 
+    public func setOnWorkersUpdate(_ handler: (@Sendable ([AxonWorker]) -> Void)?) {
+        onWorkersUpdate = handler
+    }
+
+    /// Reads the workers of all hosts after `delay`. A later call replaces one that still waits.
+    public func refreshWorkers(after delay: Duration = .milliseconds(400)) {
+        workerRefreshTask?.cancel()
+        workerRefreshTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: delay)) != nil else { return }
+            await self?.fetchWorkers()
+        }
+    }
+
+    private func fetchWorkers() async {
+        // An older axon has no workers and answers with an error.
+        let reply = try? await getJSON(AxonWorkersResponse.self, pathAndQuery: "/v1/workers", timeoutSeconds: Self.pollingTimeoutSeconds)
+        guard !Task.isCancelled else { return }
+        if let reply {
+            let silent = Set(reply.missing ?? [])
+            let next = (reply.workers + workers.filter { silent.contains($0.hostID) }).filter(\.isListed)
+                .sorted { $0.workerKey < $1.workerKey }
+            if next != workers {
+                workers = next
+                onWorkersUpdate?(next)
+            }
+        }
+        // Dispatches and reports have events. The rest, such as a worker that someone stopped, has none.
+        if !workers.isEmpty {
+            refreshWorkers(after: workers.contains(where: \.isWorking) ? .seconds(5) : .seconds(30))
+        }
+    }
+
     private func emitProjection() {
         projectionCoalesceTask?.cancel()
         projectionCoalesceTask = nil
@@ -673,6 +708,7 @@ public actor AxonControlClient {
                 do {
                     let topology = try await self.fetchTopology()
                     _ = try? await self.fetchDispatches(activeOnly: false, limit: 100)
+                    await self.refreshWorkers(after: .zero)
                     backoffMs = 300
                     await self.emitImages(.connected)
                     try await self.runWebSocketLoop(afterSeq: topology.latestSeq)
@@ -692,6 +728,8 @@ public actor AxonControlClient {
     public func stopEventStream() {
         streamTask?.cancel()
         streamTask = nil
+        workerRefreshTask?.cancel()
+        workerRefreshTask = nil
         projectionCoalesceTask?.cancel()
         projectionCoalesceTask = nil
         activeUDSStream?.close()
@@ -832,6 +870,7 @@ public actor AxonControlClient {
             let images = AxonTimelineItem.imagesOfEvent(data)
             if !images.isEmpty { emitImages(.sent(sessionID: sessionID, images: images)) }
         }
+        if ["dispatch.status", "channel.appended", "reply.status"].contains(envelope.type) { refreshWorkers() }
         let needsResync = projector.apply(envelope)
         if needsResync {
             _ = try? await fetchTopology()

@@ -506,6 +506,8 @@ public struct AgentRowView: View {
     public let projected: ProjectedItem
     public let palette: NekoxThemePalette
     public let isSelected: Bool
+    /// The cursor is not just passing by.
+    public let isSettled: Bool
     public let isSidebarFocused: Bool
     public let sidebarWidth: CGFloat
     public let jumpLabel: String?
@@ -527,6 +529,7 @@ public struct AgentRowView: View {
         projected: ProjectedItem,
         palette: NekoxThemePalette,
         isSelected: Bool,
+        isSettled: Bool = true,
         isSidebarFocused: Bool,
         sidebarWidth: CGFloat,
         jumpLabel: String? = nil,
@@ -543,6 +546,7 @@ public struct AgentRowView: View {
         self.projected = projected
         self.palette = palette
         self.isSelected = isSelected
+        self.isSettled = isSettled
         self.isSidebarFocused = isSidebarFocused
         self.sidebarWidth = sidebarWidth
         self.jumpLabel = jumpLabel
@@ -634,7 +638,7 @@ public struct AgentRowView: View {
     }
 
     private var isRaisedGlass: Bool {
-        isSelected && isSidebarFocused && !projected.isHidden
+        isSelected && isSettled && isSidebarFocused && !projected.isHidden
     }
 
     public var body: some View {
@@ -653,27 +657,36 @@ public struct AgentRowView: View {
 
         HStack(spacing: 8.5) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(
-                        palette.isDark
-                            ? Color.white.opacity(isSelected ? 0.14 : 0.08)
-                            : Color.white.opacity(isSelected ? 0.96 : 0.84)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(
-                                palette.isDark
-                                    ? Color.white.opacity(0.10)
-                                    : Color.black.opacity(0.06),
-                                lineWidth: 0.5
-                            )
-                    )
-                    .shadow(
-                        color: palette.isDark ? .clear : Color.black.opacity(0.04),
-                        radius: 1.5,
-                        x: 0,
-                        y: 0.5
-                    )
+                if item.isWorker {
+                    // It has no window: only an outline.
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            palette.textSecondary.swiftUIColor.opacity(0.55),
+                            style: StrokeStyle(lineWidth: 1, dash: [2.5, 2])
+                        )
+                } else {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            palette.isDark
+                                ? Color.white.opacity(isSelected ? 0.14 : 0.08)
+                                : Color.white.opacity(isSelected ? 0.96 : 0.84)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(
+                                    palette.isDark
+                                        ? Color.white.opacity(0.10)
+                                        : Color.black.opacity(0.06),
+                                    lineWidth: 0.5
+                                )
+                        )
+                        .shadow(
+                            color: palette.isDark ? .clear : Color.black.opacity(0.04),
+                            radius: 1.5,
+                            x: 0,
+                            y: 0.5
+                        )
+                }
                 ProviderIconView(kind: iconKind, palette: palette)
                     .frame(width: 14, height: 14)
             }
@@ -809,7 +822,10 @@ public struct AgentRowView: View {
             .layoutPriority(1)
         }
         .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
-        .help(projected.record?.headline ?? "")
+        .help(item.isWorker
+            ? [L10n.s("无头 Agent，打开看它的步骤", "Headless agent, open it to see its steps"), projected.record?.headline ?? "", item.summary]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+            : projected.record?.headline ?? "")
         .padding(.leading, (indented ? 10 : 8) + CGFloat(indentLevel ?? projected.indentLevel) * 16)
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 6)
@@ -827,8 +843,8 @@ public struct AgentRowView: View {
         )
         .zIndex(raised ? 2 : 0)
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isSelected)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
+        // Only where the cursor stops. It leaves a row at once.
+        .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
@@ -848,98 +864,81 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     let cornerRadius: CGFloat
     let reduceMotion: Bool
 
+    /// The content stays the same view in every state. Otherwise SwiftUI would build the whole row anew on each move.
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isRaised = isRaisedGlass && !isHidden
+        content
+            .background { fill(shape) }
+            .overlay { border(shape) }
+            .shadow(
+                color: isRaised ? Color.black.opacity(palette.isDark ? 0.44 : 0.11) : .clear,
+                radius: isRaised ? 2 : 0, x: 0, y: isRaised ? 1 : 0
+            )
+            .shadow(
+                color: isRaised ? Color.black.opacity(palette.isDark ? 0.34 : 0.14) : .clear,
+                radius: isRaised ? 8 : 0, x: 0, y: isRaised ? 4 : 0
+            )
+            .scaleEffect(isRaised && !reduceMotion ? 1.016 : 1.0)
+            .offset(y: isRaised && !reduceMotion ? -1.5 : 0)
+    }
+
+    @ViewBuilder
+    private func fill(_ shape: RoundedRectangle) -> some View {
         if isHidden {
-            content
-                .background {
-                    if isSelected {
-                        shape.fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
-                    } else if isHovered {
-                        shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.04))
-                    }
-                }
-                .overlay(
-                    shape.strokeBorder(
-                        isSelected
-                            ? palette.stateWaiting.swiftUIColor.opacity(0.55)
-                            : palette.borderSubtle.swiftUIColor,
-                        style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
-                    )
-                )
+            if isSelected {
+                shape.fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
+            } else if isHovered {
+                shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.04))
+            }
         } else if isRaisedGlass {
-            raisedGlassContent(content, shape: shape)
+            shape.fill(LinearGradient(
+                stops: palette.isDark
+                    ? [
+                        .init(color: Color.white.opacity(0.16), location: 0.0),
+                        .init(color: Color.white.opacity(0.095), location: 0.52),
+                        .init(color: Color.white.opacity(0.06), location: 1.0),
+                    ]
+                    : [
+                        .init(color: palette.textPrimary.swiftUIColor.opacity(0.055), location: 0.0),
+                        .init(color: palette.textPrimary.swiftUIColor.opacity(0.095), location: 0.52),
+                        .init(color: palette.textPrimary.swiftUIColor.opacity(0.065), location: 1.0),
+                    ],
+                startPoint: .top,
+                endPoint: .bottom
+            ))
         } else if isSelected {
-            content
-                .background(
-                    shape.fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.075))
-                )
-                .overlay(
-                    shape.strokeBorder(
-                        Color.primary.opacity(palette.isDark ? 0.14 : 0.08),
-                        lineWidth: 0.5
-                    )
-                )
+            shape.fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.075))
         } else if isHovered {
-            content
-                .background(
-                    shape.fill(Color.white.opacity(palette.isDark ? 0.08 : 0.42))
-                )
-        } else {
-            content
+            shape.fill(Color.white.opacity(palette.isDark ? 0.08 : 0.42))
         }
     }
 
     @ViewBuilder
-    private func raisedGlassContent(_ content: Content, shape: RoundedRectangle) -> some View {
-        let glassFill = LinearGradient(
-            stops: palette.isDark
-                ? [
-                    .init(color: Color.white.opacity(0.16), location: 0.0),
-                    .init(color: Color.white.opacity(0.095), location: 0.52),
-                    .init(color: Color.white.opacity(0.06), location: 1.0),
-                ]
-                : [
-                    .init(color: palette.textPrimary.swiftUIColor.opacity(0.055), location: 0.0),
-                    .init(color: palette.textPrimary.swiftUIColor.opacity(0.095), location: 0.52),
-                    .init(color: palette.textPrimary.swiftUIColor.opacity(0.065), location: 1.0),
-                ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-
-        let bevelStroke = shape.strokeBorder(
-            LinearGradient(
-                colors: palette.isDark
-                    ? [Color.white.opacity(0.42), Color.white.opacity(0.14), Color.black.opacity(0.46)]
-                    : [
-                        Color.white.opacity(0.88),
-                        palette.textPrimary.swiftUIColor.opacity(0.11),
-                        palette.textPrimary.swiftUIColor.opacity(0.22),
-                    ],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            lineWidth: 1.0
-        )
-
-        content
-            .background(shape.fill(glassFill))
-            .overlay(bevelStroke)
-            .shadow(
-                color: Color.black.opacity(palette.isDark ? 0.44 : 0.11),
-                radius: 2,
-                x: 0,
-                y: 1
+    private func border(_ shape: RoundedRectangle) -> some View {
+        if isHidden {
+            shape.strokeBorder(
+                isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
+                style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
             )
-            .shadow(
-                color: Color.black.opacity(palette.isDark ? 0.34 : 0.14),
-                radius: 8,
-                x: 0,
-                y: 4
+        } else if isRaisedGlass {
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: palette.isDark
+                        ? [Color.white.opacity(0.42), Color.white.opacity(0.14), Color.black.opacity(0.46)]
+                        : [
+                            Color.white.opacity(0.88),
+                            palette.textPrimary.swiftUIColor.opacity(0.11),
+                            palette.textPrimary.swiftUIColor.opacity(0.22),
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 1.0
             )
-            .scaleEffect(reduceMotion ? 1.0 : 1.016)
-            .offset(y: reduceMotion ? 0 : -1.5)
+        } else if isSelected {
+            shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 0.5)
+        }
     }
 }
 

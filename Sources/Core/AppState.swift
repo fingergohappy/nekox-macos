@@ -245,6 +245,7 @@ public final class AppState {
     public var foldedParentKeys: Set<String> { childHistory.folded }
     public var notificationsMuted: Bool
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
+    public private(set) var axonWorkers: [AxonWorker] = []
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
 
     public var activeKey: String = ""
@@ -326,6 +327,11 @@ public final class AppState {
                         self?.applyAxonDispatches(edges)
                     }
                 }
+                await client.setOnWorkersUpdate { [weak self] workers in
+                    Task { @MainActor [weak self] in
+                        self?.applyAxonWorkers(workers)
+                    }
+                }
                 await self?.connectImages(client)
             }
         }
@@ -369,7 +375,7 @@ public final class AppState {
     private func updateChildHistory() {
         // Without a snapshot yet, every window would look closed.
         guard !axonSnapshots.isEmpty else { return }
-        let items = axonSnapshots.flatMap(\.items)
+        let items = withWorkers(axonSnapshots.flatMap(\.items))
         let onlineHosts = Set(axonSnapshots.filter(\.online).map { canonicalHostID(for: $0.host.id) })
         var next = childHistory
         let isChanged = next.update(
@@ -387,6 +393,23 @@ public final class AppState {
         dispatchEdges = edges
         updateChildHistory()
         onDispatchesUpdated?(edges)
+    }
+
+    public func applyAxonWorkers(_ workers: [AxonWorker]) {
+        guard workers != axonWorkers else { return }
+        axonWorkers = workers
+        updateChildHistory()
+        onDispatchesUpdated?(dispatchEdges)
+    }
+
+    /// `items` and the agents without a window that work for one of them. They are not in `snapshots`:
+    /// everything there has a terminal to open, and its owner is told already when they finish.
+    private func withWorkers(_ items: [AgentItem]) -> [AgentItem] {
+        guard !axonWorkers.isEmpty else { return items }
+        let all = items + axonWorkers.map { $0.toAgentItem() }
+        let openers = Self.openers(of: all)
+        let known = Set(items.map(\.key))
+        return all.filter { item in !item.isWorker || openers[item.key].map(known.contains) == true }
     }
 
     /// Folds the children of `key`, or lists them below it again. Returns false when it has none.
@@ -561,6 +584,7 @@ public final class AppState {
         guard let endpoint = AxonEndpoint.fromConfig(config) else {
             axonClient = nil
             paneImages.connect(to: nil)
+            axonWorkers = []
             if !axonSnapshots.isEmpty || !axonWindowsByKey.isEmpty {
                 axonSnapshots = []
                 axonWindowsByKey = [:]
@@ -579,6 +603,11 @@ public final class AppState {
             await client.setOnDispatchesUpdate { [weak self] edges in
                 Task { @MainActor [weak self] in
                     self?.applyAxonDispatches(edges)
+                }
+            }
+            await client.setOnWorkersUpdate { [weak self] workers in
+                Task { @MainActor [weak self] in
+                    self?.applyAxonWorkers(workers)
                 }
             }
             await self?.connectImages(client)
@@ -855,6 +884,7 @@ public final class AppState {
                 allItems.append(item)
             }
         }
+        allItems = withWorkers(allItems)
 
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isSearching = !trimmedQuery.isEmpty

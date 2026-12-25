@@ -89,6 +89,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case themePicker(ThemePickerModel)
         case help
         case imageViewer(PaneImagesModel)
+        case workerSteps(WorkerStepsModel)
 
         @MainActor var kind: OverlayKind {
             switch self {
@@ -106,6 +107,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .themePicker(model): model.isSearching ? .themePickerSearch : .themePicker
             case .help: .help
             case .imageViewer: .imageViewer
+            case .workerSteps: .workerSteps
             }
         }
     }
@@ -1104,7 +1106,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public func openPullPaneOverlay() {
         if tabPool.activeTab == nil {
-            guard let selected = sidebarNav.selectedItem else { return }
+            guard let selected = sidebarNav.selectedItem, !selected.isWorker else { return }
             stageViewController.commitTmuxItem(selected, activate: true, focusTerminal: false)
         }
         guard let activeTab = tabPool.activeTab else { return }
@@ -1934,6 +1936,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         killPreviewTask?.cancel()
         killPreviewTask = nil
+        if case let .workerSteps(model) = activeOverlay { model.stop() }
         activeOverlay = overlay
 
         let zone: FocusZone = .overlay(overlay.kind)
@@ -1960,6 +1963,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask = nil
         if case let .imageViewer(model) = activeOverlay {
             model.isViewing = false
+        }
+        if case let .workerSteps(model) = activeOverlay {
+            model.stop()
         }
         activeOverlay = nil
         stageViewController.setOverlayView(nil)
@@ -2043,6 +2049,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.update(items: appState.projection.allItems, dispatches: appState.dispatchEdges)
         case let .hiddenManager(model):
             model.sync(from: appState.hiddenStore)
+        case let .workerSteps(model):
+            if let item = appState.projection.allItems.first(where: { $0.key == model.item.key }) {
+                model.item = item
+            }
         case .agentLauncher, .killConfirm, .textPrompt, .themePicker, .help, .imageViewer:
             break
         }
@@ -2274,7 +2284,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     onDismiss: { [weak self] in self?.dismissOverlay() }
                 )
             ))
+        case let .workerSteps(model):
+            stageViewController.setOverlayView(AnyView(
+                WorkerStepsOverlay(model: model, palette: palette, onDismiss: { [weak self] in self?.dismissOverlay() })
+            ))
         }
+    }
+
+    /// There is no terminal behind a worker, so its steps open over the one on screen.
+    private func openWorkerSteps(_ item: AgentItem) {
+        guard let client = appState.axonClient else { return }
+        appState.cancelPendingPreview()
+        appState.selectedKey = item.key
+        let key = item.key
+        presentOverlay(.workerSteps(WorkerStepsModel(item: item) {
+            try await client.peekPane(paneKey: key, lines: 1000)
+        }))
     }
 
     private func toggleThemePickerSearch(_ model: ThemePickerModel) {
@@ -2540,6 +2565,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             do {
                 if targetItem.isAxonBacked, let axonClient = self.appState.axonClient {
                     try await axonClient.killPane(paneKey: targetKey, killTree: true)
+                    if targetItem.isWorker { await axonClient.refreshWorkers(after: .zero) }
                 } else {
                     try await self.appState.discoveryEngine.killPane(host: host, paneID: paneID)
                 }
@@ -2561,6 +2587,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
              let .activeItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
+            guard !p.item.isWorker else { return }
             presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: p.item))))
         case let .session(session):
             guard let host = appState.resolveHostConfig(hostID: session.hostID) else { return }
@@ -2571,7 +2598,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func openRenameWindowPrompt() {
-        guard let item = targetItemForOps() else { return }
+        guard let item = targetItemForOps(), !item.isWorker else { return }
         let host = resolveHostConfig(for: item)
         presentOverlay(.textPrompt(TextPromptModel(kind: .renameWindow(item: item, host: host))))
     }
@@ -3019,7 +3046,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard let item = appState.projection.allItems.first(where: { $0.key == key }) else {
             return
         }
-        if tabPool.activeTab != nil {
+        if tabPool.activeTab != nil, !item.isWorker {
             confirmPullPane(item, position: .right)
         } else {
             jumpFromDispatchGraph(key: key)
@@ -3363,7 +3390,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 executeTextPrompt(model)
             case let .themePicker(model):
                 applyThemePicker(model)
-            case .hiddenManager, .help, .imageViewer:
+            case .hiddenManager, .help, .imageViewer, .workerSteps:
                 break
             }
         case let .overlaySelectIndex(index):
@@ -3403,6 +3430,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .themePicker(model):
                 model.moveUp()
+            case let .workerSteps(model):
+                model.move(by: -3)
             case .killConfirm, .textPrompt, .help, .imageViewer:
                 break
             }
@@ -3429,6 +3458,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .themePicker(model):
                 model.moveDown()
+            case let .workerSteps(model):
+                model.move(by: 3)
             case .killConfirm, .textPrompt, .help, .imageViewer:
                 break
             }
@@ -3564,6 +3595,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         switch command {
         case .none:
             break
+        case let .preview(item) where item.isWorker:
+            appState.cancelPendingPreview()
+            appState.selectedKey = item.key
+            refreshSidebar()
+        case let .commitAndFocus(item) where item.isWorker, let .openInBackground(item) where item.isWorker:
+            openWorkerSteps(item)
         case let .preview(item):
             appState.schedulePreview(for: item)
             refreshSidebar()

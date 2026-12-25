@@ -68,13 +68,41 @@ public enum SidebarNavigationCommand: Equatable, Sendable {
     case stateChanged
 }
 
+/// Whether one row is the selected one.
+@MainActor
+@Observable
+public final class RowSelection {
+    public fileprivate(set) var isSelected = false
+    /// The cursor has come to rest here. On its way it only leaves a plain highlight, which costs next to nothing.
+    public fileprivate(set) var isSettled = false
+}
+
 @MainActor
 @Observable
 public final class SidebarNavigationModel {
     public private(set) var rows: [SidebarRow] = []
     public private(set) var selectedRowID: String? {
-        didSet { if selectedRowID != oldValue { rowsAboveGap = nil } }
+        didSet {
+            guard selectedRowID != oldValue else { return }
+            if rowsAboveGap != nil { rowsAboveGap = nil }
+            if let oldValue, let old = selections[oldValue] {
+                old.isSelected = false
+                if old.isSettled { old.isSettled = false }
+            }
+            if let selectedRowID { selections[selectedRowID]?.isSelected = true }
+            settleTask?.cancel()
+            settleTask = Task { [weak self] in
+                guard (try? await Task.sleep(for: Self.settleDelay)) != nil, let self, let id = self.selectedRowID else { return }
+                self.selections[id]?.isSettled = true
+                self.settleTask = nil
+            }
+        }
     }
+    /// Longer than the time between two moves while a key is held.
+    private static let settleDelay: Duration = .milliseconds(120)
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
+    /// A view that reads `selectedRowID` is drawn again on every move. With these it is only the two rows that change.
+    @ObservationIgnored private var selections: [String: RowSelection] = [:]
     /// The agent under the cursor left the active section, and the cursor went on to its other row.
     /// These rows were above it: the way to the next agent starts from there.
     private var rowsAboveGap: Set<String>?
@@ -84,6 +112,15 @@ public final class SidebarNavigationModel {
     public private(set) var jumpHints: JumpHints?
 
     public init() {}
+
+    public func selection(of rowID: String) -> RowSelection {
+        if let known = selections[rowID] { return known }
+        let new = RowSelection()
+        new.isSelected = rowID == selectedRowID
+        new.isSettled = new.isSelected && settleTask == nil
+        selections[rowID] = new
+        return new
+    }
 
     public var selectedIndex: Int? {
         guard let selectedRowID else { return nil }
@@ -110,6 +147,11 @@ public final class SidebarNavigationModel {
         let nextRows = Self.flatten(projection: projection)
         rows = nextRows
         parentKeys = projection.parentKeys
+        if selections.count > 2 * nextRows.count + 50 {
+            // Views of rows that are still there keep theirs.
+            let ids = Set(nextRows.map(\.id))
+            selections = selections.filter { ids.contains($0.key) }
+        }
 
         if let currentID = selectedRowID,
            nextRows.contains(where: { $0.id == currentID })
@@ -279,7 +321,10 @@ public final class SidebarNavigationModel {
         }
         var seen: Set<String> = []
         let candidates = rows.indices.filter { index in
-            guard let key = rows[index].agentItem?.key, rows[index].section == .active || seen.insert(key).inserted,
+            // The next agent is one to work with. A worker has no terminal.
+            guard let item = rows[index].agentItem, !item.isWorker else { return false }
+            let key = item.key
+            guard rows[index].section == .active || seen.insert(key).inserted,
                   key != selectedItem?.key
             else { return false }
             return forward ? index > current : index < current
@@ -595,7 +640,7 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func handleTogglePin(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
-        guard let item = selectedItem else { return .none }
+        guard let item = selectedItem, !item.isWorker else { return .none }
         let key = item.key
         _ = try? appState.togglePinned(key: key, persist: persist)
         sync(with: appState.projection)

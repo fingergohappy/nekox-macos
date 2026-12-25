@@ -49,6 +49,25 @@ private struct RowScrollIntoViewAnchor: NSViewRepresentable {
     }
 }
 
+/// Draws its content again when the selection comes to this row or leaves it, and on no other move.
+private struct SelectableRow<Content: View>: View {
+    let selection: RowSelection
+    @ViewBuilder let content: (_ isSelected: Bool, _ isSettled: Bool) -> Content
+
+    var body: some View { content(selection.isSelected, selection.isSettled) }
+}
+
+/// The line between two rows, left out next to the selected one.
+private struct RowDivider<Line: View>: View {
+    let above: RowSelection
+    let below: RowSelection
+    let line: Line
+
+    var body: some View {
+        if !above.isSelected, !below.isSelected { line }
+    }
+}
+
 @MainActor
 @Observable
 public final class SidebarChromeState {
@@ -951,11 +970,11 @@ public struct SidebarView: View {
                         )
                         ForEach(group.items) { projected in
                             let rowID = "sitem:\(projected.id)"
-                            let isSelected = navModel.selectedRowID == rowID
-                            AgentRowView(
+                            SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in AgentRowView(
                                 projected: projected,
                                 palette: palette,
                                 isSelected: isSelected,
+                                isSettled: isSettled,
                                 isSidebarFocused: isSidebarFocused,
                                 sidebarWidth: sidebarWidth,
                                 jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
@@ -976,6 +995,7 @@ public struct SidebarView: View {
                                     RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
                                 }
                             }
+                            }
                             .id(rowID)
                         }
                     }
@@ -992,14 +1012,14 @@ public struct SidebarView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(projection.hostGroups) { host in
                             let hostRowID = "host:\(host.id)"
-                            let isHostSelected = navModel.selectedRowID == hostRowID
 
                             VStack(alignment: .leading, spacing: 3) {
-                                SidebarHostRow(
+                                SelectableRow(selection: navModel.selection(of: hostRowID)) { isHostSelected, isSettled in SidebarHostRow(
                                     host: host,
                                     palette: palette,
                                     sidebarWidth: sidebarWidth,
                                     isSelected: isHostSelected,
+                                    isSettled: isSettled,
                                     isSidebarFocused: isSidebarFocused,
                                     onSelect: { onSelectRow(hostRowID) },
                                     onToggle: { onToggleHost(host.id) },
@@ -1009,6 +1029,7 @@ public struct SidebarView: View {
                                     if isHostSelected {
                                         RowScrollIntoViewAnchor(rowID: hostRowID, isEnabled: scrollsToSelection)
                                     }
+                                }
                                 }
                                 .id(hostRowID)
 
@@ -1021,11 +1042,11 @@ public struct SidebarView: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         ForEach(Array(host.sessions.enumerated()), id: \.element.id) { sIndex, session in
                                             let sessRowID = "session:\(session.id)"
-                                            let isSessSelected = navModel.selectedRowID == sessRowID
-                                            SidebarSessionRow(
+                                            SelectableRow(selection: navModel.selection(of: sessRowID)) { isSessSelected, isSettled in SidebarSessionRow(
                                                 session: session,
                                                 palette: palette,
                                                 isSelected: isSessSelected,
+                                                isSettled: isSettled,
                                                 isSidebarFocused: isSidebarFocused,
                                                 onSelect: { onSelectRow(sessRowID) },
                                                 onToggle: { onToggleSession(session.id) },
@@ -1039,6 +1060,7 @@ public struct SidebarView: View {
                                                 if isSessSelected {
                                                     RowScrollIntoViewAnchor(rowID: sessRowID, isEnabled: scrollsToSelection)
                                                 }
+                                            }
                                             }
                                             .id(sessRowID)
 
@@ -1086,12 +1108,18 @@ public struct SidebarView: View {
         Button {
             onCommitItem(item, rowID)
         } label: {
-            Label(L10n.s("打开终端", "Open Terminal"), systemImage: "terminal")
+            if item.isWorker {
+                Label(L10n.s("查看步骤", "Show Steps"), systemImage: "list.bullet")
+            } else {
+                Label(L10n.s("打开终端", "Open Terminal"), systemImage: "terminal")
+            }
         }
-        Button {
-            contextActions.onOpenItemInBackground(item)
-        } label: {
-            Label(L10n.s("在后台标签页打开", "Open in Background Tab"), systemImage: "plus.rectangle.on.rectangle")
+        if !item.isWorker {
+            Button {
+                contextActions.onOpenItemInBackground(item)
+            } label: {
+                Label(L10n.s("在后台标签页打开", "Open in Background Tab"), systemImage: "plus.rectangle.on.rectangle")
+            }
         }
         if item.needsAttention || item.unreadDone {
             Button {
@@ -1108,13 +1136,15 @@ public struct SidebarView: View {
 
         Divider()
 
-        Button {
-            contextActions.onTogglePinItem(item)
-        } label: {
-            Label(
-                projected.isPinned ? L10n.s("取消置顶", "Unpin") : L10n.s("置顶", "Pin"),
-                systemImage: projected.isPinned ? "pin.slash" : "pin"
-            )
+        if !item.isWorker {
+            Button {
+                contextActions.onTogglePinItem(item)
+            } label: {
+                Label(
+                    projected.isPinned ? L10n.s("取消置顶", "Unpin") : L10n.s("置顶", "Pin"),
+                    systemImage: projected.isPinned ? "pin.slash" : "pin"
+                )
+            }
         }
         if item.canPersist {
             Button {
@@ -1128,10 +1158,12 @@ public struct SidebarView: View {
                 )
             }
         }
-        Button {
-            contextActions.onRenameItem(item)
-        } label: {
-            Label(L10n.s("重命名…", "Rename…"), systemImage: "pencil")
+        if !item.isWorker {
+            Button {
+                contextActions.onRenameItem(item)
+            } label: {
+                Label(L10n.s("重命名…", "Rename…"), systemImage: "pencil")
+            }
         }
         Button {
             contextActions.onCopyItemID(item)
@@ -1201,13 +1233,11 @@ public struct SidebarView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, projected in
                 let rowID = "\(idPrefix):\(projected.id)"
-                let isSelected = navModel.selectedRowID == rowID
-                let nextIsSelected = idx + 1 < items.count
-                    && navModel.selectedRowID == "\(idPrefix):\(items[idx + 1].id)"
-                AgentRowView(
+                SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in AgentRowView(
                     projected: projected,
                     palette: palette,
                     isSelected: isSelected,
+                    isSettled: isSettled,
                     isSidebarFocused: isSidebarFocused,
                     sidebarWidth: sidebarWidth,
                     jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
@@ -1228,10 +1258,11 @@ public struct SidebarView: View {
                         RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
                     }
                 }
+                }
                 .id(rowID)
 
-                if idx + 1 < items.count && !isSelected && !nextIsSelected {
-                    insetRowDivider(leading: 38)
+                if idx + 1 < items.count {
+                    rowDivider(between: rowID, and: "\(idPrefix):\(items[idx + 1].id)", leading: 38)
                 }
             }
         }
@@ -1256,7 +1287,7 @@ public struct SidebarView: View {
                 } else {
                     treeRow(block.rows[0], indent: block.rows[0].indentLevel - depth, in: projection, isSidebarFocused: isSidebarFocused)
                     if index + 1 < blocks.count, !blocks[index + 1].isSplit {
-                        rowDivider(between: block.rows[0], and: blocks[index + 1].rows[0], leading: 40)
+                        rowDivider(between: "item:\(block.rows[0].id)", and: "item:\(blocks[index + 1].rows[0].id)", leading: 40)
                     }
                 }
             }
@@ -1288,10 +1319,11 @@ public struct SidebarView: View {
 
     private func treeRow(_ projected: ProjectedItem, indent: Int, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
         let rowID = "item:\(projected.id)"
-        return AgentRowView(
+        return SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in AgentRowView(
             projected: projected,
             palette: palette,
-            isSelected: rowID == navModel.selectedRowID,
+            isSelected: isSelected,
+            isSettled: isSettled,
             isSidebarFocused: isSidebarFocused,
             sidebarWidth: sidebarWidth,
             jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
@@ -1310,18 +1342,18 @@ public struct SidebarView: View {
             itemContextMenu(for: projected, rowID: rowID)
         }
         .background {
-            if rowID == navModel.selectedRowID {
+            if isSelected {
                 RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
             }
+        }
         }
         .id(rowID)
     }
 
-    @ViewBuilder
-    private func rowDivider(between row: ProjectedItem, and next: ProjectedItem, leading: CGFloat) -> some View {
-        if !["item:\(row.id)", "item:\(next.id)"].contains(navModel.selectedRowID) {
-            insetRowDivider(leading: leading)
-        }
+    private func rowDivider(between rowID: String, and nextID: String, leading: CGFloat) -> some View {
+        RowDivider(
+            above: navModel.selection(of: rowID), below: navModel.selection(of: nextID), line: insetRowDivider(leading: leading)
+        )
     }
 
     private func insetRowDivider(leading: CGFloat) -> some View {
@@ -1692,6 +1724,7 @@ private struct SidebarHostRow: View {
     let palette: NekoxThemePalette
     let sidebarWidth: CGFloat
     let isSelected: Bool
+    let isSettled: Bool
     let isSidebarFocused: Bool
     let onSelect: () -> Void
     let onToggle: () -> Void
@@ -1701,7 +1734,7 @@ private struct SidebarHostRow: View {
     @State private var isHovered = false
 
     private var isRaisedGlass: Bool {
-        isSelected && isSidebarFocused && !host.isHidden
+        isSelected && isSettled && isSidebarFocused && !host.isHidden
     }
 
     var body: some View {
@@ -1828,8 +1861,8 @@ private struct SidebarHostRow: View {
         )
         .zIndex(raised ? 1 : 0)
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isSelected)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
+        // Only where the cursor stops. It leaves a row at once.
+        .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
@@ -1846,6 +1879,7 @@ private struct SidebarSessionRow: View {
     let session: SessionGroup
     let palette: NekoxThemePalette
     let isSelected: Bool
+    let isSettled: Bool
     let isSidebarFocused: Bool
     let onSelect: () -> Void
     let onToggle: () -> Void
@@ -1855,7 +1889,7 @@ private struct SidebarSessionRow: View {
     @State private var isHovered = false
 
     private var isRaisedGlass: Bool {
-        isSelected && isSidebarFocused && !session.isHidden
+        isSelected && isSettled && isSidebarFocused && !session.isHidden
     }
 
     var body: some View {
@@ -1940,8 +1974,8 @@ private struct SidebarSessionRow: View {
         )
         .zIndex(raised ? 1 : 0)
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isSelected)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSidebarFocused)
+        // Only where the cursor stops. It leaves a row at once.
+        .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering

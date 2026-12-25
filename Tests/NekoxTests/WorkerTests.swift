@@ -1,0 +1,116 @@
+import AppKit
+@testable import Nekox
+import SwiftUI
+import XCTest
+
+@MainActor
+final class WorkerTests: XCTestCase {
+    private func agent(_ key: String, parent: String? = nil, provider: AgentProvider = .claude) -> AgentItem {
+        let parts = key.split(separator: ":").map(String.init)
+        return AgentItem(
+            key: key,
+            pane: PaneInfo(hostID: parts[0], hostLabel: parts[0], paneID: parts[1], session: "work", windowIndex: 0, windowName: parts[1], paneIndex: 0, backendKind: .native),
+            provider: provider, state: .idle, displayName: parts[1], parentPaneKey: parent
+        )
+    }
+
+    private func makeState(_ items: [AgentItem], workers: [AxonWorker]) -> AppState {
+        let hosts = ["mini", "ffl"].map { HostConfig(id: $0, label: $0, local: $0 == "mini") }
+        let state = AppState(config: NekoxConfig(hosts: hosts), hiddenStore: HiddenStore())
+        state.snapshots = hosts.map { host in
+            HostSnapshot(host: host, online: true, error: "", items: items.filter { $0.pane.hostID == host.id })
+        }
+        state.applyAxonWorkers(workers)
+        return state
+    }
+
+    func testDecodesTheAnswerOfAxon() throws {
+        let json = #"{"workers":[{"workerKey":"mini:w-1","name":"","provider":"pi","cwd":"/tmp/ck-worker","channelId":"ffl/1","state":"idle_cold","queued":0,"parentPaneKey":"ffl:p-1","createdAt":"2026-12-25T20:07:43Z","updatedAt":"2026-12-25T20:07:43Z"}]}"#
+        let reply = try JSONDecoder().decode(AxonWorkersResponse.self, from: Data(json.utf8))
+        XCTAssertNil(reply.missing)
+        let item = try XCTUnwrap(reply.workers.first).toAgentItem()
+        XCTAssertTrue(item.isWorker)
+        XCTAssertFalse(item.canPersist)
+        XCTAssertEqual([item.pane.paneID, item.pane.hostID, item.displayName], ["w-1", "mini", "ck-worker"])
+        XCTAssertEqual([item.provider], [.pi])
+        XCTAssertEqual(item.state, .idle)
+        let state = { (name: String, queued: Int) in AxonWorker(workerKey: "a:w-1", state: name, queued: queued).toAgentItem().state }
+        XCTAssertEqual([state("starting", 0), state("idle_cold", 1), state("waiting_lead", 0), state("failed", 0)], [.running, .running, .idle, .idle])
+        XCTAssertFalse(AxonWorker(workerKey: "a:w-1", state: "stopped").isListed)
+        XCTAssertFalse(agent("a:p-1").isWorker)
+    }
+
+    func testIsListedBelowTheAgentThatStartedIt() {
+        let workers = [
+            AxonWorker(workerKey: "ffl:w-1", name: "review", parentPaneKey: "mini:p-1"),
+            AxonWorker(workerKey: "ffl:w-2", name: "gone", parentPaneKey: "mini:p-9"),
+            AxonWorker(workerKey: "ffl:w-3", name: "none"),
+            AxonWorker(workerKey: "ffl:w-4", name: "shell", parentPaneKey: "mini:p-3"),
+        ]
+        let state = makeState([agent("mini:p-1"), agent("mini:p-2"), agent("mini:p-3", provider: .shell)], workers: workers)
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        let keys = { nav.rows.filter { $0.section == .list }.compactMap { $0.agentItem?.key } }
+        XCTAssertEqual(keys(), ["mini:p-1", "ffl:w-1", "mini:p-2", "mini:p-3"])
+        XCTAssertEqual(state.projection.childSummaries["mini:p-1"]?.runningCount, 1)
+        // What notifies the user and opens terminals never sees it.
+        XCTAssertFalse(state.snapshots.flatMap(\.items).contains(where: \.isWorker))
+
+        nav.selectItem(key: "mini:p-1")
+        XCTAssertEqual(nav.handleToggleCollapse(appState: state, persist: false), .stateChanged)
+        XCTAssertEqual(keys(), ["mini:p-1", "mini:p-2", "mini:p-3"])
+        nav.handleToggleCollapse(appState: state, persist: false)
+        XCTAssertEqual(keys(), ["mini:p-1", "ffl:w-1", "mini:p-2", "mini:p-3"])
+
+        // The next agent is one with a terminal.
+        XCTAssertEqual(nav.moveToAgent(forward: true), .preview(state.projection.allItems.first { $0.key == "mini:p-2" }!))
+        state.applyAxonWorkers([])
+        XCTAssertEqual(state.projection.allItems.count, 3)
+    }
+
+    func testShowsTheStepsAndFollowsTheLastOne() async {
+        let text = "agy · running · /tmp\nchannel ffl/1\n\n12:00 ▶ go\n12:01 ✓ read\n\n"
+        XCTAssertEqual(WorkerStepsModel.steps(in: text), ["12:00 ▶ go", "12:01 ✓ read"])
+        let model = WorkerStepsModel(item: agent("ffl:w-1")) { throw CancellationError() }
+        model.stop()
+        model.show(text)
+        XCTAssertEqual(model.position, 1)
+        model.show("h\n\na\nb\nc")
+        XCTAssertEqual(model.position, 2)
+        model.move(by: -3)
+        model.show("h\n\na\nb\nc\nd")
+        XCTAssertEqual(model.position, 0)
+    }
+
+    func testOnlyTheTwoRowsOfAMoveChange() async throws {
+        let state = makeState([agent("mini:p-1"), agent("mini:p-2"), agent("mini:p-3")], workers: [])
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        let rows = nav.rows.filter { $0.agentItem != nil }.map(\.id)
+        let marks = rows.map { nav.selection(of: $0) }
+        nav.selectRow(id: rows[0])
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(marks.map(\.isSelected), [true, false, false])
+        XCTAssertEqual(marks.map(\.isSettled), [true, false, false])
+        nonisolated(unsafe) var isThirdTouched = false
+        withObservationTracking { _ = (marks[2].isSelected, marks[2].isSettled) } onChange: { isThirdTouched = true }
+        nav.moveDown()
+        XCTAssertEqual(marks.map(\.isSelected), [false, true, false])
+        XCTAssertEqual(marks.map(\.isSettled), [false, false, false], "a row on the way has no glass")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(marks.map(\.isSettled), [false, true, false])
+        XCTAssertFalse(isThirdTouched)
+    }
+
+    func testKeysOfTheSteps() {
+        func action(_ code: Int, _ mods: NSEvent.ModifierFlags = []) -> FocusAction? {
+            FocusRouter.route(
+                KeyEventSnapshot(keyCode: UInt16(code), modifierFlags: mods, charactersIgnoringModifiers: ""), zone: .overlay(.workerSteps)
+            )
+        }
+        XCTAssertEqual([action(38), action(125)], [.overlayMoveDown, .overlayMoveDown])
+        XCTAssertEqual([action(40), action(126)], [.overlayMoveUp, .overlayMoveUp])
+        XCTAssertEqual([action(53), action(12), action(4), action(123)], Array(repeating: .overlayDismiss, count: 4))
+        XCTAssertNil(action(38, [.shift]))
+    }
+}
