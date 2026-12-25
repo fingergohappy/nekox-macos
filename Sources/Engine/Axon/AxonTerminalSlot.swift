@@ -303,6 +303,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var connectTask: Task<Void, Never>?
     private var connectionEpoch: UInt64 = 0
     private var resizeDebounceTask: Task<Void, Never>?
+    /// Focus arrived before the server size was known. The next snapshot settles it once.
+    private var reclaimOnNextSnapshot = false
     private var switchEpoch: UInt64 = 0
     private var nextStreamID: UInt32 = 0
     private var didStart = false
@@ -547,6 +549,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if !terminalView.acquireProgrammaticFocus() {
             window.makeFirstResponder(terminalView)
         }
+        reclaimOnNextSnapshot = serverViewportSize == nil
         reclaimViewportSizeIfNeeded()
         if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
@@ -639,13 +642,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     guard let self, !self.didTerminate else { return }
                     self.updateCellMetrics(from: viewport)
                     if self.isConstrainedToServerViewport() {
-                        if let containerCanvas = self.computeCanvasSize(for: self.viewportContainerView.bounds),
-                           containerCanvas != self.lastViewportSize
-                        {
-                            self.lastViewportSize = containerCanvas
-                            self.pendingReclaim = nil
-                            self.onViewportSizeChange?(self.target.pane.paneID, containerCanvas.columns, containerCanvas.rows)
-                        }
+                        self.syncContainerCanvasIfChanged()
                         return
                     }
                     self.lastViewportSize = (cols, rows)
@@ -962,13 +959,18 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             terminalView.fitToSize()
             return
         }
-        if let canvas = computeCanvasSize(for: bounds), canvas != lastViewportSize {
-            lastViewportSize = canvas
-            pendingReclaim = nil
-            onViewportSizeChange?(target.pane.paneID, canvas.columns, canvas.rows)
-            syncViewportToServerIfNeeded(immediate: false)
-        }
+        syncContainerCanvasIfChanged()
         applyTerminalViewportLayout()
+    }
+
+    /// Records the size that fits the container and sends it to the server.
+    /// The canvas depends only on our own bounds and cell size, so this never echoes a server size.
+    private func syncContainerCanvasIfChanged() {
+        guard let canvas = computeCanvasSize(for: viewportContainerView.bounds), canvas != lastViewportSize else { return }
+        lastViewportSize = canvas
+        pendingReclaim = nil
+        onViewportSizeChange?(target.pane.paneID, canvas.columns, canvas.rows)
+        syncViewportToServerIfNeeded(immediate: false)
     }
 
     private func applyTerminalViewportLayout() {
@@ -1053,6 +1055,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             resizeDebounceTask = nil
             let targetSize = lastViewportSize
             lastRequestedServerSize = targetSize
+            // This Resize already takes the size over.
+            reclaimOnNextSnapshot = false
             let streamID = leaseMachine.activeStreamID
             sender.enqueue(AxonTermFrame(
                 streamID: streamID,
@@ -1112,12 +1116,17 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 return (.exited, false)
             }
         case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
-            // Render strictly at server dimensions (leaving blank margin on mismatch) and NEVER echo Resize.
+            // Render strictly at server dimensions (leaving blank margin on mismatch) and NEVER echo Resize,
+            // except once for a focus that came before this snapshot.
             outputSequence &+= 1
             lastOutputAt = .now
             serverViewportSize = (Int(cols), Int(rows))
             pendingReclaim = nil
             applyTerminalViewportLayout()
+            if reclaimOnNextSnapshot, leaseMachine.canSendInteractive {
+                reclaimOnNextSnapshot = false
+                reclaimViewportSizeIfNeeded()
+            }
             memorySession?.receive(rawBytes)
             setLoading(false)
             return (.continue, true)
@@ -1190,7 +1199,9 @@ extension AxonTerminalSlot:
             cellWidthPixels: size.cellWidthPixels,
             cellHeightPixels: size.cellHeightPixels
         )
-        if !isConstrainedToServerViewport(), size.columns >= 2, size.rows >= 2 {
+        if isConstrainedToServerViewport() {
+            syncContainerCanvasIfChanged()
+        } else if size.columns >= 2, size.rows >= 2 {
             let clamped = (
                 columns: min(Int(size.columns), Int(AxonTermFrame.maxCols)),
                 rows: min(Int(size.rows), Int(AxonTermFrame.maxRows))

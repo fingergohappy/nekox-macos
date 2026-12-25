@@ -1364,7 +1364,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                             hostID: axonHostID,
                             sessionID: sessionID,
                             name: winName,
-                            command: preset.command,
+                            command: preset.launchCommand,
                             cwd: targetCwd.isEmpty ? nil : targetCwd
                         )
                         createdKey = created.paneKey
@@ -1373,7 +1373,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                             hostID: axonHostID,
                             name: targetSession,
                             windowName: winName,
-                            command: preset.command,
+                            command: preset.launchCommand,
                             cwd: targetCwd.isEmpty ? nil : targetCwd
                         )
                         createdKey = created.paneKey

@@ -67,6 +67,11 @@ public struct AgentPreset: Sendable, Equatable, Hashable, Identifiable, Codable 
         self.command = command
         self.cwd = cwd
     }
+
+    /// Nil starts the default shell. An empty command string would run and exit at once.
+    public var launchCommand: String? {
+        command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : command
+    }
 }
 
 public enum TerminalGlowPreset: String, CaseIterable, Identifiable, Sendable, Codable {

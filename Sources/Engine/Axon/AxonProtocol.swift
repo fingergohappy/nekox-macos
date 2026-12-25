@@ -462,9 +462,12 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public func toAgentItem(hostLabel: String, sessionID: String = "") -> AgentItem {
         let resolvedHostID = hostID
         let backendKind: PaneBackendKind = backend == .local ? .local : .native
+        // New windows are named "shell" by default. Show the agent running there instead.
+        let isDefaultShellName = windowName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "shell"
+        let label = provider.isAgent && isDefaultShellName ? provider.rawValue : windowName
         let resolvedDisplayName = !displayName.isEmpty
             ? displayName
-            : (!windowName.isEmpty ? windowName : (!dirName.isEmpty ? dirName : paneId))
+            : (!label.isEmpty ? label : (!dirName.isEmpty ? dirName : paneId))
         let resolvedDirName = !dirName.isEmpty ? dirName : DiscoveryEngine.dirBasename(cwd)
         let paneInfo = PaneInfo(
             hostID: resolvedHostID,

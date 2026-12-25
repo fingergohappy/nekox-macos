@@ -4596,6 +4596,193 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(server.ptyResizeCount - beforeFocusReclaim, 1)
     }
 
+    func testAxonDefaultShellNameFollowsRunningAgent() throws {
+        func label(window: String, display: String = "", provider: AgentProvider) -> String {
+            AxonPaneSummary(
+                key: "alpha:p-1", backend: .native, paneId: "p-1", session: "work",
+                windowId: "w-1", windowIndex: 0, windowName: window, provider: provider, displayName: display
+            ).toAgentItem(hostLabel: "alpha").displayName
+        }
+        XCTAssertEqual(label(window: "shell", provider: .shell), "shell")
+        XCTAssertEqual(label(window: "shell", provider: .agy), "agy")
+        XCTAssertEqual(label(window: "Shell", provider: .claude), "claude")
+        XCTAssertEqual(label(window: "deploy", provider: .agy), "deploy")
+        XCTAssertEqual(label(window: "shell", display: "mine", provider: .agy), "mine")
+    }
+
+    func testAxonLabelUpdatesWhenAgentStartsAndExits() throws {
+        var projector = AxonTopologyProjector()
+        projector.replace(with: AxonTopologyResponse(
+            latestSeq: 1,
+            hosts: [AxonHostSummary(id: "alpha", label: "alpha", online: true)],
+            sessions: [AxonSessionSummary(hostId: "alpha", sessionId: "s-1", name: "work", windowCount: 1)],
+            windows: [],
+            panes: [AxonPaneSummary(key: "alpha:p-1", backend: .native, paneId: "p-1", session: "work", windowId: "w-1", windowIndex: 0, windowName: "shell")]
+        ))
+        func apply(_ seq: Int64, provider: String, state: String) {
+            let raw = Data("{\"paneKey\":\"alpha:p-1\",\"provider\":\"\(provider)\",\"state\":\"\(state)\",\"unreadDone\":false,\"hookMsg\":\"\",\"updatedAt\":\"2026-12-25T10:00:0\(seq)Z\"}".utf8)
+            projector.apply(AxonEventEnvelope(seq: seq, ts: "2026-12-25T10:00:0\(seq)Z", type: "pane.state", payload: AxonJSONValue(rawData: raw)))
+        }
+        func label() -> String? { projector.makeSnapshots().first?.items.first?.displayName }
+        XCTAssertEqual(label(), "shell")
+        apply(2, provider: "agy", state: "running")
+        XCTAssertEqual(label(), "agy")
+        apply(3, provider: "shell", state: "idle")
+        XCTAssertEqual(label(), "shell")
+    }
+
+    func testBlankPresetCommandLaunchesDefaultShell() throws {
+        XCTAssertNil(AgentPreset(name: "Shell", command: "").launchCommand)
+        XCTAssertNil(AgentPreset(name: "Shell", command: "  ").launchCommand)
+        XCTAssertEqual(AgentPreset(name: "Agy", command: "agy").launchCommand, "agy")
+        let body = try JSONEncoder().encode(AxonCreateWindowRequest(name: "Shell", command: AgentPreset(name: "Shell", command: "").launchCommand))
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("command"))
+    }
+
+    private final class SizingTransport: AxonTermTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var inbox: [AxonTermFrame] = []
+        private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+        private var frames: [AxonTermFrame] = []
+        private var closed = false
+
+        func connect() async throws {}
+        func send(_ frame: AxonTermFrame) async throws {
+            lock.withLock { frames.append(frame) }
+        }
+        func receive() async throws -> AxonTermFrame {
+            try await withCheckedThrowingContinuation { cont in
+                let ready: Result<AxonTermFrame, Error>? = lock.withLock {
+                    if !inbox.isEmpty { return .success(inbox.removeFirst()) }
+                    if closed { return .failure(AxonTransportError.socketClosed) }
+                    waiter = cont
+                    return nil
+                }
+                if let ready { cont.resume(with: ready) }
+            }
+        }
+        func close() {
+            let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                closed = true
+                defer { waiter = nil }
+                return waiter
+            }
+            pending?.resume(throwing: AxonTransportError.socketClosed)
+        }
+        func deliver(_ payload: AxonTermPayload, streamID: UInt32) {
+            let frame = AxonTermFrame(streamID: streamID, payload: payload)
+            let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                guard let w = waiter else {
+                    inbox.append(frame)
+                    return nil
+                }
+                waiter = nil
+                return w
+            }
+            pending?.resume(returning: frame)
+        }
+        func subscribedStreamID() -> UInt32? {
+            lock.withLock {
+                frames.first { if case .subscribe = $0.payload { return true }; return false }?.streamID
+            }
+        }
+        func resizes() -> [[UInt16]] {
+            lock.withLock {
+                frames.compactMap { if case let .resize(c, r) = $0.payload { return [c, r] }; return nil }
+            }
+        }
+        func clear() {
+            lock.withLock { frames.removeAll() }
+        }
+    }
+
+    /// Slot with no window, so the only cell metrics are the ones the test reports.
+    @MainActor
+    private func makeSizingSlot(paneID: String) async throws -> (slot: AxonTerminalSlot, transport: SizingTransport, streamID: UInt32) {
+        let transport = SizingTransport()
+        let slot = AxonTerminalSlot(
+            target: makeTestAxonItem(hostID: "alpha", paneID: paneID, windowID: "w-\(paneID)"),
+            controller: TerminalController(configuration: ThemePresets.baseGhosttyConfiguration),
+            endpoint: .unixSocket(path: "/tmp/unused-\(paneID).sock"),
+            transportFactory: { _ in transport }
+        )
+        let container = try XCTUnwrap(slot.nsView)
+        container.frame = NSRect(x: 0, y: 0, width: 1200, height: 700)
+        slot.terminalDidResize(sizingMetrics(cellPoints: 10, by: 20))
+        XCTAssertEqual(slot.lastViewportSize.columns, 120)
+        XCTAssertEqual(slot.lastViewportSize.rows, 35)
+        try slot.start()
+        for _ in 0 ..< 100 {
+            if let id = transport.subscribedStreamID() {
+                return (slot, transport, id)
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        slot.terminate()
+        XCTFail("slot never subscribed")
+        throw AxonTransportError.socketClosed
+    }
+
+    @MainActor
+    private func sizingMetrics(cellPoints width: Int, by height: Int) -> TerminalGridMetrics {
+        let scale = Int(NSScreen.main?.backingScaleFactor ?? 2.0)
+        return TerminalGridMetrics(
+            columns: UInt16(1200 / width),
+            rows: UInt16(700 / height),
+            widthPixels: UInt32(1200 * scale),
+            heightPixels: UInt32(700 * scale),
+            cellWidthPixels: UInt32(width * scale),
+            cellHeightPixels: UInt32(height * scale)
+        )
+    }
+
+    private func sizingLease() -> AxonTermPayload {
+        .streamState(AxonStreamState(state: .connected, instanceId: "i-size", leaseGranted: true, leaseGen: 1))
+    }
+
+    private func sizingSnapshot(cols: UInt16, rows: UInt16) -> AxonTermPayload {
+        .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: cols, rows: rows, rawBytes: Data("hi".utf8))
+    }
+
+    // A cell size change (font, display scale) while the server holds another size must still reach the server.
+    @MainActor
+    func testAxonCellSizeChangeWhileServerSizeDiffersSendsNewCanvas() async throws {
+        let (slot, transport, streamID) = try await makeSizingSlot(paneID: "p-cell")
+        defer { slot.terminate() }
+        transport.deliver(sizingLease(), streamID: streamID)
+        transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: streamID)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(transport.resizes(), [], "a mismatched snapshot alone must not send Resize")
+
+        slot.terminalDidResize(sizingMetrics(cellPoints: 20, by: 40))
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(transport.resizes(), [[60, 17]])
+        XCTAssertEqual(slot.lastViewportSize.columns, 60)
+        XCTAssertEqual(slot.lastViewportSize.rows, 17)
+    }
+
+    // Focusing a pane before its first snapshot must reclaim the canvas size once that snapshot shows another size.
+    @MainActor
+    func testAxonFocusBeforeFirstSnapshotReclaimsOnce() async throws {
+        let (slot, transport, streamID) = try await makeSizingSlot(paneID: "p-focus")
+        defer { slot.terminate() }
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        slot.focus(in: window)
+        transport.deliver(sizingLease(), streamID: streamID)
+        transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: streamID)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(transport.resizes(), [[80, 24], [120, 35]])
+
+        // Another client takes the size back: no ping-pong without a new interaction.
+        transport.deliver(sizingSnapshot(cols: 120, rows: 35), streamID: streamID)
+        transport.clear()
+        transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: streamID)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(transport.resizes(), [])
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",
