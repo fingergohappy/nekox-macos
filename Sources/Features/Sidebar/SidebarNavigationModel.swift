@@ -38,9 +38,9 @@ public enum SidebarRow: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// The window behind this row. Nil when it is closed, so no command can act on it.
+    /// The window behind this row.
     public var agentItem: AgentItem? {
-        projectedItem.flatMap { $0.isClosed ? nil : $0.item }
+        projectedItem?.item
     }
 }
 
@@ -122,14 +122,14 @@ public final class SidebarNavigationModel {
         }()
         let pinnedMatch: SidebarRow? = currentlyPinned
             ? rows.first(where: {
-                if case let .pinnedItem(p) = $0 { return p.item.key == key && !p.isClosed }
+                if case let .pinnedItem(p) = $0 { return p.item.key == key }
                 return false
             })
             : nil
         let match = pinnedMatch
             ?? rows.first(where: { row in
                 if case let .treeItem(p, _, _) = row {
-                    return p.item.key == key && !p.isClosed
+                    return p.item.key == key
                 }
                 return false
             })
@@ -268,7 +268,7 @@ public final class SidebarNavigationModel {
              let .unreadItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
-            return p.isClosed ? .none : .commitAndFocus(p.item)
+            return .commitAndFocus(p.item)
         case let .host(host):
             _ = try? appState.toggleHostCollapsed(hostID: host.id, persist: persist)
             sync(with: appState.projection)
@@ -304,7 +304,7 @@ public final class SidebarNavigationModel {
              let .unreadItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
-            return p.isClosed ? .none : .commitAndFocus(p.item)
+            return .commitAndFocus(p.item)
         case let .host(host):
             if host.isCollapsed {
                 appState.hiddenStore.setHostCollapsed(host.id, collapsed: false)
@@ -339,7 +339,7 @@ public final class SidebarNavigationModel {
         let selected = selectedRow
         let row = key == nil ? selected?.projectedItem : nil
         guard var target = key ?? row?.item.key else { return .none }
-        if row?.isClosed == true || !appState.toggleChildren(of: target) {
+        if !appState.toggleChildren(of: target) {
             guard let parent = row?.listedUnder, appState.toggleChildren(of: parent) else { return .none }
             target = parent
         }
@@ -351,7 +351,7 @@ public final class SidebarNavigationModel {
                 return false
             }
             let parent = rows.first {
-                isPinnedRow($0) == isPinnedRow(selected) && $0.projectedItem?.item.key == target && $0.projectedItem?.isClosed == false
+                isPinnedRow($0) == isPinnedRow(selected) && $0.projectedItem?.item.key == target
             }
             if let parent { selectedRowID = parent.id } else { selectItem(key: target) }
         }
@@ -566,7 +566,7 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func handleHideOrUnhide(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
-        guard let row = selectedRow, row.projectedItem?.isClosed != true else { return .none }
+        guard let row = selectedRow else { return .none }
         if appState.peekHidden {
             switch row {
             case let .pinnedItem(p),

@@ -2561,7 +2561,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
              let .unreadItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
-            guard !p.isClosed else { return }
             presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: p.item))))
         case let .session(session):
             guard let host = appState.resolveHostConfig(hostID: session.hostID) else { return }
@@ -3186,7 +3185,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                      let .unreadItem(p),
                      let .treeItem(p, _, _),
                      let .statusItem(p):
-                    if !p.isClosed { markItemReadFromSidebar(p.item) }
+                    markItemReadFromSidebar(p.item)
                 }
             }
         case .sidebarLeft:

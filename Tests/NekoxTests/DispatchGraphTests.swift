@@ -286,7 +286,7 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(rows(), ["linux:p-1", "linux:p-9"])
     }
 
-    func testDispatchedChildrenStayListedAfterTheyFinishAndClose() throws {
+    func testDispatchedChildrenStayListedUntilTheirWindowCloses() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let mac = HostConfig(id: "mac", label: "mac", local: true)
@@ -370,44 +370,32 @@ final class DispatchGraphTests: XCTestCase {
 
         // An offline host says nothing about its windows.
         show([lead, shell, peer], [], linuxOnline: false)
-        XCTAssertNil(try XCTUnwrap(state.childHistory.records["linux:review"]).closedAt)
+        XCTAssertNotNil(state.childHistory.records["linux:review"])
 
-        // Axon forgets a finished dispatch once the window is closed. The row stays, also after a restart.
+        // A finished one stays as long as its window. Closing it takes the row and the record away at once.
         nav.handleToggleChildren(appState: state, key: "mac:lead")
         state.applyAxonDispatches([edge("1", "mac:lead", "linux:review", done: true, ago: 5), edge("2", "mac:lead", "mac:peer", done: true)])
-        state.applyAxonDispatches([edge("2", "mac:lead", "mac:peer", done: true)])
+        show([lead, shell, peer], [opened])
+        XCTAssertEqual(rows(), ["mac:lead", "mac:peer", "linux:review"])
+        XCTAssertNotNil(state.childHistory.records["linux:review"]?.finishedAt)
         show([lead, shell, peer], [])
+        XCTAssertEqual(rows(), ["mac:lead", "mac:peer"])
         state = makeState()
         show([lead, shell, peer], [])
-        XCTAssertEqual(rows(), ["mac:lead", "mac:peer", "closed:linux:review"])
-        let closed = try XCTUnwrap(state.projection.hostGroups[0].sessions[0].items.first(where: \.isClosed))
-        XCTAssertEqual(closed.item.displayName, "review")
-        XCTAssertEqual(closed.record?.headline, "task 1")
-        XCTAssertNotNil(closed.record?.finishedAt)
-        XCTAssertEqual(state.projection.childSummaries["mac:lead"]?.totalCount, 2)
+        XCTAssertEqual(rows(), ["mac:lead", "mac:peer"])
+        XCTAssertEqual(Set(state.childHistory.records.keys), ["mac:peer"])
 
-        // There is no window behind it to open or change.
-        XCTAssertEqual(nav.selectRow(id: "item:closed:linux:review"), .stateChanged)
-        XCTAssertNil(nav.selectedItem)
-        XCTAssertEqual(nav.handleHideOrUnhide(appState: state, persist: false), .none)
-        XCTAssertEqual(state.hiddenStore.count, 0)
-        XCTAssertEqual(nav.handleEnter(appState: state), .none)
-        XCTAssertEqual(nav.handleRightArrow(appState: state), .none)
-
-        // An agent that quit leaves a shell in its window. When both are listed, focus goes to the shell.
+        // An agent that quit leaves a shell in its window, which is no child agent.
         var quit = peer
         quit.provider = .shell
         show([lead, shell, quit], [])
-        XCTAssertEqual(rows(), ["mac:lead", "closed:linux:review", "closed:mac:peer"])
-        state.showChildAgents = true
-        XCTAssertEqual(Set(rows()), ["mac:lead", "mac:build", "closed:linux:review", "closed:mac:peer", "mac:peer"])
-        nav.selectItem(key: "mac:peer")
-        XCTAssertEqual(nav.selectedRowID, "item:mac:peer")
-        state.showChildAgents = false
+        XCTAssertEqual(rows(), ["mac:lead"])
+        XCTAssertTrue(state.childHistory.records.isEmpty)
         show([lead, shell, peer], [])
-        XCTAssertEqual(rows(), ["mac:lead", "mac:peer", "closed:linux:review"])
+        state.applyAxonDispatches([edge("2", "mac:lead", "mac:peer", done: true)])
+        XCTAssertEqual(rows(), ["mac:lead", "mac:peer"])
 
-        // A day later both finished tasks are gone. A window goes back to whoever opened it.
+        // A day later the finished task is gone. The window goes back to whoever opened it.
         let tomorrow = Date(timeIntervalSinceNow: 25 * 3600)
         var history = state.childHistory
         XCTAssertTrue(history.update(items: [lead, shell, peer], openers: [:], edges: [], isOnline: { _ in true }, now: tomorrow))
@@ -420,7 +408,7 @@ final class DispatchGraphTests: XCTestCase {
         peer.displayName = "new title"
         XCTAssertFalse(history.update(
             items: [lead, shell, peer], openers: ["mac:peer": "mac:build"], edges: [], isOnline: { _ in true }, now: tomorrow
-        ), "a title alone is not worth a write")
+        ), "nothing changed")
     }
 
     func testAFoldedWindowIsNeverOutOfReach() throws {
@@ -667,13 +655,13 @@ final class DispatchGraphTests: XCTestCase {
         state.peekHidden = true
         XCTAssertEqual(tree(state), ["linux:lead", ">mini:worker", "mini:own"])
 
-        // The same for one that closed.
+        // One that closed is gone from every list.
         let (later, _) = sidebar([agent("linux:lead"), agent("mini:worker", parent: "linux:lead"), agent("mini:own")], hosts: hosts)
         later.applyAxonUpdate(snapshots: [
             HostSnapshot(host: hosts[0], online: true, items: [agent("linux:lead")]),
             HostSnapshot(host: HostConfig(id: "mini", label: "mini"), online: true, items: [agent("mini:own")]),
         ], windows: [:])
-        XCTAssertEqual(tree(later), ["linux:lead", ">closed:mini:worker", "mini:own"])
+        XCTAssertEqual(tree(later), ["linux:lead", "mini:own"])
         later.hostFilter = "linux"
         XCTAssertEqual(tree(later), ["linux:lead"])
         XCTAssertTrue(later.projection.childSummaries.isEmpty)

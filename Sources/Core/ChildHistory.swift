@@ -4,52 +4,16 @@ import Foundation
 public struct ChildRecord: Codable, Sendable, Equatable {
     public let parent: String
     public let child: String
-    public var title: String
     public var headline: String
-    public var provider: AgentProvider
-    public var hostID: String
-    public var hostLabel: String
-    public var session: String
     /// Nil when the parent has not dispatched to it.
     public var dispatchedAt: Date?
     /// When the last task from its parent was reported as done.
     public var finishedAt: Date?
-    /// When the window, or the agent in it, was gone.
-    public var closedAt: Date?
-
-    public var endedAt: Date? { finishedAt ?? closedAt }
-
-    mutating func describe(_ item: AgentItem) {
-        title = item.displayName.isEmpty ? item.pane.windowName : item.displayName
-        provider = item.provider
-        hostID = item.pane.hostID
-        hostLabel = item.pane.hostLabel
-        session = item.pane.session
-    }
-
-    /// Stands in for the window after it is gone.
-    var closedItem: AgentItem {
-        AgentItem(
-            key: child,
-            pane: PaneInfo(
-                hostID: hostID,
-                hostLabel: hostLabel,
-                paneID: String(child.drop { $0 != ":" }.dropFirst()),
-                session: session,
-                windowName: title,
-                backendKind: .native
-            ),
-            provider: provider,
-            state: .idle,
-            displayName: title
-        )
-    }
 }
 
-/// Remembers the children of each agent. Axon deletes a finished dispatch as soon as its window is
-/// closed, so without this a parent would lose its children the moment they are done.
+/// Remembers who opened each agent that is still there, and what became of the task it got.
 public struct ChildHistory: Sendable, Equatable {
-    /// How long a finished child stays listed.
+    /// How long the result of a task is shown.
     public static let lifetime: TimeInterval = 24 * 60 * 60
 
     private struct Contents: Codable {
@@ -84,7 +48,7 @@ public struct ChildHistory: Sendable, Equatable {
         try? data.write(to: fileURL, options: .atomic)
     }
 
-    /// Returns true when something worth saving changed. A new title alone is not: agents change it all the time.
+    /// Returns true when something changed.
     public mutating func update(
         items: [AgentItem],
         openers: [String: String],
@@ -98,7 +62,7 @@ public struct ChildHistory: Sendable, Equatable {
         // Also moves the ones that were listed below an agent that only dispatched to them.
         for (child, item) in live where item.provider.isAgent {
             guard let opener = openers[child] else { next[child] = nil; continue }
-            if next[child]?.parent != opener { next[child] = Self.record(parent: opener, child: child, item: item) }
+            if next[child]?.parent != opener { next[child] = ChildRecord(parent: opener, child: child, headline: "") }
         }
 
         let arrived = edges.filter { !$0.isInternalReply && ["delivered", "queued"].contains($0.status.lowercased()) }
@@ -113,46 +77,20 @@ public struct ChildHistory: Sendable, Equatable {
             next[child]?.headline = latest.headline
         }
 
-        for (child, var record) in next {
-            let item = live[child].flatMap { $0.provider.isAgent ? $0 : nil }
-            if let item {
-                record.describe(item)
-                record.closedAt = nil
-            } else if live[child] != nil || isOnline(child) {
-                record.closedAt = record.closedAt ?? now
-            }
-            next[child] = record
-            guard let ended = record.endedAt, now.timeIntervalSince(ended) > Self.lifetime else { continue }
-            if let item, let opener = openers[child] {
-                // Whoever opened it keeps it, without the old task.
-                next[child] = Self.record(parent: opener, child: child, item: item)
-            } else {
-                next[child] = nil
-            }
+        for (child, record) in next {
+            // The window is closed, or the agent in it has quit. A host that is offline says nothing about either.
+            let isGone = live[child].map { !$0.provider.isAgent } ?? isOnline(child)
+            guard !isGone else { next[child] = nil; continue }
+            guard let finished = record.finishedAt, now.timeIntervalSince(finished) > Self.lifetime else { continue }
+            next[child] = openers[child].map { ChildRecord(parent: $0, child: child, headline: "") }
         }
 
-        func withoutTitles(_ records: [String: ChildRecord]) -> [String: ChildRecord] {
-            records.mapValues {
-                var record = $0
-                record.title = ""
-                return record
-            }
-        }
         // An agent that opens another one after all of its children are gone starts unfolded again.
         let stillFolded = folded.intersection(next.values.map(\.parent))
-        let isWorthSaving = withoutTitles(next) != withoutTitles(records) || stillFolded != folded
+        let isChanged = next != records || stillFolded != folded
         records = next
         folded = stillFolded
-        return isWorthSaving
-    }
-
-    private static func record(parent: String, child: String, item: AgentItem?) -> ChildRecord {
-        let host = String(child.prefix { $0 != ":" })
-        var record = ChildRecord(
-            parent: parent, child: child, title: "", headline: "", provider: .shell, hostID: host, hostLabel: host, session: ""
-        )
-        if let item { record.describe(item) }
-        return record
+        return isChanged
     }
 
     private static func date(_ raw: String) -> Date? {

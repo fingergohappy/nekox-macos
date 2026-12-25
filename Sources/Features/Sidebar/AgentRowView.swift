@@ -550,14 +550,14 @@ public struct AgentRowView: View {
         self.indented = indented
         self.indentLevel = indentLevel
         self.showSubtitle = showSubtitle
-        self.childSummary = projected.isClosed ? nil : childSummary
+        self.childSummary = childSummary
         self.isExpanded = isExpanded
         self.onToggleChildren = onToggleChildren
         self.onSelect = onSelect
-        self.onCommit = projected.isClosed ? {} : onCommit
+        self.onCommit = onCommit
     }
 
-    /// How long ago a child ended, short enough for a nested row.
+    /// How long ago a child finished, short enough for a nested row.
     static func age(since date: Date, now: Date) -> String {
         let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
         if minutes < 1 { return L10n.s("刚刚", "now") }
@@ -565,34 +565,24 @@ public struct AgentRowView: View {
         return L10n.s("\(minutes / 60) 小时前", "\(minutes / 60)h ago")
     }
 
-    /// When the child finished or closed. Nil while it still works.
-    private var ending: (date: Date, isFinished: Bool)? {
-        guard let record = projected.record, let date = record.endedAt else { return nil }
-        let isBusy = projected.item.state == .running || projected.item.state == .waiting
-        return isBusy && !projected.isClosed ? nil : (date, record.finishedAt != nil)
+    /// When the child finished. Nil while it works.
+    private var finishedAt: Date? {
+        [.running, .waiting].contains(projected.item.state) ? nil : projected.record?.finishedAt
     }
 
-    private func endingLabel(_ ending: (date: Date, isFinished: Bool)) -> some View {
+    private func finishedLabel(_ date: Date) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             HStack(spacing: 3) {
-                Image(systemName: ending.isFinished ? "checkmark" : "xmark")
+                Image(systemName: "checkmark")
                     .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle((ending.isFinished ? palette.stateDone : palette.textSecondary).swiftUIColor)
-                Text(Self.age(since: ending.date, now: context.date))
+                    .foregroundStyle(palette.stateDone.swiftUIColor)
+                Text(Self.age(since: date, now: context.date))
                     .font(.system(size: 10))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
             }
         }
         .fixedSize()
-        .help(ending.isFinished ? L10n.s("派的活已完成", "The dispatched task is done") : L10n.s("窗口已关闭，没有收到完成回报", "Closed without reporting back"))
-    }
-
-    /// The task, and that a closed row can't be opened.
-    private var tooltip: String {
-        let task = projected.record?.headline ?? ""
-        guard projected.isClosed else { return task }
-        let closed = L10n.s("窗口已关闭", "The window is closed")
-        return task.isEmpty ? closed : "\(task)\n\(closed)"
+        .help(L10n.s("派的活已完成", "The dispatched task is done"))
     }
 
     /// 3-tier width-adaptive right tag ensuring `%paneID` stays legible alongside CJK titles.
@@ -804,10 +794,10 @@ public struct AgentRowView: View {
                             .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(0.82))
                             .fixedSize()
                     }
-                    if let ending {
-                        endingLabel(ending)
+                    if let finishedAt {
+                        finishedLabel(finishedAt)
                     }
-                    if !tag.isEmpty, !projected.isClosed {
+                    if !tag.isEmpty {
                         Text(tag)
                             .font(.system(size: 10, weight: .regular, design: .monospaced))
                             .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(raised ? 0.90 : 0.78))
@@ -819,8 +809,8 @@ public struct AgentRowView: View {
             }
             .layoutPriority(1)
         }
-        .opacity(projected.isClosed ? 0.6 : projected.isHidden && !isSelected ? 0.72 : 1.0)
-        .help(tooltip)
+        .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
+        .help(projected.record?.headline ?? "")
         .padding(.leading, (indented ? 10 : 8) + CGFloat(indentLevel ?? projected.indentLevel) * 16)
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 6)

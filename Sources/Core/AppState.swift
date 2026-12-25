@@ -4,8 +4,7 @@ import Observation
 public struct ProjectedItem: Sendable, Equatable, Identifiable {
     /// Deeper levels are not indented any further.
     public var indentLevel: Int { min(depth, 4) }
-    /// When an agent quits, its window can live on as a shell with a row of its own.
-    public var id: String { isClosed ? "closed:\(item.key)" : item.key }
+    public var id: String { item.key }
     public let item: AgentItem
     public let hiddenReason: HiddenRuleKind?
     public let isPinned: Bool
@@ -16,9 +15,6 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
     public let listedUnder: String?
     /// What that agent dispatched, and whether it is done.
     public let record: ChildRecord?
-
-    /// The window is gone: there is nothing to open.
-    public var isClosed: Bool { record?.closedAt != nil }
 
     public var isHidden: Bool {
         hiddenReason != nil
@@ -62,8 +58,8 @@ public struct SidebarRowBlock: Sendable, Equatable, Identifiable {
             let first = items[start]
             var end = start + 1
             var parts: [SidebarRowBlock] = []
-            if let window = first.isClosed ? nil : first.item.pane.windowKey {
-                func isPane(_ row: ProjectedItem) -> Bool { !row.isClosed && row.item.pane.windowKey == window }
+            if let window = first.item.pane.windowKey {
+                func isPane(_ row: ProjectedItem) -> Bool { row.item.pane.windowKey == window }
                 while end < items.count, items[end].depth > first.depth || (items[end].depth == first.depth && isPane(items[end])) {
                     end += 1
                 }
@@ -364,14 +360,15 @@ public final class AppState {
         let items = axonSnapshots.flatMap(\.items)
         let onlineHosts = Set(axonSnapshots.filter(\.online).map { canonicalHostID(for: $0.host.id) })
         var next = childHistory
-        let isWorthSaving = next.update(
+        let isChanged = next.update(
             items: items,
             openers: Self.openers(of: items),
             edges: dispatchEdges,
             isOnline: { onlineHosts.contains(self.canonicalHostID(for: String($0.prefix { $0 != ":" }))) }
         )
-        if next != childHistory { childHistory = next }
-        if isWorthSaving { childHistory.save() }
+        guard isChanged else { return }
+        childHistory = next
+        childHistory.save()
     }
 
     public func applyAxonDispatches(_ edges: [AxonDispatchEdge]) {
@@ -479,10 +476,10 @@ public final class AppState {
 
     /// Counts the agents that work for each agent, children of children included.
     public static func buildChildSummaries(
-        from items: [AgentItem], parents: [String: String]? = nil, closed: [String: [ProjectedItem]] = [:]
+        from items: [AgentItem], parents: [String: String]? = nil
     ) -> [String: ChildAgentSummary] {
         let parents = parents ?? openers(of: items)
-        var childrenByParent = closed.mapValues { $0.map(\.item) }
+        var childrenByParent: [String: [AgentItem]] = [:]
         for item in items {
             guard let parent = parents[item.key] else { continue }
             childrenByParent[parent, default: []].append(item)
@@ -796,22 +793,6 @@ public final class AppState {
 
     // MARK: - Projection
 
-    /// Children whose window is gone, by parent, latest first.
-    private func closedChildren() -> [String: [ProjectedItem]] {
-        var rows: [(end: Date, row: ProjectedItem)] = []
-        for record in childHistory.records.values {
-            guard record.closedAt != nil, let end = record.endedAt else { continue }
-            let item = record.closedItem
-            let (isHidden, reason) = hiddenState(of: item)
-            if isHidden && !peekHidden { continue }
-            if !backendFilter.matches(item) { continue }
-            if !hostFilter.isEmpty && canonicalHostID(for: item.pane.hostID) != hostFilter { continue }
-            rows.append((end, ProjectedItem(item: item, hiddenReason: reason, depth: 1, listedUnder: record.parent, record: record)))
-        }
-        rows.sort { $0.end == $1.end ? $0.row.id < $1.row.id : $0.end > $1.end }
-        return Dictionary(grouping: rows.map(\.row), by: { $0.listedUnder ?? "" })
-    }
-
     public var projection: SidebarProjection {
         var allItems: [AgentItem] = []
         for snapshot in snapshots {
@@ -830,7 +811,6 @@ public final class AppState {
         )
 
         let parentKeys = Self.openers(of: allItems)
-        let closedChildren = filter == .all ? closedChildren() : [:]
         let isAttentionFilter = [.waiting, .unread, .attention].contains(filter)
         // These lists show every match, so there is nothing to fold in them.
         let canFold = !isSearching && !showChildAgents && !peekHidden && !isAttentionFilter
@@ -878,7 +858,7 @@ public final class AppState {
 
         // A parent lists the ones that match, and an agent the user hid is no way to reach the ones it opened.
         let listedItems = decorated.map(\.item)
-        let childSummaries = canFold ? Self.buildChildSummaries(from: listedItems, parents: parentKeys, closed: closedChildren) : [:]
+        let childSummaries = canFold ? Self.buildChildSummaries(from: listedItems, parents: parentKeys) : [:]
         let listedKeys = Set(listedItems.map(\.key))
         let foldedKeys = canFold
             ? Self.foldedKeys(of: listedItems.map(\.key), rows: listedKeys, parents: parentKeys, shown: listedKeys)
@@ -989,13 +969,7 @@ public final class AppState {
                     record: childHistory.records[child.key]
                 ), leavingOut: skipped)
             }
-            guard !isSearching, !foldedParents.contains(parent.item.key) else { return [parent] + opened }
-            return [parent] + opened + (closedChildren[parent.item.key] ?? []).map {
-                ProjectedItem(
-                    item: $0.item, hiddenReason: $0.hiddenReason, depth: parent.depth + 1,
-                    listedUnder: $0.listedUnder, record: $0.record
-                )
-            }
+            return [parent] + opened
         }
         // A pinned child already has its own row in that section, with its own children below it.
         pinnedItems = pinnedItems.flatMap { withChildren($0, leavingOut: pinnedKeys) }
@@ -1089,7 +1063,7 @@ public final class AppState {
                     isUnread: isUnreadEntry(entry)
                 )))
             }
-            let hostRows = hostEntries.flatMap(\.rows).filter { !$0.isClosed }
+            let hostRows = hostEntries.flatMap(\.rows)
             let hostHasHidden = hostRows.contains { $0.hiddenReason != nil }
 
             let hostCollapsed = !isSearching
@@ -1115,8 +1089,7 @@ public final class AppState {
             sessionGroups.reserveCapacity(sessionBuckets.count)
             for bucket in sessionBuckets {
                 let projectedItems = bucket.entries.flatMap(\.rows)
-                let sessionRows = projectedItems.filter { !$0.isClosed }
-                let sessHasHidden = sessionRows.contains { $0.hiddenReason != nil }
+                let sessHasHidden = projectedItems.contains { $0.hiddenReason != nil }
                 let sessionID = bucket.isAxon ? "\(host.id):axon:\(bucket.name)" : "\(host.id):\(bucket.name)"
                 let hostSession = "\(host.id):\(bucket.name)"
                 let sessHidden = hiddenStore.isSessionHidden(hostSession)
@@ -1131,9 +1104,9 @@ public final class AppState {
                     isAxon: bucket.isAxon,
                     isCollapsed: sessCollapsed,
                     isHidden: sessHidden,
-                    waitCount: sessionRows.count { $0.item.state == .waiting },
-                    runCount: sessionRows.count { $0.item.state == .running },
-                    doneCount: sessionRows.count { $0.item.state == .done },
+                    waitCount: projectedItems.count { $0.item.state == .waiting },
+                    runCount: projectedItems.count { $0.item.state == .running },
+                    doneCount: projectedItems.count { $0.item.state == .done },
                     items: projectedItems
                 )
                 sessionGroups.append(group)

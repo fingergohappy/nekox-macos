@@ -1100,13 +1100,6 @@ public struct SidebarView: View {
 
     @ViewBuilder
     private func itemContextMenu(for projected: ProjectedItem) -> some View {
-        if !projected.isClosed {
-            windowContextMenu(for: projected)
-        }
-    }
-
-    @ViewBuilder
-    private func windowContextMenu(for projected: ProjectedItem) -> some View {
         let item = projected.item
         let shortID = AgentRowView.displayPaneID(for: item.pane.paneID)
         Button {
@@ -1889,7 +1882,7 @@ private struct SidebarSessionRow: View {
                 HiddenBadgeView(palette: palette)
                     .fixedSize()
             } else {
-                Text("\(session.items.count { !$0.isClosed })")
+                Text("\(session.items.count)")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
                     .fixedSize()
