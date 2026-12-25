@@ -30,8 +30,8 @@ public struct ProcessTreeEntry: Identifiable, Sendable, Equatable {
     public var displayCommand: String {
         let trimmed = args.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return comm }
-        if trimmed.count > 44 {
-            return String(trimmed.prefix(43)) + "…"
+        if trimmed.count > 72 {
+            return String(trimmed.prefix(71)) + "…"
         }
         return trimmed
     }
@@ -155,20 +155,32 @@ public final class KillConfirmModel {
         return "\(hostLabel) · \(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID) (\(item.provider.rawValue))"
     }
 
+    public var targetLocation: String {
+        let hostLabel = item.pane.hostLabel.isEmpty ? host.effectiveLabel : item.pane.hostLabel
+        return "\(hostLabel) · \(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID)"
+    }
+
     public var confirmButtonTitle: String {
         let count = preview?.totalCount ?? 0
         if count > 0 {
-            return "确认清理 \(count) 进程"
+            return L10n.s("关闭 (\(count) 进程)", "Kill (\(count))")
         }
-        return "确认清理进程树"
+        return L10n.s("确认关闭", "Close Pane")
     }
 }
 
 public struct KillConfirmView: View {
+    private enum HoverTarget {
+        case cancel
+        case confirm
+    }
+
     @Bindable public var model: KillConfirmModel
     public let palette: NekoxThemePalette
     public let onConfirm: () -> Void
     public let onCancel: () -> Void
+
+    @State private var hoveredButton: HoverTarget?
 
     public init(
         model: KillConfirmModel,
@@ -183,59 +195,148 @@ public struct KillConfirmView: View {
     }
 
     public var body: some View {
-        OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onCancel) {
+        OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onCancel) {
             OverlayGlassCard(palette: palette, cornerRadius: 16) {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 0) {
                     header
-                    processTreeBox
-                    captionLine
-                    if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.stateDanger.swiftUIColor)
-                            .lineLimit(2)
-                    }
-                    actionButtons
+                    Divider()
+                        .opacity(palette.isDark ? 0.25 : 0.45)
+                    bodySection
+                    Divider()
+                        .opacity(palette.isDark ? 0.22 : 0.40)
+                    footer
                 }
-                .padding(18)
             }
-            .frame(maxWidth: 380)
+            .frame(maxWidth: 440)
             .padding(.horizontal, 24)
+            .padding(.top, 84)
         }
     }
 
     private var header: some View {
         let titleName = model.item.displayName.isEmpty ? model.item.pane.windowName : model.item.displayName
-        return HStack(spacing: 12) {
+        let isAxon = model.item.isAxonBacked
+        return HStack(spacing: 10) {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(palette.stateDanger.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13))
-                    .frame(width: 36, height: 36)
-                Image(systemName: "trash.fill")
-                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                Image(systemName: "power")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.stateDanger.swiftUIColor)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.s("关闭「\(titleName)」？", "Close “\(titleName)”?"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
+                    ProviderIconView(kind: SidebarIconKind.resolve(for: model.item), palette: palette)
+                        .frame(width: 14, height: 14)
+                    Text(L10n.s("关闭「\(titleName)」", "Close “\(titleName)”"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary.swiftUIColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
 
-                Text(model.targetSubtitle)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.055))
-                    )
+                HStack(spacing: 5) {
+                    Text(model.targetLocation)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Text(isAxon ? "AXON" : "tmux")
+                        .font(.system(size: 8.5, weight: isAxon ? .bold : .medium, design: .monospaced))
+                        .foregroundStyle(
+                            isAxon
+                                ? palette.borderFocusSidebar.swiftUIColor
+                                : palette.textMuted.swiftUIColor
+                        )
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    isAxon
+                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.12)
+                                        : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                                )
+                        )
+                        .fixedSize()
+                }
             }
             Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+
+    private var bodySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            consequenceRow
+            processTreeSection
+            if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
+                errorBanner(errorMessage)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+
+    private var consequenceRow: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.stateDanger.swiftUIColor.opacity(0.85))
+                .padding(.top, 1.5)
+            Text(
+                model.item.isAxonBacked
+                    ? L10n.s("将终止该 Axon pane 及其进程树，未保存的终端状态会丢失。", "Terminates this Axon pane and its process tree. Unsaved terminal state will be lost.")
+                    : L10n.s("将关闭该 tmux pane 并终止其子进程，未保存的终端状态会丢失。", "Closes this tmux pane and terminates its child processes. Unsaved terminal state will be lost.")
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(palette.textSecondary.swiftUIColor)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var processTreeSection: some View {
+        let count = model.preview?.totalCount ?? 0
+        let rawTTY = model.preview?.tty.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let shortTTY = rawTTY.hasPrefix("/dev/") ? String(rawTTY.dropFirst(5)) : rawTTY
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(L10n.s("进程树", "Process Tree"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+
+                if !model.isLoadingPreview {
+                    Text("\(count)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(count > 0 ? palette.stateDanger.swiftUIColor : palette.textMuted.swiftUIColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    count > 0
+                                        ? palette.stateDanger.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
+                                        : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                                )
+                        )
+                }
+
+                Spacer(minLength: 8)
+
+                if !shortTTY.isEmpty {
+                    Text(shortTTY)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .lineLimit(1)
+                }
+            }
+
+            processTreeBox
         }
     }
 
@@ -245,58 +346,69 @@ public struct KillConfirmView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text(L10n.s("正在读取进程列表…", "Loading process tree…"))
+                    Text(L10n.s("正在读取进程树…", "Inspecting process tree…"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary.swiftUIColor)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
             } else if let preview = model.preview, !preview.entries.isEmpty {
-                ScrollView(.vertical, showsIndicators: preview.entries.count > 5) {
-                    VStack(alignment: .leading, spacing: 4) {
+                ScrollView(.vertical, showsIndicators: preview.entries.count > 6) {
+                    VStack(alignment: .leading, spacing: 2) {
                         ForEach(preview.entries) { entry in
                             processRow(entry)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(6)
                 }
-                .frame(maxHeight: 120)
+                .frame(maxHeight: 168)
             } else {
-                Text(L10n.s("无活动子进程", "No active child processes"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 10)
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                    Text(L10n.s("未检测到活动子进程", "No active child processes detected"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.primary.opacity(palette.isDark ? 0.07 : 0.04))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(palette.isDark ? 0.065 : 0.035))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.primary.opacity(palette.isDark ? 0.08 : 0.06), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(palette.isDark ? 0.10 : 0.07), lineWidth: 0.5)
         )
     }
 
     private func processRow(_ entry: ProcessTreeEntry) -> some View {
-        HStack(spacing: 6) {
+        let isRoot = entry.depth == 0
+        return HStack(spacing: 6) {
+            if entry.depth > 0 {
+                Text("└")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.55))
+                    .padding(.leading, CGFloat(min(entry.depth - 1, 5)) * 12)
+            }
+
             Circle()
                 .fill(
                     entry.isOrphan
                         ? palette.stateWaiting.swiftUIColor
-                        : (entry.depth == 0 ? palette.stateDanger.swiftUIColor : palette.textMuted.swiftUIColor.opacity(0.6))
+                        : (isRoot ? palette.stateDanger.swiftUIColor : palette.textMuted.swiftUIColor.opacity(0.55))
                 )
-                .frame(width: 5, height: 5)
-                .padding(.leading, CGFloat(min(entry.depth, 5)) * 12)
+                .frame(width: isRoot ? 6 : 4.5, height: isRoot ? 6 : 4.5)
 
             Text(entry.displayCommand)
-                .font(.system(size: 11, weight: entry.depth == 0 ? .medium : .regular, design: .monospaced))
-                .foregroundStyle(entry.depth == 0 ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                .font(.system(size: 11, weight: isRoot ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(isRoot ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
@@ -304,44 +416,101 @@ public struct KillConfirmView: View {
 
             if entry.isOrphan {
                 Text("orphan")
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12))
+                    )
+                    .fixedSize()
             }
 
             Text("\(entry.pid)")
                 .font(.system(size: 10, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(palette.textMuted.swiftUIColor)
                 .fixedSize()
         }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4.5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isRoot ? palette.stateDanger.swiftUIColor.opacity(palette.isDark ? 0.10 : 0.055) : Color.clear)
+        )
     }
 
-    private var captionLine: some View {
-        Text(L10n.s("将关闭该 tmux pane 并终止其子进程", "This closes the tmux pane and terminates its child processes."))
-            .font(.system(size: 11.5))
-            .foregroundStyle(palette.textSecondary.swiftUIColor)
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(palette.stateDanger.swiftUIColor)
+                .padding(.top, 1)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(palette.stateDanger.swiftUIColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(palette.stateDanger.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.09))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.stateDanger.swiftUIColor.opacity(0.30), lineWidth: 0.5)
+        )
     }
 
-    private var actionButtons: some View {
+    private var footer: some View {
         HStack(spacing: 8) {
-            Text(L10n.s("Esc 取消 · ↵ 确认", "Esc Cancel · ↵ Confirm"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    OverlayKeycap("↵", palette: palette, tint: palette.stateDanger.swiftUIColor)
+                    Text(L10n.s("确认", "Confirm"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
+                }
+                HStack(spacing: 4) {
+                    OverlayKeycap("Esc", palette: palette)
+                    Text(L10n.s("取消", "Cancel"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
+                }
+            }
+            .fixedSize()
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
 
             Button(action: onCancel) {
                 Text(L10n.s("取消", "Cancel"))
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 13)
                     .frame(height: 28)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.065))
+                            .fill(
+                                Color.primary.opacity(
+                                    hoveredButton == .cancel
+                                        ? (palette.isDark ? 0.16 : 0.10)
+                                        : (palette.isDark ? 0.10 : 0.06)
+                                )
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(palette.isDark ? 0.14 : 0.10), lineWidth: 0.5)
                     )
             }
             .buttonStyle(.plain)
             .disabled(model.isExecuting)
+            .onHover { hovering in
+                hoveredButton = hovering ? .cancel : (hoveredButton == .cancel ? nil : hoveredButton)
+            }
 
             Button(action: onConfirm) {
                 HStack(spacing: 5) {
@@ -350,18 +519,24 @@ public struct KillConfirmView: View {
                             .controlSize(.mini)
                     }
                     Text(model.isExecuting ? L10n.s("正在关闭…", "Closing…") : model.confirmButtonTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(palette.stateDanger.relativeLuminance > 0.30 ? Color.black : Color.white)
                 .padding(.horizontal, 14)
                 .frame(height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(palette.stateDanger.swiftUIColor)
+                        .fill(palette.stateDanger.swiftUIColor.opacity(hoveredButton == .confirm ? 0.88 : 1.0))
                 )
             }
             .buttonStyle(.plain)
             .disabled(model.isExecuting)
+            .onHover { hovering in
+                hoveredButton = hovering ? .confirm : (hoveredButton == .confirm ? nil : hoveredButton)
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(palette.bgHeader.swiftUIColor.opacity(palette.isDark ? 0.35 : 0.45))
     }
 }

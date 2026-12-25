@@ -2162,6 +2162,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func openKillConfirmForSelection() {
         guard let item = targetItemForOps() else { return }
+        openKillConfirm(for: item)
+    }
+
+    private func openKillConfirm(for item: AgentItem) {
+        killPreviewTask?.cancel()
         let host = resolveHostConfig(for: item)
         let model = KillConfirmModel(item: item, host: host)
         presentOverlay(.killConfirm(model))
@@ -3376,9 +3381,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     self.refreshAllChrome()
                 },
                 onKillItem: { [weak self] item in
-                    guard let self else { return }
-                    let host = self.resolveHostConfig(for: item)
-                    self.presentOverlay(.killConfirm(KillConfirmModel(item: item, host: host)))
+                    self?.openKillConfirm(for: item)
                 },
                 onOpenDispatchGraph: { [weak self] item in
                     self?.openDispatchGraph(rootKey: item.key)

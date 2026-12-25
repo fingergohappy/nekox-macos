@@ -294,6 +294,35 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(fallback.entries.first?.comm, "codex")
     }
 
+    func testKillConfirmModelFormattingAndTitles() {
+        let host = HostConfig(id: "linux", label: "linux", ssh: "linux")
+        let item = AgentItem(
+            key: "linux:%14",
+            pane: PaneInfo(
+                hostID: "linux", hostLabel: "linux", ssh: "linux",
+                paneID: "%14", session: "work", windowIndex: 2, windowName: "codex",
+                paneIndex: 1, fgCommand: "codex", cwd: "/tmp/work"
+            ),
+            provider: .codex,
+            state: .running,
+            displayName: "Codex Worker"
+        )
+        let model = KillConfirmModel(item: item, host: host)
+        XCTAssertEqual(model.targetLocation, "linux · work:2.1 %14")
+        XCTAssertEqual(model.targetSubtitle, "linux · work:2.1 %14 (codex)")
+        XCTAssertEqual(model.confirmButtonTitle, L10n.s("确认关闭", "Close Pane"))
+
+        model.preview = ProcessTreePreview.build(
+            panePID: 100,
+            paneTTY: "/dev/ttys004",
+            nodes: [
+                ProcNode(pid: 100, ppid: 1, stat: "Ss+", tty: "ttys004", comm: "zsh", args: "-zsh"),
+                ProcNode(pid: 120, ppid: 100, stat: "S+", tty: "ttys004", comm: "codex", args: "codex"),
+            ]
+        )
+        XCTAssertEqual(model.confirmButtonTitle, L10n.s("关闭 (2 进程)", "Kill (2)"))
+    }
+
     func testCloseTabsMatchingItemKeyClosesCommittedAndPreview() {
         let factory = OpsMockSlotFactory()
         let pool = TabSurfacePool(slotFactory: factory)
