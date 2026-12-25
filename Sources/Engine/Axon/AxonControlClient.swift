@@ -478,7 +478,8 @@ public actor AxonControlClient {
     public func closeSplitPane(paneKey: String) async throws {
         let k = Self.escapePathSegment(paneKey)
         _ = try await request(method: "DELETE", pathAndQuery: "/v1/panes/\(k)/split")
-        projector.clearPendingSpawn(paneKey: paneKey)
+        projector.markSplitPaneClosed(paneKey: paneKey)
+        emitProjection()
     }
 
     public func killPane(paneKey: String, killTree: Bool = true) async throws {

@@ -2239,6 +2239,65 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.splitTree.paneIDs, ["p-1", "p-2"])
     }
 
+    // Axon keeps listing a remote split for most of a second after it closed. The split must not come back.
+    func testClosedSplitDoesNotReappearFromStaleTopology() throws {
+        let t0 = Date(timeIntervalSince1970: 4_000)
+        func tree(_ ids: [String]) -> AxonSplitTree {
+            let root = ids.dropFirst().reduce(AxonSplitNode.leaf(paneId: ids[0])) {
+                .split(axis: .horizontal, ratio: 0.5, first: $0, second: .leaf(paneId: $1))
+            }
+            return AxonSplitTree(root: root, focusedPaneId: ids.last!)
+        }
+        func topology(_ ids: [String]) -> AxonTopologyResponse {
+            AxonTopologyResponse(
+                latestSeq: 20,
+                hosts: [AxonHostSummary(id: "ffl", label: "ffl", online: true, snapshotComplete: true)],
+                sessions: [AxonSessionSummary(hostId: "ffl", sessionId: "s-1", name: "work", windowCount: 1)],
+                windows: [AxonWindowSummary(hostId: "ffl", sessionId: "s-1", windowId: "w-1", windowIndex: 0, windowName: "main", splitTree: tree(ids), activePaneId: ids.last!)],
+                panes: ids.enumerated().map { index, id in
+                    AxonPaneSummary(key: "ffl:\(id)", paneId: id, session: "work", windowId: "w-1", windowIndex: 0, windowName: "main", paneIndex: UInt32(index), windowPaneCount: UInt32(ids.count), cwd: "/tmp")
+                }
+            )
+        }
+        func layoutEvent(_ ids: [String], seq: Int) throws -> AxonEventEnvelope {
+            let encodedTree = String(decoding: try JSONEncoder().encode(tree(ids)), as: UTF8.self)
+            let json = """
+            {"seq":\(seq),"type":"pane.layout","ts":"2026-12-25T00:00:00Z","payload":{"hostId":"ffl","sessionId":"s-1","windowId":"w-1","windowIndex":0,"windowName":"main","splitTree":\(encodedTree),"paneRects":[],"activePaneId":"\(ids.last!)","windowWidth":80,"windowHeight":24}}
+            """
+            return try JSONDecoder().decode(AxonEventEnvelope.self, from: Data(json.utf8))
+        }
+        func panes(_ p: AxonTopologyProjector) -> [String]? { p.windowsByKey["ffl:w-1"]?.splitTree.paneIDs }
+
+        // The layout event arrives first, then a stale snapshot, then the final one.
+        var projector = AxonTopologyProjector()
+        projector.replace(with: topology(["p-1", "p-2"]), now: t0)
+        projector.apply(try layoutEvent(["p-1"], seq: 21), now: t0.addingTimeInterval(0.05))
+        XCTAssertEqual(panes(projector), ["p-1"])
+        projector.replace(with: topology(["p-1", "p-2"]), now: t0.addingTimeInterval(0.6))
+        XCTAssertEqual(panes(projector), ["p-1"])
+        XCTAssertEqual(projector.windowsByKey["ffl:w-1"]?.activePaneId, "p-1")
+        XCTAssertNil(projector.panesByKey["ffl:p-2"])
+        XCTAssertEqual(projector.panesByKey["ffl:p-1"]?.windowPaneCount, 1)
+        projector.replace(with: topology(["p-1"]), now: t0.addingTimeInterval(2))
+        XCTAssertEqual(panes(projector), ["p-1"])
+
+        // No event arrived: the close request alone is enough. Other splits stay.
+        projector = AxonTopologyProjector()
+        projector.replace(with: topology(["p-1", "p-2", "p-3"]), now: t0)
+        projector.markSplitPaneClosed(paneKey: "ffl:p-2", now: t0)
+        XCTAssertEqual(panes(projector), ["p-1", "p-3"])
+        projector.replace(with: topology(["p-1", "p-2", "p-3"]), now: t0.addingTimeInterval(0.5))
+        XCTAssertEqual(panes(projector), ["p-1", "p-3"])
+
+        // A later layout that contains the pane wins, and the record expires.
+        projector.apply(try layoutEvent(["p-1", "p-2", "p-3"], seq: 22), now: t0.addingTimeInterval(1))
+        projector.replace(with: topology(["p-1", "p-2", "p-3"]), now: t0.addingTimeInterval(1.5))
+        XCTAssertEqual(panes(projector), ["p-1", "p-2", "p-3"])
+        projector.markSplitPaneClosed(paneKey: "ffl:p-3", now: t0.addingTimeInterval(2))
+        projector.replace(with: topology(["p-1", "p-2", "p-3"]), now: t0.addingTimeInterval(30))
+        XCTAssertEqual(panes(projector), ["p-1", "p-2", "p-3"])
+    }
+
     @MainActor
     func testSyncAxonProjectionFromClientBypassesIsPolling() async throws {
         let serverScript = """

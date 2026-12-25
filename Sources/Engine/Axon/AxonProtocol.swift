@@ -76,6 +76,18 @@ public indirect enum AxonSplitNode: Sendable, Equatable {
         }
     }
 
+    /// Returns nil when nothing is left.
+    func removing(_ paneIDs: Set<String>) -> AxonSplitNode? {
+        switch self {
+        case let .leaf(paneId):
+            return paneIDs.contains(paneId) ? nil : self
+        case let .split(axis, ratio, first, second):
+            guard let first = first.removing(paneIDs) else { return second.removing(paneIDs) }
+            guard let second = second.removing(paneIDs) else { return first }
+            return .split(axis: axis, ratio: ratio, first: first, second: second)
+        }
+    }
+
     public func splitting(
         paneID targetPaneID: String,
         newPaneID: String,
@@ -1593,6 +1605,52 @@ public struct AxonTopologyProjector: Sendable {
     private var paneStateUpdatedAt: [String: Date] = [:]
     private var pendingSpawnsByPaneKey: [String: PendingOptimisticSpawn] = [:]
     private var recentlyExitedPaneKeys: [String: Date] = [:]
+    /// Split panes that left their window, as window key -> pane ID -> time. While a remote host is still
+    /// closing a pane, axon answers topology requests with the older layout. Without this record the
+    /// closed split would come back for one poll.
+    private var closedSplitPanes: [String: [String: Date]] = [:]
+
+    /// Records that a split was closed and removes it from the current layout.
+    public mutating func markSplitPaneClosed(paneKey: String, now: Date = Date()) {
+        pendingSpawnsByPaneKey.removeValue(forKey: paneKey)
+        let (hostID, paneID) = Self.splitPaneKey(paneKey, fallbackHostID: "")
+        guard let winKey = windowsByKey.first(where: {
+            $0.value.hostId == hostID && $0.value.splitTree.paneIDs.contains(paneID)
+        })?.key else { return }
+        closedSplitPanes[winKey, default: [:]][paneID] = now
+        dropClosedSplitPanes(now: now)
+    }
+
+    private mutating func dropClosedSplitPanes(now: Date) {
+        guard !closedSplitPanes.isEmpty else { return }
+        closedSplitPanes = closedSplitPanes
+            .mapValues { $0.filter { now.timeIntervalSince($0.value) < Self.recentlyExitedRetentionInterval } }
+            .filter { !$0.value.isEmpty }
+        for (winKey, closed) in closedSplitPanes {
+            let closedIDs = Set(closed.keys)
+            guard var window = windowsByKey[winKey],
+                  !closedIDs.isDisjoint(with: window.splitTree.paneIDs),
+                  let root = window.splitTree.root.removing(closedIDs)
+            else { continue }
+            let remaining = root.paneIDs
+            window.splitTree.root = root
+            if closedIDs.contains(window.splitTree.focusedPaneId) {
+                window.splitTree.focusedPaneId = remaining[0]
+            }
+            if closedIDs.contains(window.activePaneId) {
+                window.activePaneId = window.splitTree.focusedPaneId
+            }
+            window.paneRects.removeAll { closedIDs.contains($0.paneId) }
+            windowsByKey[winKey] = window
+            for paneID in closedIDs {
+                panesByKey.removeValue(forKey: "\(window.hostId):\(paneID)")
+            }
+            for (key, var pane) in panesByKey where pane.hostID == window.hostId && pane.windowId == window.windowId {
+                pane.windowPaneCount = UInt32(remaining.count)
+                panesByKey[key] = pane
+            }
+        }
+    }
 
     private mutating func pruneRecentlyExited(now: Date) {
         guard !recentlyExitedPaneKeys.isEmpty else { return }
@@ -1698,6 +1756,7 @@ public struct AxonTopologyProjector: Sendable {
             panesByKey[pane.key] = pane
             recentlyExitedPaneKeys.removeValue(forKey: pane.key)
         }
+        dropClosedSplitPanes(now: now)
 
         guard !pendingSpawnsByPaneKey.isEmpty else { return }
         var remainingPending: [String: PendingOptimisticSpawn] = [:]
@@ -1815,6 +1874,16 @@ public struct AxonTopologyProjector: Sendable {
             guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return false }
             let winKey = "\(payload.hostId):\(payload.windowId)"
             let existing = windowsByKey[winKey]
+            let paneIDs = Set(payload.splitTree.paneIDs)
+            for paneID in paneIDs {
+                closedSplitPanes[winKey]?.removeValue(forKey: paneID)
+            }
+            // A split we just requested may be newer than this event.
+            for paneID in existing?.splitTree.paneIDs ?? [] where !paneIDs.contains(paneID)
+                && pendingSpawnsByPaneKey["\(payload.hostId):\(paneID)"] == nil
+            {
+                closedSplitPanes[winKey, default: [:]][paneID] = now
+            }
             windowsByKey[winKey] = AxonWindowSummary(
                 hostId: payload.hostId,
                 sessionId: existing?.sessionId ?? "",
