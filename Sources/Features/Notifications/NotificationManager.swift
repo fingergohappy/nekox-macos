@@ -71,7 +71,8 @@ public struct NotificationEvaluator: Sendable {
     public mutating func evaluate(
         items: [AgentItem],
         isMuted: Bool,
-        activeKey: String?,
+        activeKey: String? = nil,
+        visibleKeys: Set<String> = [],
         isAppActive: Bool,
         hiddenKeys: Set<String> = [],
         suppressedUnreadKeys: Set<String> = [],
@@ -112,7 +113,7 @@ public struct NotificationEvaluator: Sendable {
             guard item.provider.isAgent else { continue }
             guard !hiddenKeys.contains(item.key) else { continue }
             guard !isMuted else { continue }
-            if isAppActive && activeKey == item.key {
+            if isAppActive && (activeKey == item.key || visibleKeys.contains(item.key)) {
                 continue
             }
 
@@ -383,7 +384,7 @@ public final class NotificationManager {
         _ snapshots: [HostSnapshot],
         hiddenStore: HiddenStore,
         isMuted: Bool,
-        activeKey: String?,
+        visibleKeys: Set<String>,
         isAppActive: Bool,
         hideChildUnread: Bool = true
     ) -> [NotificationEvent] {
@@ -445,7 +446,7 @@ public final class NotificationManager {
         let events = evaluator.evaluate(
             items: itemsToEvaluate,
             isMuted: isMuted,
-            activeKey: activeKey,
+            visibleKeys: visibleKeys,
             isAppActive: isAppActive,
             hiddenKeys: hiddenKeys,
             suppressedUnreadKeys: suppressedUnreadKeys,

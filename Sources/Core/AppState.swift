@@ -45,6 +45,32 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Rows that are drawn together: a single one, or the panes of a split window with what is listed between them.
+public struct SidebarRowBlock: Sendable, Equatable, Identifiable {
+    public var id: String { rows[0].id }
+    public let rows: [ProjectedItem]
+    public let isSplit: Bool
+
+    public static func blocks(of items: [ProjectedItem]) -> [SidebarRowBlock] {
+        var result: [SidebarRowBlock] = []
+        var start = 0
+        while start < items.count {
+            let first = items[start]
+            var end = start + 1
+            if let window = first.isClosed ? nil : first.item.pane.windowKey {
+                func isPane(_ row: ProjectedItem) -> Bool { !row.isClosed && row.item.pane.windowKey == window }
+                while end < items.count, items[end].depth > first.depth || (items[end].depth == first.depth && isPane(items[end])) {
+                    end += 1
+                }
+                if items[start ..< end].count(where: isPane) < 2 { end = start + 1 }
+            }
+            result.append(SidebarRowBlock(rows: Array(items[start ..< end]), isSplit: end > start + 1))
+            start = end
+        }
+        return result
+    }
+}
+
 public struct SessionGroup: Sendable, Equatable, Identifiable {
     public var id: String { isAxon ? "\(hostID):axon:\(name)" : "\(hostID):\(name)" }
     public var hostSessionKey: String { "\(hostID):\(name)" }

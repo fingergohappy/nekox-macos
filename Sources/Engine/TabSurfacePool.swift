@@ -1160,6 +1160,11 @@ public final class TabSurfacePool {
         }
     }
 
+    /// The agents and shells on screen: every pane of the active tab, or only the zoomed one.
+    public var visibleItemKeys: Set<String> {
+        Set(activeSurfaceSlots().compactMap { ($0 as? any TmuxSlotHandle)?.target.key })
+    }
+
     public func activeSurfaceSlots() -> [any SurfaceSlotHandle] {
         guard let tab = activeTab else { return [] }
         if let tree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {

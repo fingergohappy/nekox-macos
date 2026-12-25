@@ -759,7 +759,7 @@ final class OverlayAndOpsTests: XCTestCase {
             ],
             hiddenStore: hiddenStore,
             isMuted: false,
-            activeKey: nil,
+            visibleKeys: [],
             isAppActive: false
         )
         XCTAssertTrue(primed.isEmpty)
@@ -772,7 +772,7 @@ final class OverlayAndOpsTests: XCTestCase {
             ],
             hiddenStore: hiddenStore,
             isMuted: false,
-            activeKey: nil,
+            visibleKeys: [],
             isAppActive: false
         )
         XCTAssertTrue(onConnect.isEmpty)
@@ -785,7 +785,7 @@ final class OverlayAndOpsTests: XCTestCase {
             ],
             hiddenStore: hiddenStore,
             isMuted: false,
-            activeKey: nil,
+            visibleKeys: [],
             isAppActive: false
         )
         let afterNewTurn = manager.processSnapshots(
@@ -795,7 +795,7 @@ final class OverlayAndOpsTests: XCTestCase {
             ],
             hiddenStore: hiddenStore,
             isMuted: false,
-            activeKey: nil,
+            visibleKeys: [],
             isAppActive: false
         )
         XCTAssertEqual(afterNewTurn.count, 1)
@@ -1070,34 +1070,6 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(ctx.hostID, "linux")
     }
 
-    func testNotificationSuppressionReturnsNilForLocalNativeTab() {
-        let localTab = ManagedTab(kind: .localNative, title: "zsh")
-        XCTAssertNil(
-            MainWindowController.activeNotificationSuppressionKey(
-                focusZone: .terminal,
-                isAppActive: true,
-                activeTab: localTab,
-                appStateActiveKey: "linux:%1"
-            )
-        )
-        let remoteItem = AgentItem(
-            key: "linux:%1",
-            pane: PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%1", session: "s", windowName: "w"),
-            provider: .claude,
-            state: .idle
-        )
-        let remoteTab = ManagedTab(kind: .committedTmux, title: "w", item: remoteItem)
-        XCTAssertEqual(
-            MainWindowController.activeNotificationSuppressionKey(
-                focusZone: .terminal,
-                isAppActive: true,
-                activeTab: remoteTab,
-                appStateActiveKey: nil
-            ),
-            "linux:%1"
-        )
-    }
-
     @MainActor
     private func makeOfflineWindowController(hiddenStore: HiddenStore = HiddenStore(fileURL: nil), showBareShells: Bool = true) -> MainWindowController {
         var config = NekoxConfig.defaults()
@@ -1174,6 +1146,12 @@ final class OverlayAndOpsTests: XCTestCase {
             XCTAssertEqual(wc.focusZone, .terminal)
         }
 
+        // Neither half needs a notification while the user works in one of them. A zoomed one covers the other.
+        XCTAssertEqual(wc.tabPool.visibleItemKeys, ["h1:p1", "h1:p2"])
+        tab.zoomedRemotePaneID = "p2"
+        XCTAssertEqual(wc.tabPool.visibleItemKeys, ["h1:p2"])
+        tab.zoomedRemotePaneID = nil
+
         // While the user moves through the sidebar, the selection is theirs.
         wc.focusSidebar()
         _ = wc.sidebarNav.selectItem(key: "h1:p2")
@@ -1246,6 +1224,23 @@ final class OverlayAndOpsTests: XCTestCase {
         wc.appState.config.hosts = [HostConfig(id: "local", label: "h1", local: true)]
         wc.appState.hiddenStore.addRule(.host, value: "local")
         XCTAssertEqual(wc.appState.unhideCreatedItem(key: "h1:p1", persist: false), [HiddenRule(kind: .host, value: "local")])
+    }
+
+    func testNoAlertForAnyPaneOfTheWindowInView() {
+        func item(_ pane: String, _ state: AgentState) -> AgentItem {
+            var item = axonItem(pane)
+            item.state = state
+            return item
+        }
+        for (isAppActive, expected) in [(true, ["h1:p3"]), (false, ["h1:p1", "h1:p2", "h1:p3"])] {
+            var evaluator = NotificationEvaluator()
+            evaluator.baseline(items: ["p1", "p2", "p3"].map { item($0, .running) })
+            let events = evaluator.evaluate(
+                items: ["p1", "p2", "p3"].map { item($0, .waiting) },
+                isMuted: false, visibleKeys: ["h1:p1", "h1:p2"], isAppActive: isAppActive
+            )
+            XCTAssertEqual(events.map(\.itemKey), expected)
+        }
     }
 
     @MainActor

@@ -357,17 +357,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
             self.sidebarNav.sync(with: self.appState.projection)
             self.syncActiveOverlayData()
-            let activeNotificationKey = Self.activeNotificationSuppressionKey(
-                focusZone: self.focusZone,
-                isAppActive: self.canUserSeeMainWindow,
-                activeTab: self.tabPool.activeTab,
-                appStateActiveKey: self.appState.activeKey
-            )
+            // The user sees all of the window they work in, not only the pane with the focus.
+            let visibleKeys = self.focusZone == .terminal && self.canUserSeeMainWindow ? self.tabPool.visibleItemKeys : []
             let events = self.notificationManager.processSnapshots(
                 snapshots,
                 hiddenStore: self.appState.hiddenStore,
                 isMuted: self.appState.notificationsMuted,
-                activeKey: activeNotificationKey,
+                visibleKeys: visibleKeys,
                 isAppActive: self.canUserSeeMainWindow,
                 hideChildUnread: !self.appState.showChildAgents
             )
@@ -1133,24 +1129,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             stageViewController.refreshUI()
             stageViewController.focusActiveTerminal()
         }
-    }
-
-    public static func activeNotificationSuppressionKey(
-        focusZone: FocusZone,
-        isAppActive: Bool,
-        activeTab: ManagedTab?,
-        appStateActiveKey _: String?
-    ) -> String? {
-        guard focusZone == .terminal && isAppActive, let tab = activeTab else {
-            return nil
-        }
-        if tab.isDockedComposite {
-            return (tab.focusedDockedSlot as? any TmuxSlotHandle)?.target.key
-        }
-        if tab.kind == .localNative {
-            return nil
-        }
-        return tab.focusedTmuxSlot?.target.key ?? tab.itemKey
     }
 
     public enum CloseTabOrPaneBehavior: Equatable, Sendable {

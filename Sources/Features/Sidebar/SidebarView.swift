@@ -1053,40 +1053,13 @@ public struct SidebarView: View {
 
                                             if !session.isCollapsed && !session.items.isEmpty {
                                                 VStack(alignment: .leading, spacing: 0) {
-                                                    ForEach(Array(session.items.enumerated()), id: \.element.id) { itemIdx, projected in
-                                                        let itemRowID = "item:\(projected.id)"
-                                                        let isItemSelected = navModel.selectedRowID == itemRowID
-                                                        let nextItemSelected = itemIdx + 1 < session.items.count
-                                                            && navModel.selectedRowID == "item:\(session.items[itemIdx + 1].id)"
-                                                        AgentRowView(
-                                                            projected: projected,
-                                                            palette: palette,
-                                                            isSelected: itemRowID == navModel.selectedRowID,
-                                                            isSidebarFocused: isSidebarFocused,
-                                                            sidebarWidth: sidebarWidth,
-                                                            jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: itemRowID) : nil,
-                                                            // A child can run on another host than its parent.
-                                                            includeHost: projected.depth > 0,
-                                                            indented: true,
-                                                            showSubtitle: false,
-                                                            childSummary: projection.childSummaries[projected.item.key],
-                                                            isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
-                                                            onToggleChildren: { onToggleChildren(projected.item.key) },
-                                                            onSelect: { onSelectRow(itemRowID) },
-                                                            onCommit: { onCommitItem(projected.item) }
-                                                        )
-                                                        .contextMenu {
-                                                            itemContextMenu(for: projected)
-                                                        }
-                                                        .background {
-                                                            if isItemSelected {
-                                                                RowScrollIntoViewAnchor(rowID: itemRowID)
-                                                            }
-                                                        }
-                                                        .id(itemRowID)
-
-                                                        if itemIdx + 1 < session.items.count && !isItemSelected && !nextItemSelected {
-                                                            insetRowDivider(leading: 40)
+                                                    let blocks = SidebarRowBlock.blocks(of: session.items)
+                                                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                                                        rowBlock(block, in: projection, isSidebarFocused: isSidebarFocused)
+                                                            .padding(.top, block.isSplit && index > 0 ? 3 : 0)
+                                                            .padding(.bottom, block.isSplit && index + 1 < blocks.count ? 3 : 0)
+                                                        if index + 1 < blocks.count, !block.isSplit, !blocks[index + 1].isSplit {
+                                                            rowDivider(between: block.rows[0], and: blocks[index + 1].rows[0], leading: 40)
                                                         }
                                                     }
                                                 }
@@ -1241,6 +1214,72 @@ public struct SidebarView: View {
                 session.isCollapsed ? L10n.s("展开", "Expand") : L10n.s("折叠", "Collapse"),
                 systemImage: session.isCollapsed ? "chevron.down" : "chevron.right"
             )
+        }
+    }
+
+    /// One row, or the panes of a split window in a common box.
+    private func rowBlock(_ block: SidebarRowBlock, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let gutter: CGFloat = block.isSplit ? 18 : 0
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(block.rows.enumerated()), id: \.element.id) { index, projected in
+                treeRow(projected, in: projection, isSidebarFocused: isSidebarFocused)
+                if index + 1 < block.rows.count {
+                    rowDivider(between: projected, and: block.rows[index + 1], leading: 40)
+                }
+            }
+        }
+        .padding(.leading, gutter)
+        .background {
+            if block.isSplit {
+                shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.035))
+                    .overlay(shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.18 : 0.13), lineWidth: 0.8))
+                    .overlay(alignment: .leading) {
+                        Image(systemName: "rectangle.split.2x1")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.textSecondary.swiftUIColor)
+                            .frame(width: gutter + 6)
+                            .accessibilityLabel(L10n.s("同一窗口的分屏", "Split panes of one window"))
+                    }
+                    .padding(.leading, CGFloat(min(block.rows[0].depth, 4)) * 16)
+            }
+        }
+    }
+
+    private func treeRow(_ projected: ProjectedItem, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
+        let rowID = "item:\(projected.id)"
+        return AgentRowView(
+            projected: projected,
+            palette: palette,
+            isSelected: rowID == navModel.selectedRowID,
+            isSidebarFocused: isSidebarFocused,
+            sidebarWidth: sidebarWidth,
+            jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
+            // A child can run on another host than its parent.
+            includeHost: projected.depth > 0,
+            indented: true,
+            showSubtitle: false,
+            childSummary: projection.childSummaries[projected.item.key],
+            isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
+            onToggleChildren: { onToggleChildren(projected.item.key) },
+            onSelect: { onSelectRow(rowID) },
+            onCommit: { onCommitItem(projected.item) }
+        )
+        .contextMenu {
+            itemContextMenu(for: projected)
+        }
+        .background {
+            if rowID == navModel.selectedRowID {
+                RowScrollIntoViewAnchor(rowID: rowID)
+            }
+        }
+        .id(rowID)
+    }
+
+    @ViewBuilder
+    private func rowDivider(between row: ProjectedItem, and next: ProjectedItem, leading: CGFloat) -> some View {
+        if !["item:\(row.id)", "item:\(next.id)"].contains(navModel.selectedRowID) {
+            insetRowDivider(leading: leading)
         }
     }
 

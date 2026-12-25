@@ -679,6 +679,29 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertTrue(later.projection.childSummaries.isEmpty)
     }
 
+    func testPanesOfASplitWindowAreDrawnTogether() {
+        func pane(_ key: String, _ window: String, parent: String? = nil) -> AgentItem {
+            var item = agent(key, parent: parent)
+            item.pane.windowID = window
+            return item
+        }
+        func blocks(_ items: [AgentItem]) -> [[String]] {
+            let (state, _) = sidebar(items, hosts: [HostConfig(id: "mac", label: "mac"), HostConfig(id: "mini", label: "mini")])
+            return state.projection.hostGroups.flatMap(\.sessions).flatMap { SidebarRowBlock.blocks(of: $0.items) }.map { block in
+                XCTAssertEqual(block.isSplit, block.rows.count > 1)
+                return block.rows.map { String($0.id.suffix(1)) }
+            }
+        }
+        // What the first pane opened stays below it, inside of the box.
+        XCTAssertEqual(blocks([pane("mac:a", "1"), pane("mac:b", "1"), pane("mac:c", "2"), pane("mini:x", "9", parent: "mac:a")]), [["a", "x", "b"], ["c"]])
+        // A child in the window of its parent is a pane of it. One in a window of its own is not.
+        XCTAssertEqual(blocks([pane("mac:a", "1"), pane("mac:b", "1", parent: "mac:a")]), [["a", "b"]])
+        XCTAssertEqual(blocks([pane("mac:a", "1"), pane("mac:b", "2", parent: "mac:a"), pane("mac:c", "2", parent: "mac:a")]), [["a"], ["b", "c"]])
+        // The same window ID on another host, or none at all, is no split.
+        XCTAssertEqual(blocks([pane("mac:a", "1"), pane("mini:b", "1")]), [["a"], ["b"]])
+        XCTAssertEqual(blocks([pane("mac:a", ""), pane("mac:b", "")]), [["a"], ["b"]])
+    }
+
     func testAShellIsNoParent() {
         let (state, _) = sidebar([
             agent("mac:s", .idle, provider: .shell), agent("mac:a", parent: "mac:s"),

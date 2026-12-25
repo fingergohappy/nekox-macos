@@ -508,6 +508,12 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var doneRev: UInt64
     public var wrappedAxonKey: String
 
+    /// The same for all panes of a window. Nil when the window is not known.
+    public var windowKey: String? {
+        if !windowID.isEmpty { return "\(hostID):\(windowID)" }
+        return backendKind == .tmux && windowPaneCount > 1 ? "\(hostID):\(session):\(windowIndex)" : nil
+    }
+
     public init(
         hostID: String = "",
         hostLabel: String = "",
