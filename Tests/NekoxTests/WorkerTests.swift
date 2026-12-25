@@ -98,6 +98,9 @@ final class WorkerTests: XCTestCase {
         model.showsEnd = false
         model.show("h\n\na\nb\nc")
         XCTAssertEqual(model.position, 1)
+        model.reachedEnd()
+        model.show("h\n\na\nb\nc\nd")
+        XCTAssertEqual(model.position, 3)
         // The lines about the agent are not among the last thousand.
         let long = (Array(repeating: "x", count: 500) + [""] + Array(repeating: "y", count: 500)).joined(separator: "\n")
         XCTAssertEqual(WorkerStepsModel.steps(in: long).count, 1001)

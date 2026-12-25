@@ -44,6 +44,12 @@ final class WorkerStepsModel {
         position = min(max(position + lines, 0), max(steps.count - 1, 0))
     }
 
+    /// By mouse too: from here on it follows the last step again.
+    func reachedEnd() {
+        showsEnd = true
+        if position != max(steps.count - 1, 0) { position = max(steps.count - 1, 0) }
+    }
+
     func show(_ text: String) {
         let next = Self.steps(in: text)
         let isAtEnd = showsEnd && position >= steps.count - 1
@@ -120,7 +126,7 @@ struct WorkerStepsOverlay: View {
                             .id(index)
                     }
                     Color.clear.frame(height: 1)
-                        .onAppear { model.showsEnd = true }
+                        .onAppear { model.reachedEnd() }
                         .onDisappear { model.showsEnd = false }
                     if !model.item.summary.isEmpty {
                         message(model.item.summary)

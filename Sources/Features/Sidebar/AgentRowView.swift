@@ -648,7 +648,8 @@ public struct AgentRowView: View {
         let subtitle = showSubtitle && isAgent ? item.plainSummary : ""
         // Below an agent on another host, the host matters more than the pane ID, which is in the tooltip.
         let hostKey = item.key.prefix { $0 != ":" }
-        let isOnOtherHost = projected.listedUnder.map { $0.prefix { $0 != ":" } != hostKey } ?? false
+        let isOnOtherHost = projected.listedUnder.map { $0.prefix { $0 != ":" } != hostKey }
+            ?? (item.isWorker && item.pane.hostID != hostKey)
         let tag = isOnOtherHost
             ? (item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel)
             : Self.compactPaneTag(for: item, includeHost: includeHost && projected.depth == 0)

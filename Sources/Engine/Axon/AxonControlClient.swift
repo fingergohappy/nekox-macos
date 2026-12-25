@@ -640,6 +640,8 @@ public actor AxonControlClient {
 
     /// Reads the workers of all hosts after `delay`. A later call replaces one that still waits.
     public func refreshWorkers(after delay: Duration = .milliseconds(400)) {
+        // Not again after the stream was stopped.
+        guard streamTask != nil else { return }
         workerRefreshTask?.cancel()
         workerRefreshTask = Task { [weak self] in
             guard (try? await Task.sleep(for: delay)) != nil else { return }
@@ -651,16 +653,15 @@ public actor AxonControlClient {
         // An older axon has no workers and answers with an error.
         let reply = try? await getJSON(AxonWorkersResponse.self, pathAndQuery: "/v1/workers", timeoutSeconds: Self.pollingTimeoutSeconds)
         guard !Task.isCancelled else { return }
-        var next = workers
         if let reply {
             let silent = Set(reply.missing ?? [])
-            next = (reply.workers + workers.filter { silent.contains($0.hostID) }).filter(\.isListed)
+            let next = (reply.workers + workers.filter { silent.contains($0.hostID) }).filter(\.isListed)
                 .sorted { $0.workerKey < $1.workerKey }
-        }
-        if next != workers || !hasAskedForWorkers {
-            hasAskedForWorkers = true
-            workers = next
-            onWorkersUpdate?(next)
+            if next != workers || !hasAskedForWorkers {
+                hasAskedForWorkers = true
+                workers = next
+                onWorkersUpdate?(next)
+            }
         }
         // Dispatches and reports have events. The rest has none, such as a worker that someone stopped or a host
         // that is back.
