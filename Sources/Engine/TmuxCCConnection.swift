@@ -495,8 +495,19 @@ public actor TmuxCCConnection {
         let paneCommands: [String]
     }
 
+    private static let priorWindowSizeOptionName = "@nx_prior_window_size"
+    private static let unsetPriorSentinel = "__unset__"
+
     private var paneToWindowID: [String: String] = [:]
     private var managedWindowPriorSizeOption: [String: String] = [:]
+    private var controlClientName: String?
+    private var controlSessionID: String?
+    private var detachHookIndex: Int?
+    private var windowSizeHookSupported = false
+    private var detachHookInstalled = false
+    private var hookConfirmedWindows: Set<String> = []
+    private var pendingHookWindows: [String: String] = [:]
+    private var prepareWindowTasks: [String: Task<Bool, Never>] = [:]
     private var lastWindowSizes: [String: (columns: Int, rows: Int)] = [:]
     private var lastSentWindowSizes: [String: (columns: Int, rows: Int)] = [:]
     private var lastSplitSpecs: [String: SplitResizeSpec] = [:]
@@ -508,6 +519,7 @@ public actor TmuxCCConnection {
     #if DEBUG
     private var testHydrationCount: Int = 0
     private var testContinueCommandsSent: [String] = []
+    private var testForceHookUnsupported = false
     #endif
 
     public init(
@@ -578,8 +590,17 @@ public actor TmuxCCConnection {
 
         if let currentTransport = transport {
             var finalScript = ""
-            for (winID, prior) in managedWindowPriorSizeOption where DiscoveryScripts.isValidWindowID(winID) {
+            for (winID, prior) in managedWindowPriorSizeOption.sorted(by: { $0.key < $1.key })
+                where DiscoveryScripts.isValidWindowID(winID)
+            {
                 finalScript += Self.buildRestoreWindowSizeCommand(windowID: winID, priorOption: prior) + "\n"
+                finalScript += Self.buildUnsetPriorMarkerCommand(windowID: winID) + "\n"
+            }
+            if detachHookInstalled,
+               let sessionID = controlSessionID,
+               let hookIndex = detachHookIndex
+            {
+                finalScript += Self.buildUnsetDetachHookCommand(sessionID: sessionID, hookIndex: hookIndex) + "\n"
             }
             finalScript += "detach-client\n"
             currentTransport.close(sendingFinalData: Data(finalScript.utf8))
@@ -589,11 +610,7 @@ public actor TmuxCCConnection {
         failAllPendingCommands(with: TmuxCCError.disconnected)
         parser.reset()
         pausedPanes.removeAll()
-        managedWindowPriorSizeOption.removeAll()
-        lastWindowSizes.removeAll()
-        lastSentWindowSizes.removeAll()
-        lastSplitSpecs.removeAll()
-        lastSentSplitSpecs.removeAll()
+        resetWindowSizingState(clearDesiredSizes: true)
         setState(.disconnected)
     }
 
@@ -988,15 +1005,16 @@ public actor TmuxCCConnection {
            let winID = current.windowID
         {
             if current.windowWidth != vp.columns || current.windowHeight != vp.rows {
-                await capturePriorWindowSizeOptionIfNeeded(windowID: winID)
-                sendResizeCommand(windowID: winID, columns: vp.columns, rows: vp.rows, key: winID)
-                try? await Task.sleep(for: .milliseconds(160))
-                if let refreshed = await fetchHydrationMeta(paneID: paneID) {
-                    meta = refreshed
-                }
-                if var sub = subscribers[tokenID], sub.hydrationGeneration == generation {
-                    sub.bufferedChunks.removeAll(keepingCapacity: true)
-                    subscribers[tokenID] = sub
+                if await prepareWindowForManagedResize(windowID: winID) {
+                    sendResizeCommand(windowID: winID, columns: vp.columns, rows: vp.rows, key: winID)
+                    try? await Task.sleep(for: .milliseconds(160))
+                    if let refreshed = await fetchHydrationMeta(paneID: paneID) {
+                        meta = refreshed
+                    }
+                    if var sub = subscribers[tokenID], sub.hydrationGeneration == generation {
+                        sub.bufferedChunks.removeAll(keepingCapacity: true)
+                        subscribers[tokenID] = sub
+                    }
                 }
             } else {
                 // Record confirmed matching size so immediate post-subscribe setPaneViewportSize deduplicates.
@@ -1179,14 +1197,18 @@ public actor TmuxCCConnection {
         lastSplitSpecs.removeValue(forKey: validWinID)
         lastSentSplitSpecs.removeValue(forKey: validWinID)
 
-        await capturePriorWindowSizeOptionIfNeeded(windowID: validWinID)
-        guard transport != nil, state == .connected else { return }
+        guard await prepareWindowForManagedResize(windowID: validWinID) else { return }
+        guard transport != nil, state == .connected, let prior = managedWindowPriorSizeOption[validWinID] else { return }
 
-        managedWindowPriorSizeOption[validWinID] = managedWindowPriorSizeOption[validWinID] ?? ""
         lastResizeSentAt[validWinID] = .now
         lastSentWindowSizes[validWinID] = (cols, rws)
 
-        _ = try? await sendCommand("resize-window -t \(validWinID) -x \(cols) -y \(rws)", timeout: 1.0)
+        let marker = Self.encodePriorWindowSizeMarker(prior)
+        enqueueFireAndForget("set-window-option -q -t \(validWinID) \(Self.priorWindowSizeOptionName) \(marker)")
+        _ = try? await sendCommand(
+            "resize-window -t \(validWinID) -x \(cols) -y \(rws)",
+            timeout: 1.0
+        )
     }
 
     public func setWindowSize(windowID: String?, columns: Int, rows: Int) {
@@ -1300,6 +1322,7 @@ public actor TmuxCCConnection {
         failAllPendingCommands(with: TmuxCCError.disconnected)
         parser.reset()
         stderrRecent = ""
+        resetWindowSizingState(clearDesiredSizes: false)
         lastSentWindowSizes.removeAll()
         lastSentSplitSpecs.removeAll()
 
@@ -1349,6 +1372,7 @@ public actor TmuxCCConnection {
         }
 
         setState(.connected)
+        await initializeDetachHookSupport()
         await refreshPaneWindowMap()
         await loadKeymap()
         replayLastWindowSizes()
@@ -1399,24 +1423,415 @@ public actor TmuxCCConnection {
         }
     }
 
-    private func capturePriorWindowSizeOptionIfNeeded(windowID: String) async {
-        guard DiscoveryScripts.isValidWindowID(windowID),
-              managedWindowPriorSizeOption[windowID] == nil,
-              transport != nil,
-              state == .connected
-        else { return }
-        let raw = (try? await sendCommand("show-window-options -v -t \(windowID) window-size", timeout: 1.5)) ?? ""
-        if managedWindowPriorSizeOption[windowID] == nil {
-            managedWindowPriorSizeOption[windowID] = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func resetWindowSizingState(clearDesiredSizes: Bool) {
+        for task in prepareWindowTasks.values {
+            task.cancel()
+        }
+        prepareWindowTasks.removeAll()
+        controlClientName = nil
+        controlSessionID = nil
+        detachHookIndex = nil
+        windowSizeHookSupported = false
+        detachHookInstalled = false
+        hookConfirmedWindows.removeAll()
+        pendingHookWindows.removeAll()
+        managedWindowPriorSizeOption.removeAll()
+        if clearDesiredSizes {
+            lastWindowSizes.removeAll()
+            lastSentWindowSizes.removeAll()
+            lastSplitSpecs.removeAll()
+            lastSentSplitSpecs.removeAll()
         }
     }
 
-    private static func buildRestoreWindowSizeCommand(windowID: String, priorOption: String) -> String {
-        let trimmed = priorOption.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return "set-window-option -u -t \(windowID) window-size"
+    static func isValidSessionID(_ value: String) -> Bool {
+        guard value.hasPrefix("$"), value.count >= 2 else { return false }
+        return value.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    static func isSafeControlClientName(_ value: String) -> Bool {
+        guard !value.isEmpty else { return false }
+        if value.contains("#{") { return false }
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "'", "\"", "\n", "\r", "}", ";", "\\":
+                return false
+            default:
+                if scalar.properties.isWhitespace {
+                    return false
+                }
+            }
         }
-        return "set-window-option -t \(windowID) window-size \(trimmed)"
+        return true
+    }
+
+    static func sanitizeWindowSizeOption(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let isValid = trimmed.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x30 && v <= 0x39) // 0-9
+                || (v >= 0x41 && v <= 0x5A) // A-Z
+                || (v >= 0x61 && v <= 0x7A) // a-z
+                || v == 0x2D // -
+                || v == 0x5F // _
+        }
+        return isValid ? trimmed : ""
+    }
+
+    static func encodePriorWindowSizeMarker(_ prior: String) -> String {
+        let sanitized = sanitizeWindowSizeOption(prior)
+        return sanitized.isEmpty ? unsetPriorSentinel : sanitized
+    }
+
+    static func decodePriorWindowSizeMarker(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed == unsetPriorSentinel {
+            return ""
+        }
+        let sanitized = sanitizeWindowSizeOption(trimmed)
+        return sanitized.isEmpty ? nil : sanitized
+    }
+
+    static func parseClientDetachedHookIndices(from output: String) -> Set<Int> {
+        var indices: Set<Int> = []
+        let prefix = "client-detached["
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix(prefix),
+                  let closeBracket = line.firstIndex(of: "]")
+            else { continue }
+            let start = line.index(line.startIndex, offsetBy: prefix.count)
+            let numberStr = line[start ..< closeBracket]
+            if let value = Int(numberStr), !numberStr.isEmpty, numberStr.allSatisfy(\.isASCII) {
+                indices.insert(value)
+            }
+        }
+        return indices
+    }
+
+    static func allocateDetachHookIndex(avoiding existing: Set<Int>) -> Int {
+        for _ in 0 ..< 64 {
+            let candidate = Int.random(in: 90_000 ... 999_999)
+            if !existing.contains(candidate) {
+                return candidate
+            }
+        }
+        var fallback = 90_000
+        while existing.contains(fallback) {
+            fallback += 1
+        }
+        return fallback
+    }
+
+    static func buildRestoreWindowSizeCommand(windowID: String, priorOption: String) -> String {
+        let sanitized = sanitizeWindowSizeOption(priorOption)
+        if sanitized.isEmpty {
+            return "set-window-option -q -u -t \(windowID) window-size"
+        }
+        return "set-window-option -q -t \(windowID) window-size \(sanitized)"
+    }
+
+    static func buildUnsetPriorMarkerCommand(windowID: String) -> String {
+        "set-window-option -q -u -t \(windowID) \(priorWindowSizeOptionName)"
+    }
+
+    /// Combined restore clause for use INSIDE a quoted `set-hook "..."` body only.
+    /// Direct control-mode stdin commands must be sent one per line so `%begin/%end` stays FIFO-aligned.
+    static func buildRestoreWindowCommands(windowID: String, priorOption: String) -> String {
+        "\(buildRestoreWindowSizeCommand(windowID: windowID, priorOption: priorOption)) ; \(buildUnsetPriorMarkerCommand(windowID: windowID))"
+    }
+
+    static func buildUnsetDetachHookCommand(sessionID: String, hookIndex: Int) -> String {
+        "set-hook -u -t \(sessionID) client-detached[\(hookIndex)]"
+    }
+
+    static func buildDetachHookCommand(
+        sessionID: String,
+        clientName: String,
+        hookIndex: Int,
+        managedWindows: [String: String]
+    ) -> String {
+        var clauses = managedWindows
+            .filter { DiscoveryScripts.isValidWindowID($0.key) }
+            .sorted { $0.key < $1.key }
+            .map { buildRestoreWindowCommands(windowID: $0.key, priorOption: $0.value) }
+        clauses.append(buildUnsetDetachHookCommand(sessionID: sessionID, hookIndex: hookIndex))
+        let body = clauses.joined(separator: " ; ")
+        return "set-hook -t \(sessionID) client-detached[\(hookIndex)] \"if-shell -F '#{==:#{hook_client},\(clientName)}' '\(body)'\""
+    }
+
+    private func initializeDetachHookSupport() async {
+        guard transport != nil, state == .connected else { return }
+        #if DEBUG
+        if testForceHookUnsupported {
+            windowSizeHookSupported = false
+            return
+        }
+        #endif
+
+        guard let identityRaw = try? await sendCommand("display-message -p \"#{client_name}|#{session_id}\"", timeout: 2.0) else {
+            windowSizeHookSupported = false
+            return
+        }
+        let parts = identityRaw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count >= 2 else {
+            windowSizeHookSupported = false
+            return
+        }
+        let clientName = String(parts[0]).trimmingCharacters(in: .whitespaces)
+        let sessionID = String(parts[1]).trimmingCharacters(in: .whitespaces)
+        guard Self.isSafeControlClientName(clientName), Self.isValidSessionID(sessionID) else {
+            windowSizeHookSupported = false
+            return
+        }
+
+        let hooksOutput: String
+        do {
+            hooksOutput = try await sendCommand("show-hooks -t \(sessionID)", timeout: 2.0)
+        } catch {
+            windowSizeHookSupported = false
+            return
+        }
+        guard transport != nil, state == .connected else { return }
+
+        let existing = Self.parseClientDetachedHookIndices(from: hooksOutput)
+        let chosen = Self.allocateDetachHookIndex(avoiding: existing)
+        controlClientName = clientName
+        controlSessionID = sessionID
+        detachHookIndex = chosen
+        windowSizeHookSupported = true
+    }
+
+    private func syncDetachHookFireAndForget() {
+        guard transport != nil,
+              state == .connected,
+              let sessionID = controlSessionID,
+              let hookIndex = detachHookIndex,
+              let clientName = controlClientName
+        else { return }
+
+        let combined = managedWindowPriorSizeOption.merging(pendingHookWindows) { _, new in new }
+        if combined.isEmpty {
+            if detachHookInstalled {
+                enqueueFireAndForget(Self.buildUnsetDetachHookCommand(sessionID: sessionID, hookIndex: hookIndex))
+                detachHookInstalled = false
+            }
+        } else {
+            enqueueFireAndForget(Self.buildDetachHookCommand(
+                sessionID: sessionID,
+                clientName: clientName,
+                hookIndex: hookIndex,
+                managedWindows: combined
+            ))
+            detachHookInstalled = true
+        }
+    }
+
+    private func prepareWindowForManagedResize(windowID: String) async -> Bool {
+        guard DiscoveryScripts.isValidWindowID(windowID),
+              transport != nil,
+              state == .connected,
+              windowSizeHookSupported,
+              let clientName = controlClientName,
+              let sessionID = controlSessionID,
+              let hookIndex = detachHookIndex
+        else { return false }
+
+        if hookConfirmedWindows.contains(windowID), managedWindowPriorSizeOption[windowID] != nil {
+            return true
+        }
+        if let existingTask = prepareWindowTasks[windowID] {
+            return await existingTask.value
+        }
+
+        let activeGen = generation
+        let taskID = UUID()
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            return await self.performPrepareWindow(
+                windowID: windowID,
+                activeGen: activeGen,
+                clientName: clientName,
+                sessionID: sessionID,
+                hookIndex: hookIndex,
+                taskID: taskID
+            )
+        }
+        prepareWindowTasks[windowID] = task
+        let ok = await task.value
+        if prepareWindowTasks[windowID] == task {
+            prepareWindowTasks.removeValue(forKey: windowID)
+        }
+        return ok
+    }
+
+    private func performPrepareWindow(
+        windowID: String,
+        activeGen: UInt64,
+        clientName: String,
+        sessionID: String,
+        hookIndex: Int,
+        taskID _: UUID
+    ) async -> Bool {
+        guard !Task.isCancelled,
+              generation == activeGen,
+              transport != nil,
+              state == .connected,
+              windowSizeHookSupported
+        else { return false }
+
+        if hookConfirmedWindows.contains(windowID), managedWindowPriorSizeOption[windowID] != nil {
+            return true
+        }
+
+        let prior: String
+        var didWriteMarker = false
+
+        if let existingPrior = managedWindowPriorSizeOption[windowID] {
+            prior = existingPrior
+        } else {
+            let markerRaw: String
+            do {
+                markerRaw = try await sendCommand(
+                    "display-message -p -t \(windowID) \"#{\(Self.priorWindowSizeOptionName)}\"",
+                    timeout: 1.5
+                )
+            } catch {
+                return false
+            }
+            guard !Task.isCancelled,
+                  generation == activeGen,
+                  transport != nil,
+                  state == .connected,
+                  windowSizeHookSupported
+            else { return false }
+
+            if let decoded = Self.decodePriorWindowSizeMarker(markerRaw) {
+                prior = decoded
+            } else {
+                let rawSize: String
+                do {
+                    rawSize = try await sendCommand("show-window-options -v -t \(windowID) window-size", timeout: 1.5)
+                } catch {
+                    return false
+                }
+                guard !Task.isCancelled,
+                      generation == activeGen,
+                      transport != nil,
+                      state == .connected,
+                      windowSizeHookSupported
+                else { return false }
+
+                prior = Self.sanitizeWindowSizeOption(rawSize)
+                let encoded = Self.encodePriorWindowSizeMarker(prior)
+                do {
+                    _ = try await sendCommand(
+                        "set-window-option -q -t \(windowID) \(Self.priorWindowSizeOptionName) \(encoded)",
+                        timeout: 1.5
+                    )
+                    didWriteMarker = true
+                } catch {
+                    return false
+                }
+                guard !Task.isCancelled,
+                      generation == activeGen,
+                      transport != nil,
+                      state == .connected,
+                      windowSizeHookSupported
+                else {
+                    if didWriteMarker, transport != nil, state == .connected {
+                        enqueueFireAndForget("set-window-option -q -u -t \(windowID) \(Self.priorWindowSizeOptionName)")
+                    }
+                    return false
+                }
+            }
+        }
+
+        pendingHookWindows[windowID] = prior
+        let hookSnapshot = managedWindowPriorSizeOption.merging(pendingHookWindows) { _, new in new }
+        let hookCmd = Self.buildDetachHookCommand(
+            sessionID: sessionID,
+            clientName: clientName,
+            hookIndex: hookIndex,
+            managedWindows: hookSnapshot
+        )
+
+        do {
+            _ = try await sendCommand(hookCmd, timeout: 2.0)
+        } catch let error as TmuxCCError {
+            pendingHookWindows.removeValue(forKey: windowID)
+            if case .commandFailed = error {
+                windowSizeHookSupported = false
+            }
+            if didWriteMarker, transport != nil, state == .connected {
+                enqueueFireAndForget("set-window-option -q -u -t \(windowID) \(Self.priorWindowSizeOptionName)")
+            }
+            return false
+        } catch {
+            pendingHookWindows.removeValue(forKey: windowID)
+            if didWriteMarker, transport != nil, state == .connected {
+                enqueueFireAndForget("set-window-option -q -u -t \(windowID) \(Self.priorWindowSizeOptionName)")
+            }
+            return false
+        }
+
+        pendingHookWindows.removeValue(forKey: windowID)
+
+        guard !Task.isCancelled,
+              generation == activeGen,
+              transport != nil,
+              state == .connected,
+              windowSizeHookSupported
+        else {
+            if transport != nil, state == .connected {
+                syncDetachHookFireAndForget()
+                if didWriteMarker {
+                    enqueueFireAndForget("set-window-option -q -u -t \(windowID) \(Self.priorWindowSizeOptionName)")
+                }
+            }
+            return false
+        }
+
+        managedWindowPriorSizeOption[windowID] = prior
+        hookConfirmedWindows.insert(windowID)
+        detachHookInstalled = true
+
+        let currentDesired = managedWindowPriorSizeOption.merging(pendingHookWindows) { _, new in new }
+        if Set(hookSnapshot.keys) != Set(currentDesired.keys) {
+            syncDetachHookFireAndForget()
+        }
+        return true
+    }
+
+    private func schedulePrepareAndFlushResize(windowID: String) {
+        guard DiscoveryScripts.isValidWindowID(windowID),
+              windowSizeHookSupported,
+              transport != nil,
+              state == .connected
+        else { return }
+        guard prepareWindowTasks[windowID] == nil else { return }
+        Task { [weak self] in
+            await self?.prepareAndFlushResize(windowID: windowID)
+        }
+    }
+
+    private func prepareAndFlushResize(windowID: String) async {
+        guard await prepareWindowForManagedResize(windowID: windowID) else { return }
+        guard transport != nil, state == .connected else { return }
+        if let spec = lastSplitSpecs[windowID] {
+            if lastSentSplitSpecs[windowID] == spec { return }
+            sendSplitResizeCommand(windowID: windowID, spec: spec)
+            return
+        }
+        guard let size = lastWindowSizes[windowID] else { return }
+        if let sent = lastSentWindowSizes[windowID],
+           sent.columns == size.columns && sent.rows == size.rows
+        {
+            return
+        }
+        sendResizeCommand(windowID: windowID, columns: size.columns, rows: size.rows, key: windowID)
     }
 
     private func releaseWindowSizeIfUnused(_ windowID: String) {
@@ -1426,6 +1841,10 @@ public actor TmuxCCConnection {
 
         pendingResizeTasks[windowID]?.cancel()
         pendingResizeTasks.removeValue(forKey: windowID)
+        prepareWindowTasks[windowID]?.cancel()
+        prepareWindowTasks.removeValue(forKey: windowID)
+        hookConfirmedWindows.remove(windowID)
+        pendingHookWindows.removeValue(forKey: windowID)
         lastWindowSizes.removeValue(forKey: windowID)
         lastSentWindowSizes.removeValue(forKey: windowID)
         lastSplitSpecs.removeValue(forKey: windowID)
@@ -1434,6 +1853,8 @@ public actor TmuxCCConnection {
         guard let prior = managedWindowPriorSizeOption.removeValue(forKey: windowID) else { return }
         guard transport != nil, state == .connected else { return }
         enqueueFireAndForget(Self.buildRestoreWindowSizeCommand(windowID: windowID, priorOption: prior))
+        enqueueFireAndForget(Self.buildUnsetPriorMarkerCommand(windowID: windowID))
+        syncDetachHookFireAndForget()
     }
 
     private func replayLastWindowSizes() {
@@ -1481,20 +1902,34 @@ public actor TmuxCCConnection {
               let windowID,
               DiscoveryScripts.isValidWindowID(windowID)
         else { return }
-        managedWindowPriorSizeOption[windowID] = managedWindowPriorSizeOption[windowID] ?? ""
+        guard hookConfirmedWindows.contains(windowID),
+              let prior = managedWindowPriorSizeOption[windowID]
+        else {
+            schedulePrepareAndFlushResize(windowID: windowID)
+            return
+        }
         lastResizeSentAt[key] = .now
         lastSentWindowSizes[key] = (columns, rows)
         lastSplitSpecs.removeValue(forKey: key)
         lastSentSplitSpecs.removeValue(forKey: key)
+        let marker = Self.encodePriorWindowSizeMarker(prior)
+        enqueueFireAndForget("set-window-option -q -t \(windowID) \(Self.priorWindowSizeOptionName) \(marker)")
         enqueueFireAndForget("resize-window -t \(windowID) -x \(columns) -y \(rows)")
     }
 
     private func sendSplitResizeCommand(windowID: String, spec: SplitResizeSpec) {
         guard transport != nil, DiscoveryScripts.isValidWindowID(windowID) else { return }
-        managedWindowPriorSizeOption[windowID] = managedWindowPriorSizeOption[windowID] ?? ""
+        guard hookConfirmedWindows.contains(windowID),
+              let prior = managedWindowPriorSizeOption[windowID]
+        else {
+            schedulePrepareAndFlushResize(windowID: windowID)
+            return
+        }
         lastResizeSentAt[windowID] = .now
         lastSentWindowSizes[windowID] = (spec.columns, spec.rows)
         lastSentSplitSpecs[windowID] = spec
+        let marker = Self.encodePriorWindowSizeMarker(prior)
+        enqueueFireAndForget("set-window-option -q -t \(windowID) \(Self.priorWindowSizeOptionName) \(marker)")
         enqueueFireAndForget("resize-window -t \(windowID) -x \(spec.columns) -y \(spec.rows)")
         for cmd in spec.paneCommands {
             enqueueFireAndForget(cmd)
@@ -1596,11 +2031,18 @@ public actor TmuxCCConnection {
         case let .windowClose(windowID), let .unlinkedWindowClose(windowID):
             pendingResizeTasks[windowID]?.cancel()
             pendingResizeTasks.removeValue(forKey: windowID)
-            managedWindowPriorSizeOption.removeValue(forKey: windowID)
+            prepareWindowTasks[windowID]?.cancel()
+            prepareWindowTasks.removeValue(forKey: windowID)
+            hookConfirmedWindows.remove(windowID)
+            pendingHookWindows.removeValue(forKey: windowID)
+            let wasManaged = managedWindowPriorSizeOption.removeValue(forKey: windowID) != nil
             lastWindowSizes.removeValue(forKey: windowID)
             lastSentWindowSizes.removeValue(forKey: windowID)
             lastSplitSpecs.removeValue(forKey: windowID)
             lastSentSplitSpecs.removeValue(forKey: windowID)
+            if wasManaged {
+                syncDetachHookFireAndForget()
+            }
             scheduleStructureEvent()
 
         case .windowAdd, .windowRenamed,
@@ -1624,6 +2066,7 @@ public actor TmuxCCConnection {
                 failAllPendingCommands(with: TmuxCCError.disconnected)
                 parser.reset()
                 pausedPanes.removeAll()
+                resetWindowSizingState(clearDesiredSizes: false)
                 lastSentWindowSizes.removeAll()
                 lastSentSplitSpecs.removeAll()
                 setState(.disconnected)
@@ -1782,6 +2225,18 @@ public actor TmuxCCConnection {
     func testContinueCommands() -> [String] {
         testContinueCommandsSent
     }
+
+    func testSetForceHookUnsupported(_ value: Bool) {
+        testForceHookUnsupported = value
+    }
+
+    func testDetachHookIndex() -> Int? {
+        detachHookIndex
+    }
+
+    func testWindowSizeHookSupported() -> Bool {
+        windowSizeHookSupported
+    }
     #endif
 
     private func handleUnexpectedDisconnect(error: Error, generation activeGen: UInt64) {
@@ -1793,6 +2248,7 @@ public actor TmuxCCConnection {
         failAllPendingCommands(with: error)
         parser.reset()
         pausedPanes.removeAll()
+        resetWindowSizingState(clearDesiredSizes: false)
         lastSentWindowSizes.removeAll()
         lastSentSplitSpecs.removeAll()
 

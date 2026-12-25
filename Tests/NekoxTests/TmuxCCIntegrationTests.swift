@@ -1545,4 +1545,457 @@ final class TmuxCCIntegrationTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(try windowInfo(w2ID).width, 160, "w2 must return to normal client width 160 after CC disconnect")
     }
+
+    // R15b: Force-killing the control-mode client must still restore window-size via per-connection client-detached hook.
+    func testControlModeRestoresWindowSizeViaDetachHookOnForceKillAndPreservesUserHooks() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r15b", local: true, tmuxBin: wrapperPath)
+
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r15b", "-n", "w0", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-d", "-t", "r15b", "-n", "w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-d", "-t", "r15b", "-n", "w2", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["select-window", "-t", "r15b:w0"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["set-hook", "-t", "r15b", "client-detached[0]", "display-message user-keep"])
+
+        func windowSizeValue(_ windowID: String) throws -> String {
+            try runTmux(
+                wrapperPath: wrapperPath,
+                args: ["show-window-options", "-v", "-t", windowID, "window-size"]
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func windowDims(_ windowID: String) throws -> (width: Int, height: Int) {
+            let out = try runTmux(
+                wrapperPath: wrapperPath,
+                args: ["display-message", "-p", "-t", windowID, "#{window_width}x#{window_height}"]
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = out.split(separator: "x")
+            guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else {
+                throw NSError(domain: "r15b", code: 1, userInfo: [NSLocalizedDescriptionKey: "bad size: \(out)"])
+            }
+            return (w, h)
+        }
+
+        func startNormalClient(cols: Int, rows: Int) throws -> (proc: Process, pipe: Pipe) {
+            let ptyHelper = Process()
+            ptyHelper.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            ptyHelper.arguments = [
+                "-c",
+                """
+                import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+                wrapper, session, cols, rows = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+                master, slave = pty.openpty()
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+                env = os.environ.copy()
+                env['TERM'] = 'xterm-256color'
+                env.pop('TMUX', None)
+                env.pop('TMUX_PANE', None)
+                def setup():
+                    os.setsid()
+                    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+                proc = subprocess.Popen([wrapper, 'attach-session', '-t', session], stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=setup, close_fds=True)
+                os.close(slave)
+                def handle_term(*_):
+                    proc.terminate()
+                    sys.exit(0)
+                signal.signal(signal.SIGTERM, handle_term)
+                while True:
+                    r, _, _ = select.select([master, sys.stdin.fileno()], [], [], 0.2)
+                    if master in r:
+                        try:
+                            if not os.read(master, 4096):
+                                break
+                        except OSError:
+                            break
+                    if sys.stdin.fileno() in r:
+                        line = sys.stdin.readline()
+                        if not line:
+                            break
+                        parts = line.strip().split()
+                        if len(parts) == 2:
+                            c, rw = int(parts[0]), int(parts[1])
+                            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rw, c, 0, 0))
+                    if proc.poll() is not None:
+                        break
+                proc.terminate()
+                os.close(master)
+                """,
+                wrapperPath,
+                "r15b",
+                "\(cols)",
+                "\(rows)",
+            ]
+            let cmdPipe = Pipe()
+            ptyHelper.standardInput = cmdPipe
+            ptyHelper.standardOutput = Pipe()
+            ptyHelper.standardError = Pipe()
+            try ptyHelper.run()
+            return (ptyHelper, cmdPipe)
+        }
+
+        func controlClientPIDs() throws -> [pid_t] {
+            let out = try runTmux(wrapperPath: wrapperPath, args: ["list-clients", "-F", "#{client_pid} #{client_control_mode}"])
+            return out.split(whereSeparator: \.isNewline).compactMap { line in
+                let parts = line.split(separator: " ")
+                guard parts.count == 2, parts[1] == "1", let pid = Int32(parts[0]) else { return nil }
+                return pid
+            }
+        }
+
+        func killAllControlClients() throws {
+            for pid in try controlClientPIDs() where pid > 1 {
+                kill(pid, SIGKILL)
+            }
+        }
+
+        func userHooks() throws -> String {
+            try runTmux(wrapperPath: wrapperPath, args: ["show-hooks", "-t", "r15b"])
+        }
+
+        let w0ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b:w0", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let p0ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b:w0", "#{pane_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let w1ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b:w1", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let p1ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b:w1", "#{pane_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func stopNormalClient(_ proc: Process, pipe: Pipe) async {
+            try? pipe.fileHandleForWriting.close()
+            if proc.isRunning {
+                proc.terminate()
+                for _ in 0 ..< 20 {
+                    if !proc.isRunning { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                if proc.isRunning, proc.processIdentifier > 1 {
+                    kill(proc.processIdentifier, SIGKILL)
+                }
+            }
+        }
+
+        let mainClient = try startNormalClient(cols: 200, rows: 50)
+        defer {
+            try? mainClient.pipe.fileHandleForWriting.close()
+            if mainClient.proc.isRunning, mainClient.proc.processIdentifier > 1 {
+                kill(mainClient.proc.processIdentifier, SIGKILL)
+            }
+        }
+
+        var normalReady = false
+        for _ in 0 ..< 80 {
+            if (try? windowDims(w0ID).width) == 200 {
+                normalReady = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(normalReady, "normal PTY client did not size w0 to 200")
+
+        // Round 1 and Round 2: consecutive SIGKILLs on w0 must both restore window-size to unset and width to 200.
+        for round in 1 ... 2 {
+            let conn = TmuxCCConnection(
+                host: host,
+                session: "r15b",
+                controlDir: tempDir.path,
+                resizeThrottleMs: 0,
+                reconnectBackoffSchedule: [60.0]
+            )
+            try await conn.connect()
+            let _ = try await conn.subscribe(
+                paneID: p0ID,
+                hydrate: true,
+                initialViewport: (columns: 100, rows: 30),
+                onOutput: { _ in }
+            )
+
+            var resized = false
+            for _ in 0 ..< 80 {
+                if let d = try? windowDims(w0ID), d.width == 100, d.height == 30 {
+                    resized = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertTrue(resized, "round \(round): w0 did not resize to 100x30")
+            XCTAssertEqual(try windowSizeValue(w0ID), "manual", "round \(round): tmux sets window-size to manual on resize-window")
+
+            // Unrelated normal client attaching and getting SIGKILLed must NOT trigger restore.
+            let otherClient = try startNormalClient(cols: 150, rows: 40)
+            try? await Task.sleep(for: .milliseconds(250))
+            await stopNormalClient(otherClient.proc, pipe: otherClient.pipe)
+            try? await Task.sleep(for: .milliseconds(300))
+            let dimsAfterOther = try windowDims(w0ID)
+            XCTAssertEqual(dimsAfterOther.width, 100, "round \(round): unrelated client detach must not restore w0")
+
+            // SIGKILL control client directly without graceful disconnect().
+            let ccPIDs = try controlClientPIDs()
+            XCTAssertFalse(ccPIDs.isEmpty, "round \(round): expected active control client")
+            try killAllControlClients()
+
+            var restored = false
+            for _ in 0 ..< 80 {
+                if (try? windowSizeValue(w0ID)) == "", (try? windowDims(w0ID).width) == 200 {
+                    restored = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            let hooksAfter = try userHooks()
+            XCTAssertTrue(restored, "round \(round): w0 should restore after SIGKILL (got size=\(String(describing: try? windowSizeValue(w0ID))), dims=\(String(describing: try? windowDims(w0ID))))")
+            XCTAssertTrue(hooksAfter.contains("user-keep"), "round \(round): user client-detached[0] hook must remain, got: \(hooksAfter)")
+            XCTAssertFalse(hooksAfter.contains("nx_prior_window_size"), "round \(round): Nekox detach hook should clean itself up, got: \(hooksAfter)")
+
+            await conn.disconnect()
+        }
+
+        // After round 2, user resizing their terminal to 220x60 must resize w0 to 220.
+        try mainClient.pipe.fileHandleForWriting.write(contentsOf: Data("220 60\n".utf8))
+        var followedUserResize = false
+        for _ in 0 ..< 60 {
+            if (try? windowDims(w0ID).width) == 220 {
+                followedUserResize = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(followedUserResize, "w0 must follow user resize to 220 after two SIGKILL rounds (got \(String(describing: try? windowDims(w0ID))))")
+
+        // User originally had `window-size largest` on w1, resized via setWindowSize (non-subscribe path).
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["set-window-option", "-t", w1ID, "window-size", "largest"])
+        let connLargest = TmuxCCConnection(
+            host: host,
+            session: "r15b",
+            controlDir: tempDir.path,
+            resizeThrottleMs: 0,
+            reconnectBackoffSchedule: [60.0]
+        )
+        try await connLargest.connect()
+        let _ = try await connLargest.subscribe(paneID: p1ID, hydrate: false, onOutput: { _ in })
+        await connLargest.setWindowSize(windowID: w1ID, columns: 110, rows: 32)
+
+        var w1Resized = false
+        for _ in 0 ..< 80 {
+            if let d = try? windowDims(w1ID), d.width == 110, d.height == 32, (try? windowSizeValue(w1ID)) == "manual" {
+                w1Resized = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(w1Resized, "w1 did not resize to 110x32 via setWindowSize")
+
+        try killAllControlClients()
+        var w1Restored = false
+        for _ in 0 ..< 80 {
+            if (try? windowSizeValue(w1ID)) == "largest" {
+                w1Restored = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(w1Restored, "w1 must restore prior window-size 'largest' after SIGKILL (got \(String(describing: try? windowSizeValue(w1ID))))")
+        let w1Marker = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", w1ID, "#{@nx_prior_window_size}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(w1Marker, "", "@nx_prior_window_size marker should be cleared after hook restore")
+        await connLargest.disconnect()
+        await stopNormalClient(mainClient.proc, pipe: mainClient.pipe)
+    }
+
+    // R15b Req 1, 3, 5, 6: overlapping connections share original prior option, closed window does not block restore, and unsupported hooks avoid manual sizing.
+    func testControlModeDetachHookMultiConnectionClosedWindowAndUnsupportedFallback() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r15b2", local: true, tmuxBin: wrapperPath)
+
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r15b2", "-n", "w0", "-x", "200", "-y", "50", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-d", "-t", "r15b2", "-n", "w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-d", "-t", "r15b2", "-n", "w2", "/bin/cat"])
+
+        let w0ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b2:w0", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let p0ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b2:w0", "#{pane_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let w1ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b2:w1", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let p1ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b2:w1", "#{pane_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let w2ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b2:w2", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let p2ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b2:w2", "#{pane_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func windowSizeValue(_ windowID: String) throws -> String {
+            try runTmux(
+                wrapperPath: wrapperPath,
+                args: ["show-window-options", "-v", "-t", windowID, "window-size"]
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func windowWidth(_ windowID: String) throws -> Int {
+            let out = try runTmux(
+                wrapperPath: wrapperPath,
+                args: ["display-message", "-p", "-t", windowID, "#{window_width}"]
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            return Int(out) ?? -1
+        }
+
+        func controlClientPIDs() throws -> [pid_t] {
+            let out = try runTmux(wrapperPath: wrapperPath, args: ["list-clients", "-F", "#{client_pid} #{client_control_mode}"])
+            return out.split(whereSeparator: \.isNewline).compactMap { line in
+                let parts = line.split(separator: " ")
+                guard parts.count == 2, parts[1] == "1", let pid = Int32(parts[0]) else { return nil }
+                return pid
+            }
+        }
+
+        // 1. Two overlapping connections on w0 (originally `largest`) must use distinct hooks and both remember `largest`.
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["set-window-option", "-t", w0ID, "window-size", "largest"])
+
+        let connA = TmuxCCConnection(host: host, session: "r15b2", controlDir: tempDir.path, resizeThrottleMs: 0, reconnectBackoffSchedule: [60.0])
+        try await connA.connect()
+        let pidsAfterA = Set(try controlClientPIDs())
+        let _ = try await connA.subscribe(paneID: p0ID, hydrate: false, onOutput: { _ in })
+        await connA.setWindowSize(windowID: w0ID, columns: 100, rows: 30)
+        for _ in 0 ..< 80 {
+            if (try? windowWidth(w0ID)) == 100, (try? windowSizeValue(w0ID)) == "manual" { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(try windowWidth(w0ID), 100)
+        XCTAssertEqual(try windowSizeValue(w0ID), "manual")
+
+        let connB = TmuxCCConnection(host: host, session: "r15b2", controlDir: tempDir.path, resizeThrottleMs: 0, reconnectBackoffSchedule: [60.0])
+        try await connB.connect()
+        let pidsAfterB = Set(try controlClientPIDs())
+        let pidB = try XCTUnwrap(pidsAfterB.subtracting(pidsAfterA).first)
+        let pidA = try XCTUnwrap(pidsAfterA.first)
+
+        let idxA = await connA.testDetachHookIndex()
+        let idxB = await connB.testDetachHookIndex()
+        XCTAssertNotNil(idxA)
+        XCTAssertNotNil(idxB)
+        XCTAssertNotEqual(idxA, idxB, "overlapping connections must allocate distinct client-detached hook indices")
+
+        let _ = try await connB.subscribe(paneID: p0ID, hydrate: false, onOutput: { _ in })
+        await connB.setWindowSize(windowID: w0ID, columns: 110, rows: 32)
+        for _ in 0 ..< 80 {
+            if (try? windowWidth(w0ID)) == 110 { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(try windowWidth(w0ID), 110)
+
+        let hooksBoth = try runTmux(wrapperPath: wrapperPath, args: ["show-hooks", "-t", "r15b2"])
+        XCTAssertTrue(hooksBoth.contains("client-detached[\(idxA!)]"))
+        XCTAssertTrue(hooksBoth.contains("client-detached[\(idxB!)]"))
+
+        // SIGKILL A first, then SIGKILL B -> B's hook must restore `largest` (not `manual`)!
+        kill(pidA, SIGKILL)
+        try? await Task.sleep(for: .milliseconds(300))
+        kill(pidB, SIGKILL)
+        var w0Restored = false
+        for _ in 0 ..< 80 {
+            if (try? windowSizeValue(w0ID)) == "largest" {
+                w0Restored = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(w0Restored, "second connection must restore original 'largest' rather than first connection's 'manual', got: \(String(describing: try? windowSizeValue(w0ID)))")
+        let hooksAfterBoth = try runTmux(wrapperPath: wrapperPath, args: ["show-hooks", "-t", "r15b2"])
+        XCTAssertFalse(hooksAfterBoth.contains("client-detached[\(idxA!)]"))
+        XCTAssertFalse(hooksAfterBoth.contains("client-detached[\(idxB!)]"))
+        let w0Marker = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", w0ID, "#{@nx_prior_window_size}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(w0Marker, "")
+        await connA.disconnect()
+        await connB.disconnect()
+
+        // 2. Closed window before detach hook fires must NOT prevent restoring remaining windows or cleaning up the hook.
+        let connClosed = TmuxCCConnection(host: host, session: "r15b2", controlDir: tempDir.path, resizeThrottleMs: 0, reconnectBackoffSchedule: [60.0])
+        try await connClosed.connect()
+        let _ = try await connClosed.subscribe(paneID: p1ID, hydrate: false, onOutput: { _ in })
+        let _ = try await connClosed.subscribe(paneID: p2ID, hydrate: false, onOutput: { _ in })
+        await connClosed.setWindowSize(windowID: w1ID, columns: 105, rows: 30)
+        await connClosed.setWindowSize(windowID: w2ID, columns: 106, rows: 30)
+        for _ in 0 ..< 80 {
+            if (try? windowWidth(w1ID)) == 105, (try? windowWidth(w2ID)) == 106 { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(try windowSizeValue(w1ID), "manual")
+        XCTAssertEqual(try windowSizeValue(w2ID), "manual")
+        let closedIdxRaw = await connClosed.testDetachHookIndex()
+        let closedIdx = try XCTUnwrap(closedIdxRaw)
+
+        // Kill w1 AND immediately SIGKILL control client so hook fires while w1 may still be referenced.
+        let closedPIDs = try controlClientPIDs()
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["kill-window", "-t", w1ID])
+        for pid in closedPIDs where pid > 1 {
+            kill(pid, SIGKILL)
+        }
+        var w2Restored = false
+        for _ in 0 ..< 80 {
+            if (try? windowSizeValue(w2ID)) == "" {
+                w2Restored = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(w2Restored, "w2 must restore even after w1 was closed before detach hook fired")
+        let hooksAfterClosed = try runTmux(wrapperPath: wrapperPath, args: ["show-hooks", "-t", "r15b2"])
+        XCTAssertFalse(hooksAfterClosed.contains("client-detached[\(closedIdx)]"), "hook must self-clean even when a window disappeared")
+        await connClosed.disconnect()
+
+        // Also directly test buildDetachHookCommand when a nonexistent window precedes a live window.
+        let sid = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15b2", "#{session_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["resize-window", "-t", w2ID, "-x", "101", "-y", "31"])
+        XCTAssertEqual(try windowSizeValue(w2ID), "manual")
+        let directHook = TmuxCCConnection.buildDetachHookCommand(
+            sessionID: sid,
+            clientName: "direct-test-client",
+            hookIndex: 99_123,
+            managedWindows: [w1ID: "", w2ID: ""]
+        )
+        // Execute the exact inner restore command chain directly through tmux (mirroring hook firing with dead w1ID).
+        let restoreChain = [
+            TmuxCCConnection.buildRestoreWindowCommands(windowID: w1ID, priorOption: ""),
+            TmuxCCConnection.buildRestoreWindowCommands(windowID: w2ID, priorOption: ""),
+        ].joined(separator: " ; ")
+        XCTAssertTrue(directHook.contains("-q -u -t \(w1ID) window-size"))
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["run-shell", "true"])
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: wrapperPath)
+        proc.arguments = ["if-shell", "-F", "1", restoreChain]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        proc.environment = ShellRunner.envWithoutTMUX(ProcessInfo.processInfo.environment)
+        try proc.run()
+        proc.waitUntilExit()
+        XCTAssertEqual(try windowSizeValue(w2ID), "", "dead window before live window in restore chain must not abort restoring w2")
+
+        // 3. Unsupported hook fallback: do NOT send resize-window or leave window-size = manual.
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["resize-window", "-t", w2ID, "-x", "200", "-y", "50"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["set-window-option", "-u", "-t", w2ID, "window-size"])
+        let connFallback = TmuxCCConnection(host: host, session: "r15b2", controlDir: tempDir.path, resizeThrottleMs: 0, reconnectBackoffSchedule: [60.0])
+        await connFallback.testSetForceHookUnsupported(true)
+        try await connFallback.connect()
+        let supported = await connFallback.testWindowSizeHookSupported()
+        XCTAssertFalse(supported)
+        let _ = try await connFallback.subscribe(
+            paneID: p2ID,
+            hydrate: true,
+            initialViewport: (columns: 90, rows: 25),
+            onOutput: { _ in }
+        )
+        await connFallback.setWindowSize(windowID: w2ID, columns: 90, rows: 25)
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(try windowSizeValue(w2ID), "", "unsupported hook fallback must not set window-size to manual")
+        XCTAssertNotEqual(try windowWidth(w2ID), 90, "unsupported hook fallback must not resize window")
+        await connFallback.disconnect()
+    }
 }
