@@ -649,7 +649,6 @@ public struct AgentRowView: View {
             ? (item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel)
             : Self.compactPaneTag(for: item, includeHost: includeHost && projected.depth == 0)
         let raised = isRaisedGlass
-        // A window that Nekox never saw has no name, only its task.
         let title = [item.displayName, item.pane.windowName, projected.record?.headline ?? "", item.pane.paneID].first { !$0.isEmpty } ?? ""
 
         HStack(spacing: 8.5) {

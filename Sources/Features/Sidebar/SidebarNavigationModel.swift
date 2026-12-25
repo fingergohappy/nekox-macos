@@ -232,7 +232,7 @@ public final class SidebarNavigationModel {
         return moveToIndex(prevIdx)
     }
 
-    /// Goes to the next or previous window, past hosts, sessions and closed windows.
+    /// Goes to the next or previous window, past hosts and sessions.
     /// A pinned window has a second row further down. That one is not a stop.
     @discardableResult
     public func moveToAgent(forward: Bool) -> SidebarNavigationCommand {
