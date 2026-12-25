@@ -731,54 +731,63 @@ public struct SidebarView: View {
                 ) {
                     onFilterChange(.all)
                 }
-                statusFilterTab(
-                    label: L10n.s("待确认", "Confirm"),
-                    key: "b",
-                    symbol: "exclamationmark.circle",
-                    showsLabel: showsLabel,
-                    active: isWaitingActive,
-                    accent: palette.stateDanger.swiftUIColor,
-                    count: waitingCount,
-                    emphasizeAccent: waitingCount > 0
-                ) {
-                    onFilterChange(.waiting)
+                if isWaitingActive || waitingCount > 0 {
+                    statusFilterTab(
+                        label: L10n.s("待确认", "Confirm"),
+                        key: "b",
+                        symbol: "exclamationmark.circle",
+                        showsLabel: showsLabel,
+                        active: isWaitingActive,
+                        accent: palette.stateDanger.swiftUIColor,
+                        count: waitingCount,
+                        emphasizeAccent: waitingCount > 0
+                    ) {
+                        onFilterChange(.waiting)
+                    }
                 }
-                statusFilterTab(
-                    label: L10n.s("未读", "Unread"),
-                    key: "",
-                    symbol: "checkmark.circle",
-                    showsLabel: showsLabel,
-                    active: isUnreadActive,
-                    accent: palette.stateDone.swiftUIColor,
-                    count: unreadCount,
-                    emphasizeAccent: false
-                ) {
-                    onFilterChange(.unread)
+                if isUnreadActive || unreadCount > 0 {
+                    statusFilterTab(
+                        label: L10n.s("未读", "Unread"),
+                        key: "",
+                        symbol: "checkmark.circle",
+                        showsLabel: showsLabel,
+                        active: isUnreadActive,
+                        accent: palette.stateDone.swiftUIColor,
+                        count: unreadCount,
+                        emphasizeAccent: false
+                    ) {
+                        onFilterChange(.unread)
+                    }
                 }
-                statusFilterTab(
-                    label: L10n.s("运行", "Working"),
-                    key: "w",
-                    symbol: "bolt",
-                    showsLabel: showsLabel,
-                    active: isWorkingActive,
-                    accent: palette.stateRunning.swiftUIColor,
-                    count: workingCount,
-                    emphasizeAccent: false
-                ) {
-                    onFilterChange(.running)
+                if isWorkingActive || workingCount > 0 {
+                    statusFilterTab(
+                        label: L10n.s("运行", "Working"),
+                        key: "w",
+                        symbol: "bolt",
+                        showsLabel: showsLabel,
+                        active: isWorkingActive,
+                        accent: palette.stateRunning.swiftUIColor,
+                        count: workingCount,
+                        emphasizeAccent: false
+                    ) {
+                        onFilterChange(.running)
+                    }
                 }
-                statusFilterTab(
-                    label: L10n.s("空闲", "Idle"),
-                    key: "i",
-                    symbol: "moon",
-                    showsLabel: showsLabel,
-                    active: isIdleActive,
-                    accent: idleAccent,
-                    count: idleCount,
-                    emphasizeAccent: false
-                ) {
-                    onFilterChange(.idle)
+                if isIdleActive || idleCount > 0 {
+                    statusFilterTab(
+                        label: L10n.s("空闲", "Idle"),
+                        key: "i",
+                        symbol: "moon",
+                        showsLabel: showsLabel,
+                        active: isIdleActive,
+                        accent: idleAccent,
+                        count: idleCount,
+                        emphasizeAccent: false
+                    ) {
+                        onFilterChange(.idle)
+                    }
                 }
+                Spacer(minLength: 0)
             }
         }
         return VStack(spacing: 0) {
@@ -789,6 +798,7 @@ public struct SidebarView: View {
             }
             .padding(.bottom, 4)
             .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: statusKey)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: [waitingCount, unreadCount, workingCount, idleCount].map { $0 > 0 })
 
             Rectangle()
                 .fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.08))
@@ -796,7 +806,7 @@ public struct SidebarView: View {
         }
     }
 
-    /// An icon and a number. Only the active one has room for its name, in the narrowest sidebar too.
+    /// An icon and a number, there only while something has this status. Only the active one has room for its name, in the narrowest sidebar too.
     private func statusFilterTab(
         label: String,
         key: String,
@@ -831,7 +841,7 @@ public struct SidebarView: View {
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, active ? 6 : 1)
-            .frame(maxWidth: active ? nil : .infinity)
+            .frame(maxWidth: active ? nil : 52)
             .frame(height: 24)
             .contentShape(Rectangle())
             .background {
