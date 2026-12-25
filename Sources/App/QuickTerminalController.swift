@@ -5,6 +5,8 @@ import SwiftUI
 /// Borderless windows don't take the keyboard by default.
 final class QuickTerminalPanel: NSPanel {
     var onKeyEquivalent: ((NSEvent) -> Bool)?
+    /// For what neither the panel nor the terminal took.
+    var onOtherKeyEquivalent: ((NSEvent) -> Bool)?
 
     /// Off in tests: even off screen the panel would take what the user types in another app.
     var takesKeyboard = true
@@ -12,7 +14,7 @@ final class QuickTerminalPanel: NSPanel {
     override var canBecomeKey: Bool { takesKeyboard }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        super.performKeyEquivalent(with: event) || onKeyEquivalent?(event) ?? false
+        onKeyEquivalent?(event) == true || super.performKeyEquivalent(with: event) || onOtherKeyEquivalent?(event) == true
     }
 }
 
@@ -32,7 +34,9 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
 
     private let makeSlot: () -> any SurfaceSlotHandle
     private let theme: ThemeRegistry
-    var shortcuts: ShortcutRegistry
+    var shortcuts: ShortcutRegistry {
+        didSet { applyTheme() }
+    }
     /// Not the folder: many shells never report it, and the prompt shows it anyway.
     var hostName: () -> String = { "" }
 
@@ -44,6 +48,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     private let card = NSView()
     private var footer: NSHostingView<QuickTerminalFooter>?
     private weak var previousKeyWindow: NSWindow?
+    private var slideCount = 0
     /// The screen to use, whole and without menu bar and Dock.
     var place: () -> (frame: NSRect, visibleFrame: NSRect)? = {
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -60,7 +65,6 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         super.init()
 
         for window in [shade, panel] {
-            window.level = .statusBar
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
@@ -68,6 +72,8 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
             window.hasShadow = false
             window.animationBehavior = .none
         }
+        shade.level = .statusBar
+        panel.level = NSWindow.Level(NSWindow.Level.statusBar.rawValue + 1)
         shade.backgroundColor = .black.withAlphaComponent(0.45)
         let shadeView = QuickTerminalShade()
         shadeView.onClick = { [weak self] in self?.hide() }
@@ -77,6 +83,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         panel.title = L10n.s("临时终端", "Quick Terminal")
         panel.delegate = self
         panel.onKeyEquivalent = { [weak self] event in self?.handleKeyEquivalent(event) ?? false }
+        panel.onOtherKeyEquivalent = { [weak self] event in self?.keepFromMenu(event) ?? false }
         card.wantsLayer = true
         card.layer?.cornerRadius = 14
         card.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
@@ -101,8 +108,6 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         guard !isShown, let screen = place() else { return }
         isShown = true
         if NSApp.keyWindow !== panel { previousKeyWindow = NSApp.keyWindow }
-        for window in [shade, panel] { window.appearance = theme.preferredNSAppearance }
-        card.layer?.backgroundColor = theme.activePalette.bgTerminal.nsColor.cgColor
         shade.setFrame(screen.frame, display: false)
         panel.setFrame(Self.frame(in: screen.visibleFrame), display: false)
 
@@ -122,12 +127,12 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     func hide(restoringFocus: Bool = true) {
         guard isShown else { return }
         isShown = false
+        // Right away: what the user types next is not for this shell.
+        if restoringFocus, NSApp.isActive { previousKeyWindow?.makeKey() }
         slide(to: panel.frame.height, shadeAlpha: 0) { [weak self] in
-            guard let self, !self.isShown else { return }
-            self.shade.orderOut(nil)
-            self.panel.orderOut(nil)
-            self.slot?.setVisible(false)
-            if restoringFocus, NSApp.isActive { self.previousKeyWindow?.makeKey() }
+            self?.shade.orderOut(nil)
+            self?.panel.orderOut(nil)
+            self?.slot?.setVisible(false)
         }
     }
 
@@ -138,14 +143,25 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         dropSlot()
     }
 
+    func applyTheme() {
+        for window in [shade, panel] { window.appearance = theme.preferredNSAppearance }
+        card.layer?.backgroundColor = theme.activePalette.bgTerminal.nsColor.cgColor
+        if footer != nil { refreshFooter() }
+    }
+
+    /// Only the latest slide calls its completion.
     private func slide(to y: CGFloat, shadeAlpha: CGFloat, completion: @escaping @MainActor () -> Void) {
+        slideCount += 1
+        let count = slideCount
         NSAnimationContext.runAnimationGroup { context in
             context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : Self.duration
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             card.animator().setFrameOrigin(NSPoint(x: 0, y: y))
             shade.animator().alphaValue = shadeAlpha
-        } completionHandler: {
-            MainActor.assumeIsolated(completion)
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.slideCount == count { completion() }
+            }
         }
     }
 
@@ -165,10 +181,12 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
             do {
                 try slot.start()
             } catch {
-                slot.terminate()
+                // The next use tries again.
+                dropSlot()
             }
         }
         refreshFooter()
+        applyTheme()
     }
 
     private func dropSlot() {
@@ -196,7 +214,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         footer = host
     }
 
-    /// The menu belongs to the main window, so only what makes sense here gets through to it.
+    /// What the panel does itself, before the terminal gets the key.
     func handleKeyEquivalent(_ event: NSEvent) -> Bool {
         guard let pressed = KeyShortcut.from(event: event) else { return false }
         if pressed == shortcuts.binding(for: .quickTerminal) {
@@ -205,13 +223,30 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
             slot?.scrollPage(up: true)
         } else if pressed == shortcuts.binding(for: .pageDown) {
             slot?.scrollPage(up: false)
-        } else if !pressed.command {
-            return false
-        } else {
-            let editing = [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_A].map(UInt16.init)
-            if editing.contains(pressed.keyCode) { return false }
+        } else if pressed.modifierFlags == .command, let action = Self.editing[Int(pressed.keyCode)] {
+            // Not through the Edit menu, which another app may have in place of ours.
+            panel.firstResponder?.tryToPerform(action, with: nil)
+        } else if pressed.command, [kVK_ANSI_W, kVK_ANSI_Q].contains(Int(pressed.keyCode)) {
             // Quitting from here would take the main window along.
-            if [kVK_ANSI_W, kVK_ANSI_Q].map(UInt16.init).contains(pressed.keyCode) { hide() }
+            hide()
+        } else {
+            return false
+        }
+        return true
+    }
+
+    private static let editing: [Int: Selector] = [
+        kVK_ANSI_C: #selector(NSText.copy(_:)),
+        kVK_ANSI_V: #selector(NSText.paste(_:)),
+        kVK_ANSI_X: #selector(NSText.cut(_:)),
+        kVK_ANSI_A: #selector(NSText.selectAll(_:)),
+    ]
+
+    /// The menu belongs to the main window, so no key gets through to it. The shell takes those without ⌘.
+    private func keepFromMenu(_ event: NSEvent) -> Bool {
+        guard let pressed = KeyShortcut.from(event: event) else { return false }
+        if !pressed.command, let view = panel.firstResponder as? NSView, view.isDescendant(of: card) {
+            view.keyDown(with: event)
         }
         return true
     }

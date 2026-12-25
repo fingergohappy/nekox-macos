@@ -126,10 +126,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     private var sidebarWidthPersistTask: Task<Void, Never>?
     private var didShutdown = false
-    private(set) lazy var quickTerminal = QuickTerminalController(
-        theme: themeRegistry, shortcuts: ShortcutRegistry(configMap: appState.config.shortcuts)
-    ) { [terminalController] in
-        LocalTerminalSlot(controller: terminalController)
+    private var loadedQuickTerminal: QuickTerminalController?
+    var quickTerminal: QuickTerminalController {
+        if let loadedQuickTerminal { return loadedQuickTerminal }
+        let controller = QuickTerminalController(
+            theme: themeRegistry, shortcuts: ShortcutRegistry(configMap: appState.config.shortcuts)
+        ) { [terminalController] in
+            LocalTerminalSlot(controller: terminalController)
+        }
+        controller.hostName = { [weak self] in self?.appState.resolveLocalAxonHostID() ?? "" }
+        loadedQuickTerminal = controller
+        return controller
     }
     private var quickTerminalHotKey: GlobalHotKey?
     private var isProgrammaticResize = false
@@ -703,10 +710,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let registry = ShortcutRegistry(configMap: appState.config.shortcuts)
         let shortcut = registry.binding(for: .quickTerminal)
         quickTerminal.shortcuts = registry
-        quickTerminal.hostName = { [weak self] in self?.appState.resolveLocalAxonHostID() ?? "" }
         let hotKey = quickTerminalHotKey ?? GlobalHotKey { [weak self] in self?.quickTerminal.toggle() }
         quickTerminalHotKey = hotKey
-        guard !hotKey.register(shortcut) else { return }
+        let isNew = hotKey.shortcut != shortcut
+        if hotKey.isRegistered, !isNew { return }
+        // Every change of the settings gets here, but one note is enough.
+        guard !hotKey.register(shortcut), isNew else { return }
         showNote(
             title: L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
             body: L10n.s("临时终端可以在设置里换一个快捷键", "Choose another shortcut for the quick terminal in the settings")
@@ -1329,6 +1338,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         terminalController.setTheme(themeRegistry.terminalTheme)
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
+        loadedQuickTerminal?.applyTheme()
         renderActiveOverlay()
         refreshSidebar()
         settingsViewModel?.sync(config: appState.config, activeSelection: themeRegistry.selection)
@@ -1425,7 +1435,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.cancelPendingPreview()
         desktopPresenceReporter.stopAndRevoke()
         quickTerminalHotKey?.unregister()
-        if quickTerminalHotKey != nil { quickTerminal.shutdown() }
+        loadedQuickTerminal?.shutdown()
         quickTerminalHotKey = nil
         stageViewController.terminateAll()
         let ccManager = ccSessionManager
@@ -3918,6 +3928,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
                 window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
                 self.stageViewController.applyTheme()
+                self.loadedQuickTerminal?.applyTheme()
                 self.refreshSidebar()
                 self.onPaletteDidChange?(self.themeRegistry.activePalette)
             }

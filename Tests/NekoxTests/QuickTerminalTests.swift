@@ -1,10 +1,21 @@
 import AppKit
 import Carbon.HIToolbox
+import GhosttyTerminal
 @testable import Nekox
 import XCTest
 
 @MainActor
 final class QuickTerminalTests: XCTestCase {
+    private final class KeyView: NSView {
+        var log: [String] = []
+        override var acceptsFirstResponder: Bool { true }
+        override func keyDown(with event: NSEvent) { log.append("key \(event.keyCode)") }
+        @objc func copy(_: Any?) { log.append("copy") }
+        @objc func paste(_: Any?) { log.append("paste") }
+    }
+
+    private struct StartError: Error {}
+
     private final class FakeSlot: SurfaceSlotHandle {
         let id = UUID()
         let kind = TerminalBackendKind.localNative
@@ -12,7 +23,9 @@ final class QuickTerminalTests: XCTestCase {
         var workingDirectory: String? = "/tmp"
         var isRunning = false
         var isLoading = false
-        let nsView: NSView? = NSView()
+        let keys = KeyView()
+        var nsView: NSView? { keys }
+        var fails = false
         var onTitleChange: ((String) -> Void)?
         var onWorkingDirectoryChange: ((String) -> Void)?
         var onFocusChange: ((Bool) -> Void)?
@@ -21,20 +34,27 @@ final class QuickTerminalTests: XCTestCase {
         var onHoverLinkChange: ((String?) -> Void)?
         var visible: Bool?
         var pages: [Bool] = []
-        func start() { isRunning = true }
+        func start() throws {
+            if fails { throw StartError() }
+            isRunning = true
+        }
         func setVisible(_ visible: Bool) { self.visible = visible }
         func fitToSize() {}
-        func focus(in _: NSWindow?) {}
+        func focus(in window: NSWindow?) { window?.makeFirstResponder(keys) }
         func sendInput(_: Data) {}
         func scrollPage(up: Bool) { pages.append(up) }
         func terminate() { isRunning = false }
     }
 
     private var slots: [FakeSlot] = []
+    private var nextStartFails = false
+    private let theme = ThemeRegistry()
 
     private func makeController(_ shortcuts: ShortcutRegistry = .empty) -> QuickTerminalController {
-        let controller = QuickTerminalController(theme: ThemeRegistry(), shortcuts: shortcuts) { [unowned self] in
+        let controller = QuickTerminalController(theme: theme, shortcuts: shortcuts) { [unowned self] in
             let slot = FakeSlot()
+            slot.fails = nextStartFails
+            nextStartFails = false
             slots.append(slot)
             return slot
         }
@@ -85,19 +105,59 @@ final class QuickTerminalTests: XCTestCase {
     func testKeysOfTheMainWindowDoNotReachIt() throws {
         let controller = makeController(ShortcutRegistry(configMap: ["page_up": "cmd+i"]))
         defer { controller.shutdown() }
+        // True also for keys it only swallows: anything else goes on to the menu.
+        func take(_ code: Int, _ flags: NSEvent.ModifierFlags) throws -> Bool {
+            controller.panel.performKeyEquivalent(with: try press(code, flags))
+        }
         controller.show()
-        XCTAssertTrue(controller.handleKeyEquivalent(try press(kVK_ANSI_I, .command)))
-        XCTAssertTrue(controller.handleKeyEquivalent(try press(kVK_ANSI_D, .command)))
+        XCTAssertTrue(try take(kVK_ANSI_I, .command))
+        XCTAssertTrue(try take(kVK_ANSI_D, .command))
         XCTAssertEqual(slots[0].pages, [true, false])
-        XCTAssertTrue(controller.handleKeyEquivalent(try press(kVK_ANSI_T, .command)))
-        XCTAssertFalse(controller.handleKeyEquivalent(try press(kVK_ANSI_V, .command)), "the Edit menu pastes")
-        XCTAssertFalse(controller.handleKeyEquivalent(try press(kVK_ANSI_C, .control)))
+        XCTAssertTrue(try take(kVK_ANSI_T, .command))
+        XCTAssertTrue(try take(kVK_ANSI_V, [.command, .shift]))
+        XCTAssertEqual(slots[0].keys.log, [])
+        XCTAssertTrue(try take(kVK_ANSI_C, .command))
+        XCTAssertTrue(try take(kVK_ANSI_V, .command))
+        XCTAssertEqual(slots[0].keys.log, ["copy", "paste"], "without the Edit menu")
+        slots[0].keys.log = []
+        XCTAssertTrue(try take(kVK_ANSI_L, .option))
+        XCTAssertTrue(try take(kVK_ANSI_V, [.control, .option]))
+        XCTAssertTrue(try take(kVK_ANSI_C, .control))
+        XCTAssertEqual(slots[0].keys.log, ["key \(kVK_ANSI_L)", "key \(kVK_ANSI_V)", "key \(kVK_ANSI_C)"])
+        XCTAssertFalse(try take(kVK_ANSI_L, []), "typing takes the usual way")
         XCTAssertTrue(controller.isShown)
-        XCTAssertTrue(controller.handleKeyEquivalent(try press(kVK_ANSI_Q, .command)))
+        XCTAssertTrue(try take(kVK_ANSI_Q, .command))
         XCTAssertFalse(controller.isShown, "hides instead of quitting Nekox")
         controller.show()
-        XCTAssertTrue(controller.handleKeyEquivalent(try press(kVK_Space, .option)))
+        XCTAssertTrue(try take(kVK_Space, .option))
         XCTAssertFalse(controller.isShown)
+    }
+
+    func testAShellThatDoesNotStartIsTriedAgain() {
+        let controller = makeController()
+        defer { controller.shutdown() }
+        nextStartFails = true
+        controller.show()
+        XCTAssertNil(controller.slot)
+        XCTAssertNil(slots[0].keys.superview)
+        controller.hide()
+        controller.show()
+        XCTAssertEqual(slots.count, 2)
+        XCTAssertTrue(slots[1].isRunning)
+    }
+
+    func testTheThemeChangesWhileItIsOpen() throws {
+        let controller = makeController()
+        defer { controller.shutdown() }
+        let terminal = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration, theme: theme.terminalTheme)
+        for preset in [ThemePresets.crispDark, ThemePresets.crispLight] {
+            theme.setSelection(.preset(preset.id), isPreview: false, applyingTo: terminal)
+            controller.isShown ? controller.applyTheme() : controller.show()
+            let card = try XCTUnwrap(controller.panel.contentView?.subviews.first)
+            XCTAssertEqual(card.layer?.backgroundColor, theme.activePalette.bgTerminal.nsColor.cgColor)
+            XCTAssertEqual(controller.panel.appearance?.name, theme.preferredNSAppearance?.name)
+        }
+        XCTAssertGreaterThan(controller.panel.level.rawValue, controller.shade.level.rawValue)
     }
 
     func testShortcut() {
