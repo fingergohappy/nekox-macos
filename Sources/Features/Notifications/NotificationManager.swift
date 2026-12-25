@@ -373,6 +373,11 @@ public final class NotificationManager {
         return (event, delivered, status)
     }
 
+    /// With the app in front, its own toast is enough.
+    static func shouldPostToSystem(events: [NotificationEvent], isAppActive: Bool) -> Bool {
+        !events.isEmpty && !isAppActive
+    }
+
     @discardableResult
     public func processSnapshots(
         _ snapshots: [HostSnapshot],
@@ -447,7 +452,9 @@ public final class NotificationManager {
             offlineHostIDs: offlineHostIDs
         )
 
-        guard Self.canUseSystemNotificationCenter(), !events.isEmpty else {
+        guard Self.shouldPostToSystem(events: events, isAppActive: isAppActive),
+              Self.canUseSystemNotificationCenter()
+        else {
             return events
         }
 

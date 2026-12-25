@@ -702,6 +702,7 @@ private final class NotificationToastView: NSView {
     private var dismissTask: Task<Void, Never>?
     private var animationGeneration: UInt64 = 0
     private var currentEvent: NotificationEvent?
+    var onDismissed: (() -> Void)?
     var onClick: ((String) -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -890,6 +891,7 @@ private final class NotificationToastView: NSView {
             isHidden = true
             alphaValue = 1.0
             layer?.opacity = 1.0
+            onDismissed?()
             return
         }
 
@@ -903,9 +905,12 @@ private final class NotificationToastView: NSView {
                 self.isHidden = true
                 self.alphaValue = 1.0
                 self.layer?.opacity = 1.0
+                self.onDismissed?()
             }
         })
     }
+
+    var titleForTesting: String { titleLabel.stringValue }
 
     @objc private func handleClose() {
         dismiss(animated: true)
@@ -1100,6 +1105,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let loadingOverlay = LoadingOverlayView()
     private let reconnectingPill = ReconnectingPillView()
     private let notificationToast = NotificationToastView()
+    private var queuedToasts: [NotificationEvent] = []
     private let hoverLinkPill = HoverLinkPillView()
     private let emptyPlaceholder = EmptyStagePlaceholderView()
     private let overlayHostView = NSView()
@@ -1459,8 +1465,35 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         refreshTabBar()
     }
 
+    /// Shows the events one after another. A newer event replaces a waiting one of the same pane.
+    public func queueNotificationToasts(_ events: [NotificationEvent]) {
+        guard isViewLoaded else { return }
+        for event in events {
+            queuedToasts.removeAll { $0.itemKey == event.itemKey }
+            queuedToasts.append(event)
+        }
+        showNextQueuedToastIfIdle()
+    }
+
+    private func showNextQueuedToastIfIdle() {
+        guard notificationToast.isHidden, !queuedToasts.isEmpty else { return }
+        let event = queuedToasts.removeFirst()
+        showNotificationToast(event, durationMs: queuedToasts.isEmpty ? 5500 : 3000)
+    }
+
+    var toastTitleForTesting: String? {
+        notificationToast.isHidden ? nil : notificationToast.titleForTesting
+    }
+
+    func dismissToastForTesting() {
+        notificationToast.dismiss(animated: false)
+    }
+
     public func showNotificationToast(_ event: NotificationEvent, durationMs: Int = 5500) {
         guard isViewLoaded else { return }
+        notificationToast.onDismissed = { [weak self] in
+            self?.showNextQueuedToastIfIdle()
+        }
         notificationToast.onClick = { [weak self] itemKey in
             self?.onNotificationToastClicked?(itemKey)
         }

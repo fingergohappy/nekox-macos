@@ -1200,6 +1200,22 @@ public final class AppState {
         return removed
     }
 
+    /// Removes the pane, session and host rules that hide `key`. Provider rules stay: they cover far more than one item.
+    @discardableResult
+    public func unhideCreatedItem(key: String, persist: Bool = true) -> [HiddenRule] {
+        guard let item = snapshots.lazy.flatMap(\.items).first(where: { $0.key == key }) else { return [] }
+        var removed: [HiddenRule] = []
+        while let rule = hiddenStore.matchingRule(for: item), rule.kind != .provider,
+              hiddenStore.removeRule(rule.kind, value: rule.value)
+        {
+            removed.append(rule)
+        }
+        if !removed.isEmpty && persist {
+            try? hiddenStore.save()
+        }
+        return removed
+    }
+
     public func clearAllHiddenRules(persist: Bool = true) throws {
         hiddenStore.clearAll()
         if persist {

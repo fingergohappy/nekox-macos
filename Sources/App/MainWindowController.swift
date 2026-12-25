@@ -351,7 +351,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 isAppActive: NSApp.isActive,
                 hideChildUnread: !self.appState.showChildAgents
             )
-            if let latestEvent = events.last {
+            if NSApp.isActive {
+                // No system notifications are sent in this case, so every event needs its own toast.
+                self.stageViewController.queueNotificationToasts(events)
+            } else if let latestEvent = events.last {
                 self.stageViewController.showNotificationToast(latestEvent)
             }
             if closedDeadTabs || axonLayoutChanged {
@@ -639,21 +642,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Sidebar item of the pane that has the focus in the active tab.
+    private var activeTabSelectionKey: String? {
+        guard let tab = tabPool.activeTab else { return nil }
+        if let focusedDocked = tab.focusedDockedSlot as? any TmuxSlotHandle {
+            return focusedDocked.target.key
+        }
+        guard tab.kind != .localNative else { return nil }
+        if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
+           let hostID = tab.item?.pane.hostID
+        {
+            return "\(hostID):\(focusedPaneID)"
+        }
+        return tab.itemKey
+    }
+
+    /// Hide rules match by name, so something just created can be hidden by an old rule. Show it, and say so.
+    private func revealCreatedItem(key: String) {
+        let removed = appState.unhideCreatedItem(key: key)
+        guard !removed.isEmpty else { return }
+        showNote(
+            title: L10n.s("已取消隐藏", "No longer hidden"),
+            body: removed.map(\.value).joined(separator: ", ")
+        )
+    }
+
+    private func showNote(title: String, body: String) {
+        stageViewController.showNotificationToast(
+            NotificationEvent(itemKey: "", title: title, body: body, reason: .unreadDone, paneID: ""),
+            durationMs: 3500
+        )
+    }
+
     private func syncSidebarSelectionToActiveTab() {
-        guard let tab = tabPool.activeTab else { return }
-        let targetKey: String? = {
-            if let focusedDocked = tab.focusedDockedSlot as? any TmuxSlotHandle {
-                return focusedDocked.target.key
-            }
-            guard tab.kind != .localNative else { return nil }
-            if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
-               let hostID = tab.item?.pane.hostID
-            {
-                return "\(hostID):\(focusedPaneID)"
-            }
-            return tab.itemKey
-        }()
-        guard let key = targetKey else { return }
+        guard let key = activeTabSelectionKey else { return }
         if sidebarNav.selectItem(key: key) {
             refreshSidebar()
         }
@@ -1536,6 +1558,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     await self.appState.refreshNow()
                 }
                 if stillActive {
+                    self.revealCreatedItem(key: createdKey)
                     if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true)
                         ?? self.appState.projection.allItems.first(where: { $0.key == createdKey })
                     {
@@ -2667,6 +2690,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     } else {
                         await self.appState.refreshNow()
                     }
+                    self.revealCreatedItem(key: createdKey)
                     if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true)
                         ?? self.appState.projection.allItems.first(where: { $0.key == createdKey })
                     {
@@ -2712,6 +2736,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     } else {
                         await self.appState.refreshNow()
                     }
+                    self.revealCreatedItem(key: createdKey)
                     if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true)
                         ?? self.appState.projection.allItems.first(where: { $0.key == createdKey })
                     {
@@ -3060,7 +3085,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .sidebarOpenSearch:
             openSearchPalette()
         case .sidebarHideOrUnhide:
+            let before = Set(appState.hiddenStore.listRules())
             handleSidebarCommand(sidebarNav.handleHideOrUnhide(appState: appState))
+            let added = appState.hiddenStore.listRules().filter { !before.contains($0) }
+            if !added.isEmpty {
+                showNote(
+                    title: L10n.s("已隐藏，按 u 撤销", "Hidden. Press u to undo"),
+                    body: added.map(\.value).joined(separator: ", ")
+                )
+            }
         case .sidebarUndoHide:
             handleSidebarCommand(sidebarNav.handleUndoHide(appState: appState))
         case .sidebarTogglePeekHidden:
@@ -3376,6 +3409,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func refreshSidebar() {
+        // Splitting moves the focus without selecting a row, and the row of a new pane can appear later.
+        // So follow the focused pane on every refresh, not only when the user switches panes.
+        if focusZone == .terminal, let key = activeTabSelectionKey {
+            sidebarNav.selectItem(key: key)
+        }
         let nextPalette = themeRegistry.activePalette
         if sidebarChromeState.palette != nextPalette {
             sidebarChromeState.palette = nextPalette

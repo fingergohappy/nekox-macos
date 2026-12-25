@@ -1099,6 +1099,122 @@ final class OverlayAndOpsTests: XCTestCase {
     }
 
     @MainActor
+    private func makeOfflineWindowController(hiddenStore: HiddenStore = HiddenStore(fileURL: nil), showBareShells: Bool = true) -> MainWindowController {
+        var config = NekoxConfig.defaults()
+        config.hosts = []
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        config.axonSocketPath = ""
+        config.axonURL = ""
+        config.showBareShells = showBareShells
+        return MainWindowController(config: config, hiddenStore: hiddenStore)
+    }
+
+    private func axonItem(_ paneID: String, session: String = "main", provider: AgentProvider = .claude) -> AgentItem {
+        AgentItem(
+            key: "h1:\(paneID)",
+            pane: PaneInfo(hostID: "h1", hostLabel: "h1", paneID: paneID, session: session, windowName: "win", cwd: "/tmp", backendKind: .native, windowID: "w1"),
+            provider: provider,
+            state: .idle,
+            displayName: paneID
+        )
+    }
+
+    // A new split starts as a bare shell without a sidebar row. The row appears once an agent runs in it.
+    @MainActor
+    func testSidebarFollowsFocusedSplitPaneWhoseRowAppearsLater() throws {
+        let wc = makeOfflineWindowController(showBareShells: false)
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        let host = HostConfig(id: "h1", label: "h1")
+        let window = AxonWindowSummary(
+            hostId: "h1", sessionId: "s1", windowId: "w1", windowIndex: 0, windowName: "win",
+            splitTree: AxonSplitTree(
+                root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p1"), second: .leaf(paneId: "p2")),
+                focusedPaneId: "p1"
+            ),
+            activePaneId: "p1"
+        )
+        func update(right: AgentProvider) {
+            let snap = HostSnapshot(host: host, online: true, items: [axonItem("p1"), axonItem("p2", provider: right)])
+            wc.appState.applyAxonUpdate(snapshots: [snap], windows: ["h1:w1": window])
+            wc.appState.onSnapshotsUpdated?(wc.appState.snapshots)
+        }
+        update(right: .shell)
+        let tab = wc.tabPool.commit(item: axonItem("p1"), activate: true)
+        update(right: .shell)
+        wc.focusTerminal()
+        XCTAssertEqual(tab.tmuxSplitTree?.paneCount, 2)
+
+        wc.focusSplit(direction: .right)
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p2")
+        XCTAssertNotEqual(wc.sidebarNav.selectedItem?.key, "h1:p2", "the shell has no row yet")
+        update(right: .claude)
+        XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p2")
+
+        wc.focusSplit(direction: .left)
+        XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p1")
+
+        // While the user moves through the sidebar, the selection is theirs.
+        wc.focusSidebar()
+        _ = wc.sidebarNav.selectItem(key: "h1:p2")
+        update(right: .claude)
+        XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p2")
+
+        // A new split takes the focus without going through focusSplit.
+        wc.focusTerminal()
+        wc.tabPool.focusTmuxPane(paneID: "p1", in: tab.id)
+        update(right: .claude)
+        XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p1")
+        wc.tabPool.focusTmuxPane(paneID: "p2", in: tab.id)
+        update(right: .claude)
+        XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p2")
+    }
+
+    @MainActor
+    func testCreatedItemIsUnhiddenButProviderRulesStay() throws {
+        var store = HiddenStore(fileURL: nil)
+        store.addRule(.session, value: "h1:ibnk")
+        store.addRule(.session, value: "h1:other")
+        store.addRule(.provider, value: AgentProvider.codex.rawValue)
+        let wc = makeOfflineWindowController(hiddenStore: store)
+        defer { wc.shutdown() }
+        let snap = HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: [
+            axonItem("p1", session: "ibnk"),
+            axonItem("p2", session: "main", provider: .codex),
+        ])
+        wc.appState.applyAxonUpdate(snapshots: [snap], windows: [:])
+        XCTAssertEqual(wc.appState.unhideCreatedItem(key: "h1:p1", persist: false), [HiddenRule(kind: .session, value: "h1:ibnk")])
+        XCTAssertFalse(wc.appState.hiddenStore.isSessionHidden("h1:ibnk"))
+        XCTAssertTrue(wc.appState.hiddenStore.isSessionHidden("h1:other"))
+        XCTAssertEqual(wc.appState.unhideCreatedItem(key: "h1:p2", persist: false), [])
+        XCTAssertEqual(wc.appState.unhideCreatedItem(key: "h1:missing", persist: false), [])
+    }
+
+    @MainActor
+    func testForegroundEventsUseQueuedToastsInsteadOfSystemNotifications() throws {
+        func event(_ key: String, _ title: String) -> NotificationEvent {
+            NotificationEvent(itemKey: key, title: title, body: "b", reason: .unreadDone, paneID: key)
+        }
+        XCTAssertFalse(NotificationManager.shouldPostToSystem(events: [event("a", "A")], isAppActive: true))
+        XCTAssertTrue(NotificationManager.shouldPostToSystem(events: [event("a", "A")], isAppActive: false))
+        XCTAssertFalse(NotificationManager.shouldPostToSystem(events: [], isAppActive: false))
+
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        let stage = wc.stageViewController
+        _ = stage.view
+        stage.queueNotificationToasts([event("a", "A"), event("b", "B1"), event("c", "C")])
+        stage.queueNotificationToasts([event("b", "B2")])
+        var shown: [String] = []
+        while let title = stage.toastTitleForTesting, shown.count < 10 {
+            shown.append(title)
+            stage.dismissToastForTesting()
+        }
+        XCTAssertEqual(shown, ["A", "C", "B2"])
+    }
+
+    @MainActor
     func testMainWindowControllerBuildsSplitViewAndKeepsSidebarWidthOnWindowResize() throws {
         var config = NekoxConfig.defaults()
         config.hosts = []
