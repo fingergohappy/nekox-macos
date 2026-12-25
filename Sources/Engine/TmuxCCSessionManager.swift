@@ -129,6 +129,14 @@ public actor TmuxCCSessionManager {
         }
     }
 
+    public func releaseUnusedConnectionIfEmpty(for key: CCSessionKey, connection: TmuxCCConnection) async {
+        guard connections[key] === connection else { return }
+        if await connection.subscriberCount == 0 {
+            connections.removeValue(forKey: key)
+            await connection.disconnect()
+        }
+    }
+
     public func releaseSubscriber(for key: CCSessionKey, token: PaneSubscriptionToken) async {
         guard let conn = connections[key] else { return }
         let remaining = await conn.unsubscribe(token)

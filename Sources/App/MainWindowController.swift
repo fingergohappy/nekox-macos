@@ -625,6 +625,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         {
             let paneKey = slot.target.key
             let cwd = slot.workingDirectory
+            tabPool.expectUserSplit(in: tab.id)
             Task { @MainActor [weak self] in
                 let spawned = try? await axonClient.splitPane(
                     paneKey: paneKey,
@@ -651,6 +652,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         {
             let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
             let flag = axis == .horizontal ? "-h" : "-v"
+            tabPool.expectUserSplit(in: tab.id)
             Task {
                 await conn.runControlCommand("split-window -t \(activePaneID) \(flag) -c \"#{pane_current_path}\"")
             }
@@ -2010,10 +2012,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
 
                 await self.appState.syncAxonProjectionFromClient()
-                if let item = self.sidebarNav.selectItem(key: created.paneKey, appState: self.appState, persist: true)
-                    ?? self.appState.projection.allItems.first(where: { $0.key == created.paneKey })
-                {
-                    self.handleSidebarCommand(.commitAndFocus(item))
+                if stillActive {
+                    if let item = self.sidebarNav.selectItem(key: created.paneKey, appState: self.appState, persist: true)
+                        ?? self.appState.projection.allItems.first(where: { $0.key == created.paneKey })
+                    {
+                        self.handleSidebarCommand(.commitAndFocus(item))
+                    } else {
+                        self.refreshAllChrome()
+                    }
                 } else {
                     self.refreshAllChrome()
                 }

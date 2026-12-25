@@ -600,4 +600,107 @@ final class TabSurfacePoolTests: XCTestCase {
         _ = pool.dockPane(item: thirdItem, position: .bottom, in: tab.id)
         XCTAssertNil(pool.lastKnownSinglePaneViewport)
     }
+
+    func testStageContainerHitTestIgnoresDetachedAndHiddenContainers() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        window.contentView = root
+
+        let visibleContainer = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        root.addSubview(visibleContainer)
+
+        let hiddenAncestor = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        hiddenAncestor.isHidden = true
+        let hiddenChild = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        hiddenAncestor.addSubview(hiddenChild)
+        root.addSubview(hiddenAncestor)
+
+        let detached = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+
+        XCTAssertTrue(StageViewController.isContainerHitTestable(visibleContainer, in: window))
+        XCTAssertFalse(StageViewController.isContainerHitTestable(hiddenChild, in: window))
+        XCTAssertFalse(StageViewController.isContainerHitTestable(detached, in: window))
+        XCTAssertFalse(StageViewController.isContainerHitTestable(visibleContainer, in: nil))
+    }
+
+    func testPreviewSwitchCancelsSupersededSwitchTask() async {
+        @MainActor
+        final class SlowSwitchSlot: TmuxSlotHandle {
+            let id = UUID()
+            let kind: TerminalBackendKind = .remoteTmux
+            let deckID: String
+            var target: AgentItem
+            var title: String
+            var workingDirectory: String?
+            var isLoading = false
+            var isRunning = true
+            var nsView: NSView?
+            var onTitleChange: ((String) -> Void)?
+            var onWorkingDirectoryChange: ((String) -> Void)?
+            var onFocusChange: ((Bool) -> Void)?
+            var onExit: ((Int32) -> Void)?
+            var onLoadingChange: ((Bool) -> Void)?
+            var onHoverLinkChange: ((String?) -> Void)?
+            var cancelledTargets: [String] = []
+            var completedTargets: [String] = []
+            init(target: AgentItem, deckID: String) {
+                self.target = target
+                self.title = target.displayName
+                self.deckID = deckID
+            }
+            func start() throws {}
+            func setVisible(_: Bool) {}
+            func fitToSize() {}
+            func focus(in _: NSWindow?) {}
+            func sendInput(_: Data) {}
+            func terminate() { isRunning = false }
+            func updateMetadata(from item: AgentItem) { target = item }
+            func switchTarget(to item: AgentItem) async {
+                if item.key.hasSuffix("%2") {
+                    do {
+                        try await Task.sleep(for: .milliseconds(200))
+                    } catch {
+                        cancelledTargets.append(item.key)
+                        return
+                    }
+                }
+                completedTargets.append(item.key)
+                target = item
+            }
+        }
+
+        @MainActor
+        final class SlowFactory: TabSurfaceSlotFactory {
+            var created: [SlowSwitchSlot] = []
+            func makeLocalSlot(workingDirectory _: String?, initialTitle _: String) -> any SurfaceSlotHandle {
+                fatalError("unused")
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                let s = SlowSwitchSlot(target: item, deckID: deckID)
+                created.append(s)
+                return s
+            }
+        }
+
+        let factory = SlowFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+        let p1 = makeItem(hostID: "h1", paneID: "%1")
+        let p2 = makeItem(hostID: "h1", paneID: "%2")
+        let p3 = makeItem(hostID: "h1", paneID: "%3")
+        pool.preview(item: p1)
+        pool.preview(item: p2)
+        try? await Task.sleep(for: .milliseconds(20))
+        pool.preview(item: p3)
+        try? await Task.sleep(for: .milliseconds(250))
+
+        let slot = try? XCTUnwrap(factory.created.first)
+        XCTAssertEqual(slot?.cancelledTargets, ["h1:%2"])
+        XCTAssertEqual(slot?.completedTargets, ["h1:%3"])
+        XCTAssertEqual(slot?.target.key, "h1:%3")
+    }
 }

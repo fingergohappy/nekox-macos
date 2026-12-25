@@ -148,7 +148,14 @@ public final class ManagedTab: Identifiable {
     public var tmuxSplitTree: SplitTree<String>?
     public var tmuxPaneSlots: [String: any TmuxSlotHandle] = [:]
     public var previousFocusedTmuxPaneID: String?
+    public var pendingUserSplitAt: ContinuousClock.Instant?
     public var needsPostSplitRehydrate: Bool = false
+
+    public func consumePendingUserSplit(now: ContinuousClock.Instant = .now) -> Bool {
+        guard let markedAt = pendingUserSplitAt else { return false }
+        pendingUserSplitAt = nil
+        return markedAt.duration(to: now) <= .seconds(5)
+    }
     public var zoomedLocalPaneID: UUID?
     public var zoomedRemotePaneID: String?
     // Client-side docked composite splits (supports cross-host & cross-backend without mutating remote topology).
@@ -270,6 +277,8 @@ public final class TabSurfacePool {
     private var accessClock: UInt64 = 0
     @ObservationIgnored
     private var previewHostAccessTicks: [String: UInt64] = [:]
+    @ObservationIgnored
+    private var previewSwitchTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored
     private var layoutObservers: [UUID: (connection: TmuxCCConnection, observerID: UUID)] = [:]
     @ObservationIgnored
@@ -405,6 +414,7 @@ public final class TabSurfacePool {
                 (existingHostSlot.kind == .axonNative) != item.isAxonBacked
                 || (!item.isAxonBacked && ((existingHostSlot is TmuxCCSlot && !wantsCC) || (existingHostSlot is TmuxTerminalSlot && wantsCC)))
             if transportMismatch {
+                previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
                 existingHostSlot.terminate()
                 previewSlotsByHost.removeValue(forKey: pKey)
                 let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(pKey)
@@ -420,7 +430,8 @@ public final class TabSurfacePool {
                 if let ccSlot = existingHostSlot as? TmuxCCSlot {
                     wireControlModeLayoutTracking(ccSlot, in: previewTab)
                 }
-                Task { @MainActor [weak existingHostSlot] in
+                previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
+                previewSwitchTasks[pKey] = Task { @MainActor [weak existingHostSlot] in
                     await existingHostSlot?.switchTarget(to: item)
                 }
             } else {
@@ -1232,6 +1243,7 @@ public final class TabSurfacePool {
             teardownPreviewSplits(in: tab)
         }
         for pKey in [hostID, "\(hostID):axon"] {
+            previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
             previewHostAccessTicks.removeValue(forKey: pKey)
             if let previewSlot = previewSlotsByHost.removeValue(forKey: pKey) {
                 previewSlot.terminate()
@@ -1277,6 +1289,10 @@ public final class TabSurfacePool {
     }
 
     public func terminateAll() {
+        for task in previewSwitchTasks.values {
+            task.cancel()
+        }
+        previewSwitchTasks.removeAll()
         for tab in tabs {
             var terminatedIDs = Set<UUID>()
             for slot in tab.dockedSlots.values where terminatedIDs.insert(slot.id).inserted {
@@ -1321,6 +1337,7 @@ public final class TabSurfacePool {
             else {
                 break
             }
+            previewSwitchTasks.removeValue(forKey: evictHostID)?.cancel()
             previewHostAccessTicks.removeValue(forKey: evictHostID)
             evicted.terminate()
         }
@@ -1487,6 +1504,11 @@ public final class TabSurfacePool {
         }
     }
 
+    public func expectUserSplit(in tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        tab.pendingUserSplitAt = .now
+    }
+
     func applyTmuxLayout(_ update: TmuxWindowLayoutUpdate, toTabID tabID: UUID, connection: TmuxCCConnection) {
         guard let tab = tabs.first(where: { $0.id == tabID }), tab.kind != .localNative, !tab.isDockedComposite else { return }
         let leaves = update.layout.paneIDs
@@ -1592,14 +1614,26 @@ public final class TabSurfacePool {
             nextSlots[paneID] = slot
         }
 
+        let isInitialMultiPaneLayout = previousPaneIDs.isEmpty && tab.tmuxSplitTree == nil
         let existingPaneSet: Set<String> = previousPaneIDs.isEmpty
             ? Set([primaryPaneID].compactMap { $0 })
             : previousPaneIDs
         let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
+        let userInitiatedSplit = !isInitialMultiPaneLayout && !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
 
         let currentFocused = previousFocus
         let chosenFocus: String
-        if !newlyAddedPanes.isEmpty {
+        if isInitialMultiPaneLayout {
+            if let primaryPaneID, leafSet.contains(primaryPaneID) {
+                chosenFocus = primaryPaneID
+            } else if let currentFocused, leafSet.contains(currentFocused) {
+                chosenFocus = currentFocused
+            } else if let activePane = update.activePaneID, leafSet.contains(activePane) {
+                chosenFocus = activePane
+            } else {
+                chosenFocus = leaves[0]
+            }
+        } else if userInitiatedSplit {
             if let activePane = update.activePaneID, newlyAddedPanes.contains(activePane) {
                 chosenFocus = activePane
             } else {
@@ -1748,13 +1782,25 @@ public final class TabSurfacePool {
                 }
             }
 
+            let isInitialMultiPaneLayout = previousPaneIDs.isEmpty && tab.tmuxSplitTree == nil
             let existingPaneSet: Set<String> = previousPaneIDs.isEmpty
                 ? Set([primaryPaneID])
                 : previousPaneIDs
             let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
+            let userInitiatedSplit = !isInitialMultiPaneLayout && !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
 
             let chosenFocus: String
-            if !newlyAddedPanes.isEmpty {
+            if isInitialMultiPaneLayout {
+                if leafSet.contains(primaryPaneID) {
+                    chosenFocus = primaryPaneID
+                } else if let current = previousFocus, leafSet.contains(current) {
+                    chosenFocus = current
+                } else if leafSet.contains(targetTree.focusedPaneID) {
+                    chosenFocus = targetTree.focusedPaneID
+                } else {
+                    chosenFocus = leaves[0]
+                }
+            } else if userInitiatedSplit {
                 if newlyAddedPanes.contains(targetTree.focusedPaneID) {
                     chosenFocus = targetTree.focusedPaneID
                 } else {

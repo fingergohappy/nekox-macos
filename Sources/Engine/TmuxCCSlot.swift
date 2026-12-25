@@ -9,6 +9,7 @@ private final class CCSlotIOBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var connection: TmuxCCConnection?
     private var paneID: String = ""
+    private var epoch: UInt64 = 0
     private var lastColumns: Int = 0
     private var lastRows: Int = 0
     private var outputSeq: UInt64 = 0
@@ -17,6 +18,124 @@ private final class CCSlotIOBridge: @unchecked Sendable {
     private var queryFilter = TerminalQueryResponseFilter()
     private var flushWorkItem: DispatchWorkItem?
     private var flushGeneration: UInt64 = 0
+    private var inputQueue: [(connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data)] = []
+    private var inputHead: Int = 0
+    private var inputWaiter: CheckedContinuation<(connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data)?, Never>?
+    private var senderStopped = false
+    private var senderTask: Task<Void, Never>?
+
+    init() {
+        senderTask = Task.detached(priority: .userInitiated) { [weak self] in
+            await self?.drainInputLoop()
+        }
+    }
+
+    deinit {
+        stopSender()
+    }
+
+    func isCurrentEpoch(_ expected: UInt64) -> Bool {
+        lock.withLock { epoch == expected }
+    }
+
+    func bumpEpoch() -> UInt64 {
+        lock.withLock {
+            epoch &+= 1
+            pendingInput.removeAll(keepingCapacity: false)
+            inputQueue.removeAll(keepingCapacity: false)
+            inputHead = 0
+            return epoch
+        }
+    }
+
+    func discardQueuedInput() {
+        lock.withLock {
+            pendingInput.removeAll(keepingCapacity: false)
+            inputQueue.removeAll(keepingCapacity: false)
+            inputHead = 0
+        }
+    }
+
+    func enqueueOrderedInput(connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data) {
+        guard !data.isEmpty else { return }
+        let item = (connection: connection, paneID: paneID, epoch: epoch, data: data)
+        let waiterToResume = lock.withLock { () -> CheckedContinuation<(connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data)?, Never>? in
+            guard !senderStopped, self.epoch == epoch else { return nil }
+            if let w = inputWaiter {
+                inputWaiter = nil
+                return w
+            }
+            inputQueue.append(item)
+            return nil
+        }
+        waiterToResume?.resume(returning: item)
+    }
+
+    func stopSender() {
+        let (waiterToResume, taskToCancel) = lock.withLock {
+            () -> (CheckedContinuation<(connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data)?, Never>?, Task<Void, Never>?) in
+            senderStopped = true
+            pendingInput.removeAll(keepingCapacity: false)
+            inputQueue.removeAll(keepingCapacity: false)
+            inputHead = 0
+            let w = inputWaiter
+            inputWaiter = nil
+            let t = senderTask
+            senderTask = nil
+            return (w, t)
+        }
+        waiterToResume?.resume(returning: nil)
+        taskToCancel?.cancel()
+    }
+
+    private func popInputLocked() -> (connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data)? {
+        guard inputHead < inputQueue.count else { return nil }
+        let item = inputQueue[inputHead]
+        inputHead += 1
+        if inputHead >= 64 && inputHead * 2 >= inputQueue.count {
+            inputQueue.removeFirst(inputHead)
+            inputHead = 0
+        }
+        return item
+    }
+
+    private func dequeueOrderedInput() async -> (connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data)? {
+        enum Next {
+            case item((connection: TmuxCCConnection, paneID: String, epoch: UInt64, data: Data))
+            case stopped
+            case wait
+        }
+        let initial: Next = lock.withLock {
+            if let item = popInputLocked() { return .item(item) }
+            return senderStopped ? .stopped : .wait
+        }
+        switch initial {
+        case let .item(item): return item
+        case .stopped: return nil
+        case .wait:
+            return await withCheckedContinuation { cont in
+                let next: Next = lock.withLock {
+                    if let item = popInputLocked() { return .item(item) }
+                    if senderStopped { return .stopped }
+                    inputWaiter = cont
+                    return .wait
+                }
+                switch next {
+                case let .item(item): cont.resume(returning: item)
+                case .stopped: cont.resume(returning: nil)
+                case .wait: break
+                }
+            }
+        }
+    }
+
+    private func drainInputLoop() async {
+        while let item = await dequeueOrderedInput() {
+            let stillValid = lock.withLock { !senderStopped && epoch == item.epoch && self.paneID == item.paneID && self.connection === item.connection }
+            guard stillValid else { continue }
+            try? await item.connection.sendInput(paneID: item.paneID, data: item.data)
+        }
+    }
 
     func filterInput(_ data: Data, onDeferredFlush: @escaping @Sendable (Data) -> Void) -> Data {
         var scheduled: DispatchWorkItem?
@@ -58,8 +177,11 @@ private final class CCSlotIOBridge: @unchecked Sendable {
         }
     }
 
-    func update(connection: TmuxCCConnection?, paneID: String) {
+    func update(connection: TmuxCCConnection?, paneID: String, epoch: UInt64? = nil) {
         lock.withLock {
+            if let epoch {
+                guard self.epoch == epoch else { return }
+            }
             self.connection = connection
             self.paneID = paneID
         }
@@ -72,10 +194,10 @@ private final class CCSlotIOBridge: @unchecked Sendable {
         }
     }
 
-    func enqueueOrGetTarget(_ data: Data) -> (connection: TmuxCCConnection, paneID: String)? {
+    func enqueueOrGetTarget(_ data: Data) -> (connection: TmuxCCConnection, paneID: String, epoch: UInt64)? {
         lock.withLock {
             if let connection, !paneID.isEmpty {
-                return (connection, paneID)
+                return (connection, paneID, epoch)
             }
             if !data.isEmpty, pendingInput.count < Self.maxPendingInputBytes {
                 let remaining = Self.maxPendingInputBytes - pendingInput.count
@@ -85,11 +207,14 @@ private final class CCSlotIOBridge: @unchecked Sendable {
         }
     }
 
-    func drainPendingInput() -> (connection: TmuxCCConnection?, paneID: String, data: Data) {
+    func drainPendingInput(expectedEpoch: UInt64) -> (connection: TmuxCCConnection?, paneID: String, epoch: UInt64, data: Data) {
         lock.withLock {
+            guard epoch == expectedEpoch else {
+                return (nil, "", epoch, Data())
+            }
             let drained = pendingInput
             pendingInput.removeAll(keepingCapacity: false)
-            return (connection, paneID, drained)
+            return (connection, paneID, epoch, drained)
         }
     }
 
@@ -171,6 +296,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
     private var lifecycleTask: Task<Void, Never>?
     private var resizeDebounceTask: Task<Void, Never>?
+    private var switchEpoch: UInt64 = 0
     private var isSyncingSplitViewport = false
     private var didStart = false
     private var didTerminate = false
@@ -237,15 +363,17 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
         configureInMemorySession()
         let initialItem = target
+        let expectedEpoch = switchEpoch
+        _ = ioBridge.bumpEpoch()
         lifecycleTask = Task { @MainActor [weak self] in
-            guard let self, !self.didTerminate else { return }
+            guard let self, !self.didTerminate, self.switchEpoch == expectedEpoch else { return }
             let supported = await self.sessionManager.shouldUseControlMode(for: host)
-            guard !self.didTerminate else { return }
+            guard !self.didTerminate, self.switchEpoch == expectedEpoch else { return }
             if !supported {
                 self.activateFallback(for: self.target)
                 return
             }
-            await self.attachControlMode(to: initialItem)
+            await self.attachControlMode(to: initialItem, expectedEpoch: expectedEpoch)
         }
     }
 
@@ -274,10 +402,16 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             return
         }
 
+        switchEpoch &+= 1
+        let expectedEpoch = switchEpoch
+        ioBridge.discardQueuedInput()
+        ioBridge.resetFilter()
+        ioBridge.update(connection: nil, paneID: "")
+
         // Wait for any initial attach to finish before switching so subscriptions stay consistent.
         if let task = lifecycleTask {
             await task.value
-            guard !didTerminate else { return }
+            guard !didTerminate, switchEpoch == expectedEpoch else { return }
             if let fallbackSlot {
                 await fallbackSlot.switchTarget(to: item)
                 return
@@ -291,25 +425,27 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         if let conn = activeConnection, oldKey == targetKey {
             // Same session: unsubscribe old pane and subscribe new pane on the same `-C` pipe.
             // Keep the previous frame on screen until the new atomic synchronized snapshot arrives.
+            activeToken = nil
             ioBridge.resetFilter()
             if let oldToken {
                 _ = await conn.unsubscribe(oldToken)
-                activeToken = nil
+                guard !didTerminate, switchEpoch == expectedEpoch else { return }
             }
             memorySession?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
-            await subscribe(on: conn, key: targetKey, item: item)
+            await subscribe(on: conn, key: targetKey, item: item, expectedEpoch: expectedEpoch)
         } else {
             // Cross-session switch: release old subscriber and acquire target session's connection.
+            activeToken = nil
+            activeConnection = nil
+            activeKey = nil
             ioBridge.resetFilter()
+            ioBridge.update(connection: nil, paneID: "")
             if let oldKey, let oldToken {
-                activeToken = nil
-                activeConnection = nil
-                activeKey = nil
-                ioBridge.update(connection: nil, paneID: "")
                 await sessionManager.releaseSubscriber(for: oldKey, token: oldToken)
+                guard !didTerminate, switchEpoch == expectedEpoch else { return }
             }
             memorySession?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
-            await attachControlMode(to: item)
+            await attachControlMode(to: item, expectedEpoch: expectedEpoch)
         }
     }
 
@@ -455,14 +591,19 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         }
         guard !data.isEmpty else { return }
         guard let target = ioBridge.enqueueOrGetTarget(data) else { return }
-        Task {
-            try? await target.connection.sendInput(paneID: target.paneID, data: data)
-        }
+        ioBridge.enqueueOrderedInput(
+            connection: target.connection,
+            paneID: target.paneID,
+            epoch: target.epoch,
+            data: data
+        )
     }
 
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
+        switchEpoch &+= 1
+        ioBridge.stopSender()
         lifecycleTask?.cancel()
         lifecycleTask = nil
         resizeDebounceTask?.cancel()
@@ -503,9 +644,12 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let deliverInput: @Sendable (Data) -> Void = { bytes in
             guard !bytes.isEmpty else { return }
             guard let target = bridge.enqueueOrGetTarget(bytes) else { return }
-            Task {
-                try? await target.connection.sendInput(paneID: target.paneID, data: bytes)
-            }
+            bridge.enqueueOrderedInput(
+                connection: target.connection,
+                paneID: target.paneID,
+                epoch: target.epoch,
+                data: bytes
+            )
         }
         let session = InMemoryTerminalSession(
             write: { data in
@@ -542,27 +686,34 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         terminalView.fitToSize()
     }
 
-    private func attachControlMode(to item: AgentItem) async {
+    private func attachControlMode(to item: AgentItem, expectedEpoch: UInt64) async {
         let key = CCSessionKey(hostID: item.pane.hostID, session: item.pane.session)
         let host = hostConfig
         do {
             let conn = try await sessionManager.acquireConnection(host: host, session: item.pane.session)
-            guard !didTerminate else { return }
+            guard !didTerminate, switchEpoch == expectedEpoch else {
+                await sessionManager.releaseUnusedConnectionIfEmpty(for: key, connection: conn)
+                return
+            }
             activeConnection = conn
             activeKey = key
-            await subscribe(on: conn, key: key, item: item)
+            await subscribe(on: conn, key: key, item: item, expectedEpoch: expectedEpoch)
         } catch {
-            guard !didTerminate else { return }
+            guard !didTerminate, switchEpoch == expectedEpoch else { return }
             NSLog("Nekox control mode failed for %@, falling back to grouped PTY: %@", item.key, String(describing: error))
             activateFallback(for: item)
         }
     }
 
-    private func subscribe(on conn: TmuxCCConnection, key: CCSessionKey, item: AgentItem) async {
-        guard !didTerminate else { return }
+    private func subscribe(on conn: TmuxCCConnection, key: CCSessionKey, item: AgentItem, expectedEpoch: UInt64) async {
+        guard !didTerminate, switchEpoch == expectedEpoch else {
+            await sessionManager.releaseUnusedConnectionIfEmpty(for: key, connection: conn)
+            return
+        }
         let session = memorySession
         let paneID = item.pane.paneID
-        ioBridge.update(connection: conn, paneID: paneID)
+        let bridgeEpoch = ioBridge.bumpEpoch()
+        ioBridge.update(connection: conn, paneID: paneID, epoch: bridgeEpoch)
 
         let snap = ioBridge.snapshot()
         let initialViewport: (columns: Int, rows: Int)? = (managesWindowSize && snap.columns > 1 && snap.rows > 1)
@@ -576,43 +727,53 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 hydrate: true,
                 initialViewport: initialViewport,
                 onOutput: { [weak session, bridge] data in
+                    guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
                     bridge.recordOutput()
                     session?.receive(data)
                 },
-                onPauseChange: { [weak self] paused in
-                    guard paused else { return }
+                onPauseChange: { [weak self, bridge] paused in
+                    guard paused, bridge.isCurrentEpoch(bridgeEpoch) else { return }
                     Task { @MainActor [weak self] in
-                        guard let self, self.isVisibleNow, !self.didTerminate else { return }
+                        guard let self, self.isVisibleNow, !self.didTerminate, self.switchEpoch == expectedEpoch else { return }
                         await self.resumeIfPaused()
                     }
                 },
-                onConnectionStateChange: { [weak self] newState in
+                onConnectionStateChange: { [weak self, bridge] newState in
+                    guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
                     Task { @MainActor [weak self] in
-                        guard let self, !self.didTerminate, self.fallbackSlot == nil else { return }
+                        guard let self, !self.didTerminate, self.fallbackSlot == nil, self.switchEpoch == expectedEpoch else { return }
                         self.setConnectionState(newState)
                     }
                 }
             )
-            guard !didTerminate else {
+            guard !didTerminate, switchEpoch == expectedEpoch else {
                 await sessionManager.releaseSubscriber(for: key, token: token)
                 return
             }
             activeToken = token
             cachedKeymap = await conn.keymap
-            setConnectionState(await conn.state)
+            guard !didTerminate, switchEpoch == expectedEpoch else { return }
+            let connState = await conn.state
+            guard !didTerminate, switchEpoch == expectedEpoch else { return }
+            setConnectionState(connState)
             setLoading(false)
 
-            let pending = ioBridge.drainPendingInput()
+            let pending = ioBridge.drainPendingInput(expectedEpoch: bridgeEpoch)
             if let flushConn = pending.connection, !pending.paneID.isEmpty, !pending.data.isEmpty {
-                Task {
-                    try? await flushConn.sendInput(paneID: pending.paneID, data: pending.data)
-                }
+                ioBridge.enqueueOrderedInput(
+                    connection: flushConn,
+                    paneID: pending.paneID,
+                    epoch: pending.epoch,
+                    data: pending.data
+                )
             }
 
             let resolvedWindowID = await conn.windowID(forPane: paneID)
+            guard !didTerminate, switchEpoch == expectedEpoch else { return }
             let postSnap = ioBridge.snapshot()
             if managesWindowSize, postSnap.columns > 1 && postSnap.rows > 1 {
                 await conn.setPaneViewportSize(paneID: paneID, columns: postSnap.columns, rows: postSnap.rows)
+                guard !didTerminate, switchEpoch == expectedEpoch else { return }
             }
             if isVisibleNow {
                 terminalView.fitToSize()
@@ -620,7 +781,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             }
             onConnected?(conn, resolvedWindowID, paneID)
         } catch {
-            guard !didTerminate else { return }
+            await sessionManager.releaseUnusedConnectionIfEmpty(for: key, connection: conn)
+            guard !didTerminate, switchEpoch == expectedEpoch else { return }
             NSLog("Nekox failed to subscribe pane %@, falling back to grouped PTY: %@", paneID, String(describing: error))
             activateFallback(for: item)
         }
@@ -638,6 +800,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
     private func activateFallback(for item: AgentItem) {
         guard !didTerminate, fallbackSlot == nil else { return }
+        switchEpoch &+= 1
+        ioBridge.stopSender()
         let oldKey = activeKey
         let oldToken = activeToken
         resizeDebounceTask?.cancel()

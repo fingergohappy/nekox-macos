@@ -3522,6 +3522,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             if let tab = self.pool.activeTab {
                 if let dockedTree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty, dockedTree.paneCount > 0 {
                     for (paneID, container) in self.dockedPaneContainers where tab.dockedSlots[paneID] != nil {
+                        guard Self.isContainerHitTestable(container, in: event.window) else { continue }
                         let point = container.convert(location, from: nil)
                         if container.bounds.contains(point) {
                             self.pool.focusDockedPane(paneID: paneID, in: tab.id)
@@ -3533,6 +3534,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     }
                 } else if tab.kind == .localNative {
                     for (paneID, container) in self.paneContainers where tab.localSlots[paneID] != nil {
+                        guard Self.isContainerHitTestable(container, in: event.window) else { continue }
                         let point = container.convert(location, from: nil)
                         if container.bounds.contains(point) {
                             self.pool.focusLocalPane(paneID: paneID, in: tab.id)
@@ -3545,6 +3547,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     for (key, container) in self.tmuxPaneContainers where key.hasPrefix(prefix) {
                         let paneID = String(key.dropFirst(prefix.count))
                         guard tab.tmuxPaneSlots[paneID] != nil else { continue }
+                        guard Self.isContainerHitTestable(container, in: event.window) else { continue }
                         let point = container.convert(location, from: nil)
                         if container.bounds.contains(point) {
                             self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
@@ -3558,5 +3561,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
             return event
         }
+    }
+
+    static func isContainerHitTestable(_ container: NSView, in window: NSWindow?) -> Bool {
+        guard let window, container.window === window, !container.isHiddenOrHasHiddenAncestor else {
+            return false
+        }
+        return true
     }
 }

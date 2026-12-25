@@ -1103,17 +1103,19 @@ final class AxonIntegrationTests: XCTestCase {
         let p2Item = makeTestAxonItem(hostID: "h1", paneID: "p2", windowID: "w1")
         let p3Item = makeTestAxonItem(hostID: "h1", paneID: "p3", windowID: "w1")
 
+        let p4Item = makeTestAxonItem(hostID: "h1", paneID: "p4", windowID: "w1")
         let tab = pool.commit(item: p1Item, activate: true)
         let allItems: [String: AgentItem] = [
             p1Item.key: p1Item,
             p2Item.key: p2Item,
             p3Item.key: p3Item,
+            p4Item.key: p4Item,
         ]
 
-        // 1 -> 2 split: server still reports activePaneId == "p1", client must auto-focus new "p2".
+        // Initial 2-pane open with p1 selected must keep focus on p1 (not jump to p2).
         let twoPaneTree = AxonSplitTree(
             root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p1"), second: .leaf(paneId: "p2")),
-            focusedPaneId: "p1"
+            focusedPaneId: "p2"
         )
         let w2 = AxonWindowSummary(
             hostId: "h1",
@@ -1122,12 +1124,12 @@ final class AxonIntegrationTests: XCTestCase {
             windowIndex: 0,
             windowName: "win",
             splitTree: twoPaneTree,
-            activePaneId: "p1"
+            activePaneId: "p2"
         )
         XCTAssertTrue(pool.syncAxonWindowLayouts(["h1:w1": w2], allItemsByKey: allItems))
-        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p2")
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p1")
 
-        // 2 -> 3 split: client must auto-focus new "p3".
+        // Background/external split adding p3 must NOT steal focus from p1.
         let threePaneTree = AxonSplitTree(
             root: .split(
                 axis: .horizontal,
@@ -1135,7 +1137,7 @@ final class AxonIntegrationTests: XCTestCase {
                 first: .leaf(paneId: "p1"),
                 second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneId: "p2"), second: .leaf(paneId: "p3"))
             ),
-            focusedPaneId: "p2"
+            focusedPaneId: "p3"
         )
         let w3 = AxonWindowSummary(
             hostId: "h1",
@@ -1144,10 +1146,33 @@ final class AxonIntegrationTests: XCTestCase {
             windowIndex: 0,
             windowName: "win",
             splitTree: threePaneTree,
-            activePaneId: "p2"
+            activePaneId: "p3"
         )
         XCTAssertTrue(pool.syncAxonWindowLayouts(["h1:w1": w3], allItemsByKey: allItems))
-        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p3")
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p1")
+
+        // User-initiated split adding p4 MUST focus new pane p4.
+        pool.expectUserSplit(in: tab.id)
+        let fourPaneTree = AxonSplitTree(
+            root: .split(
+                axis: .horizontal,
+                ratio: 0.5,
+                first: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneId: "p1"), second: .leaf(paneId: "p4")),
+                second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneId: "p2"), second: .leaf(paneId: "p3"))
+            ),
+            focusedPaneId: "p1"
+        )
+        let w4 = AxonWindowSummary(
+            hostId: "h1",
+            sessionId: "s1",
+            windowId: "w1",
+            windowIndex: 0,
+            windowName: "win",
+            splitTree: fourPaneTree,
+            activePaneId: "p1"
+        )
+        XCTAssertTrue(pool.syncAxonWindowLayouts(["h1:w1": w4], allItemsByKey: allItems))
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p4")
     }
 
     func testSearchResponseDecodingIncludingOmittedOptionalFields() throws {
@@ -3535,6 +3560,167 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertNil(insertedSplit)
         XCTAssertNil(projector.panesByKey["mac:p-split-fast"], "already-exited split pane must not be reinserted")
         XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.splitTree.paneIDs, ["p-1"])
+    }
+
+    @MainActor
+    func testSwitchTargetReentrancyDropsStaleSubscriptionAndKeepsLatestTarget() async throws {
+        final class GatedSwitchTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var sentFrames: [AxonTermFrame] = []
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+            private var closed = false
+            private var blockFirstUnsubscribe = true
+            private var unsubEntered: CheckedContinuation<Void, Never>?
+            private var unsubRelease: CheckedContinuation<Void, Never>?
+            private var unsubHasEntered = false
+            private var unsubReleased = false
+
+            func waitForUnsubEntry() async {
+                if lock.withLock({ unsubHasEntered }) { return }
+                await withCheckedContinuation { cont in
+                    let done = lock.withLock { () -> Bool in
+                        if unsubHasEntered { return true }
+                        unsubEntered = cont
+                        return false
+                    }
+                    if done { cont.resume() }
+                }
+            }
+
+            func releaseUnsub() {
+                let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    unsubReleased = true
+                    let c = unsubRelease
+                    unsubRelease = nil
+                    return c
+                }
+                cont?.resume()
+            }
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if closed { return nil }
+                    if let w = waiter { waiter = nil; return w }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func sent() -> [AxonTermFrame] { lock.withLock { sentFrames } }
+            func connect() async throws {}
+
+            func send(_ frame: AxonTermFrame) async throws {
+                let shouldBlock = lock.withLock { () -> Bool in
+                    if blockFirstUnsubscribe, case .unsubscribe = frame.payload {
+                        blockFirstUnsubscribe = false
+                        return true
+                    }
+                    return false
+                }
+                if shouldBlock {
+                    let e = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                        unsubHasEntered = true
+                        let c = unsubEntered
+                        unsubEntered = nil
+                        return c
+                    }
+                    e?.resume()
+                    await withCheckedContinuation { cont in
+                        let released = lock.withLock { () -> Bool in
+                            if unsubReleased { return true }
+                            unsubRelease = cont
+                            return false
+                        }
+                        if released { cont.resume() }
+                    }
+                }
+                let isClosed = lock.withLock { () -> Bool in
+                    if closed { return true }
+                    sentFrames.append(frame)
+                    return false
+                }
+                if isClosed { throw AxonQuicError.streamClosed }
+            }
+
+            func receive() async throws -> AxonTermFrame {
+                enum Next { case frame(AxonTermFrame), closed, wait }
+                let next = lock.withLock { () -> Next in
+                    if !incomingQueue.isEmpty { return .frame(incomingQueue.removeFirst()) }
+                    return closed ? .closed : .wait
+                }
+                switch next {
+                case let .frame(f): return f
+                case .closed: throw AxonQuicError.streamClosed
+                case .wait:
+                    return try await withCheckedThrowingContinuation { cont in
+                        let imm = lock.withLock { () -> Bool in
+                            if closed { return true }
+                            waiter = cont
+                            return false
+                        }
+                        if imm { cont.resume(throwing: AxonQuicError.streamClosed) }
+                    }
+                }
+            }
+
+            func close() {
+                let (w, r) = lock.withLock { () -> (CheckedContinuation<AxonTermFrame, Error>?, CheckedContinuation<Void, Never>?) in
+                    closed = true
+                    unsubReleased = true
+                    let ww = waiter; waiter = nil
+                    let rr = unsubRelease; unsubRelease = nil
+                    return (ww, rr)
+                }
+                w?.resume(throwing: AxonQuicError.streamClosed)
+                r?.resume()
+            }
+        }
+
+        let transport = GatedSwitchTransport()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let paneA = makeTestAxonItem(hostID: "alpha", paneID: "p-a", windowID: "w-a")
+        let paneX = makeTestAxonItem(hostID: "alpha", paneID: "p-x", windowID: "w-x")
+        let paneY = makeTestAxonItem(hostID: "alpha", paneID: "p-y", windowID: "w-y")
+        let slot = AxonTerminalSlot(
+            target: paneA,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in transport }
+        )
+        try slot.start()
+        defer { slot.terminate() }
+
+        for _ in 0 ..< 100 {
+            if transport.sent().contains(where: { if case .subscribe = $0.payload { return true }; return false }) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        transport.enqueue(AxonTermFrame(
+            streamID: 1,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: paneA.key, leaseGranted: true, leaseGen: 1))
+        ))
+        for _ in 0 ..< 50 {
+            if slot.leaseMachine.canSendInteractive { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        // First switch to X blocks inside unsubscribe; second switch to Y runs concurrently.
+        let tX = Task { @MainActor in await slot.switchTarget(to: paneX) }
+        await transport.waitForUnsubEntry()
+        let tY = Task { @MainActor in await slot.switchTarget(to: paneY) }
+        try? await Task.sleep(for: .milliseconds(30))
+        transport.releaseUnsub()
+        await tX.value
+        await tY.value
+
+        let subs = transport.sent().compactMap { frame -> String? in
+            if case let .subscribe(sub) = frame.payload { return sub.paneKey }
+            return nil
+        }
+        XCTAssertEqual(subs.last, paneY.key, "latest switch target Y must be the active subscription, got: \(subs)")
+        XCTAssertFalse(subs.contains(paneX.key), "superseded switch target X must never be subscribed, got: \(subs)")
+        XCTAssertEqual(slot.target.key, paneY.key)
     }
 
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {

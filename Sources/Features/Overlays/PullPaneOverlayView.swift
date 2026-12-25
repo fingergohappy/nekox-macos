@@ -58,6 +58,7 @@ public final class PullPaneModel {
     }
 
     private func recompute() {
+        let previousKey = selectedItem()?.key
         let filtered = SearchMatcher.filter(
             items: allCandidates,
             query: query,
@@ -66,6 +67,10 @@ public final class PullPaneModel {
         results = filtered
         if filtered.isEmpty {
             selectedIndex = 0
+        } else if let previousKey,
+                  let restored = filtered.firstIndex(where: { $0.projected.item.key == previousKey })
+        {
+            selectedIndex = restored
         } else if selectedIndex >= filtered.count {
             selectedIndex = filtered.count - 1
         }

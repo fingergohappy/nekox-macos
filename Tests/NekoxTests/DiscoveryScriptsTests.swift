@@ -164,4 +164,68 @@ final class DiscoveryScriptsTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
     }
+
+    func testViewSessionNameHashAndExactTargetsAvoidCollisions() throws {
+        let zh1 = DiscoveryScripts.viewSessionName(deckID: "deck1", targetSession: "工作")
+        let zh2 = DiscoveryScripts.viewSessionName(deckID: "deck1", targetSession: "开发")
+        XCTAssertNotEqual(zh1, zh2, "Distinct non-ASCII session names must not collide")
+
+        let longPrefix = String(repeating: "a", count: 35)
+        let long1 = DiscoveryScripts.viewSessionName(deckID: "deck1", targetSession: "\(longPrefix)_one")
+        let long2 = DiscoveryScripts.viewSessionName(deckID: "deck1", targetSession: "\(longPrefix)_two")
+        XCTAssertNotEqual(long1, long2, "Distinct >32-char session names must not collide")
+
+        let target = PaneInfo(hostID: "h", local: true, paneID: "%1", session: "api", windowIndex: 2)
+        let target2 = PaneInfo(hostID: "h", local: true, paneID: "%2", session: "api-gateway", windowIndex: 1)
+        let attach = DiscoveryScripts.buildAttachCommand(deckID: "d", target: target)
+        let view1 = DiscoveryScripts.viewSessionName(deckID: "d", targetSession: "api")
+        XCTAssertTrue(attach.contains("has-session -t =\(view1)") || attach.contains("has-session -t '=\(view1)'"), "attach must use exact '=' target: \(attach)")
+        XCTAssertTrue(attach.contains("new-session -d -t =api") || attach.contains("new-session -d -t '=api'"), "attach new-session must use exact '=' target: \(attach)")
+        XCTAssertTrue(attach.contains("select-window -t =\(view1):2") || attach.contains("select-window -t '=\(view1):2'"), "select-window must use exact '=' target: \(attach)")
+
+        let same = DiscoveryScripts.buildSameSessionSelectScript(deckID: "d", target: target)
+        XCTAssertTrue(same.contains("switch-client") && same.contains("=\(view1):2"), "same-session switch-client must use exact '=' target: \(same)")
+
+        let sw = DiscoveryScripts.buildSwitchClientScript(deckID: "d", oldTarget: target, newTarget: target2)
+        let view2 = DiscoveryScripts.viewSessionName(deckID: "d", targetSession: "api-gateway")
+        XCTAssertTrue(sw.contains("=\(view2):1"), "switch-client must use exact '=' target: \(sw)")
+        XCTAssertTrue(sw.contains("list-clients -t '=\(view1)'") || sw.contains("list-clients -t =\(view1)"), "list-clients must use exact '=' target: \(sw)")
+
+        let detach = DiscoveryScripts.buildDetachViewScript(deckID: "d", target: target)
+        XCTAssertTrue(detach.contains("detach-client -s '=\(view1)'") || detach.contains("detach-client -s =\(view1)"), "detach must use exact '=' target: \(detach)")
+
+        let refresh = DiscoveryScripts.buildRefreshClientScript(deckID: "d", target: target)
+        XCTAssertTrue(refresh.contains("list-clients -t '=\(view1)'") || refresh.contains("list-clients -t =\(view1)"), "refresh must use exact '=' target: \(refresh)")
+    }
+
+    func testExactSessionMatchDoesNotMatchPrefixOnLiveTmux() throws {
+        guard let tmuxPath = ShellRunner.findExecutable(named: "tmux")
+            ?? (FileManager.default.isExecutableFile(atPath: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/tmux").path)
+                ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/tmux").path : nil)
+        else {
+            throw XCTSkip("tmux not installed")
+        }
+        let socket = "nekox_exact_test_\(getpid())_\(UUID().uuidString.prefix(6))"
+        let env = ShellRunner.envWithoutTMUX(ProcessInfo.processInfo.environment)
+        func run(_ args: [String]) -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: tmuxPath)
+            p.arguments = ["-L", socket, "-f", "/dev/null"] + args
+            p.environment = env
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            try? p.run()
+            p.waitUntilExit()
+            return p.terminationStatus
+        }
+        defer {
+            _ = run(["kill-server"])
+            try? FileManager.default.removeItem(atPath: "/private/tmp/tmux-\(getuid())/\(socket)")
+        }
+        XCTAssertEqual(run(["new-session", "-d", "-s", "_nx_d_api-gateway", "sleep 10"]), 0)
+        // Without '=' prefix matching hits _nx_d_api-gateway; with '=' it must NOT match.
+        XCTAssertEqual(run(["has-session", "-t", "_nx_d_api"]), 0)
+        XCTAssertNotEqual(run(["has-session", "-t", "=_nx_d_api"]), 0)
+        XCTAssertEqual(run(["has-session", "-t", "=_nx_d_api-gateway"]), 0)
+    }
 }

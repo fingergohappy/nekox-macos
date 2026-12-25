@@ -255,6 +255,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var connectTask: Task<Void, Never>?
     private var connectionEpoch: UInt64 = 0
     private var resizeDebounceTask: Task<Void, Never>?
+    private var switchEpoch: UInt64 = 0
     private var nextStreamID: UInt32 = 0
     private var didStart = false
     private var didTerminate = false
@@ -322,13 +323,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             return
         }
 
+        switchEpoch &+= 1
+        let myEpoch = switchEpoch
+
         // Unsubscribe previous stream before allocating a fresh monotonic non-zero streamID.
         if let sender = outboundSender, leaseMachine.activeStreamID != 0 {
             let oldID = leaseMachine.activeStreamID
             leaseMachine.markDisconnected()
             sender.discardPending(forStreamID: oldID)
             _ = await sender.sendAndWait(AxonTermFrame(streamID: oldID, payload: .unsubscribe))
-            guard !didTerminate else { return }
+            guard !didTerminate, switchEpoch == myEpoch else { return }
         }
         if !sameKey {
             memorySession?.receive(Self.paneSwitchModeResetBytes)
@@ -336,7 +340,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
         setLoading(true)
         if let sender = outboundSender {
-            _ = await sendSubscribe(for: item, on: sender, epoch: connectionEpoch, forceObserver: false)
+            _ = await sendSubscribe(for: item, on: sender, epoch: connectionEpoch, switchEpoch: myEpoch, forceObserver: false)
         } else {
             restartConnectionLoop(isReconnect: false)
         }
@@ -480,6 +484,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
+        switchEpoch &+= 1
         connectionEpoch &+= 1
         connectTask?.cancel()
         connectTask = nil
@@ -675,9 +680,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         for item: AgentItem,
         on sender: AxonOutboundSender,
         epoch: UInt64,
+        switchEpoch expectedSwitchEpoch: UInt64? = nil,
         forceObserver: Bool = false
     ) async -> Bool {
         guard !didTerminate, connectionEpoch == epoch else { return false }
+        if let expectedSwitchEpoch, switchEpoch != expectedSwitchEpoch { return false }
         let streamID = allocateStreamID()
         let cols = UInt16(min(max(lastViewportSize.columns, 1), Int(AxonTermFrame.maxCols)))
         let rows = UInt16(min(max(lastViewportSize.rows, 1), Int(AxonTermFrame.maxRows)))
@@ -693,6 +700,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         )
         let ok = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: .subscribe(sub)))
         guard !didTerminate, connectionEpoch == epoch else { return false }
+        if let expectedSwitchEpoch, switchEpoch != expectedSwitchEpoch {
+            if ok {
+                sender.enqueue(AxonTermFrame(streamID: streamID, payload: .unsubscribe))
+            }
+            return false
+        }
         guard ok else {
             leaseMachine.markDisconnected()
             setConnectionState(.reconnecting)

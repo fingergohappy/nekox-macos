@@ -854,4 +854,37 @@ final class OverlayAndOpsTests: XCTestCase {
         l10n.language = .zhHans
         XCTAssertEqual(l10n.t("全部", "All"), "全部")
     }
+
+    func testSearchAndPullPanePreserveSelectionByKeyOnReorder() {
+        let host = HostConfig(id: "linux", label: "linux", ssh: "linux")
+        let itemA = AgentItem(
+            key: "linux:%1",
+            pane: PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%1", session: "s", windowIndex: 0, windowName: "a"),
+            provider: .claude,
+            state: .idle,
+            displayName: "alpha"
+        )
+        let itemB = AgentItem(
+            key: "linux:%2",
+            pane: PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%2", session: "s", windowIndex: 1, windowName: "b"),
+            provider: .codex,
+            state: .idle,
+            displayName: "beta"
+        )
+        let projA = ProjectedItem(item: itemA, hiddenReason: nil)
+        let projB = ProjectedItem(item: itemB, hiddenReason: nil)
+
+        let searchModel = SearchPaletteModel(items: [projA, projB], includeHidden: false, showBareShells: true)
+        searchModel.moveDown()
+        XCTAssertEqual(searchModel.selectedItem()?.key, "linux:%2")
+        searchModel.updateCandidates([projB, projA], includeHidden: false, showBareShells: true)
+        XCTAssertEqual(searchModel.selectedItem()?.key, "linux:%2", "SearchPaletteModel must preserve selection by key after reorder")
+
+        let pullModel = PullPaneModel(items: [projA, projB])
+        pullModel.moveDown()
+        XCTAssertEqual(pullModel.selectedItem()?.key, "linux:%2")
+        pullModel.updateCandidates([projB, projA])
+        XCTAssertEqual(pullModel.selectedItem()?.key, "linux:%2", "PullPaneModel must preserve selection by key after reorder")
+        _ = host
+    }
 }
