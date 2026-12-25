@@ -1,0 +1,260 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+
+/// Borderless windows don't take the keyboard by default.
+final class QuickTerminalPanel: NSPanel {
+    var onKeyEquivalent: ((NSEvent) -> Bool)?
+
+    /// Off in tests: even off screen the panel would take what the user types in another app.
+    var takesKeyboard = true
+
+    override var canBecomeKey: Bool { takesKeyboard }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        super.performKeyEquivalent(with: event) || onKeyEquivalent?(event) ?? false
+    }
+}
+
+private final class QuickTerminalShade: NSView {
+    var onClick: (() -> Void)?
+
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+    override func mouseDown(with _: NSEvent) { onClick?() }
+}
+
+/// A shell that drops down from the top of the screen over any app. It goes on running while it is hidden.
+@MainActor
+final class QuickTerminalController: NSObject, NSWindowDelegate {
+    static let heightRatio: CGFloat = 0.5
+    static let footerHeight: CGFloat = 30
+    private static let duration = 0.18
+
+    private let makeSlot: () -> any SurfaceSlotHandle
+    private let theme: ThemeRegistry
+    var shortcuts: ShortcutRegistry
+    /// Not the folder: many shells never report it, and the prompt shows it anyway.
+    var hostName: () -> String = { "" }
+
+    private(set) var isShown = false
+    private(set) var slot: (any SurfaceSlotHandle)?
+    let panel: QuickTerminalPanel
+    let shade: NSPanel
+    /// Slides inside the panel, so that nothing shows on a screen above this one.
+    private let card = NSView()
+    private var footer: NSHostingView<QuickTerminalFooter>?
+    private weak var previousKeyWindow: NSWindow?
+    /// The screen to use, whole and without menu bar and Dock.
+    var place: () -> (frame: NSRect, visibleFrame: NSRect)? = {
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        return screen.map { ($0.frame, $0.visibleFrame) }
+    }
+
+    init(theme: ThemeRegistry, shortcuts: ShortcutRegistry, makeSlot: @escaping () -> any SurfaceSlotHandle) {
+        self.theme = theme
+        self.shortcuts = shortcuts
+        self.makeSlot = makeSlot
+        // Without activation, the app in front stays there and gets the keyboard back afterwards.
+        panel = QuickTerminalPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        shade = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        super.init()
+
+        for window in [shade, panel] {
+            window.level = .statusBar
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            window.isReleasedWhenClosed = false
+            window.hidesOnDeactivate = false
+            window.isOpaque = false
+            window.hasShadow = false
+            window.animationBehavior = .none
+        }
+        shade.backgroundColor = .black.withAlphaComponent(0.45)
+        let shadeView = QuickTerminalShade()
+        shadeView.onClick = { [weak self] in self?.hide() }
+        shade.contentView = shadeView
+
+        panel.backgroundColor = .clear
+        panel.title = L10n.s("临时终端", "Quick Terminal")
+        panel.delegate = self
+        panel.onKeyEquivalent = { [weak self] event in self?.handleKeyEquivalent(event) ?? false }
+        card.wantsLayer = true
+        card.layer?.cornerRadius = 14
+        card.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        card.layer?.masksToBounds = true
+        card.autoresizingMask = [.width, .height]
+        let content = NSView()
+        content.addSubview(card)
+        panel.contentView = content
+    }
+
+    func toggle() {
+        isShown ? hide() : show()
+    }
+
+    /// The upper part of the screen, below its menu bar.
+    static func frame(in visibleFrame: NSRect) -> NSRect {
+        let height = (visibleFrame.height * heightRatio).rounded()
+        return NSRect(x: visibleFrame.minX, y: visibleFrame.maxY - height, width: visibleFrame.width, height: height)
+    }
+
+    func show() {
+        guard !isShown, let screen = place() else { return }
+        isShown = true
+        if NSApp.keyWindow !== panel { previousKeyWindow = NSApp.keyWindow }
+        for window in [shade, panel] { window.appearance = theme.preferredNSAppearance }
+        card.layer?.backgroundColor = theme.activePalette.bgTerminal.nsColor.cgColor
+        shade.setFrame(screen.frame, display: false)
+        panel.setFrame(Self.frame(in: screen.visibleFrame), display: false)
+
+        let height = panel.frame.height
+        card.frame = NSRect(x: 0, y: height, width: panel.frame.width, height: height)
+        shade.alphaValue = 0
+        attachSlot()
+        shade.orderFrontRegardless()
+        panel.orderFrontRegardless()
+        if panel.takesKeyboard { panel.makeKey() }
+        slot?.setVisible(true)
+        slot?.focus(in: panel)
+        slide(to: 0, shadeAlpha: 1) {}
+    }
+
+    /// The window that had the keyboard gets it back, unless the user already went somewhere else.
+    func hide(restoringFocus: Bool = true) {
+        guard isShown else { return }
+        isShown = false
+        slide(to: panel.frame.height, shadeAlpha: 0) { [weak self] in
+            guard let self, !self.isShown else { return }
+            self.shade.orderOut(nil)
+            self.panel.orderOut(nil)
+            self.slot?.setVisible(false)
+            if restoringFocus, NSApp.isActive { self.previousKeyWindow?.makeKey() }
+        }
+    }
+
+    func shutdown() {
+        isShown = false
+        shade.orderOut(nil)
+        panel.orderOut(nil)
+        dropSlot()
+    }
+
+    private func slide(to y: CGFloat, shadeAlpha: CGFloat, completion: @escaping @MainActor () -> Void) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : Self.duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            card.animator().setFrameOrigin(NSPoint(x: 0, y: y))
+            shade.animator().alphaValue = shadeAlpha
+        } completionHandler: {
+            MainActor.assumeIsolated(completion)
+        }
+    }
+
+    private func attachSlot() {
+        if slot == nil {
+            let slot = makeSlot()
+            self.slot = slot
+            slot.onExit = { [weak self] _ in
+                self?.hide()
+                self?.dropSlot()
+            }
+            if let view = slot.nsView {
+                view.frame = NSRect(x: 0, y: Self.footerHeight, width: card.bounds.width, height: card.bounds.height - Self.footerHeight)
+                view.autoresizingMask = [.width, .height]
+                card.addSubview(view)
+            }
+            do {
+                try slot.start()
+            } catch {
+                slot.terminate()
+            }
+        }
+        refreshFooter()
+    }
+
+    private func dropSlot() {
+        slot?.terminate()
+        slot?.nsView?.removeFromSuperview()
+        slot = nil
+    }
+
+    private func refreshFooter() {
+        let root = QuickTerminalFooter(
+            palette: theme.activePalette,
+            host: hostName(),
+            shortcut: shortcuts.binding(for: .quickTerminal).displayString,
+            onHide: { [weak self] in self?.hide() }
+        )
+        if let footer {
+            footer.rootView = root
+            return
+        }
+        let host = NSHostingView(rootView: root)
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: card.bounds.width, height: Self.footerHeight)
+        host.autoresizingMask = [.width, .maxYMargin]
+        card.addSubview(host)
+        footer = host
+    }
+
+    /// The menu belongs to the main window, so only what makes sense here gets through to it.
+    func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard let pressed = KeyShortcut.from(event: event) else { return false }
+        if pressed == shortcuts.binding(for: .quickTerminal) {
+            hide()
+        } else if pressed == shortcuts.binding(for: .pageUp) {
+            slot?.scrollPage(up: true)
+        } else if pressed == shortcuts.binding(for: .pageDown) {
+            slot?.scrollPage(up: false)
+        } else if !pressed.command {
+            return false
+        } else {
+            let editing = [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_A].map(UInt16.init)
+            if editing.contains(pressed.keyCode) { return false }
+            // Quitting from here would take the main window along.
+            if [kVK_ANSI_W, kVK_ANSI_Q].map(UInt16.init).contains(pressed.keyCode) { hide() }
+        }
+        return true
+    }
+
+    func windowDidResignKey(_: Notification) {
+        // The question about pasting several lines is a sheet of the panel.
+        guard panel.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        hide(restoringFocus: false)
+    }
+}
+
+struct QuickTerminalFooter: View {
+    let palette: NekoxThemePalette
+    let host: String
+    let shortcut: String
+    let onHide: () -> Void
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Text(L10n.s("临时终端", "Quick Terminal"))
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
+            Text(host)
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            Button(action: onHide) {
+                Text(shortcut + " " + L10n.s("收起", "Hide"))
+                    .fontWeight(.medium)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(palette.textPrimary.swiftUIColor.opacity(0.08)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+        }
+        .font(.system(size: 11.5))
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.bgHeader.swiftUIColor)
+        .overlay(alignment: .top) { Rectangle().fill(palette.borderSubtle.swiftUIColor).frame(height: 1) }
+    }
+}

@@ -126,6 +126,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     private var sidebarWidthPersistTask: Task<Void, Never>?
     private var didShutdown = false
+    private(set) lazy var quickTerminal = QuickTerminalController(
+        theme: themeRegistry, shortcuts: ShortcutRegistry(configMap: appState.config.shortcuts)
+    ) { [terminalController] in
+        LocalTerminalSlot(controller: terminalController)
+    }
+    private var quickTerminalHotKey: GlobalHotKey?
     private var isProgrammaticResize = false
     private var pendingNotificationItemKey: String?
     public private(set) var configLoadError: String?
@@ -690,6 +696,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     static func canUserSee(isAppActive: Bool, isVisible: Bool, isMiniaturized: Bool, isUncovered: Bool) -> Bool {
         isAppActive && isVisible && !isMiniaturized && isUncovered
+    }
+
+    /// Makes the quick terminal available in every app.
+    func registerQuickTerminalHotKey() {
+        let registry = ShortcutRegistry(configMap: appState.config.shortcuts)
+        let shortcut = registry.binding(for: .quickTerminal)
+        quickTerminal.shortcuts = registry
+        quickTerminal.hostName = { [weak self] in self?.appState.resolveLocalAxonHostID() ?? "" }
+        let hotKey = quickTerminalHotKey ?? GlobalHotKey { [weak self] in self?.quickTerminal.toggle() }
+        quickTerminalHotKey = hotKey
+        guard !hotKey.register(shortcut) else { return }
+        showNote(
+            title: L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
+            body: L10n.s("临时终端可以在设置里换一个快捷键", "Choose another shortcut for the quick terminal in the settings")
+        )
     }
 
     private func showNote(title: String, body: String) {
@@ -1403,6 +1424,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.stopPollingLoop()
         appState.cancelPendingPreview()
         desktopPresenceReporter.stopAndRevoke()
+        quickTerminalHotKey?.unregister()
+        if quickTerminalHotKey != nil { quickTerminal.shutdown() }
+        quickTerminalHotKey = nil
         stageViewController.terminateAll()
         let ccManager = ccSessionManager
         Task.detached(priority: .utility) {
@@ -1853,6 +1877,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let shortcutRegistry = ShortcutRegistry(configMap: current.shortcuts)
         activeFocusRouter?.shortcutRegistry = shortcutRegistry
         onShortcutsDidChange?(shortcutRegistry)
+        if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         sidebarNav.sync(with: appState.projection)
         if !effects.reboundHostIDs.isEmpty {
@@ -3166,6 +3191,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyActiveOrSelectedPaneID()
         case .enterCopyMode:
             enterCopyMode()
+        case .toggleQuickTerminal:
+            quickTerminal.toggle()
         case .pageUp:
             scrollActivePane(up: true)
         case .pageDown:

@@ -67,6 +67,7 @@ public enum FocusAction: Equatable, Sendable {
     case undockSplitPane
     case copyActivePaneID
     case enterCopyMode
+    case toggleQuickTerminal
     case pageUp
     case pageDown
     case toggleActivePersist
@@ -356,6 +357,8 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_LeftBracket || lowerChar == "[" { return .shrinkSidebar }
             if keyCode == kVK_ANSI_RightBracket || lowerChar == "]" { return .widenSidebar }
             if keyCode == kVK_ANSI_Equal || lowerChar == "=" { return .resetSidebarWidth }
+            // Usually the system-wide hot key takes this first.
+            if keyCode == kVK_Space { return .toggleQuickTerminal }
             return nil
         }
 

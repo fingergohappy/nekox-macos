@@ -60,6 +60,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case copyMode = "copy_mode"
     case copyPaneID = "copy_pane_id"
     case togglePersist = "toggle_persist"
+    case quickTerminal = "quick_terminal"
     case openSettings = "open_settings"
 
     public var id: String { rawValue }
@@ -98,6 +99,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyMode: "复制模式"
         case .copyPaneID: "复制当前 Pane ID"
         case .togglePersist: "切换 Agent 持久化"
+        case .quickTerminal: "临时终端（任何应用中可用）"
         case .openSettings: "打开设置"
         }
     }
@@ -137,6 +139,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyMode: L10n.s("复制模式", "Copy Mode")
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
         case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
+        case .quickTerminal: L10n.s("临时终端（任何应用中可用）", "Quick Terminal (from any app)")
         case .openSettings: L10n.s("打开设置", "Open Settings")
         }
     }
@@ -151,7 +154,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
              .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
              .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .pageUp, .pageDown, .copyMode, .copyPaneID, .togglePersist:
             .tabsSplits
-        case .openSettings:
+        case .quickTerminal, .openSettings:
             .app
         }
     }
@@ -222,6 +225,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Y), command: true)
         case .togglePersist:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_P), command: true, shift: true)
+        case .quickTerminal:
+            KeyShortcut(keyCode: UInt16(kVK_Space), option: true)
         case .openSettings:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Comma), command: true)
         }
@@ -261,6 +266,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyMode: .enterCopyMode
         case .copyPaneID: .copyActivePaneID
         case .togglePersist: .toggleActivePersist
+        case .quickTerminal: .toggleQuickTerminal
         case .openSettings: .openSettings
         }
     }
