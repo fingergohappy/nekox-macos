@@ -835,4 +835,57 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(remoteTab.tmuxSlot?.id, pane2ID)
         XCTAssertEqual(remoteTab.itemKey, remoteB.key)
     }
+
+    // R10: reload/update shared helper updates live AxonTerminalSlot endpoint and rebinds hosts whose controlMode flipped.
+    func testApplyReloadableConfigEffectsUpdatesAxonEndpointAndRebindsControlModeChangedHosts() {
+        final class IdleAxonTransport: AxonTermTransport, @unchecked Sendable {
+            func connect() async throws {}
+            func send(_: AxonTermFrame) async throws {}
+            func receive() async throws -> AxonTermFrame {
+                try await Task.sleep(for: .seconds(10))
+                throw AxonQuicError.streamClosed
+            }
+            func close() {}
+        }
+
+        let hostA = HostConfig(id: "box-a", label: "A", local: false, ssh: "a.example", controlMode: true)
+        let hostB = HostConfig(id: "box-b", label: "B", local: false, ssh: "b.example", controlMode: true)
+        var prevCfg = NekoxConfig(hosts: [hostA, hostB])
+        prevCfg.axonSocketPath = "/tmp/old-r10.sock"
+        let appState = AppState(config: prevCfg, hiddenStore: HiddenStore())
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let pool = TabSurfacePool(slotFactory: LiveTabSurfaceSlotFactory(controller: controller))
+        defer { pool.terminateAll() }
+
+        let axonItem = AgentItem(
+            key: "box-b:p-1",
+            pane: PaneInfo(hostID: "box-b", hostLabel: "B", paneID: "p-1", session: "s", windowName: "w", backendKind: .native, windowID: "w-1"),
+            provider: .shell,
+            state: .idle,
+            displayName: "w"
+        )
+        let axonSlot = AxonTerminalSlot(
+            target: axonItem,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/old-r10.sock"),
+            transportFactory: { _ in IdleAxonTransport() }
+        )
+        let tab = pool.commit(item: axonItem, activate: true)
+        tab.tmuxSlot = axonSlot
+
+        var nextCfg = prevCfg
+        nextCfg.axonSocketPath = "/tmp/new-r10.sock"
+        nextCfg.hosts[0].controlMode = false
+
+        let effects = MainWindowController.applyReloadableConfigEffects(
+            previous: prevCfg,
+            current: nextCfg,
+            appState: appState,
+            tabPool: pool
+        )
+        XCTAssertEqual(effects.reboundHostIDs, ["box-a"])
+        XCTAssertEqual(effects.updatedAxonEndpoint, .unixSocket(path: "/tmp/new-r10.sock"))
+        XCTAssertEqual(axonSlot.endpoint, .unixSocket(path: "/tmp/new-r10.sock"), "live AxonTerminalSlot must receive updated endpoint")
+        XCTAssertEqual(appState.config.axonSocketPath, "/tmp/new-r10.sock")
+    }
 }

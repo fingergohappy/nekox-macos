@@ -483,8 +483,10 @@ public actor TmuxCCConnection {
     private var pendingResizeTasks: [String: Task<Void, Never>] = [:]
     private var isManualDisconnect = false
     private var generation: UInt64 = 0
+    #if DEBUG
     private var testHydrationCount: Int = 0
     private var testContinueCommandsSent: [String] = []
+    #endif
 
     public init(
         host: HostConfig,
@@ -753,7 +755,9 @@ public actor TmuxCCConnection {
 
     public func rehydrate(token: PaneSubscriptionToken) async {
         guard state == .connected, var sub = subscribers[token.id] else { return }
+        #if DEBUG
         testHydrationCount &+= 1
+        #endif
         sub.hydrationGeneration &+= 1
         let gen = sub.hydrationGeneration
         sub.isHydrating = true
@@ -1362,9 +1366,14 @@ public actor TmuxCCConnection {
     }
 
     private func enqueueFireAndForget(_ command: String) {
+        #if DEBUG
         if command.hasPrefix("refresh-client -A ") {
+            if testContinueCommandsSent.count >= 64 {
+                testContinueCommandsSent.removeFirst()
+            }
             testContinueCommandsSent.append(command)
         }
+        #endif
         guard let currentTransport = transport else { return }
         pendingCommands.append(PendingCommand(command: command, onComplete: nil))
         currentTransport.write(Data((command + "\n").utf8))
@@ -1672,6 +1681,7 @@ public actor TmuxCCConnection {
         pendingCommands.map(\.command)
     }
 
+    #if DEBUG
     func testHydrationCounter() -> Int {
         testHydrationCount
     }
@@ -1679,17 +1689,7 @@ public actor TmuxCCConnection {
     func testContinueCommands() -> [String] {
         testContinueCommandsSent
     }
-
-    func testSimulateDisconnectAndVerifyReconnectScheduled() async -> Bool {
-        generation &+= 1
-        setState(.reconnecting)
-        let activeGen = generation
-        let tailOK = (generation == activeGen && transport != nil && state == .connected)
-        if !tailOK {
-            startReconnectLoopIfNeeded()
-        }
-        return reconnectTask != nil
-    }
+    #endif
 
     private func handleUnexpectedDisconnect(error: Error, generation activeGen: UInt64) {
         guard generation == activeGen else { return }

@@ -928,15 +928,19 @@ public final class TabSurfacePool {
                     tab.title = Self.displayTitle(for: firstRemote.target)
                     wireTmuxSlotCallbacks(firstRemote)
                 }
-                if let ccSlot = firstRemote as? TmuxCCSlot {
-                    ccSlot.managesWindowSize = true
-                    wireControlModeLayoutTracking(ccSlot, in: tab)
-                }
                 tab.tmuxSplitTree = nil
                 tab.tmuxPaneSlots.removeAll()
                 tab.dockedSplitTree = nil
                 tab.dockedSlots.removeAll()
                 tab.dockedPrimarySlotID = nil
+                if let ccSlot = firstRemote as? TmuxCCSlot {
+                    ccSlot.managesWindowSize = true
+                    ccSlot.onViewportSizeChange = nil
+                    wireControlModeLayoutTracking(ccSlot, in: tab)
+                    if let conn = ccSlot.activeCCConnection {
+                        attachLayoutTracking(connection: conn, paneID: ccSlot.target.pane.paneID, to: tab)
+                    }
+                }
             } else {
                 let targetHost = firstRemote.target.pane.hostID
                 let targetWinID = firstRemote.target.pane.windowID ?? ""
@@ -950,15 +954,11 @@ public final class TabSurfacePool {
                         ?? mappedRoot.paneIDs[0]
                     var nextPaneSlots: [String: any TmuxSlotHandle] = [:]
                     for slot in remoteSurvivors {
-                        let pID = slot.target.pane.paneID
-                        nextPaneSlots[pID] = slot
+                        nextPaneSlots[slot.target.pane.paneID] = slot
                         wireTmuxSlotCallbacks(slot)
-                        if let ccSlot = slot as? TmuxCCSlot {
-                            ccSlot.managesWindowSize = false
-                            wireControlModeLayoutTracking(ccSlot, in: tab)
-                        }
                     }
                     let primary = nextPaneSlots[focusedPaneID] ?? firstRemote
+                    let targetTabID = tab.id
                     tab.tmuxWindowID = targetWinID
                     tab.tmuxSplitTree = SplitTree(root: mappedRoot, focusedPaneID: focusedPaneID)
                     tab.tmuxPaneSlots = nextPaneSlots
@@ -968,6 +968,24 @@ public final class TabSurfacePool {
                     tab.dockedSplitTree = nil
                     tab.dockedSlots.removeAll()
                     tab.dockedPrimarySlotID = nil
+
+                    let sharedConn = remoteSurvivors.compactMap { ($0 as? TmuxCCSlot)?.activeCCConnection }.first
+                    for slot in remoteSurvivors {
+                        if let ccSlot = slot as? TmuxCCSlot {
+                            ccSlot.managesWindowSize = false
+                            if let conn = ccSlot.activeCCConnection ?? sharedConn {
+                                ccSlot.onViewportSizeChange = { [weak self] _, _, _ in
+                                    self?.syncSplitSizes(forTabID: targetTabID, connection: conn)
+                                }
+                            }
+                        }
+                    }
+                    if let primaryCC = primary as? TmuxCCSlot {
+                        wireControlModeLayoutTracking(primaryCC, in: tab)
+                        if let conn = primaryCC.activeCCConnection ?? sharedConn {
+                            attachLayoutTracking(connection: conn, paneID: primaryCC.target.pane.paneID, to: tab)
+                        }
+                    }
                 }
             }
         }

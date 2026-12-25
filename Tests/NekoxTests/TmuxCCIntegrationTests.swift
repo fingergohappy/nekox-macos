@@ -659,16 +659,77 @@ final class TmuxCCIntegrationTests: XCTestCase {
         await conn.unsubscribe(tok3)
     }
 
-    // Item 9: disconnect during post-handshake tail must schedule reconnect instead of stalling.
-    func testReconnectLoopResumesWhenDisconnectOccursDuringPostHandshakeTail() async {
-        let host = HostConfig(id: "local", label: "cc-tail", local: true, tmuxBin: "/usr/bin/false")
-        let conn = TmuxCCConnection(host: host, session: "tail", reconnectBackoffSchedule: [5.0])
+    // R8 / Item 9: real production-path test where disconnect happens during establishConnection's post-handshake tail (list-panes).
+    func testReconnectLoopResumesWhenDisconnectOccursDuringPostHandshakeTail() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-r8-tail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let countFile = tempDir.appendingPathComponent("attempts").path
+        let triggerFile = tempDir.appendingPathComponent("drop1").path
+        let scriptURL = tempDir.appendingPathComponent("fake-cc-tmux.sh")
+        let script = """
+        #!/bin/sh
+        c=0
+        if [ -f "\(countFile)" ]; then c=$(cat "\(countFile)"); fi
+        c=$((c + 1))
+        echo "$c" > "\(countFile)"
+        num=1
+        while IFS= read -r line; do
+          case "$line" in
+            detach-client*)
+              exit 0
+              ;;
+            list-panes*)
+              if [ "$c" -eq 2 ]; then
+                # Simulate abrupt disconnect during post-handshake tail (after refresh-client succeeded).
+                exit 1
+              fi
+              printf '%%begin 1000 %d 1\\n%%end 1000 %d 1\\n' "$num" "$num"
+              num=$((num + 1))
+              if [ "$c" -eq 1 ]; then
+                while [ ! -f "\(triggerFile)" ]; do sleep 0.02; done
+                exit 1
+              fi
+              ;;
+            *)
+              printf '%%begin 1000 %d 1\\n%%end 1000 %d 1\\n' "$num" "$num"
+              num=$((num + 1))
+              ;;
+          esac
+        done
+        """
+        try Data(script.utf8).write(to: scriptURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let host = HostConfig(id: "local", label: "cc-tail", local: true, tmuxBin: scriptURL.path)
+        let conn = TmuxCCConnection(
+            host: host,
+            session: "tail",
+            controlDir: tempDir.path,
+            reconnectBackoffSchedule: [0.1, 0.1]
+        )
+        try await conn.connect()
         _ = await conn.testRegisterHydratingSubscriber(paneID: "%1", generation: 1, onOutput: { _ in })
-        let scheduled = await conn.testSimulateDisconnectAndVerifyReconnectScheduled()
-        XCTAssertTrue(scheduled, "disconnect during post-handshake tail must re-arm reconnectTask")
-        let state = await conn.state
-        XCTAssertEqual(state, .reconnecting)
+
+        // Trigger disconnect on attempt 1 -> attempt 2 completes handshake then exits in list-panes -> attempt 3 must connect.
+        try Data("1".utf8).write(to: URL(fileURLWithPath: triggerFile))
+
+        var attempts = 0
+        var finalState: CCConnectionState = .disconnected
+        for _ in 0 ..< 100 {
+            attempts = (try? String(contentsOfFile: countFile, encoding: .utf8))
+                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+            finalState = await conn.state
+            if attempts >= 3 && finalState == .connected {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         await conn.disconnect()
+        XCTAssertEqual(attempts, 3, "reconnect loop must retry after post-handshake tail disconnect on attempt 2")
+        XCTAssertEqual(finalState, .connected, "connection must reach .connected on attempt 3")
     }
 
     // Item 10: unsubscribing the last subscriber of a paused pane sends refresh-client -A '<pane>:continue'.

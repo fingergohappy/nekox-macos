@@ -208,7 +208,7 @@ public struct HiddenStore: Sendable, Equatable {
         }
     }
 
-    public func save() throws {
+    public mutating func save() throws {
         if loadFailed {
             throw HiddenStoreError.refusingToOverwriteCorruptedFile(fileURL?.path ?? "hidden.json")
         }
@@ -222,12 +222,12 @@ public struct HiddenStore: Sendable, Equatable {
         var payload = try encoder.encode(data)
         payload.append(0x0a)
         try payload.write(to: fileURL, options: .atomic)
+        isDirty = false
     }
 
     public mutating func saveIfDirty() throws {
         guard isDirty else { return }
         try save()
-        isDirty = false
     }
 
     // MARK: - Rules

@@ -1458,61 +1458,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         model?.errorMessage = ConfigStoreError.blockedSaveDueToParseFailure(loadError).localizedDescription
                         return
                     }
-                    let beforeModes = Dictionary(
-                        self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) },
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    let prevLanguage = self.appState.config.language
-                    let prevAxonEndpoint = AxonEndpoint.fromConfig(self.appState.config)
+                    let previous = self.appState.config
                     do {
                         let updated = try ConfigStore.update(mutate: mutate)
-                        self.appState.config = updated
                         model?.errorMessage = nil
+                        self.applyConfigChange(previous: previous, current: updated, model: model)
                     } catch {
                         model?.errorMessage = error.localizedDescription
                         return
                     }
-                    let nextAxonEndpoint = AxonEndpoint.fromConfig(self.appState.config)
-                    if prevAxonEndpoint != nextAxonEndpoint {
-                        self.appState.reconfigureAxon()
-                        if let nextAxonEndpoint {
-                            self.tabPool.updateAxonEndpoint(nextAxonEndpoint)
-                        }
-                    }
-                    L10n.shared.language = AppLanguage(rawValue: self.appState.config.language) ?? .system
-                    if prevLanguage != self.appState.config.language {
-                        self.settingsWindowController?.window?.title = L10n.s("Nekox 设置", "Nekox Settings")
-                        self.onLanguageDidChange?()
-                    }
-                    self.appState.showBareShells = self.appState.config.showBareShells
-                    self.stageViewController.applyTerminalGlowConfig(
-                        enabled: self.appState.config.terminalFocusGlow,
-                        color: self.appState.config.terminalFocusGlowColor
-                    )
-                    if self.appState.notificationsMuted != self.appState.config.disableNotifications {
-                        self.appState.notificationsMuted = self.appState.config.disableNotifications
-                        self.notificationManager.setMuted(self.appState.notificationsMuted)
-                    }
-                    self.desktopPresenceReporter.configure(
-                        enabled: self.appState.config.muteMobilePushWhenDesktopActive,
-                        idleThresholdSec: self.appState.config.desktopIdleThresholdSec,
-                        hostID: self.appState.resolveLocalAxonHostID() ?? "mac",
-                        axonClient: self.appState.axonClient
-                    )
-                    var reboundAny = false
-                    for host in self.appState.config.hosts where beforeModes[host.id] != host.effectiveControlMode {
-                        self.tabPool.rebindHost(hostID: host.id)
-                        reboundAny = true
-                    }
-                    let shortcutRegistry = ShortcutRegistry(configMap: self.appState.config.shortcuts)
-                    self.activeFocusRouter?.shortcutRegistry = shortcutRegistry
-                    self.onShortcutsDidChange?(shortcutRegistry)
-                    model?.sync(config: self.appState.config, activeSelection: self.themeRegistry.selection)
-                    self.sidebarNav.sync(with: self.appState.projection)
-                    if reboundAny {
-                        self.stageViewController.refreshUI()
-                    }
-                    self.refreshAllChrome()
                 },
                 onOpenConfigFile: { [weak self] in
                     guard let self else { return }
@@ -1532,21 +1486,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 },
                 onReloadConfig: { [weak self, weak model] in
                     guard let self else { return }
+                    let previous = self.appState.config
                     do {
                         let reloaded = try ConfigStore.load()
                         self.configLoadError = nil
-                        self.appState.config = reloaded
-                        self.appState.showBareShells = reloaded.showBareShells
-                        self.appState.reconfigureAxon()
-                        let shortcutRegistry = ShortcutRegistry(configMap: reloaded.shortcuts)
-                        self.activeFocusRouter?.shortcutRegistry = shortcutRegistry
-                        self.onShortcutsDidChange?(shortcutRegistry)
                         model?.configLoadError = nil
                         model?.errorMessage = nil
                         model?.statusMessage = L10n.s("已重新加载 config.toml", "Reloaded config.toml")
-                        model?.sync(config: reloaded, activeSelection: self.themeRegistry.selection)
-                        self.sidebarNav.sync(with: self.appState.projection)
-                        self.refreshAllChrome()
+                        self.applyConfigChange(previous: previous, current: reloaded, model: model)
                     } catch {
                         self.configLoadError = error.localizedDescription
                         model?.configLoadError = error.localizedDescription
@@ -1582,6 +1529,80 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.errorMessage = nil
         }
         settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
+    }
+
+    @discardableResult
+    public static func applyReloadableConfigEffects(
+        previous: NekoxConfig,
+        current: NekoxConfig,
+        appState: AppState,
+        tabPool: TabSurfacePool
+    ) -> (reboundHostIDs: [String], updatedAxonEndpoint: AxonEndpoint?) {
+        let beforeModes = Dictionary(
+            previous.hosts.map { ($0.id, $0.effectiveControlMode) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let prevAxonEndpoint = AxonEndpoint.fromConfig(previous)
+        appState.config = current
+        appState.showBareShells = current.showBareShells
+
+        var updatedEndpoint: AxonEndpoint?
+        let nextAxonEndpoint = AxonEndpoint.fromConfig(current)
+        if prevAxonEndpoint != nextAxonEndpoint {
+            appState.reconfigureAxon()
+            if let nextAxonEndpoint {
+                tabPool.updateAxonEndpoint(nextAxonEndpoint)
+                updatedEndpoint = nextAxonEndpoint
+            }
+        }
+
+        var reboundHostIDs: [String] = []
+        for host in current.hosts where beforeModes[host.id] != host.effectiveControlMode {
+            tabPool.rebindHost(hostID: host.id)
+            reboundHostIDs.append(host.id)
+        }
+        return (reboundHostIDs, updatedEndpoint)
+    }
+
+    private func applyConfigChange(previous: NekoxConfig, current: NekoxConfig, model: SettingsViewModel?) {
+        let effects = Self.applyReloadableConfigEffects(
+            previous: previous,
+            current: current,
+            appState: appState,
+            tabPool: tabPool
+        )
+        if previous.theme != current.theme || previous.themeCustom != current.themeCustom {
+            let selection = ThemeRegistry.resolveSelection(from: current.theme)
+            applyThemeSelection(selection, isPreview: false)
+        }
+        L10n.shared.language = AppLanguage(rawValue: current.language) ?? .system
+        if previous.language != current.language {
+            settingsWindowController?.window?.title = L10n.s("Nekox 设置", "Nekox Settings")
+            onLanguageDidChange?()
+        }
+        stageViewController.applyTerminalGlowConfig(
+            enabled: current.terminalFocusGlow,
+            color: current.terminalFocusGlowColor
+        )
+        if appState.notificationsMuted != current.disableNotifications {
+            appState.notificationsMuted = current.disableNotifications
+            notificationManager.setMuted(appState.notificationsMuted)
+        }
+        desktopPresenceReporter.configure(
+            enabled: current.muteMobilePushWhenDesktopActive,
+            idleThresholdSec: current.desktopIdleThresholdSec,
+            hostID: appState.resolveLocalAxonHostID() ?? "mac",
+            axonClient: appState.axonClient
+        )
+        let shortcutRegistry = ShortcutRegistry(configMap: current.shortcuts)
+        activeFocusRouter?.shortcutRegistry = shortcutRegistry
+        onShortcutsDidChange?(shortcutRegistry)
+        model?.sync(config: current, activeSelection: themeRegistry.selection)
+        sidebarNav.sync(with: appState.projection)
+        if !effects.reboundHostIDs.isEmpty {
+            stageViewController.refreshUI()
+        }
+        refreshAllChrome()
     }
 
     public func dismissOverlay() {

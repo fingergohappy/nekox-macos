@@ -174,7 +174,8 @@ final class HiddenStoreTests: XCTestCase {
         let recovered = HiddenStore.loadOrRecover(from: corruptURL)
         XCTAssertNotNil(recovered.error)
         XCTAssertTrue(recovered.store.loadFailed)
-        XCTAssertThrowsError(try recovered.store.save()) { error in
+        var corruptStore = recovered.store
+        XCTAssertThrowsError(try corruptStore.save()) { error in
             guard case HiddenStoreError.refusingToOverwriteCorruptedFile = error else {
                 XCTFail("expected refusingToOverwriteCorruptedFile, got \(error)")
                 return
@@ -193,5 +194,30 @@ final class HiddenStoreTests: XCTestCase {
         try cleanStore.saveIfDirty()
         XCTAssertFalse(cleanStore.isDirty)
         XCTAssertTrue(FileManager.default.fileExists(atPath: cleanURL.path))
+    }
+
+    // R9: save() must clear isDirty so a later saveIfDirty() does not overwrite external edits.
+    func testSaveClearsIsDirtySoSubsequentSaveIfDirtyPreservesExternalEdits() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-hidden-r9-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("hidden.json")
+        var store = HiddenStore(fileURL: url)
+        store.addRule(.pane, value: "local:%1")
+        XCTAssertTrue(store.isDirty)
+        try store.save()
+        XCTAssertFalse(store.isDirty, "save() must clear isDirty after writing")
+
+        // Simulate external edit after save().
+        var external = try HiddenStore.load(from: url)
+        external.addRule(.pane, value: "external:%9")
+        try external.save()
+
+        // Exiting app calls saveIfDirty(); must not overwrite external:%9.
+        try store.saveIfDirty()
+        let reloaded = try HiddenStore.load(from: url)
+        XCTAssertTrue(reloaded.data.panes.contains("external:%9"), "saveIfDirty() must preserve external edits when store is clean after save()")
     }
 }
