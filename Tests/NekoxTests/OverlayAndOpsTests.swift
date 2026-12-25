@@ -1381,13 +1381,17 @@ final class OverlayAndOpsTests: XCTestCase {
         spinner.windowVisibilityOverride = { box.state }
         pulse.windowVisibilityOverride = { box.state }
 
-        func pumpMainRunLoop() {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        // The views react in a task of their own, which can take a while when the first window is set up.
+        func pump(until isDone: () -> Bool) {
+            let deadline = Date(timeIntervalSinceNow: 2)
+            repeat {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            } while !isDone() && Date() < deadline
         }
 
         // Occlusion visible -> both animate.
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
-        pumpMainRunLoop()
+        pump(until: { spinner.isAnimating && pulse.isAnimating })
         XCTAssertTrue(spinner.isAnimating)
         XCTAssertTrue(spinner.hasActiveAnimation)
         XCTAssertGreaterThan(spinner.activeInstanceDelay, 0)
@@ -1397,7 +1401,7 @@ final class OverlayAndOpsTests: XCTestCase {
         // Occluded -> both pause.
         box.state.isOcclusionVisible = false
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
-        pumpMainRunLoop()
+        pump(until: { !spinner.isAnimating && !pulse.isAnimating })
         XCTAssertFalse(spinner.isAnimating)
         XCTAssertFalse(spinner.hasActiveAnimation)
         XCTAssertEqual(spinner.activeInstanceDelay, 0)
@@ -1407,43 +1411,43 @@ final class OverlayAndOpsTests: XCTestCase {
         // Unoccluded -> resume.
         box.state.isOcclusionVisible = true
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
-        pumpMainRunLoop()
+        pump(until: { spinner.isAnimating && pulse.isAnimating })
         XCTAssertTrue(spinner.isAnimating)
         XCTAssertTrue(pulse.isAnimating)
 
         // Miniaturized -> pause; deminiaturized -> resume.
         box.state.isMiniaturized = true
         NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
-        pumpMainRunLoop()
+        pump(until: { !spinner.isAnimating && !pulse.isAnimating })
         XCTAssertFalse(spinner.isAnimating)
         XCTAssertFalse(pulse.isAnimating)
         box.state.isMiniaturized = false
         NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
-        pumpMainRunLoop()
+        pump(until: { spinner.isAnimating && pulse.isAnimating })
         XCTAssertTrue(spinner.isAnimating)
         XCTAssertTrue(pulse.isAnimating)
 
         // Inactive Space -> pause; active Space -> resume.
         box.state.isOnActiveSpace = false
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        pumpMainRunLoop()
+        pump(until: { !spinner.isAnimating && !pulse.isAnimating })
         XCTAssertFalse(spinner.isAnimating)
         XCTAssertFalse(pulse.isAnimating)
         box.state.isOnActiveSpace = true
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        pumpMainRunLoop()
+        pump(until: { spinner.isAnimating && pulse.isAnimating })
         XCTAssertTrue(spinner.isAnimating)
         XCTAssertTrue(pulse.isAnimating)
 
         // App hidden -> pause; app unhidden -> resume.
         box.state.isAppHidden = true
         NotificationCenter.default.post(name: NSApplication.didHideNotification, object: NSApp)
-        pumpMainRunLoop()
+        pump(until: { !spinner.isAnimating && !pulse.isAnimating })
         XCTAssertFalse(spinner.isAnimating)
         XCTAssertFalse(pulse.isAnimating)
         box.state.isAppHidden = false
         NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: NSApp)
-        pumpMainRunLoop()
+        pump(until: { spinner.isAnimating && pulse.isAnimating })
         XCTAssertTrue(spinner.isAnimating)
         XCTAssertTrue(pulse.isAnimating)
 
