@@ -2,8 +2,16 @@ import Foundation
 import Observation
 
 public enum SidebarRow: Identifiable, Equatable, Sendable {
+    /// The part of the list a row is in. A window can have a row in more than one.
+    public enum Section: Sendable {
+        case pinned
+        /// What waits, is unread or works. These rows come and go, the ones in the list stay.
+        case active
+        case list
+    }
+
     case pinnedItem(ProjectedItem)
-    case unreadItem(ProjectedItem)
+    case activeItem(ProjectedItem)
     case host(HostGroup)
     case session(SessionGroup)
     case treeItem(ProjectedItem, hostID: String, sessionName: String)
@@ -13,8 +21,8 @@ public enum SidebarRow: Identifiable, Equatable, Sendable {
         switch self {
         case let .pinnedItem(p):
             "pin:\(p.id)"
-        case let .unreadItem(p):
-            "unread:\(p.id)"
+        case let .activeItem(p):
+            "active:\(p.id)"
         case let .host(h):
             "host:\(h.id)"
         case let .session(s):
@@ -26,10 +34,18 @@ public enum SidebarRow: Identifiable, Equatable, Sendable {
         }
     }
 
+    public var section: Section {
+        switch self {
+        case .pinnedItem: .pinned
+        case .activeItem: .active
+        case .host, .session, .treeItem, .statusItem: .list
+        }
+    }
+
     public var projectedItem: ProjectedItem? {
         switch self {
         case let .pinnedItem(p),
-             let .unreadItem(p),
+             let .activeItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
             p
@@ -81,6 +97,7 @@ public final class SidebarNavigationModel {
     }
 
     public func sync(with projection: SidebarProjection) {
+        let previousRows = rows
         let previousIndex = selectedIndex
         let previousKey = selectedItem?.key
         let nextRows = Self.flatten(projection: projection)
@@ -96,12 +113,16 @@ public final class SidebarNavigationModel {
             selectedRowID = nil
             return
         }
-        // Folded or moved to another section: stay with it.
-        if let previousKey, let row = firstRow(forKey: previousKey) {
+        // Folded or moved to another section: stay with it, or with what it is folded into.
+        if let previousKey, let row = closest(to: previousKey, { lastingRow(forKey: $0) ?? foldedGroupRow(forKey: $0) }) {
             selectedRowID = row.id
             return
         }
-        if let prev = previousIndex {
+        if var prev = previousIndex {
+            // The copies above go with their window, and that must not move the cursor past the next row.
+            if previousRows[prev].section == .list {
+                prev += nextRows.count { $0.section == .active } - previousRows.count { $0.section == .active }
+            }
             let clamped = min(max(0, prev), nextRows.count - 1)
             selectedRowID = nextRows[clamped].id
         } else {
@@ -110,23 +131,17 @@ public final class SidebarNavigationModel {
     }
 
     /// Highlights the row matching `itemKey` without triggering preview.
-    /// Keeps the current row if it already targets `key` (so activating a `PINNED` row never jumps to `WORKSPACES`).
+    /// Keeps the current row if it already targets `key` (so activating a `PINNED` or `ACTIVE` row never jumps to `WORKSPACES`).
     @discardableResult
     public func selectItem(key: String) -> Bool {
         if selectedItem?.key == key {
             return false
         }
-        let currentlyPinned: Bool = {
-            if case .pinnedItem = selectedRow { return true }
-            return false
-        }()
-        let pinnedMatch: SidebarRow? = currentlyPinned
-            ? rows.first(where: {
-                if case let .pinnedItem(p) = $0 { return p.item.key == key }
-                return false
-            })
-            : nil
-        let match = pinnedMatch
+        let section = selectedRow?.section ?? .list
+        let sectionMatch: SidebarRow? = section == .list
+            ? nil
+            : rows.first(where: { $0.section == section && $0.agentItem?.key == key })
+        let match = sectionMatch
             ?? rows.first(where: { row in
                 if case let .treeItem(p, _, _) = row {
                     return p.item.key == key
@@ -143,6 +158,9 @@ public final class SidebarNavigationModel {
         var result: [SidebarRow] = []
         for p in projection.pinnedItems {
             result.append(.pinnedItem(p))
+        }
+        for p in projection.activeItems {
+            result.append(.activeItem(p))
         }
         if !projection.statusGroups.isEmpty {
             for group in projection.statusGroups {
@@ -234,12 +252,16 @@ public final class SidebarNavigationModel {
 
     /// Goes to the next or previous window, past hosts and sessions.
     /// A pinned window has a second row further down. That one is not a stop.
+    /// The rows of the active section are stops, and so are those of the same windows in the workspaces:
+    /// going down there must not pass over a window because it works right now.
     @discardableResult
     public func moveToAgent(forward: Bool) -> SidebarNavigationCommand {
         let current = selectedIndex ?? (forward ? -1 : rows.count)
         var seen: Set<String> = []
         let candidates = rows.indices.filter { index in
-            guard let key = rows[index].agentItem?.key, seen.insert(key).inserted, key != selectedItem?.key else { return false }
+            guard let key = rows[index].agentItem?.key, rows[index].section == .active || seen.insert(key).inserted,
+                  key != selectedItem?.key
+            else { return false }
             return forward ? index > current : index < current
         }
         guard let index = forward ? candidates.first : candidates.last else { return .none }
@@ -265,7 +287,7 @@ public final class SidebarNavigationModel {
         guard let row = selectedRow else { return .none }
         switch row {
         case let .pinnedItem(p),
-             let .unreadItem(p),
+             let .activeItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
             return .commitAndFocus(p.item)
@@ -301,7 +323,7 @@ public final class SidebarNavigationModel {
         guard let row = selectedRow else { return .none }
         switch row {
         case let .pinnedItem(p),
-             let .unreadItem(p),
+             let .activeItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
             return .commitAndFocus(p.item)
@@ -346,13 +368,7 @@ public final class SidebarNavigationModel {
         sync(with: appState.projection)
         // The selected child is gone, so go to the row it was under, not to that agent's row in another section.
         if let selected, !rows.contains(where: { $0.id == selected.id }) {
-            let isPinnedRow = { (row: SidebarRow) in
-                if case .pinnedItem = row { return true }
-                return false
-            }
-            let parent = rows.first {
-                isPinnedRow($0) == isPinnedRow(selected) && $0.projectedItem?.item.key == target
-            }
+            let parent = rows.first { $0.section == selected.section && $0.agentItem?.key == target }
             if let parent { selectedRowID = parent.id } else { selectItem(key: target) }
         }
         return .stateChanged
@@ -377,7 +393,7 @@ public final class SidebarNavigationModel {
             sync(with: appState.projection)
             selectedRowID = row.id
             return .stateChanged
-        case .pinnedItem, .unreadItem, .statusItem:
+        case .pinnedItem, .activeItem, .statusItem:
             return .none
         }
     }
@@ -427,14 +443,13 @@ public final class SidebarNavigationModel {
                 return .stateChanged
             }
             return .none
-        case .pinnedItem, .unreadItem, .statusItem:
+        case .pinnedItem, .activeItem, .statusItem:
             return .none
         }
     }
 
     @discardableResult
     public func handleToggleCollapseAll(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
-        let currentKey = selectedItem?.key
         if appState.hiddenStore.hasAnyCollapsed {
             appState.hiddenStore.expandAll()
         } else {
@@ -445,15 +460,12 @@ public final class SidebarNavigationModel {
         }
         if persist { try? appState.hiddenStore.save() }
         sync(with: appState.projection)
-        if let currentKey, let matching = firstRow(forKey: currentKey) {
-            selectedRowID = matching.id
-        }
         return .stateChanged
     }
 
     // MARK: - Quick Jump & Mutations
 
-    /// `Tab`: jumps to the next `waiting` or `unread` item across pinned, unread, and collapsed groups.
+    /// `Tab`: jumps to the next `waiting` or `unread` item across pinned, active, and collapsed groups.
     @discardableResult
     public func handleJumpNextAttention(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         let projection = appState.projection
@@ -463,6 +475,11 @@ public final class SidebarNavigationModel {
         for p in projection.pinnedItems where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
             if seenKeys.insert(p.item.key).inserted {
                 candidates.append(("pin:\(p.id)", p.item, nil, nil))
+            }
+        }
+        for p in projection.activeItems where p.isUnread {
+            if seenKeys.insert(p.item.key).inserted {
+                candidates.append(("active:\(p.id)", p.item, nil, nil))
             }
         }
         if !projection.statusGroups.isEmpty {
@@ -570,7 +587,7 @@ public final class SidebarNavigationModel {
         if appState.peekHidden {
             switch row {
             case let .pinnedItem(p),
-                 let .unreadItem(p),
+                 let .activeItem(p),
                  let .treeItem(p, _, _),
                  let .statusItem(p):
                 guard let rule = appState.hiddenStore.matchingRule(for: p.item) else {
@@ -596,7 +613,7 @@ public final class SidebarNavigationModel {
         } else {
             switch row {
             case let .pinnedItem(p),
-                 let .unreadItem(p),
+                 let .activeItem(p),
                  let .treeItem(p, _, _),
                  let .statusItem(p):
                 _ = try? appState.hidePane(key: p.item.key, persist: persist)
@@ -669,7 +686,7 @@ public final class SidebarNavigationModel {
         sync(with: appState.projection)
         // Its row is in the session of the top agent it works for.
         var home = found
-        if !rows.contains(where: { $0.agentItem?.key == key }), appState.expandParents(of: key, persist: persist) {
+        if lastingRow(forKey: key) == nil, appState.expandParents(of: key, persist: persist) {
             sync(with: appState.projection)
         }
         var seen: Set<String> = [key]
@@ -679,7 +696,7 @@ public final class SidebarNavigationModel {
             home = parent
         }
         // Its own session comes second: it is there when none of those agents has a row.
-        for item in [home, found] where !rows.contains(where: { $0.agentItem?.key == key }) {
+        for item in [home, found] where lastingRow(forKey: key) == nil {
             let hostID = appState.canonicalHostID(for: item.pane.hostID)
             let sessionID = item.isAxonBacked
                 ? "\(hostID):axon:\(item.pane.session)"
@@ -728,12 +745,35 @@ public final class SidebarNavigationModel {
 
     // MARK: - Private
 
-    /// The window's row. While it is folded, the row of the closest agent it works for.
+    /// The window's row. While it is folded, the one in the active section, or else the row of the closest agent it works for.
     private func firstRow(forKey key: String) -> SidebarRow? {
+        lastingRow(forKey: key)
+            ?? rows.first { $0.agentItem?.key == key }
+            ?? closest(to: key, lastingRow)
+    }
+
+    /// The window's row outside of the active section, where it is gone once the window is read or stops working.
+    private func lastingRow(forKey key: String) -> SidebarRow? {
+        rows.first { $0.section != .active && $0.agentItem?.key == key }
+    }
+
+    /// The collapsed session or host the window is in.
+    private func foldedGroupRow(forKey key: String) -> SidebarRow? {
+        rows.first { row in
+            switch row {
+            case let .host(host): host.isCollapsed && host.sessions.contains { $0.items.contains { $0.id == key } }
+            case let .session(session): session.isCollapsed && session.items.contains { $0.id == key }
+            default: false
+            }
+        }
+    }
+
+    /// What `find` has for the window, or else for the closest agent it works for.
+    private func closest(to key: String, _ find: (String) -> SidebarRow?) -> SidebarRow? {
         var current = key
         var seen: Set<String> = []
         while seen.insert(current).inserted {
-            if let row = rows.first(where: { $0.agentItem?.key == current }) { return row }
+            if let row = find(current) { return row }
             guard let up = parentKeys[current] else { return nil }
             current = up
         }

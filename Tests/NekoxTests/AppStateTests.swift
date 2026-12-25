@@ -76,6 +76,92 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(proj.hostGroups[1].sessions[0].items[1].isUnread)
     }
 
+    func testActiveItemsAreCopiesAndTheWorkspacesKeepTheirRows() throws {
+        let state = makeFixtureState()
+        func active() -> [String] { state.projection.activeItems.map(\.id) }
+        func workspaces() -> [[String]] { state.projection.hostGroups.flatMap(\.sessions).map { $0.items.map(\.id) } }
+        let everything = [["local:%1", "local:%2"], ["linux:%10", "linux:%11"]]
+
+        // Waiting, then unread, then working. The shell and what is idle are not in it.
+        XCTAssertEqual(active(), ["local:%1", "linux:%11", "linux:%10"])
+        XCTAssertEqual(state.projection.activeItems.map(\.isUnread), [true, true, false])
+        XCTAssertEqual(workspaces(), everything)
+
+        // A pinned one is above the workspaces already.
+        try state.togglePinned(key: "linux:%10", persist: false)
+        XCTAssertEqual(active(), ["local:%1", "linux:%11"])
+        XCTAssertEqual(workspaces(), everything)
+        try state.togglePinned(key: "linux:%10", persist: false)
+
+        // Folding the workspaces doesn't matter, hiding does, also while hidden items are shown.
+        try state.toggleSessionCollapsed(hostSession: "linux:api", persist: false)
+        try state.toggleHostCollapsed(hostID: "local", persist: false)
+        XCTAssertEqual(active(), ["local:%1", "linux:%11", "linux:%10"])
+        try state.hidePane(key: "linux:%10", persist: false)
+        try state.hidePane(key: "local:%1", persist: false)
+        XCTAssertEqual(active(), ["linux:%11"])
+        state.peekHidden = true
+        XCTAssertEqual(active(), ["linux:%11"])
+        XCTAssertEqual(workspaces(), everything)
+        state.peekHidden = false
+        try state.undoHide(persist: false)
+        try state.undoHide(persist: false)
+
+        // Lists that are filtered or grouped by status show the same agents anyway.
+        for filter in SidebarFilter.allCases where filter != .all {
+            state.filter = filter
+            XCTAssertEqual(active(), [], filter.rawValue)
+        }
+        state.filter = .all
+        state.searchQuery = "approval"
+        XCTAssertEqual(active(), [])
+        state.searchQuery = ""
+        state.groupingMode = .byStatus
+        XCTAssertEqual(active(), [])
+        state.groupingMode = .byHost
+        state.hostFilter = "linux"
+        XCTAssertEqual(active(), ["linux:%11", "linux:%10"])
+        state.hostFilter = ""
+
+        // Nothing is active, so there is no section.
+        for s in state.snapshots.indices {
+            for i in state.snapshots[s].items.indices {
+                state.snapshots[s].items[i].state = .idle
+                state.snapshots[s].items[i].unreadDone = false
+            }
+        }
+        XCTAssertEqual(active(), [])
+        XCTAssertEqual(workspaces(), everything)
+    }
+
+    func testActiveItemsKeepTheOrderOfTheWorkspaces() {
+        let hosts = [HostConfig(id: "b", label: "b"), HostConfig(id: "a", label: "a")]
+        let state = AppState(config: NekoxConfig(hosts: hosts, showBareShells: true), hiddenStore: HiddenStore())
+        // Neither the names nor the order in which a host reports its windows count.
+        func show(_ states: [String: AgentState], reversed: Bool = false) {
+            state.snapshots = hosts.map { host in
+                let items = (0 ..< 4).map { index in
+                    let key = "\(host.id):\(index)"
+                    return AgentItem(
+                        key: key,
+                        pane: PaneInfo(hostID: host.id, hostLabel: host.label, paneID: "\(index)", session: index < 2 ? "x" : "y", windowIndex: index),
+                        provider: .claude,
+                        state: states[key] ?? .running,
+                        displayName: "\(9 - index)"
+                    )
+                }
+                return HostSnapshot(host: host, online: true, items: reversed ? items.reversed() : items)
+            }
+        }
+        func active() -> [String] { state.projection.activeItems.map(\.id) }
+        for reversed in [false, true] {
+            show([:], reversed: reversed)
+            XCTAssertEqual(active(), ["b:0", "b:1", "b:2", "b:3", "a:0", "a:1", "a:2", "a:3"])
+            show(["b:3": .waiting, "a:0": .waiting, "b:1": .done, "a:2": .done, "b:2": .idle], reversed: reversed)
+            XCTAssertEqual(active(), ["b:3", "a:0", "b:1", "a:2", "b:0", "a:1", "a:3"])
+        }
+    }
+
     func testShowBareShellsAndStatusFilterAndSearch() {
         let state = makeFixtureState()
 

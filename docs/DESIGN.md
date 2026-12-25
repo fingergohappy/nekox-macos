@@ -192,7 +192,7 @@ enum FocusZone: Equatable {
 - **左侧边栏**：默认宽 `318pt`（可调 `220–480pt`，可收起至 `0pt`），包含：
   1. **顶栏 (`44pt`)**：红黄绿交通灯 + `Nekox` + 当前焦点/模式徽标（`SIDEBAR` / `PEEK` / `⌥H 聚焦`）+ 待办计数胶囊；
   2. **过滤条**：`全部 a` · `Agent s` · `等待 b` · `运行 w`；
-  3. **主体滚动区**：`★ PINNED` → `◆ UNREAD` → `HOSTS` 折叠树；
+  3. **主体滚动区**：`★ PINNED` → `ACTIVE`（待确认 → 未读 → 运行中的副本，树里的行不动，已置顶的不重复）→ `HOSTS` 折叠树；
      - **视觉层级**：Coding Agent 保留彩色品牌徽标 + 动态状态点/转圈；普通 tmux 终端（`zsh` / `nvim` / `htop` / `docker`）采用**低饱和单色小图标 + 极简标题**，信息齐全但不抢 Agent 注意力。
   4. **底部键帽栏 (`36pt`)**：随焦点与模式动态切换的简洁键帽提示。
 - **右侧混合 Tab 栏 (`44pt`)**：
@@ -314,7 +314,7 @@ enum FocusZone: Equatable {
 │   │   └── TabSurfacePool.swift        # 预览 / 固化 tmux / 本机原生 Tab Surface 池与 LRU
 │   ├── Features/
 │   │   ├── Sidebar/
-│   │   │   ├── SidebarView.swift       # PINNED / UNREAD / HOSTS 树（Agent + 普通终端）
+│   │   │   ├── SidebarView.swift       # PINNED / ACTIVE / HOSTS 树（Agent + 普通终端）
 │   │   │   ├── AgentRowView.swift      # Agent 徽标、普通终端简洁行、CJK 自适应右标签
 │   │   │   └── ProviderIcons.swift     # Claude / Codex / Agy / Pi / OpenCode / Shell / Editor 图标
 │   │   ├── Stage/

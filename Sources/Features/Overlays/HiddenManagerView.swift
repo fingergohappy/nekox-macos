@@ -24,7 +24,7 @@ public struct HiddenQuickAddContext: Sendable, Equatable {
         guard let row else { return HiddenQuickAddContext() }
         switch row {
         case let .pinnedItem(p),
-             let .unreadItem(p),
+             let .activeItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
             return HiddenQuickAddContext(

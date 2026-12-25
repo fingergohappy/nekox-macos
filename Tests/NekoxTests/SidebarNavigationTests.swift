@@ -99,6 +99,154 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertEqual(nav.selectedItem?.key, "local:%2")
     }
 
+    func testActiveSectionIsAboveTheWorkspacesAndLeavesThemAlone() {
+        let state = makeFixtureState()
+        let workspaces = ["host:local", "session:local:api", "item:local:%1", "item:local:%2", "host:linux", "session:linux:work", "item:linux:%10", "item:linux:%11"]
+        let nav = SidebarNavigationModel()
+        func rows() -> [String] {
+            nav.sync(with: state.projection)
+            return nav.rows.map(\.id)
+        }
+        XCTAssertEqual(rows(), ["active:local:%1", "active:linux:%10"] + workspaces)
+
+        // Opening the copy stays there, and so does following a tab to another one. All others are found in the workspaces.
+        nav.selectRow(id: "active:local:%1")
+        XCTAssertFalse(nav.selectItem(key: "local:%1"))
+        XCTAssertEqual(nav.selectedRowID, "active:local:%1")
+        XCTAssertTrue(nav.selectItem(key: "linux:%10"))
+        XCTAssertEqual(nav.selectedRowID, "active:linux:%10")
+        XCTAssertTrue(nav.selectItem(key: "linux:%11"))
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
+        XCTAssertTrue(nav.selectItem(key: "linux:%10"))
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%10")
+
+        // Each row has a label of its own.
+        nav.toggleJumpHints()
+        XCTAssertNotNil(nav.jumpHints?.label(for: "active:linux:%10"))
+        XCTAssertNotNil(nav.jumpHints?.label(for: "item:linux:%10"))
+        XCTAssertNotEqual(nav.jumpHints?.label(for: "active:linux:%10"), nav.jumpHints?.label(for: "item:linux:%10"))
+        nav.cancelJumpHints()
+
+        // The copy has nothing to fold, and folding everything else keeps it.
+        nav.selectRow(id: "active:linux:%10")
+        XCTAssertEqual(nav.handleToggleCollapse(appState: state, persist: false), .none)
+        XCTAssertEqual(nav.handleLeftArrow(appState: state, persist: false), .none)
+        nav.handleToggleCollapseAll(appState: state, persist: false)
+        XCTAssertEqual(rows(), ["active:local:%1", "active:linux:%10", "host:local", "session:local:api", "host:linux", "session:linux:work"])
+        XCTAssertEqual(nav.selectedRowID, "active:linux:%10")
+        nav.handleToggleCollapseAll(appState: state, persist: false)
+        XCTAssertEqual(rows(), ["active:local:%1", "active:linux:%10"] + workspaces)
+        XCTAssertEqual(nav.selectedRowID, "active:linux:%10")
+
+        // A row in the workspaces folds into its session, not into the copy.
+        nav.selectRow(id: "item:linux:%10")
+        nav.handleToggleCollapseAll(appState: state, persist: false)
+        XCTAssertEqual(nav.selectedRowID, "session:linux:work")
+        nav.handleToggleCollapseAll(appState: state, persist: false)
+
+        // Pinning takes it out of the section, and unpinning puts it back.
+        nav.selectRow(id: "active:linux:%10")
+        nav.handleTogglePin(appState: state, persist: false)
+        XCTAssertEqual(rows(), ["pin:linux:%10", "active:local:%1"] + workspaces)
+        XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
+        nav.handleTogglePin(appState: state, persist: false)
+        XCTAssertEqual(rows(), ["active:local:%1", "active:linux:%10"] + workspaces)
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%10")
+    }
+
+    func testLeavingTheActiveSectionFallsBackToTheRowInTheWorkspaces() async {
+        let state = makeFixtureState()
+        state.snapshots[1].items[0].state = .done
+        state.snapshots[1].items[0].unreadDone = true
+        let nav = SidebarNavigationModel()
+        state.onSnapshotsUpdated = { _ in nav.sync(with: state.projection) }
+        nav.sync(with: state.projection)
+        XCTAssertEqual(nav.rows.prefix(2).map(\.id), ["active:local:%1", "active:linux:%10"])
+
+        // Read, while another agent is left in the section.
+        nav.selectRow(id: "active:linux:%10")
+        await state.markRead(key: "linux:%10")
+        XCTAssertEqual(state.projection.activeItems.map(\.id), ["local:%1"])
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%10")
+        nav.selectRow(id: "active:local:%1")
+        await state.markRead(key: "local:%1")
+        XCTAssertTrue(state.projection.activeItems.isEmpty)
+        XCTAssertEqual(nav.selectedRowID, "item:local:%1")
+
+        // Back at work it is listed again, without taking the cursor along. Then it stops.
+        func set(_ agentState: AgentState) {
+            state.snapshots[1].items[0].state = agentState
+            nav.sync(with: state.projection)
+        }
+        nav.selectRow(id: "item:linux:%10")
+        set(.running)
+        XCTAssertEqual(nav.rows.first?.id, "active:linux:%10")
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%10")
+        nav.selectRow(id: "active:linux:%10")
+        set(.idle)
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%10")
+
+        // Its row is folded: the cursor goes to what it is folded into, and nothing opens.
+        for (rowID, fold) in [
+            ("session:linux:work", { state.hiddenStore.setSessionCollapsed("linux:work", collapsed: true) }),
+            ("host:linux", { state.hiddenStore.setHostCollapsed("linux", collapsed: true) }),
+        ] {
+            fold()
+            set(.running)
+            nav.selectRow(id: "active:linux:%10")
+            set(.idle)
+            XCTAssertEqual(nav.selectedRowID, rowID)
+        }
+        XCTAssertTrue(state.hiddenStore.isSessionCollapsed("linux:work"))
+    }
+
+    func testClosingAnActiveAgentSelectsTheNextRowInTheWorkspaces() {
+        let state = makeFixtureState()
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        nav.selectRow(id: "item:linux:%10")
+        state.snapshots[1].items.removeFirst()
+        nav.sync(with: state.projection)
+        XCTAssertEqual(nav.selectedRowID, "item:linux:%11")
+        nav.selectRow(id: "item:local:%1")
+        nav.handleHideOrUnhide(appState: state, persist: false)
+        XCTAssertEqual(nav.selectedRowID, "item:local:%2")
+    }
+
+    func testNextAgentInAndBelowTheActiveSection() {
+        let state = makeFixtureState()
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        func walk(forward: Bool) -> [String] {
+            var ids: [String] = []
+            while nav.moveToAgent(forward: forward) != .none, let id = nav.selectedRowID { ids.append(id) }
+            return ids
+        }
+        // The section first, then every window of the workspaces, also the ones that work.
+        nav.selectRow(id: "active:local:%1")
+        XCTAssertEqual(walk(forward: true), ["active:linux:%10", "item:local:%1", "item:local:%2", "item:linux:%10", "item:linux:%11"])
+        XCTAssertEqual(walk(forward: false), ["item:linux:%10", "item:local:%2", "item:local:%1", "active:linux:%10", "active:local:%1"])
+    }
+
+    func testTabStaysInTheActiveSectionAndUnfoldsNothing() {
+        let state = makeFixtureState()
+        state.snapshots[1].items[0].state = .done
+        state.hiddenStore.setHostCollapsed("linux", collapsed: true)
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        nav.selectRow(id: "item:local:%2")
+        for id in ["active:local:%1", "active:linux:%10", "active:local:%1"] {
+            nav.handleJumpNextAttention(appState: state, persist: false)
+            XCTAssertEqual(nav.selectedRowID, id)
+        }
+        XCTAssertTrue(state.hiddenStore.isHostCollapsed("linux"))
+        // One that only works is no stop.
+        state.snapshots[1].items[0].state = .running
+        nav.sync(with: state.projection)
+        nav.handleJumpNextAttention(appState: state, persist: false)
+        XCTAssertEqual(nav.selectedRowID, "active:local:%1")
+    }
+
     func testFlattenMoveAndJumpBounds() throws {
         let state = makeFixtureState()
         try state.togglePinned(key: "linux:%10", persist: false)
@@ -107,10 +255,12 @@ final class SidebarNavigationTests: XCTestCase {
 
         // Expected visual order:
         // pinned mirror: linux:%10
+        // active mirror: local:%1 (waiting). The pinned one works as well, but is above already.
         // host: local -> session: local:api -> item: local:%1 (waiting, in place), item: local:%2
         // host: linux -> session: linux:work -> item: linux:%10 (pinned, in place), item: linux:%11
         XCTAssertEqual(nav.rows.map(\.id), [
             "pin:linux:%10",
+            "active:local:%1",
             "host:local",
             "session:local:api",
             "item:local:%1",
@@ -122,7 +272,13 @@ final class SidebarNavigationTests: XCTestCase {
         ])
         XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
 
-        // Move down visits host:local, session:local:api, then item:local:%1
+        // Move down visits active:local:%1, host:local, session:local:api, then item:local:%1
+        if case let .preview(item) = nav.moveDown() {
+            XCTAssertEqual(item.key, "local:%1")
+        } else {
+            XCTFail("Expected preview command")
+        }
+        XCTAssertEqual(nav.selectedRowID, "active:local:%1")
         let cmd1 = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "host:local")
         XCTAssertEqual(cmd1, .stateChanged)
@@ -185,6 +341,8 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertEqual(nav.selectedRowID, "session:local:api")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "host:local")
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "active:local:%1")
         nav.moveUp()
         XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
         XCTAssertEqual(nav.moveUp(), .none)
@@ -335,8 +493,8 @@ final class SidebarNavigationTests: XCTestCase {
         nav.sync(with: state.projection)
 
         // 1..9 selects visible item rows in order (skipping host/session rows)
-        // Item rows: [0]=unread local:%1, [1]=local:%2, [2]=linux:%10, [3]=linux:%11
-        let direct = nav.handleDirectSelect(index: 2)
+        // Item rows: [0]=active local:%1, [1]=active linux:%10, [2]=local:%1, [3]=local:%2, [4]=linux:%10, [5]=linux:%11
+        let direct = nav.handleDirectSelect(index: 4)
         if case let .commitAndFocus(item) = direct {
             XCTAssertEqual(item.key, "linux:%10")
         } else {

@@ -4,6 +4,11 @@ import Foundation
 @testable import Nekox
 import XCTest
 
+private extension SidebarNavigationModel {
+    /// The rows without the copies above the workspaces.
+    var listedKeys: [String] { rows.filter { $0.section != .active }.compactMap(\.agentItem?.key) }
+}
+
 @MainActor
 final class DispatchGraphTests: XCTestCase {
     private func makePane(
@@ -229,7 +234,7 @@ final class DispatchGraphTests: XCTestCase {
         ]
         func rows() -> [String] {
             nav.sync(with: state.projection)
-            return nav.rows.compactMap(\.agentItem?.key)
+            return nav.listedKeys
         }
         func depths() -> [Int] { state.projection.hostGroups.flatMap(\.sessions).flatMap(\.items).map(\.depth) }
         XCTAssertEqual(rows(), ["linux:p-1", "mac:p-2", "mac:p-3", "linux:p-9"], "listed without a click")
@@ -319,7 +324,7 @@ final class DispatchGraphTests: XCTestCase {
         }
         func rows() -> [String] {
             nav.sync(with: state.projection)
-            return nav.rows.compactMap(\.projectedItem?.id)
+            return nav.listedKeys
         }
 
         // A shell the lead opened is no child agent, and reporting back doesn't put the lead below its child.
@@ -428,22 +433,35 @@ final class DispatchGraphTests: XCTestCase {
         }
         func rows() -> Set<String> {
             nav.sync(with: state.projection)
-            return Set(nav.rows.compactMap(\.agentItem?.key))
+            return Set(nav.listedKeys)
         }
         // The rows built while the snapshots change already know who works for whom.
         state.onSnapshotsUpdated = { _ in nav.sync(with: state.projection) }
         show([lead])
-        XCTAssertEqual(nav.rows.compactMap(\.agentItem?.key), [lead.key, peer.key, opened.key])
+        XCTAssertEqual(nav.listedKeys, [lead.key, peer.key, opened.key])
         nav.handleToggleChildren(appState: state, key: lead.key)
         XCTAssertEqual(rows(), [lead.key])
 
-        // Tab goes to a folded window that waits, and unfolds it, also from a collapsed session.
+        // Tab goes to a folded window that waits. Above the workspaces it has a row, so everything stays folded.
         peer.state = .waiting
         show([lead])
         state.hiddenStore.setSessionCollapsed("local:axon:work", collapsed: true)
         XCTAssertEqual(rows(), [])
         guard case let .preview(item) = nav.handleJumpNextAttention(appState: state, persist: false) else { return XCTFail("nothing to jump to") }
         XCTAssertEqual(item.key, peer.key)
+        XCTAssertEqual(nav.selectedRowID, "active:\(peer.key)")
+        XCTAssertEqual(rows(), [])
+        // Grouped by status it has none, so Tab unfolds it.
+        state.groupingMode = .byStatus
+        XCTAssertEqual(rows(), [lead.key])
+        guard case .preview = nav.handleJumpNextAttention(appState: state, persist: false) else { return XCTFail("nothing to jump to") }
+        XCTAssertEqual(nav.selectedRowID, "sitem:\(peer.key)")
+        state.groupingMode = .byHost
+        nav.handleToggleChildren(appState: state, key: lead.key)
+        // A jump from a search or a notification unfolds it as well: once it is read, only that row is left.
+        XCTAssertEqual(rows(), [])
+        nav.selectItem(key: peer.key, appState: state)
+        XCTAssertEqual(rows(), [lead.key, peer.key, opened.key])
         XCTAssertEqual(nav.selectedItem?.key, peer.key)
         nav.handleToggleChildren(appState: state, key: lead.key)
 
@@ -476,7 +494,7 @@ final class DispatchGraphTests: XCTestCase {
         func show(_ items: [AgentItem]) { state.snapshots = [HostSnapshot(host: mac, online: true, items: items)] }
         func rows() -> [String] {
             nav.sync(with: state.projection)
-            return nav.rows.compactMap(\.agentItem?.key).sorted()
+            return nav.listedKeys.sorted()
         }
         func pane(_ id: String, _ agentState: AgentState = .running, parent: String? = nil) -> AgentItem {
             makePane(key: "mac:\(id)", paneID: id, name: id, state: agentState, parentPaneKey: parent.map { "mac:\($0)" })
@@ -550,13 +568,13 @@ final class DispatchGraphTests: XCTestCase {
         state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: [a, b, c])], windows: [:])
         func rows() -> [String] {
             nav.sync(with: state.projection)
-            return nav.rows.compactMap(\.agentItem?.key)
+            return nav.listedKeys
         }
         XCTAssertEqual(rows(), ["mac:a", "mac:b", "mac:c"])
         XCTAssertNil(state.projection.childSummaries["mac:a"])
 
         // `z` folds the children, from the parent or from a child, before it folds the session.
-        nav.selectItem(key: "mac:c")
+        nav.selectRow(id: "item:mac:c")
         XCTAssertEqual(nav.handleToggleCollapse(appState: state, persist: false), .stateChanged)
         XCTAssertEqual(rows(), ["mac:a", "mac:b"])
         XCTAssertEqual(nav.selectedItem?.key, "mac:b")
@@ -746,6 +764,41 @@ final class DispatchGraphTests: XCTestCase {
         nav.selectRow(id: "pin:mac:b")
         nav.handleToggleChildren(appState: state)
         XCTAssertEqual(nav.selectedRowID, "pin:mac:a")
+    }
+
+    func testChildrenInTheActiveSection() {
+        func active(_ state: AppState) -> [String] {
+            state.projection.activeItems.map { String(repeating: ">", count: $0.depth) + $0.id }
+        }
+        let (state, nav) = sidebar([
+            agent("mac:a"), agent("mac:b", parent: "mac:a"), agent("mac:c", .waiting, parent: "mac:b"), agent("mac:d", .done, parent: "mac:a"),
+        ])
+        // On their own there, and still below their parent in the workspaces. A child that is done is no news.
+        XCTAssertEqual(active(state), ["mac:c", "mac:a", "mac:b"])
+        XCTAssertEqual(tree(state), ["mac:a", ">mac:b", ">>mac:c", ">mac:d"])
+
+        // Folded away, a child shows up only while it waits. The cursor goes to the parent's row in the same section.
+        nav.selectRow(id: "active:mac:b")
+        nav.handleToggleChildren(appState: state, key: "mac:a")
+        XCTAssertEqual(active(state), ["mac:c", "mac:a"])
+        XCTAssertEqual(tree(state), ["mac:a"])
+        XCTAssertEqual(nav.selectedRowID, "active:mac:a")
+        nav.handleToggleChildren(appState: state)
+        nav.selectRow(id: "item:mac:b")
+        nav.handleToggleChildren(appState: state, key: "mac:a")
+        XCTAssertEqual(nav.selectedRowID, "item:mac:a")
+        // Read there, it falls back to the row it is folded into.
+        nav.selectRow(id: "active:mac:c")
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: HostConfig(id: "mac", label: "mac"), online: true, items: [
+            agent("mac:a"), agent("mac:b", parent: "mac:a"), agent("mac:c", .idle, parent: "mac:b"),
+        ])], windows: [:])
+        nav.sync(with: state.projection)
+        XCTAssertEqual(nav.selectedRowID, "item:mac:a")
+
+        // What a pinned agent opened is listed below it up there already.
+        let (pinned, _) = sidebar([agent("mac:a", pinned: true), agent("mac:b", parent: "mac:a"), agent("mac:e")])
+        XCTAssertEqual(pinned.projection.pinnedItems.map(\.id), ["mac:a", "mac:b"])
+        XCTAssertEqual(active(pinned), ["mac:e"])
     }
 
     func testChildHistoryKeepsParentsAndDropsOldTasks() {

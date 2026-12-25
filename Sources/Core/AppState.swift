@@ -176,6 +176,8 @@ public struct SidebarProjection: Sendable, Equatable {
     public let visibleItems: [ProjectedItem]
     public let pinnedItems: [ProjectedItem]
     public let unreadItems: [ProjectedItem]
+    /// What waits, is unread or works, for the section above the workspaces. Copies: the rows there stay.
+    public let activeItems: [ProjectedItem]
     public let hostGroups: [HostGroup]
     public let statusGroups: [StatusGroup]
     public let hasWaitingUnread: Bool
@@ -194,6 +196,7 @@ public struct SidebarProjection: Sendable, Equatable {
         visibleItems: [ProjectedItem],
         pinnedItems: [ProjectedItem],
         unreadItems: [ProjectedItem],
+        activeItems: [ProjectedItem] = [],
         hostGroups: [HostGroup],
         statusGroups: [StatusGroup],
         hasWaitingUnread: Bool,
@@ -206,6 +209,7 @@ public struct SidebarProjection: Sendable, Equatable {
         self.visibleItems = visibleItems
         self.pinnedItems = pinnedItems
         self.unreadItems = unreadItems
+        self.activeItems = activeItems
         self.hostGroups = hostGroups
         self.statusGroups = statusGroups
         self.hasWaitingUnread = hasWaitingUnread
@@ -472,6 +476,16 @@ public final class AppState {
         for item in listed where !waits(item) { place(item.key) }
         for item in listed where waits(item) { place(item.key) }
         return result
+    }
+
+    /// Flat copies of the rows that wait for the user, are unread or work, in this order and otherwise as in `rows`.
+    static func activeItems(in rows: [ProjectedItem]) -> [ProjectedItem] {
+        let waiting = rows.filter { $0.isUnread && $0.item.isWaitingForConfirmation }
+        let unread = rows.filter { $0.isUnread && !$0.item.isWaitingForConfirmation }
+        let running = rows.filter { !$0.isHidden && $0.item.provider.isAgent && $0.item.state == .running }
+        return (waiting + unread + running).map {
+            ProjectedItem(item: $0.item, isUnread: $0.isUnread, record: $0.record)
+        }
     }
 
     /// Counts the agents that work for each agent, children of children included.
@@ -1132,12 +1146,25 @@ public final class AppState {
             ))
         }
 
+        // The other filters and a search list every match, so copies would only repeat it.
+        // A folded child has a row there only while it waits.
+        var activeItems: [ProjectedItem] = []
+        if filter == .all, !isSearching {
+            let treeItems = hostGroups.flatMap(\.sessions).flatMap(\.items)
+            let leftOut = Set(pinnedItems.map(\.id))
+            let treeKeys = Set(treeItems.map(\.id))
+            activeItems = Self.activeItems(
+                in: (treeItems + unreadItems.filter { !treeKeys.contains($0.id) }).filter { !leftOut.contains($0.id) }
+            )
+        }
+
         return SidebarProjection(
             allItems: allItems,
             filteredItems: allFiltered,
             visibleItems: visible,
             pinnedItems: pinnedItems,
             unreadItems: unreadItems,
+            activeItems: activeItems,
             hostGroups: hostGroups,
             statusGroups: [],
             hasWaitingUnread: hasWaitingUnread,

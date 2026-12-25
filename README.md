@@ -25,6 +25,7 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
 - **Dual-Stack Multi-Host Engine**: Seamlessly manages both **Axon** native PTY panes (with real-time WebSocket state sync) and traditional **`tmux -C`** control-mode panes over SSH/Mosh.
 - **4-Tab Triage & Click-to-Jump Notifications**:
   - Permanent sidebar status tabs: **`All` | `Confirm` (red, awaiting approval/input) | `Unread` (green, completed) | `Working` (blue) | `Idle`**.
+  - Agents that wait, are unread or work are also listed above the workspaces, in this order. Their rows in the workspaces stay where they are.
   - Press **`Space`** on any agent row in the sidebar to mark it read without stealing focus (and collapse/expand on host/session rows).
   - Menu bar status popover + in-app frosted banner + macOS system notifications that jump straight back to the target pane (including docked split panes).
 - **Child-Agent Folding & Dispatch Graph Canvas (`⌘G` / `d`)**:

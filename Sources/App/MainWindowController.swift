@@ -1578,7 +1578,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 resolvedCwd = "~"
                 resolvedIsAxon = isAxon ?? s.isAxon
             case let .pinnedItem(p),
-                 let .unreadItem(p),
+                 let .activeItem(p),
                  let .treeItem(p, _, _),
                  let .statusItem(p):
                 resolvedHost = resolveHostConfig(for: p.item)
@@ -2558,7 +2558,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard let row = sidebarNav.selectedRow else { return }
         switch row {
         case let .pinnedItem(p),
-             let .unreadItem(p),
+             let .activeItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
             presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: p.item))))
@@ -2612,7 +2612,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 )))
             }
         case let .pinnedItem(p),
-             let .unreadItem(p),
+             let .activeItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
             let host = resolveHostConfig(for: p.item)
@@ -2634,7 +2634,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 case let .host(h): return h.host
                 case let .session(s): return appState.resolveHostConfig(hostID: s.hostID)
                 case let .pinnedItem(p),
-                     let .unreadItem(p),
+                     let .activeItem(p),
                      let .treeItem(p, _, _),
                      let .statusItem(p):
                     return resolveHostConfig(for: p.item)
@@ -3182,7 +3182,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 case .host, .session:
                     handleSidebarCommand(sidebarNav.handleToggleCollapse(appState: appState))
                 case let .pinnedItem(p),
-                     let .unreadItem(p),
+                     let .activeItem(p),
                      let .treeItem(p, _, _),
                      let .statusItem(p):
                     markItemReadFromSidebar(p.item)

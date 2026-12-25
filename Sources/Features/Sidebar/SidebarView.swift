@@ -912,51 +912,25 @@ public struct SidebarView: View {
                         color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
                         topPadding: 6
                     )
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(projection.pinnedItems.enumerated()), id: \.element.id) { idx, projected in
-                            let rowID = "pin:\(projected.id)"
-                            let isSelected = navModel.selectedRowID == rowID
-                            let nextIsSelected = idx + 1 < projection.pinnedItems.count
-                                && navModel.selectedRowID == "pin:\(projection.pinnedItems[idx + 1].id)"
-                            AgentRowView(
-                                projected: projected,
-                                palette: palette,
-                                isSelected: isSelected,
-                                isSidebarFocused: isSidebarFocused,
-                                sidebarWidth: sidebarWidth,
-                                jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
-                                includeHost: true,
-                                indented: false,
-                                showSubtitle: true,
-                                childSummary: projection.childSummaries[projected.item.key],
-                                isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
-                                onToggleChildren: { onToggleChildren(projected.item.key) },
-                                onSelect: { onSelectRow(rowID) },
-                                onCommit: { onCommitItem(projected.item) }
-                            )
-                            .contextMenu {
-                                itemContextMenu(for: projected)
-                            }
-                            .background {
-                                if isSelected {
-                                    RowScrollIntoViewAnchor(rowID: rowID)
-                                }
-                            }
-                            .id(rowID)
-
-                            if idx + 1 < projection.pinnedItems.count && !isSelected && !nextIsSelected {
-                                insetRowDivider(leading: 38)
-                            }
-                        }
-                    }
-                    .padding(4)
-                    .background(
-                        SidebarFrostedCardBackground(
-                            palette: palette,
-                            cornerRadius: 12,
-                            accentTint: palette.borderFocusSidebar.swiftUIColor
-                        )
+                    rowCard(
+                        projection.pinnedItems,
+                        idPrefix: "pin",
+                        tint: palette.borderFocusSidebar.swiftUIColor,
+                        childSummaries: projection.childSummaries
                     )
+                    sectionDivider
+                }
+
+                if !projection.activeItems.isEmpty {
+                    let color = palette.stateRunning.swiftUIColor
+                    sectionHeader(
+                        title: L10n.s("工作中与未读", "ACTIVE"),
+                        icon: "bolt.fill",
+                        meta: "\(projection.activeItems.count)",
+                        color: color.opacity(palette.isDark ? 0.92 : 0.86),
+                        topPadding: projection.pinnedItems.isEmpty ? 6 : 4
+                    )
+                    rowCard(projection.activeItems, idPrefix: "active", tint: color)
                     sectionDivider
                 }
 
@@ -1005,7 +979,7 @@ public struct SidebarView: View {
                         icon: "square.grid.2x2",
                         meta: workspaceCount > 0 ? "\(workspaceCount)" : nil,
                         color: palette.textSecondary.swiftUIColor.opacity(0.92),
-                        topPadding: projection.pinnedItems.isEmpty ? 6 : 4
+                        topPadding: projection.pinnedItems.isEmpty && projection.activeItems.isEmpty ? 6 : 4
                     )
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -1208,6 +1182,60 @@ public struct SidebarView: View {
                 systemImage: session.isCollapsed ? "chevron.down" : "chevron.right"
             )
         }
+    }
+
+    /// The rows of a section above the workspaces, in a card of their own.
+    private func rowCard(
+        _ items: [ProjectedItem],
+        idPrefix: String,
+        tint: Color,
+        childSummaries: [String: ChildAgentSummary] = [:]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, projected in
+                let rowID = "\(idPrefix):\(projected.id)"
+                let isSelected = navModel.selectedRowID == rowID
+                let nextIsSelected = idx + 1 < items.count
+                    && navModel.selectedRowID == "\(idPrefix):\(items[idx + 1].id)"
+                AgentRowView(
+                    projected: projected,
+                    palette: palette,
+                    isSelected: isSelected,
+                    isSidebarFocused: isSidebarFocused,
+                    sidebarWidth: sidebarWidth,
+                    jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
+                    includeHost: true,
+                    indented: false,
+                    showSubtitle: true,
+                    childSummary: childSummaries[projected.item.key],
+                    isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
+                    onToggleChildren: { onToggleChildren(projected.item.key) },
+                    onSelect: { onSelectRow(rowID) },
+                    onCommit: { onCommitItem(projected.item) }
+                )
+                .contextMenu {
+                    itemContextMenu(for: projected)
+                }
+                .background {
+                    if isSelected {
+                        RowScrollIntoViewAnchor(rowID: rowID)
+                    }
+                }
+                .id(rowID)
+
+                if idx + 1 < items.count && !isSelected && !nextIsSelected {
+                    insetRowDivider(leading: 38)
+                }
+            }
+        }
+        .padding(4)
+        .background(
+            SidebarFrostedCardBackground(
+                palette: palette,
+                cornerRadius: 12,
+                accentTint: tint
+            )
+        )
     }
 
     /// `depth` is the one of the box around the rows. It is already indented.
