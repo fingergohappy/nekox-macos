@@ -762,7 +762,9 @@ public actor AxonControlClient {
                 do {
                     let conn = try AxonRawFD.connectUnix(path: socketPath)
                     try conn.performWebSocketHandshake(
-                        pathAndQuery: "/v1/ws?after_seq=\(afterSeq)",
+                        // No session is open in the sense of Axon: the terminals have their own streams, and only the images
+                        // among the messages are of use here.
+                        pathAndQuery: "/v1/ws?after_seq=\(afterSeq)&focus=",
                         headers: hsHeaders
                     )
                     cont.resume(returning: conn)
