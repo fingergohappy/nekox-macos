@@ -188,7 +188,7 @@ private final class CCProcessTransport: @unchecked Sendable {
         }
     }
 
-    func close() {
+    func close(sendingFinalData finalData: Data? = nil) {
         let (proc, sources, inHandle) = lock.withLock { () -> (Process?, [DispatchSourceProtocol], FileHandle?) in
             guard !didClose else { return (nil, [], nil) }
             didClose = true
@@ -210,18 +210,39 @@ private final class CCProcessTransport: @unchecked Sendable {
         }
 
         if let inHandle {
-            stdinQueue.async {
-                try? inHandle.close()
+            if let finalData, !finalData.isEmpty {
+                stdinQueue.sync {
+                    try? inHandle.write(contentsOf: finalData)
+                    try? inHandle.close()
+                }
+            } else {
+                stdinQueue.async {
+                    try? inHandle.close()
+                }
             }
         }
 
         if let proc, proc.isRunning {
             let pid = proc.processIdentifier
-            proc.terminate()
-            if pid > 1 {
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) {
+            if let finalData, !finalData.isEmpty {
+                // Give tmux a brief window to execute final restore/detach commands before terminating.
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.12) {
                     if proc.isRunning {
-                        kill(pid, SIGKILL)
+                        proc.terminate()
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) {
+                            if proc.isRunning, pid > 1 {
+                                kill(pid, SIGKILL)
+                            }
+                        }
+                    }
+                }
+            } else {
+                proc.terminate()
+                if pid > 1 {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) {
+                        if proc.isRunning {
+                            kill(pid, SIGKILL)
+                        }
                     }
                 }
             }
@@ -475,6 +496,7 @@ public actor TmuxCCConnection {
     }
 
     private var paneToWindowID: [String: String] = [:]
+    private var managedWindowPriorSizeOption: [String: String] = [:]
     private var lastWindowSizes: [String: (columns: Int, rows: Int)] = [:]
     private var lastSentWindowSizes: [String: (columns: Int, rows: Int)] = [:]
     private var lastSplitSpecs: [String: SplitResizeSpec] = [:]
@@ -555,15 +577,22 @@ public actor TmuxCCConnection {
         readLoopTask = nil
 
         if let currentTransport = transport {
-            currentTransport.write(Data("detach-client\n".utf8))
-            currentTransport.close()
+            var finalScript = ""
+            for (winID, prior) in managedWindowPriorSizeOption where DiscoveryScripts.isValidWindowID(winID) {
+                finalScript += Self.buildRestoreWindowSizeCommand(windowID: winID, priorOption: prior) + "\n"
+            }
+            finalScript += "detach-client\n"
+            currentTransport.close(sendingFinalData: Data(finalScript.utf8))
             transport = nil
         }
 
         failAllPendingCommands(with: TmuxCCError.disconnected)
         parser.reset()
         pausedPanes.removeAll()
+        managedWindowPriorSizeOption.removeAll()
+        lastWindowSizes.removeAll()
         lastSentWindowSizes.removeAll()
+        lastSplitSpecs.removeAll()
         lastSentSplitSpecs.removeAll()
         setState(.disconnected)
     }
@@ -959,6 +988,7 @@ public actor TmuxCCConnection {
            let winID = current.windowID
         {
             if current.windowWidth != vp.columns || current.windowHeight != vp.rows {
+                await capturePriorWindowSizeOptionIfNeeded(windowID: winID)
                 sendResizeCommand(windowID: winID, columns: vp.columns, rows: vp.rows, key: winID)
                 try? await Task.sleep(for: .milliseconds(160))
                 if let refreshed = await fetchHydrationMeta(paneID: paneID) {
@@ -1053,6 +1083,9 @@ public actor TmuxCCConnection {
                 enqueueFireAndForget("refresh-client -A '\(token.paneID):continue'")
             }
         }
+        if let winID = paneToWindowID[token.paneID] {
+            releaseWindowSizeIfUnused(winID)
+        }
         return subscribers.count
     }
 
@@ -1122,73 +1155,85 @@ public actor TmuxCCConnection {
         setWindowSize(windowID: winID, columns: columns, rows: rows)
     }
 
-    /// Sends `refresh-client -C` and awaits tmux's `%begin ... %end` acknowledgment.
+    /// Sends `resize-window` and awaits tmux's `%begin ... %end` acknowledgment.
     public func setPaneViewportSizeAndWait(paneID: String, columns: Int, rows: Int) async {
         let cols = max(2, columns)
         let rws = max(2, rows)
-        let validWinID = paneToWindowID[paneID].flatMap { DiscoveryScripts.isValidWindowID($0) ? $0 : nil }
-        let key = validWinID ?? "__client__"
-
-        pendingResizeTasks[key]?.cancel()
-        pendingResizeTasks.removeValue(forKey: key)
-        lastWindowSizes[key] = (cols, rws)
-        lastSplitSpecs.removeValue(forKey: key)
-        lastSentSplitSpecs.removeValue(forKey: key)
-
         guard transport != nil, state == .connected else { return }
 
-        lastResizeSentAt[key] = .now
-        lastSentWindowSizes[key] = (cols, rws)
+        var resolvedWinID = paneToWindowID[paneID].flatMap { DiscoveryScripts.isValidWindowID($0) ? $0 : nil }
+        if resolvedWinID == nil, DiscoveryScripts.isValidPaneID(paneID),
+           let metaRaw = try? await sendCommand("display-message -p -t \(paneID) \"#{window_id}\"", timeout: 1.5)
+        {
+            let candidate = metaRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if DiscoveryScripts.isValidWindowID(candidate) {
+                paneToWindowID[paneID] = candidate
+                resolvedWinID = candidate
+            }
+        }
+        guard let validWinID = resolvedWinID else { return }
 
-        let cmd = validWinID.map { "refresh-client -C \($0):\(cols)x\(rws)" }
-            ?? "refresh-client -C \(cols)x\(rws)"
-        _ = try? await sendCommand(cmd, timeout: 1.0)
+        pendingResizeTasks[validWinID]?.cancel()
+        pendingResizeTasks.removeValue(forKey: validWinID)
+        lastWindowSizes[validWinID] = (cols, rws)
+        lastSplitSpecs.removeValue(forKey: validWinID)
+        lastSentSplitSpecs.removeValue(forKey: validWinID)
+
+        await capturePriorWindowSizeOptionIfNeeded(windowID: validWinID)
+        guard transport != nil, state == .connected else { return }
+
+        managedWindowPriorSizeOption[validWinID] = managedWindowPriorSizeOption[validWinID] ?? ""
+        lastResizeSentAt[validWinID] = .now
+        lastSentWindowSizes[validWinID] = (cols, rws)
+
+        _ = try? await sendCommand("resize-window -t \(validWinID) -x \(cols) -y \(rws)", timeout: 1.0)
     }
 
     public func setWindowSize(windowID: String?, columns: Int, rows: Int) {
+        guard let validWinID = windowID.flatMap({ DiscoveryScripts.isValidWindowID($0) ? $0 : nil }) else {
+            return
+        }
         let cols = max(2, columns)
         let rws = max(2, rows)
-        let validWinID = windowID.flatMap { DiscoveryScripts.isValidWindowID($0) ? $0 : nil }
-        let key = validWinID ?? "__client__"
-        lastWindowSizes[key] = (cols, rws)
-        lastSplitSpecs.removeValue(forKey: key)
-        lastSentSplitSpecs.removeValue(forKey: key)
+        lastWindowSizes[validWinID] = (cols, rws)
+        lastSplitSpecs.removeValue(forKey: validWinID)
+        lastSentSplitSpecs.removeValue(forKey: validWinID)
 
         guard transport != nil, state == .connected else { return }
 
-        if pendingResizeTasks[key] == nil,
-           let sent = lastSentWindowSizes[key],
+        if pendingResizeTasks[validWinID] == nil,
+           let sent = lastSentWindowSizes[validWinID],
            sent.columns == cols && sent.rows == rws
         {
             return
         }
 
         if resizeThrottleMs <= 0 {
-            sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: key)
+            sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: validWinID)
             return
         }
 
         let now = ContinuousClock.now
         let minInterval = Duration.milliseconds(resizeThrottleMs)
-        if let lastSent = lastResizeSentAt[key] {
+        if let lastSent = lastResizeSentAt[validWinID] {
             let elapsed = lastSent.duration(to: now)
             if elapsed < minInterval {
-                if pendingResizeTasks[key] == nil {
+                if pendingResizeTasks[validWinID] == nil {
                     let remaining = minInterval - elapsed
-                    pendingResizeTasks[key] = Task { [weak self] in
+                    pendingResizeTasks[validWinID] = Task { [weak self] in
                         do {
                             try await Task.sleep(for: remaining)
                         } catch {
                             return
                         }
-                        await self?.flushPendingResize(key: key, windowID: validWinID)
+                        await self?.flushPendingResize(key: validWinID, windowID: validWinID)
                     }
                 }
                 return
             }
         }
 
-        sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: key)
+        sendResizeCommand(windowID: validWinID, columns: cols, rows: rws, key: validWinID)
     }
 
     public func setSplitWindowLayoutSize(
@@ -1278,18 +1323,18 @@ public actor TmuxCCConnection {
             }
         }
 
-        // Flow-control handshake: verify the control-mode pipe answers stdin commands (`flags & 1`).
-        // If an older tmux rejects a flag (`%error`), ignore that rejection and stay connected.
+        // Flow-control handshake with ignore-size so Nekox's control-mode client never crushes
+        // unshown or newly created windows in the user's tmux session to 80x24.
         do {
             _ = try await sendCommand(
-                "refresh-client -f pause-after=5,read-size=65536",
+                "refresh-client -f ignore-size,pause-after=5,read-size=65536",
                 timeout: handshakeTimeout
             )
         } catch let error as TmuxCCError {
             switch error {
             case .commandFailed:
-                // Older tmux rejected one of the flags; fall back quietly to pause-after=5 only.
-                _ = try? await sendCommand("refresh-client -f pause-after=5", timeout: 2.0)
+                // Older tmux rejected one of the flags; fall back quietly without read-size.
+                _ = try? await sendCommand("refresh-client -f ignore-size,pause-after=5", timeout: 2.0)
             default:
                 cleanupFailedConnection(generation: activeGen)
                 throw TmuxCCError.handshakeFailed(error.localizedDescription)
@@ -1354,13 +1399,50 @@ public actor TmuxCCConnection {
         }
     }
 
+    private func capturePriorWindowSizeOptionIfNeeded(windowID: String) async {
+        guard DiscoveryScripts.isValidWindowID(windowID),
+              managedWindowPriorSizeOption[windowID] == nil,
+              transport != nil,
+              state == .connected
+        else { return }
+        let raw = (try? await sendCommand("show-window-options -v -t \(windowID) window-size", timeout: 1.5)) ?? ""
+        if managedWindowPriorSizeOption[windowID] == nil {
+            managedWindowPriorSizeOption[windowID] = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private static func buildRestoreWindowSizeCommand(windowID: String, priorOption: String) -> String {
+        let trimmed = priorOption.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return "set-window-option -u -t \(windowID) window-size"
+        }
+        return "set-window-option -t \(windowID) window-size \(trimmed)"
+    }
+
+    private func releaseWindowSizeIfUnused(_ windowID: String) {
+        guard DiscoveryScripts.isValidWindowID(windowID) else { return }
+        let stillSubscribed = subscribers.values.contains { paneToWindowID[$0.token.paneID] == windowID }
+        guard !stillSubscribed else { return }
+
+        pendingResizeTasks[windowID]?.cancel()
+        pendingResizeTasks.removeValue(forKey: windowID)
+        lastWindowSizes.removeValue(forKey: windowID)
+        lastSentWindowSizes.removeValue(forKey: windowID)
+        lastSplitSpecs.removeValue(forKey: windowID)
+        lastSentSplitSpecs.removeValue(forKey: windowID)
+
+        guard let prior = managedWindowPriorSizeOption.removeValue(forKey: windowID) else { return }
+        guard transport != nil, state == .connected else { return }
+        enqueueFireAndForget(Self.buildRestoreWindowSizeCommand(windowID: windowID, priorOption: prior))
+    }
+
     private func replayLastWindowSizes() {
-        for (key, size) in lastWindowSizes {
+        let activeWindowIDs = Set(subscribers.values.compactMap { paneToWindowID[$0.token.paneID] })
+        for (key, size) in lastWindowSizes where activeWindowIDs.contains(key) {
             if let spec = lastSplitSpecs[key] {
                 sendSplitResizeCommand(windowID: key, spec: spec)
             } else {
-                let winID = key == "__client__" ? nil : key
-                sendResizeCommand(windowID: winID, columns: size.columns, rows: size.rows, key: key)
+                sendResizeCommand(windowID: key, columns: size.columns, rows: size.rows, key: key)
             }
         }
     }
@@ -1395,24 +1477,25 @@ public actor TmuxCCConnection {
     }
 
     private func sendResizeCommand(windowID: String?, columns: Int, rows: Int, key: String) {
-        guard transport != nil else { return }
+        guard transport != nil,
+              let windowID,
+              DiscoveryScripts.isValidWindowID(windowID)
+        else { return }
+        managedWindowPriorSizeOption[windowID] = managedWindowPriorSizeOption[windowID] ?? ""
         lastResizeSentAt[key] = .now
         lastSentWindowSizes[key] = (columns, rows)
         lastSplitSpecs.removeValue(forKey: key)
         lastSentSplitSpecs.removeValue(forKey: key)
-        if let windowID, DiscoveryScripts.isValidWindowID(windowID) {
-            enqueueFireAndForget("refresh-client -C \(windowID):\(columns)x\(rows)")
-        } else {
-            enqueueFireAndForget("refresh-client -C \(columns)x\(rows)")
-        }
+        enqueueFireAndForget("resize-window -t \(windowID) -x \(columns) -y \(rows)")
     }
 
     private func sendSplitResizeCommand(windowID: String, spec: SplitResizeSpec) {
         guard transport != nil, DiscoveryScripts.isValidWindowID(windowID) else { return }
+        managedWindowPriorSizeOption[windowID] = managedWindowPriorSizeOption[windowID] ?? ""
         lastResizeSentAt[windowID] = .now
         lastSentWindowSizes[windowID] = (spec.columns, spec.rows)
         lastSentSplitSpecs[windowID] = spec
-        enqueueFireAndForget("refresh-client -C \(windowID):\(spec.columns)x\(spec.rows)")
+        enqueueFireAndForget("resize-window -t \(windowID) -x \(spec.columns) -y \(spec.rows)")
         for cmd in spec.paneCommands {
             enqueueFireAndForget(cmd)
         }
@@ -1510,8 +1593,18 @@ public actor TmuxCCConnection {
             }
             scheduleStructureEvent()
 
-        case .windowAdd, .windowClose, .windowRenamed,
-             .unlinkedWindowAdd, .unlinkedWindowClose, .unlinkedWindowRenamed,
+        case let .windowClose(windowID), let .unlinkedWindowClose(windowID):
+            pendingResizeTasks[windowID]?.cancel()
+            pendingResizeTasks.removeValue(forKey: windowID)
+            managedWindowPriorSizeOption.removeValue(forKey: windowID)
+            lastWindowSizes.removeValue(forKey: windowID)
+            lastSentWindowSizes.removeValue(forKey: windowID)
+            lastSplitSpecs.removeValue(forKey: windowID)
+            lastSentSplitSpecs.removeValue(forKey: windowID)
+            scheduleStructureEvent()
+
+        case .windowAdd, .windowRenamed,
+             .unlinkedWindowAdd, .unlinkedWindowRenamed,
              .sessionChanged, .sessionsChanged:
             scheduleStructureEvent()
 

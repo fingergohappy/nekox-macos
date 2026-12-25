@@ -1366,4 +1366,172 @@ final class TmuxCCIntegrationTests: XCTestCase {
         XCTAssertFalse(localTab.isDockedComposite)
         XCTAssertEqual(localTab.paneCount, 1)
     }
+
+    // R15: Control mode must not crush unshown or newly created tmux windows, and must hand windows back.
+    func testControlModePreservesUnshownWindowSizesAndRestoresOnSwitchAndDisconnect() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r15", local: true, tmuxBin: wrapperPath)
+
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r15", "-n", "w0", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-t", "r15", "-n", "w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["select-window", "-t", "r15:w0"])
+
+        func windowInfo(_ windowID: String) throws -> (width: Int, height: Int) {
+            let out = try runTmux(
+                wrapperPath: wrapperPath,
+                args: ["display-message", "-p", "-t", windowID, "#{window_width}x#{window_height}"]
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = out.split(separator: "x")
+            guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else {
+                throw NSError(domain: "r15", code: 1, userInfo: [NSLocalizedDescriptionKey: "bad size: \(out)"])
+            }
+            return (w, h)
+        }
+
+        let w0ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15:w0", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let w1ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15:w1", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let p1ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15:w1", "#{pane_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Start a real normal tmux client on a 212x50 PTY with a proper controlling tty via python3
+        // (Swift 6 marks fork() unavailable, and PTYProcess uses posix_spawn without TIOCSCTTY).
+        let ptyHelper = Process()
+        ptyHelper.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        ptyHelper.arguments = [
+            "-c",
+            """
+            import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+            wrapper, session = sys.argv[1], sys.argv[2]
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 212, 0, 0))
+            env = os.environ.copy()
+            env['TERM'] = 'xterm-256color'
+            env.pop('TMUX', None)
+            env.pop('TMUX_PANE', None)
+            def setup():
+                os.setsid()
+                fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            proc = subprocess.Popen([wrapper, 'attach-session', '-t', session], stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=setup, close_fds=True)
+            os.close(slave)
+            def handle_term(*_):
+                proc.terminate()
+                sys.exit(0)
+            signal.signal(signal.SIGTERM, handle_term)
+            while True:
+                r, _, _ = select.select([master, sys.stdin.fileno()], [], [], 0.2)
+                if master in r:
+                    try:
+                        if not os.read(master, 4096):
+                            break
+                    except OSError:
+                        break
+                if sys.stdin.fileno() in r:
+                    line = sys.stdin.readline()
+                    if not line:
+                        break
+                    parts = line.strip().split()
+                    if len(parts) == 2:
+                        cols, rows = int(parts[0]), int(parts[1])
+                        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+                if proc.poll() is not None:
+                    break
+            proc.terminate()
+            os.close(master)
+            """,
+            wrapperPath,
+            "r15",
+        ]
+        let ptyCmdPipe = Pipe()
+        ptyHelper.standardInput = ptyCmdPipe
+        ptyHelper.standardOutput = Pipe()
+        ptyHelper.standardError = Pipe()
+        try ptyHelper.run()
+        defer {
+            try? ptyCmdPipe.fileHandleForWriting.close()
+            if ptyHelper.isRunning {
+                ptyHelper.terminate()
+            }
+            ptyHelper.waitUntilExit()
+        }
+
+        // Wait for normal client to size w0 to 212 wide.
+        var normalReady = false
+        for _ in 0 ..< 80 {
+            if (try? windowInfo(w0ID).width) == 212 {
+                normalReady = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(normalReady, "normal PTY client did not size w0 to 212")
+
+        // 1. CC connects and subscribes to w1 at 195x47 -> w1 becomes 195x47, w0 MUST stay 212 wide!
+        let conn = TmuxCCConnection(host: host, session: "r15", controlDir: tempDir.path, resizeThrottleMs: 0)
+        try await conn.connect()
+        defer { Task { await conn.disconnect() } }
+
+        let token1 = try await conn.subscribe(
+            paneID: p1ID,
+            hydrate: true,
+            initialViewport: (columns: 195, rows: 47),
+            onOutput: { _ in }
+        )
+        try? await Task.sleep(for: .milliseconds(200))
+        let w1AfterSub = try windowInfo(w1ID)
+        let w0AfterSub = try windowInfo(w0ID)
+        XCTAssertEqual(w1AfterSub.width, 195)
+        XCTAssertEqual(w1AfterSub.height, 47)
+        XCTAssertEqual(w0AfterSub.width, 212, "unshown active window w0 must NOT be crushed to 80x24")
+
+        // 2. New window w2 created while CC is connected -> MUST take normal client's 212 width (NOT 80x24)!
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-t", "r15", "-n", "w2", "/bin/cat"])
+        let w2ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15:w2", "#{window_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let p2ID = try runTmux(wrapperPath: wrapperPath, args: ["display-message", "-p", "-t", "r15:w2", "#{pane_id}"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try? await Task.sleep(for: .milliseconds(200))
+        let w2Initial = try windowInfo(w2ID)
+        XCTAssertEqual(w2Initial.width, 212, "new window created during CC session must NOT be crushed to 80x24")
+
+        // 3. Normal client resizes to 160x40 and switches between w2 and w0 -> neither may be pinned at 212!
+        try ptyCmdPipe.fileHandleForWriting.write(contentsOf: Data("160 40\n".utf8))
+        var w2Resized = false
+        for _ in 0 ..< 40 {
+            if (try? windowInfo(w2ID).width) == 160 {
+                w2Resized = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(w2Resized, "w2 must follow normal client resize to 160 (got \(String(describing: try? windowInfo(w2ID).width)))")
+
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["select-window", "-t", "r15:\(w0ID)"])
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(try windowInfo(w0ID).width, 160, "w0 must follow normal client resize to 160")
+        XCTAssertEqual(try windowInfo(w1ID).width, 195, "CC-managed w1 stays 195 while Nekox displays it")
+
+        // 4. CC switches from w1 to w2 -> w1 must be handed back to normal client sizing!
+        _ = await conn.unsubscribe(token1)
+        let _ = try await conn.subscribe(
+            paneID: p2ID,
+            hydrate: true,
+            initialViewport: (columns: 195, rows: 47),
+            onOutput: { _ in }
+        )
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["select-window", "-t", "r15:\(w1ID)"])
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(try windowInfo(w1ID).width, 160, "released window w1 must return to normal client width 160")
+        XCTAssertEqual(try windowInfo(w2ID).width, 195, "newly shown window w2 takes CC viewport width 195")
+
+        // 5. CC disconnects -> w2 must be handed back to normal client sizing!
+        await conn.disconnect()
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["select-window", "-t", "r15:\(w2ID)"])
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(try windowInfo(w2ID).width, 160, "w2 must return to normal client width 160 after CC disconnect")
+    }
 }
