@@ -130,6 +130,7 @@ public final class SettingsViewModel {
     public var newPresetCommand: String = ""
     public var newPresetCwd: String = ""
     public var recordingAction: ShortcutActionID?
+    public var configLoadError: String?
     public var statusMessage: String?
     public var errorMessage: String?
 
@@ -293,6 +294,7 @@ public struct SettingsView: View {
     public let onUpdateConfig: (@escaping (inout NekoxConfig) -> Void) -> Void
     public let onOpenConfigFile: () -> Void
     public let onRevealConfigFile: () -> Void
+    public let onReloadConfig: () -> Void
     public let onFetchNotificationStatus: () async -> NotificationAuthorizationSummary
     public let onSendTestNotification: () async -> (Bool, NotificationAuthorizationSummary)
 
@@ -318,6 +320,7 @@ public struct SettingsView: View {
         onUpdateConfig: @escaping (@escaping (inout NekoxConfig) -> Void) -> Void,
         onOpenConfigFile: @escaping () -> Void,
         onRevealConfigFile: @escaping () -> Void = {},
+        onReloadConfig: @escaping () -> Void = {},
         onFetchNotificationStatus: @escaping () async -> NotificationAuthorizationSummary = { .unavailable },
         onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) }
     ) {
@@ -326,6 +329,7 @@ public struct SettingsView: View {
         self.onUpdateConfig = onUpdateConfig
         self.onOpenConfigFile = onOpenConfigFile
         self.onRevealConfigFile = onRevealConfigFile
+        self.onReloadConfig = onReloadConfig
         self.onFetchNotificationStatus = onFetchNotificationStatus
         self.onSendTestNotification = onSendTestNotification
     }
@@ -353,6 +357,9 @@ public struct SettingsView: View {
 
             VStack(spacing: 0) {
                 detailHeader
+                if let loadError = model.configLoadError {
+                    configLoadErrorBanner(loadError)
+                }
                 detailForm
                 if model.statusMessage != nil || model.errorMessage != nil {
                     Divider()
@@ -571,6 +578,35 @@ public struct SettingsView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(Color.clear)
+    }
+
+    private func configLoadErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.octagon.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+            Text(L10n.s(
+                "config.toml 解析失败，已阻止覆盖保存：\(message)",
+                "Failed to parse config.toml; saving is blocked to protect your file: \(message)"
+            ))
+            .font(.system(size: 11.5))
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+            Spacer(minLength: 4)
+            Button(L10n.s("重新加载", "Reload")) {
+                onReloadConfig()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            Button(L10n.s("编辑文件", "Edit")) {
+                onOpenConfigFile()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.14))
     }
 
     private var statusBanner: some View {
@@ -2193,6 +2229,7 @@ public final class SettingsWindowController: NSWindowController {
         onUpdateConfig: @escaping (@escaping (inout NekoxConfig) -> Void) -> Void,
         onOpenConfigFile: @escaping () -> Void,
         onRevealConfigFile: @escaping () -> Void,
+        onReloadConfig: @escaping () -> Void = {},
         onFetchNotificationStatus: @escaping () async -> NotificationAuthorizationSummary = { .unavailable },
         onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) }
     ) {
@@ -2219,6 +2256,7 @@ public final class SettingsWindowController: NSWindowController {
             onUpdateConfig: onUpdateConfig,
             onOpenConfigFile: onOpenConfigFile,
             onRevealConfigFile: onRevealConfigFile,
+            onReloadConfig: onReloadConfig,
             onFetchNotificationStatus: onFetchNotificationStatus,
             onSendTestNotification: onSendTestNotification
         )

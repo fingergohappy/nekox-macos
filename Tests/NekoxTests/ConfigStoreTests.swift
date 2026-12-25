@@ -246,4 +246,70 @@ final class ConfigStoreTests: XCTestCase {
             "#00FF85"
         )
     }
+
+    func testCorruptedConfigRefusesOverwriteOnUpdateAndUpdateTheme() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-cfg-corrupt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("config.toml")
+        let broken = "theme = \"nord\"\npoll_interval_ms = [broken\n"
+        try Data(broken.utf8).write(to: url)
+
+        var cfg = NekoxConfig.defaults(hostname: "mac")
+        XCTAssertThrowsError(try ConfigStore.updateTheme("dracula", in: url, config: &cfg, hostname: "mac")) { error in
+            guard case ConfigStoreError.blockedSaveDueToParseFailure = error else {
+                XCTFail("expected blockedSaveDueToParseFailure, got \(error)")
+                return
+            }
+        }
+        XCTAssertThrowsError(try ConfigStore.update(in: url, hostname: "mac") { $0.showBareShells = false }) { error in
+            guard case ConfigStoreError.blockedSaveDueToParseFailure = error else {
+                XCTFail("expected blockedSaveDueToParseFailure, got \(error)")
+                return
+            }
+        }
+        let after = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertEqual(after, broken, "corrupted config.toml must never be overwritten")
+    }
+
+    func testConfigUpdateReloadsDiskAndPreservesExternalEdits() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-cfg-reload-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("config.toml")
+        var initial = NekoxConfig.defaults(hostname: "mac")
+        initial.pollIntervalMs = 2000
+        try ConfigStore.save(initial, to: url, hostname: "mac")
+
+        // Simulate an external editor adding a host and changing poll_interval_ms.
+        var external = try ConfigStore.load(from: url, hostname: "mac")
+        external.pollIntervalMs = 4200
+        external.hosts.append(HostConfig(id: "extra", label: "extra", local: false, ssh: "extra.example"))
+        try ConfigStore.save(external, to: url, hostname: "mac")
+
+        // Updating another field must reload from disk and preserve external edits.
+        let updated = try ConfigStore.update(in: url, hostname: "mac") { $0.showBareShells = false }
+        XCTAssertFalse(updated.showBareShells)
+        XCTAssertEqual(updated.pollIntervalMs, 4200)
+        XCTAssertTrue(updated.hosts.contains(where: { $0.id == "extra" }))
+
+        let reloaded = try ConfigStore.load(from: url, hostname: "mac")
+        XCTAssertFalse(reloaded.showBareShells)
+        XCTAssertEqual(reloaded.pollIntervalMs, 4200)
+        XCTAssertTrue(reloaded.hosts.contains(where: { $0.id == "extra" }))
+    }
+
+    func testNormalizeDeduplicatesDuplicateHostIDs() {
+        var cfg = NekoxConfig(hosts: [
+            HostConfig(id: "box", label: "Box A"),
+            HostConfig(id: "box", label: "Box B"),
+            HostConfig(id: "box", label: "Box C"),
+        ])
+        cfg.normalize(hostname: "mac")
+        XCTAssertEqual(cfg.hosts.map(\.id), ["box", "box-2", "box-3"])
+    }
 }

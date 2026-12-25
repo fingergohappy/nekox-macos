@@ -131,11 +131,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var didShutdown = false
     private var isProgrammaticResize = false
     private var pendingNotificationItemKey: String?
+    public private(set) var configLoadError: String?
 
     public init(
         config: NekoxConfig = .defaults(),
-        hiddenStore: HiddenStore = HiddenStore()
+        hiddenStore: HiddenStore = HiddenStore(),
+        configLoadError: String? = nil
     ) {
+        self.configLoadError = configLoadError
         let savedWidth = UserDefaults.standard.object(forKey: Self.sidebarWidthDefaultsKey) as? Double
         let initialWidth = Self.clampSidebarWidth(savedWidth.map { CGFloat($0) } ?? Self.defaultSidebarWidth)
 
@@ -618,6 +621,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if focusZone != .terminal {
             focusTerminal()
         }
+        if let tab = tabPool.activeTab, tab.isDockedComposite {
+            if tabPool.splitFocusedLocalInDockedComposite(axis: axis) != nil {
+                stageViewController.refreshUI()
+                stageViewController.focusActiveTerminal()
+            }
+            return
+        }
         if let tab = tabPool.activeTab,
            tab.kind != .localNative,
            let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
@@ -860,12 +870,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     public func closeFocusedPaneOrTab() {
         if let tab = tabPool.activeTab, tab.isDockedComposite {
-            // Closing a composite tab only closes the client viewer; never kills any remote pane.
-            stageViewController.closeTab(id: tab.id)
-            if tabPool.activeTab == nil && focusZone == .terminal {
-                focusSidebar()
-            }
-            refreshAllChrome()
+            // Closing in a composite tab removes only the focused pane; never kills any remote pane.
+            undockActiveSplitPane()
             return
         }
         if let tab = tabPool.activeTab,
@@ -1103,7 +1109,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         Task.detached(priority: .utility) {
             await ccManager.shutdown()
         }
-        try? appState.hiddenStore.save()
+        try? appState.hiddenStore.saveIfDirty()
     }
 
     // MARK: - Overlays
@@ -1387,6 +1393,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model: model,
                 onSelectTheme: { [weak self, weak model] selection in
                     guard let self else { return }
+                    if let loadError = self.configLoadError {
+                        model?.errorMessage = ConfigStoreError.blockedSaveDueToParseFailure(loadError).localizedDescription
+                        self.applyThemeSelection(selection, isPreview: false)
+                        return
+                    }
                     do {
                         try ConfigStore.updateTheme(selection.configValue, config: &self.appState.config)
                         model?.errorMessage = nil
@@ -1397,13 +1408,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 },
                 onUpdateConfig: { [weak self, weak model] mutate in
                     guard let self else { return }
+                    if let loadError = self.configLoadError {
+                        model?.configLoadError = loadError
+                        model?.errorMessage = ConfigStoreError.blockedSaveDueToParseFailure(loadError).localizedDescription
+                        return
+                    }
                     let beforeModes = Dictionary(
-                        uniqueKeysWithValues: self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) }
+                        self.appState.config.hosts.map { ($0.id, $0.effectiveControlMode) },
+                        uniquingKeysWith: { first, _ in first }
                     )
                     let prevLanguage = self.appState.config.language
                     let prevAxonEndpoint = AxonEndpoint.fromConfig(self.appState.config)
-                    mutate(&self.appState.config)
-                    self.appState.config.normalize()
+                    do {
+                        let updated = try ConfigStore.update(mutate: mutate)
+                        self.appState.config = updated
+                        model?.errorMessage = nil
+                    } catch {
+                        model?.errorMessage = error.localizedDescription
+                        return
+                    }
                     let nextAxonEndpoint = AxonEndpoint.fromConfig(self.appState.config)
                     if prevAxonEndpoint != nextAxonEndpoint {
                         self.appState.reconfigureAxon()
@@ -1436,12 +1459,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         self.tabPool.rebindHost(hostID: host.id)
                         reboundAny = true
                     }
-                    do {
-                        try ConfigStore.save(self.appState.config)
-                        model?.errorMessage = nil
-                    } catch {
-                        model?.errorMessage = error.localizedDescription
-                    }
                     let shortcutRegistry = ShortcutRegistry(configMap: self.appState.config.shortcuts)
                     self.activeFocusRouter?.shortcutRegistry = shortcutRegistry
                     self.onShortcutsDidChange?(shortcutRegistry)
@@ -1468,6 +1485,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 },
+                onReloadConfig: { [weak self, weak model] in
+                    guard let self else { return }
+                    do {
+                        let reloaded = try ConfigStore.load()
+                        self.configLoadError = nil
+                        self.appState.config = reloaded
+                        self.appState.showBareShells = reloaded.showBareShells
+                        self.appState.reconfigureAxon()
+                        let shortcutRegistry = ShortcutRegistry(configMap: reloaded.shortcuts)
+                        self.activeFocusRouter?.shortcutRegistry = shortcutRegistry
+                        self.onShortcutsDidChange?(shortcutRegistry)
+                        model?.configLoadError = nil
+                        model?.errorMessage = nil
+                        model?.statusMessage = L10n.s("已重新加载 config.toml", "Reloaded config.toml")
+                        model?.sync(config: reloaded, activeSelection: self.themeRegistry.selection)
+                        self.sidebarNav.sync(with: self.appState.projection)
+                        self.refreshAllChrome()
+                    } catch {
+                        self.configLoadError = error.localizedDescription
+                        model?.configLoadError = error.localizedDescription
+                        model?.errorMessage = error.localizedDescription
+                    }
+                },
                 onFetchNotificationStatus: { [weak self] in
                     guard let self else { return .unavailable }
                     return await self.notificationManager.fetchAuthorizationStatus()
@@ -1490,6 +1530,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         if let model = settingsViewModel {
+            model.configLoadError = configLoadError
             model.sync(config: appState.config, activeSelection: themeRegistry.selection)
             model.selectedTab = initialTab
             model.statusMessage = nil

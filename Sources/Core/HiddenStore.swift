@@ -134,14 +134,34 @@ public struct HiddenData: Sendable, Equatable, Codable {
     }
 }
 
+public enum HiddenStoreError: Error, LocalizedError, Equatable, Sendable {
+    case refusingToOverwriteCorruptedFile(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .refusingToOverwriteCorruptedFile(message):
+            return "refusing to overwrite corrupted hidden.json: \(message)"
+        }
+    }
+}
+
 public struct HiddenStore: Sendable, Equatable {
     public let fileURL: URL?
     public private(set) var data: HiddenData
+    public private(set) var loadFailed: Bool
+    public private(set) var isDirty: Bool
     private var undoStack: [HiddenRule] = []
 
-    public init(fileURL: URL? = nil, data: HiddenData = HiddenData()) {
+    public init(
+        fileURL: URL? = nil,
+        data: HiddenData = HiddenData(),
+        loadFailed: Bool = false,
+        isDirty: Bool = false
+    ) {
         self.fileURL = fileURL
         self.data = data
+        self.loadFailed = loadFailed
+        self.isDirty = isDirty
     }
 
     public static func defaultHiddenPath(
@@ -175,7 +195,23 @@ public struct HiddenStore: Sendable, Equatable {
         return HiddenStore(fileURL: targetURL, data: decoded)
     }
 
+    public static func loadOrRecover(
+        from url: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (store: HiddenStore, error: Error?) {
+        let targetURL = url ?? defaultHiddenPath(environment: environment)
+        do {
+            let store = try load(from: targetURL, environment: environment)
+            return (store, nil)
+        } catch {
+            return (HiddenStore(fileURL: targetURL, loadFailed: true), error)
+        }
+    }
+
     public func save() throws {
+        if loadFailed {
+            throw HiddenStoreError.refusingToOverwriteCorruptedFile(fileURL?.path ?? "hidden.json")
+        }
         guard let fileURL else { return }
         let fm = FileManager.default
         let dir = fileURL.deletingLastPathComponent()
@@ -186,6 +222,12 @@ public struct HiddenStore: Sendable, Equatable {
         var payload = try encoder.encode(data)
         payload.append(0x0a)
         try payload.write(to: fileURL, options: .atomic)
+    }
+
+    public mutating func saveIfDirty() throws {
+        guard isDirty else { return }
+        try save()
+        isDirty = false
     }
 
     // MARK: - Rules
@@ -204,6 +246,9 @@ public struct HiddenStore: Sendable, Equatable {
         if added && recordUndo {
             undoStack.append(HiddenRule(kind: kind, value: trimmed))
         }
+        if added {
+            isDirty = true
+        }
         return added
     }
 
@@ -212,11 +257,15 @@ public struct HiddenStore: Sendable, Equatable {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        return mutateList(for: kind) { list in
+        let removed = mutateList(for: kind) { list in
             guard let index = list.firstIndex(of: trimmed) else { return false }
             list.remove(at: index)
             return true
         }
+        if removed {
+            isDirty = true
+        }
+        return removed
     }
 
     @discardableResult
@@ -257,6 +306,9 @@ public struct HiddenStore: Sendable, Equatable {
 
     /// Clears only hidden rules and the undo stack, preserving collapsed state, pinned keys, and custom names.
     public mutating func clearAll() {
+        if count > 0 {
+            isDirty = true
+        }
         data.panes = []
         data.sessions = []
         data.hosts = []
@@ -333,9 +385,14 @@ public struct HiddenStore: Sendable, Equatable {
             if !data.collapsedHosts.contains(trimmed) {
                 data.collapsedHosts.append(trimmed)
                 data.collapsedHosts.sort()
+                isDirty = true
             }
         } else {
+            let before = data.collapsedHosts.count
             data.collapsedHosts.removeAll { $0 == trimmed }
+            if data.collapsedHosts.count != before {
+                isDirty = true
+            }
         }
     }
 
@@ -346,9 +403,14 @@ public struct HiddenStore: Sendable, Equatable {
             if !data.collapsedSessions.contains(trimmed) {
                 data.collapsedSessions.append(trimmed)
                 data.collapsedSessions.sort()
+                isDirty = true
             }
         } else {
+            let before = data.collapsedSessions.count
             data.collapsedSessions.removeAll { $0 == trimmed }
+            if data.collapsedSessions.count != before {
+                isDirty = true
+            }
         }
     }
 
@@ -371,12 +433,19 @@ public struct HiddenStore: Sendable, Equatable {
     }
 
     public mutating func expandAll() {
+        if hasAnyCollapsed {
+            isDirty = true
+        }
         data.collapsedHosts = []
         data.collapsedSessions = []
     }
 
     public mutating func collapseAllSessions(_ hostSessions: [String]) {
-        data.collapsedSessions = HiddenData.normalizeList(hostSessions)
+        let next = HiddenData.normalizeList(hostSessions)
+        if next != data.collapsedSessions {
+            isDirty = true
+        }
+        data.collapsedSessions = next
     }
 
     // MARK: - Pinned
@@ -399,10 +468,12 @@ public struct HiddenStore: Sendable, Equatable {
         guard !trimmed.isEmpty else { return false }
         if let index = data.pinned.firstIndex(of: trimmed) {
             data.pinned.remove(at: index)
+            isDirty = true
             return false
         }
         data.pinned.append(trimmed)
         data.pinned.sort()
+        isDirty = true
         return true
     }
 
@@ -419,9 +490,12 @@ public struct HiddenStore: Sendable, Equatable {
         guard !trimmedKey.isEmpty else { return }
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmedName.isEmpty {
-            data.customNames.removeValue(forKey: trimmedKey)
-        } else {
+            if data.customNames.removeValue(forKey: trimmedKey) != nil {
+                isDirty = true
+            }
+        } else if data.customNames[trimmedKey] != trimmedName {
             data.customNames[trimmedKey] = trimmedName
+            isDirty = true
         }
     }
 

@@ -598,4 +598,19 @@ final class AppStateTests: XCTestCase {
         )
         XCTAssertEqual(Set(state.projection.allItems.map(\.key)), Set(["local:%4", "local:%5", "local:%6"]))
     }
+
+    func testProjectionDoesNotCrashOnUnnormalizedDuplicateHostIDs() {
+        let dupConfig = NekoxConfig(hosts: [
+            HostConfig(id: "dup", label: "First"),
+            HostConfig(id: "dup", label: "Second"),
+        ])
+        let state = AppState(config: dupConfig, hiddenStore: HiddenStore())
+        // Force duplicate IDs after init to verify projection dictionary safety.
+        state.config.hosts = [
+            HostConfig(id: "dup", label: "First"),
+            HostConfig(id: "dup", label: "Second"),
+        ]
+        _ = state.projection
+        XCTAssertEqual(state.projection.allItems.count, 0)
+    }
 }

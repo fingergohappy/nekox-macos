@@ -4,6 +4,7 @@ import TOMLKit
 public enum ConfigStoreError: Error, LocalizedError, Equatable, Sendable {
     case invalidTOML(String)
     case invalidFieldType(key: String, expected: String)
+    case blockedSaveDueToParseFailure(String)
 
     public var errorDescription: String? {
         switch self {
@@ -11,6 +12,8 @@ public enum ConfigStoreError: Error, LocalizedError, Equatable, Sendable {
             return "failed to parse config.toml: \(message)"
         case let .invalidFieldType(key, expected):
             return "invalid type for \"\(key)\": expected \(expected)"
+        case let .blockedSaveDueToParseFailure(message):
+            return "refusing to overwrite unparseable config.toml: \(message)"
         }
     }
 }
@@ -352,6 +355,33 @@ public struct ConfigStore: Sendable {
         try data.write(to: targetURL, options: .atomic)
     }
 
+    /// Reloads the current `config.toml` from disk (refusing to overwrite an unparseable file),
+    /// applies `mutate`, normalizes, and saves atomically so external edits are preserved.
+    @discardableResult
+    public static func update(
+        in url: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        hostname: String? = nil,
+        mutate: (inout NekoxConfig) -> Void
+    ) throws -> NekoxConfig {
+        let targetURL = url ?? defaultConfigPath(environment: environment)
+        var diskConfig: NekoxConfig
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            do {
+                diskConfig = try load(from: targetURL, environment: environment, hostname: hostname)
+            } catch {
+                throw ConfigStoreError.blockedSaveDueToParseFailure(error.localizedDescription)
+            }
+        } else {
+            diskConfig = NekoxConfig.defaults(hostname: hostname)
+            diskConfig.normalize(hostname: hostname)
+        }
+        mutate(&diskConfig)
+        diskConfig.normalize(hostname: hostname)
+        try save(diskConfig, to: targetURL, environment: environment, hostname: hostname)
+        return diskConfig
+    }
+
     /// Atomically updates only the `theme` setting in `config.toml`, preserving comments,
     /// `[[hosts]]`, `[theme.custom]` / `[theme_custom]`, and all other user keys.
     public static func updateTheme(
@@ -363,28 +393,33 @@ public struct ConfigStore: Sendable {
     ) throws {
         let trimmed = themeName.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTheme = trimmed.isEmpty ? NekoxConfig.defaultTheme : trimmed
-        config.theme = resolvedTheme
 
         let targetURL = url ?? defaultConfigPath(environment: environment)
         let fm = FileManager.default
         guard fm.fileExists(atPath: targetURL.path) else {
+            config.theme = resolvedTheme
             try save(config, to: targetURL, environment: environment, hostname: hostname)
             return
         }
 
         let original = try String(contentsOf: targetURL, encoding: .utf8)
-        let updated = rewriteThemeValue(in: original, newTheme: resolvedTheme)
-
-        let finalContent: String
-        if (try? parse(tomlString: updated, hostname: hostname)) != nil {
-            finalContent = updated
-        } else {
-            finalContent = serialize(config, hostname: hostname)
+        do {
+            _ = try parse(tomlString: original, hostname: hostname)
+        } catch {
+            throw ConfigStoreError.blockedSaveDueToParseFailure(error.localizedDescription)
         }
 
+        let updated = rewriteThemeValue(in: original, newTheme: resolvedTheme)
+        do {
+            _ = try parse(tomlString: updated, hostname: hostname)
+        } catch {
+            throw ConfigStoreError.blockedSaveDueToParseFailure(error.localizedDescription)
+        }
+
+        config.theme = resolvedTheme
         let dir = targetURL.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try Data(finalContent.utf8).write(to: targetURL, options: .atomic)
+        try Data(updated.utf8).write(to: targetURL, options: .atomic)
     }
 
     private static func rewriteThemeValue(in toml: String, newTheme: String) -> String {

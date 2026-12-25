@@ -703,4 +703,136 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(slot?.completedTargets, ["h1:%3"])
         XCTAssertEqual(slot?.target.key, "h1:%3")
     }
+
+    func testCompositeTabSplitsLocalSafelyAndCollapsesHomogeneousSurvivors() throws {
+        @MainActor
+        final class FakeSlot: SurfaceSlotHandle, TmuxSlotHandle {
+            let id = UUID()
+            let kind: TerminalBackendKind
+            let deckID: String
+            var target: AgentItem
+            var title: String
+            var workingDirectory: String? = "/tmp"
+            var isLoading = false
+            var isRunning = true
+            let nsView: NSView? = nil
+            var onTitleChange: ((String) -> Void)?
+            var onWorkingDirectoryChange: ((String) -> Void)?
+            var onFocusChange: ((Bool) -> Void)?
+            var onExit: ((Int32) -> Void)?
+            var onLoadingChange: ((Bool) -> Void)?
+            var onHoverLinkChange: ((String?) -> Void)?
+            init(kind: TerminalBackendKind, target: AgentItem, deckID: String, title: String) {
+                self.kind = kind
+                self.target = target
+                self.deckID = deckID
+                self.title = title
+            }
+            func start() throws {}
+            func setVisible(_: Bool) {}
+            func fitToSize() {}
+            func focus(in _: NSWindow?) {}
+            func sendInput(_: Data) {}
+            func terminate() { isRunning = false }
+            func updateMetadata(from item: AgentItem) { target = item }
+            func switchTarget(to item: AgentItem) async { target = item }
+        }
+
+        @MainActor
+        final class CompositeFactory: TabSurfaceSlotFactory {
+            var localCount = 0
+            func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle {
+                localCount += 1
+                let dummy = AgentItem(
+                    key: "local:s\(localCount)",
+                    pane: PaneInfo(hostID: "local", hostLabel: "local", local: true, paneID: "%\(localCount)", session: "local", windowName: initialTitle),
+                    provider: .shell,
+                    state: .idle,
+                    displayName: "\(initialTitle)-\(localCount)"
+                )
+                return FakeSlot(kind: .localNative, target: dummy, deckID: "loc_\(localCount)", title: "\(initialTitle)-\(localCount)")
+            }
+            func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+                FakeSlot(kind: .remoteTmux, target: item, deckID: deckID, title: item.displayName)
+            }
+        }
+
+        let factory = CompositeFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+
+        // 1. Local tab with 2 local panes + 1 docked remote pane.
+        let tab = pool.newLocalTab()
+        let local2 = try XCTUnwrap(pool.splitFocusedLocal(axis: .horizontal))
+        let remoteA = AgentItem(
+            key: "linux:%1",
+            pane: PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%1", session: "s", windowIndex: 0, windowName: "w", paneIndex: 0, cwd: "/tmp", windowID: "@1"),
+            provider: .claude,
+            state: .idle,
+            displayName: "r1"
+        )
+        let dockedRemote = try XCTUnwrap(pool.dockPane(item: remoteA, position: .right, in: tab.id))
+        XCTAssertTrue(tab.isDockedComposite)
+        XCTAssertEqual(tab.paneCount, 3)
+
+        // splitFocusedLocal must refuse while composite; splitFocusedLocalInDockedComposite returns nil on remote focus.
+        XCTAssertNil(pool.splitFocusedLocal(axis: .vertical))
+        XCTAssertNil(pool.splitFocusedLocalInDockedComposite(axis: .vertical))
+
+        // Focus a local pane inside composite -> splitFocusedLocalInDockedComposite succeeds and adds to dockedSplitTree.
+        pool.focusDockedPane(paneID: local2.id, in: tab.id)
+        let local3 = try XCTUnwrap(pool.splitFocusedLocalInDockedComposite(axis: .vertical))
+        XCTAssertEqual(tab.dockedSplitTree?.paneCount, 4)
+        XCTAssertTrue(tab.localSlots[local3.id] != nil)
+
+        // Removing the single remote pane collapses all 3 surviving local panes back to normal .localNative split.
+        pool.undockPane(paneID: dockedRemote.id, in: tab.id)
+        XCTAssertFalse(tab.isDockedComposite)
+        XCTAssertEqual(tab.splitTree?.paneCount, 3)
+        XCTAssertEqual(tab.paneCount, 3)
+
+        // 2. Remote committed tab with same-window remote panes + 1 docked remote pane -> undocking collapses cleanly.
+        let remoteB = AgentItem(
+            key: "linux:%2",
+            pane: PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%2", session: "s", windowIndex: 0, windowName: "w", paneIndex: 1, cwd: "/tmp", windowID: "@1"),
+            provider: .shell,
+            state: .idle,
+            displayName: "r2"
+        )
+        let remoteOther = AgentItem(
+            key: "other:%9",
+            pane: PaneInfo(hostID: "other", hostLabel: "other", paneID: "%9", session: "s", windowIndex: 0, windowName: "w", paneIndex: 0, cwd: "/tmp", windowID: "@9"),
+            provider: .shell,
+            state: .idle,
+            displayName: "other"
+        )
+        let remoteTab = pool.commit(item: remoteA, activate: true)
+        _ = try XCTUnwrap(pool.dockPane(item: remoteB, position: .right, in: remoteTab.id))
+        let otherDocked = try XCTUnwrap(pool.dockPane(item: remoteOther, position: .bottom, in: remoteTab.id))
+        XCTAssertTrue(remoteTab.isDockedComposite)
+        XCTAssertEqual(remoteTab.paneCount, 3)
+
+        pool.undockPane(paneID: otherDocked.id, in: remoteTab.id)
+        XCTAssertFalse(remoteTab.isDockedComposite, "2 same-window remote survivors must collapse back to tmuxSplitTree")
+        XCTAssertEqual(remoteTab.tmuxSplitTree?.paneCount, 2)
+        XCTAssertEqual(Set(remoteTab.tmuxPaneSlots.keys), Set(["%1", "%2"]))
+
+        // 3. Removing one of the 2 remaining remote panes collapses to a single-pane remote tab.
+        let pane2ID = try XCTUnwrap(remoteTab.tmuxPaneSlots["%2"]?.id)
+        _ = try XCTUnwrap(pool.dockPane(item: remoteOther, position: .bottom, in: remoteTab.id))
+        XCTAssertTrue(remoteTab.isDockedComposite)
+        let otherID2 = try XCTUnwrap(remoteTab.dockedSlots.first(where: { ($0.value as? any TmuxSlotHandle)?.target.key == remoteOther.key })?.key)
+        pool.undockPane(paneID: otherID2, in: remoteTab.id)
+        XCTAssertFalse(remoteTab.isDockedComposite)
+        // Remove %1 while re-docked with remoteOther -> single surviving %2 becomes tab.tmuxSlot.
+        let dockedOther3 = try XCTUnwrap(pool.dockPane(item: remoteOther, position: .bottom, in: remoteTab.id))
+        let pane1UUID = try XCTUnwrap(remoteTab.dockedSlots.first(where: { ($0.value as? any TmuxSlotHandle)?.target.key == remoteA.key })?.key)
+        pool.undockPane(paneID: pane1UUID, in: remoteTab.id)
+        XCTAssertTrue(remoteTab.isDockedComposite, "heterogeneous remote hosts must stay composite")
+        pool.undockPane(paneID: dockedOther3.id, in: remoteTab.id)
+        XCTAssertFalse(remoteTab.isDockedComposite, "single surviving remote pane must collapse back to normal remote tab")
+        XCTAssertNil(remoteTab.tmuxSplitTree)
+        XCTAssertTrue(remoteTab.tmuxPaneSlots.isEmpty)
+        XCTAssertEqual(remoteTab.tmuxSlot?.id, pane2ID)
+        XCTAssertEqual(remoteTab.itemKey, remoteB.key)
+    }
 }

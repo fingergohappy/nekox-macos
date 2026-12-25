@@ -654,7 +654,7 @@ public final class TabSurfacePool {
 
     @discardableResult
     public func splitFocusedLocal(axis: SplitAxis) -> (any SurfaceSlotHandle)? {
-        guard let tab = activeTab, tab.kind == .localNative, let tree = tab.splitTree else {
+        guard let tab = activeTab, !tab.isDockedComposite, tab.kind == .localNative, let tree = tab.splitTree else {
             return nil
         }
         let cwd = tab.focusedLocalSlot?.workingDirectory
@@ -664,6 +664,33 @@ public final class TabSurfacePool {
         tab.splitTree = tree.splittingFocused(axis: axis, newPaneID: newSlot.id)
         tab.zoomedLocalPaneID = nil
         tab.title = tab.focusedLocalSlot?.title ?? tab.title
+        tab.lastAccessedTick = nextTick()
+
+        startSlotSafely(newSlot)
+        syncVisibility()
+        onChange?()
+        return newSlot
+    }
+
+    @discardableResult
+    public func splitFocusedLocalInDockedComposite(axis: SplitAxis) -> (any SurfaceSlotHandle)? {
+        guard let tab = activeTab,
+              tab.isDockedComposite,
+              let dockedTree = tab.dockedSplitTree,
+              let focusedLocal = tab.localSlots[dockedTree.focusedPaneID]
+        else {
+            return nil
+        }
+        let cwd = focusedLocal.workingDirectory
+        let newSlot = slotFactory.makeLocalSlot(workingDirectory: cwd, initialTitle: "zsh")
+        wireLocalSlotCallbacks(newSlot, in: tab)
+        tab.localSlots[newSlot.id] = newSlot
+        tab.dockedSlots[newSlot.id] = newSlot
+        tab.dockedSplitTree = dockedTree.splittingFocused(axis: axis, newPaneID: newSlot.id)
+        tab.zoomedDockedPaneID = nil
+        if tab.kind == .localNative {
+            tab.title = newSlot.title
+        }
         tab.lastAccessedTick = nextTick()
 
         startSlotSafely(newSlot)
@@ -878,40 +905,70 @@ public final class TabSurfacePool {
             tab.zoomedDockedPaneID = nil
         }
 
-        // Collapse back to a normal non-docked tab when 1 native-matching pane survives.
-        if remainingTree.paneCount == 1,
-           let survivingID = remainingTree.paneIDs.first,
-           let survivingSlot = tab.dockedSlots[survivingID]
-        {
-            switch tab.kind {
-            case .committedTmux:
-                if let survivingTmux = survivingSlot as? any TmuxSlotHandle {
-                    if tab.tmuxSlot?.id != survivingTmux.id {
-                        tab.tmuxSlot = survivingTmux
-                        tab.item = survivingTmux.target
-                        tab.title = Self.displayTitle(for: survivingTmux.target)
-                        wireTmuxSlotCallbacks(survivingTmux)
+        // Collapse back to a normal non-docked tab when surviving panes are homogeneous.
+        let survivingIDs = remainingTree.paneIDs
+        let allLocal = survivingIDs.allSatisfy { tab.localSlots[$0] != nil }
+        let remoteSurvivors: [any TmuxSlotHandle] = survivingIDs.compactMap { tab.dockedSlots[$0] as? any TmuxSlotHandle }
+        let allRemote = (remoteSurvivors.count == survivingIDs.count)
+
+        if allLocal && tab.kind == .localNative {
+            tab.splitTree = remainingTree
+            tab.zoomedLocalPaneID = nil
+            if let focused = tab.dockedSlots[remainingTree.focusedPaneID] {
+                tab.title = focused.title
+            }
+            tab.dockedSplitTree = nil
+            tab.dockedSlots.removeAll()
+            tab.dockedPrimarySlotID = nil
+        } else if allRemote && tab.kind == .committedTmux, let firstRemote = remoteSurvivors.first {
+            if remainingTree.paneCount == 1 {
+                if tab.tmuxSlot?.id != firstRemote.id {
+                    tab.tmuxSlot = firstRemote
+                    tab.item = firstRemote.target
+                    tab.title = Self.displayTitle(for: firstRemote.target)
+                    wireTmuxSlotCallbacks(firstRemote)
+                }
+                if let ccSlot = firstRemote as? TmuxCCSlot {
+                    ccSlot.managesWindowSize = true
+                    wireControlModeLayoutTracking(ccSlot, in: tab)
+                }
+                tab.tmuxSplitTree = nil
+                tab.tmuxPaneSlots.removeAll()
+                tab.dockedSplitTree = nil
+                tab.dockedSlots.removeAll()
+                tab.dockedPrimarySlotID = nil
+            } else {
+                let targetHost = firstRemote.target.pane.hostID
+                let targetWinID = firstRemote.target.pane.windowID ?? ""
+                let sameWindow = !targetWinID.isEmpty && remoteSurvivors.allSatisfy {
+                    $0.target.pane.hostID == targetHost && ($0.target.pane.windowID ?? "") == targetWinID
+                }
+                if sameWindow,
+                   let mappedRoot = remainingTree.root.map({ (tab.dockedSlots[$0] as? any TmuxSlotHandle)?.target.pane.paneID })
+                {
+                    let focusedPaneID = (tab.dockedSlots[remainingTree.focusedPaneID] as? any TmuxSlotHandle)?.target.pane.paneID
+                        ?? mappedRoot.paneIDs[0]
+                    var nextPaneSlots: [String: any TmuxSlotHandle] = [:]
+                    for slot in remoteSurvivors {
+                        let pID = slot.target.pane.paneID
+                        nextPaneSlots[pID] = slot
+                        wireTmuxSlotCallbacks(slot)
+                        if let ccSlot = slot as? TmuxCCSlot {
+                            ccSlot.managesWindowSize = false
+                            wireControlModeLayoutTracking(ccSlot, in: tab)
+                        }
                     }
-                    if let ccSlot = survivingTmux as? TmuxCCSlot {
-                        ccSlot.managesWindowSize = true
-                        wireControlModeLayoutTracking(ccSlot, in: tab)
-                    }
-                    tab.tmuxSplitTree = nil
-                    tab.tmuxPaneSlots.removeAll()
+                    let primary = nextPaneSlots[focusedPaneID] ?? firstRemote
+                    tab.tmuxWindowID = targetWinID
+                    tab.tmuxSplitTree = SplitTree(root: mappedRoot, focusedPaneID: focusedPaneID)
+                    tab.tmuxPaneSlots = nextPaneSlots
+                    tab.tmuxSlot = primary
+                    tab.item = primary.target
+                    tab.title = Self.displayTitle(for: primary.target)
                     tab.dockedSplitTree = nil
                     tab.dockedSlots.removeAll()
                     tab.dockedPrimarySlotID = nil
                 }
-            case .localNative:
-                if tab.localSlots[survivingID] != nil {
-                    tab.splitTree = SplitTree(rootPaneID: survivingID)
-                    tab.title = survivingSlot.title
-                    tab.dockedSplitTree = nil
-                    tab.dockedSlots.removeAll()
-                    tab.dockedPrimarySlotID = nil
-                }
-            case .preview:
-                break
             }
         }
 

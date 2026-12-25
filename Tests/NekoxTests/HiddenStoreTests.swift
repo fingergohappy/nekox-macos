@@ -160,4 +160,38 @@ final class HiddenStoreTests: XCTestCase {
         let url = HiddenStore.defaultHiddenPath(environment: ["XDG_CONFIG_HOME": "/tmp/xdg-test"])
         XCTAssertEqual(url.path, "/tmp/xdg-test/nekox/hidden.json")
     }
+
+    func testCorruptedHiddenStoreRefusesOverwriteAndSaveIfDirtySkipsCleanStore() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-hidden-safe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let corruptURL = dir.appendingPathComponent("corrupt.json")
+        let broken = "{ not valid json"
+        try Data(broken.utf8).write(to: corruptURL)
+
+        let recovered = HiddenStore.loadOrRecover(from: corruptURL)
+        XCTAssertNotNil(recovered.error)
+        XCTAssertTrue(recovered.store.loadFailed)
+        XCTAssertThrowsError(try recovered.store.save()) { error in
+            guard case HiddenStoreError.refusingToOverwriteCorruptedFile = error else {
+                XCTFail("expected refusingToOverwriteCorruptedFile, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(try String(contentsOf: corruptURL, encoding: .utf8), broken)
+
+        let cleanURL = dir.appendingPathComponent("clean.json")
+        var cleanStore = HiddenStore(fileURL: cleanURL)
+        XCTAssertFalse(cleanStore.isDirty)
+        try cleanStore.saveIfDirty()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cleanURL.path), "clean store must not write on saveIfDirty")
+
+        cleanStore.addRule(.pane, value: "local:%1")
+        XCTAssertTrue(cleanStore.isDirty)
+        try cleanStore.saveIfDirty()
+        XCTAssertFalse(cleanStore.isDirty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cleanURL.path))
+    }
 }

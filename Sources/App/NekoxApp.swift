@@ -29,10 +29,22 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = iconImage
         }
 
-        let config = (try? ConfigStore.load()) ?? .defaults()
-        let hiddenStore = (try? HiddenStore.load()) ?? HiddenStore(fileURL: HiddenStore.defaultHiddenPath())
+        let config: NekoxConfig
+        let configLoadError: String?
+        do {
+            config = try ConfigStore.load()
+            configLoadError = nil
+        } catch {
+            config = .defaults()
+            configLoadError = error.localizedDescription
+        }
+        let (hiddenStore, hiddenLoadError) = HiddenStore.loadOrRecover()
 
-        let controller = MainWindowController(config: config, hiddenStore: hiddenStore)
+        let controller = MainWindowController(
+            config: config,
+            hiddenStore: hiddenStore,
+            configLoadError: configLoadError
+        )
         controller.onAppearanceModeDidChange = { [weak self] _ in
             self?.updateAppearanceMenuCheckmarks(selection: controller.themeRegistry.selection)
         }
@@ -99,6 +111,28 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
 
         controller.showMainWindow(startPolling: true)
+
+        if NSClassFromString("XCTestCase") == nil, (configLoadError != nil || hiddenLoadError != nil) {
+            var details: [String] = []
+            if let configLoadError {
+                details.append("config.toml: \(configLoadError)")
+            }
+            if let hiddenLoadError {
+                details.append("hidden.json: \(hiddenLoadError.localizedDescription)")
+            }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = L10n.s(
+                "配置文件解析失败（已保护原文件）",
+                "Failed to parse configuration file (original file protected)"
+            )
+            alert.informativeText = L10n.s(
+                "Nekox 已使用默认配置启动，并阻止覆盖保存损坏的文件。请修复后重新加载：\n\n\(details.joined(separator: "\n"))",
+                "Nekox started with defaults and blocked saving over corrupted files. Fix them and reload:\n\n\(details.joined(separator: "\n"))"
+            )
+            alert.addButton(withTitle: L10n.s("知道了", "OK"))
+            alert.runModal()
+        }
     }
 
     func applicationWillTerminate(_: Notification) {

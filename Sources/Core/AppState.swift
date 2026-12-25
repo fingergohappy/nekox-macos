@@ -600,7 +600,8 @@ public final class AppState {
         let isSearching = !trimmedQuery.isEmpty
 
         let hostOrder: [String: Int] = Dictionary(
-            uniqueKeysWithValues: config.hosts.enumerated().map { ($1.id, $0) }
+            config.hosts.enumerated().map { ($1.id, $0) },
+            uniquingKeysWith: { first, _ in first }
         )
 
         let childSummaries = Self.buildChildSummaries(from: allItems)

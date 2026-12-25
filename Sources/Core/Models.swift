@@ -379,6 +379,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         }
 
         let fallbackHostLabel = Self.shortHostname(hostname)
+        var usedHostIDs = Set<String>()
         for index in hosts.indices {
             var host = hosts[index]
             host.id = host.id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -397,6 +398,15 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
                     host.id = "host-\(index + 1)"
                 }
             }
+            let baseID = host.id
+            var uniqueID = baseID
+            var suffix = 2
+            while usedHostIDs.contains(uniqueID) {
+                uniqueID = "\(baseID)-\(suffix)"
+                suffix += 1
+            }
+            host.id = uniqueID
+            usedHostIDs.insert(uniqueID)
             if host.label.isEmpty {
                 host.label = host.local ? fallbackHostLabel : host.id
             }
