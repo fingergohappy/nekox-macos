@@ -1687,7 +1687,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         )
 
         if let host = tabBarHost {
-            host.rootView = tabBar
+            // Every poll lands here; replacing the root view forces a SwiftUI layout pass.
+            if !host.rootView.hasSameContent(as: tabBar) {
+                host.rootView = tabBar
+            }
         } else {
             let host = NSHostingView(rootView: tabBar)
             host.sizingOptions = []

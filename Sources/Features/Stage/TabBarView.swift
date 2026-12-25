@@ -119,6 +119,23 @@ public struct TabBarView: View {
         self.onOpenThemePicker = onOpenThemePicker
     }
 
+    /// Compares everything the tab bar displays. Closures are left out: they cannot be compared,
+    /// and `StageViewController` always builds them with the same behavior.
+    func hasSameContent(as other: TabBarView) -> Bool {
+        tabs == other.tabs
+            && palette == other.palette
+            && appearanceMode == other.appearanceMode
+            && themeBadgeText == other.themeBadgeText
+            && isThemePreviewing == other.isThemePreviewing
+            && focusZone == other.focusZone
+            && isZenMode == other.isZenMode
+            && attentionCount == other.attentionCount
+            && showCommandBadges == other.showCommandBadges
+            && activePaneFullID == other.activePaneFullID
+            && activePaneDisplayID == other.activePaneDisplayID
+            && activePaneIsAxon == other.activePaneIsAxon
+    }
+
     private var isTerminalFocused: Bool {
         focusZone == .terminal
     }

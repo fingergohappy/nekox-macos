@@ -888,4 +888,60 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(axonSlot.endpoint, .unixSocket(path: "/tmp/new-r10.sock"), "live AxonTerminalSlot must receive updated endpoint")
         XCTAssertEqual(appState.config.axonSocketPath, "/tmp/new-r10.sock")
     }
+
+    func testTabBarContentComparisonDetectsEveryDisplayedChange() {
+        let tabID = UUID()
+        func bar(
+            title: String = "a",
+            palette: NekoxThemePalette = ThemePresets.crispLight,
+            mode: ThemeAppearanceMode = .auto,
+            badge: String? = nil,
+            previewing: Bool = false,
+            zone: FocusZone = .terminal,
+            zen: Bool = false,
+            attention: Int = 0,
+            commandBadges: Bool = false,
+            fullID: String? = nil,
+            displayID: String? = nil,
+            isAxon: Bool = false
+        ) -> TabBarView {
+            TabBarView(
+                tabs: [TabBarItemModel(id: tabID, title: title, isActive: true)],
+                palette: palette,
+                appearanceMode: mode,
+                themeBadgeText: badge,
+                isThemePreviewing: previewing,
+                focusZone: zone,
+                isZenMode: zen,
+                attentionCount: attention,
+                showCommandBadges: commandBadges,
+                activePaneFullID: fullID,
+                activePaneDisplayID: displayID,
+                activePaneIsAxon: isAxon,
+                onSelectTab: { _ in },
+                onCloseTab: { _ in },
+                onNewTab: {},
+                onCycleAppearance: {}
+            )
+        }
+
+        XCTAssertTrue(bar().hasSameContent(as: bar()))
+        let changed: [(String, TabBarView)] = [
+            ("tabs", bar(title: "b")),
+            ("palette", bar(palette: ThemePresets.crispDark)),
+            ("appearanceMode", bar(mode: .crispDark)),
+            ("themeBadgeText", bar(badge: "x")),
+            ("isThemePreviewing", bar(previewing: true)),
+            ("focusZone", bar(zone: .sidebar)),
+            ("isZenMode", bar(zen: true)),
+            ("attentionCount", bar(attention: 1)),
+            ("showCommandBadges", bar(commandBadges: true)),
+            ("activePaneFullID", bar(fullID: "x")),
+            ("activePaneDisplayID", bar(displayID: "x")),
+            ("activePaneIsAxon", bar(isAxon: true)),
+        ]
+        for (field, other) in changed {
+            XCTAssertFalse(bar().hasSameContent(as: other), field)
+        }
+    }
 }
