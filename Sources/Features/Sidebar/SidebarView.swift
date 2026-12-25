@@ -266,9 +266,12 @@ public struct SidebarView: View {
     /// As many as the list has: a child agent counts when there is no row to unfold it from.
     private func listedCount(_ items: [AgentItem], in projection: SidebarProjection) -> Int {
         guard !appState.showChildAgents, !appState.peekHidden else { return items.count }
-        let agents = items.filter { !$0.isSpawnedChildAgent || $0.provider.isAgent }
+        let agents = items.filter {
+            (!$0.isSpawnedChildAgent || $0.provider.isAgent)
+                && !appState.hiddenStore.isHostHidden(appState.canonicalHostID(for: $0.pane.hostID))
+        }
         let folded = AppState.foldedKeys(
-            of: agents.filter(\.isSpawnedChildAgent).map(\.key), rows: Set(agents.map(\.key)), parents: projection.parentKeys,
+            of: agents.map(\.key), rows: Set(agents.map(\.key)), parents: projection.parentKeys,
             shown: Set(projection.allItems.filter { !appState.hiddenStore.isItemHidden($0).0 }.map(\.key))
         )
         return agents.count - folded.count
