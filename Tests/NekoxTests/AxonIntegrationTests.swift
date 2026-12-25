@@ -4904,6 +4904,36 @@ final class AxonIntegrationTests: XCTestCase {
         .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: cols, rows: rows, rawBytes: Data("hi".utf8))
     }
 
+    @MainActor
+    func testAxonCopyModeKeepsFocusAndEndsWithThePane() async throws {
+        let (slot, transport, streamID) = try await makeSizingSlot(paneID: "p-copy")
+        defer { slot.terminate() }
+        transport.deliver(sizingLease(), streamID: streamID)
+        let container = try XCTUnwrap(slot.nsView)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        let palette = ThemePresets.crispDark
+        slot.beginCopyMode(ansi: "one two", palette: palette)
+        let view = try XCTUnwrap(slot.copyModeView)
+        slot.focus(in: window)
+        XCTAssertTrue(window.firstResponder === view)
+        container.setFrameSize(NSSize(width: 900, height: 500))
+        XCTAssertEqual(view.frame.size, NSSize(width: 900, height: 500))
+        view.perform(.escape)
+        XCTAssertFalse(slot.isInCopyMode)
+        XCTAssertTrue((window.firstResponder as? NSView)?.isDescendant(of: slot.terminalView) == true)
+
+        slot.beginCopyMode(ansi: "one two", palette: palette)
+        XCTAssertTrue(slot.isInCopyMode)
+        slot.terminate()
+        XCTAssertFalse(slot.isInCopyMode)
+    }
+
     // A cell size change (font, display scale) while the server holds another size must still reach the server.
     @MainActor
     func testAxonCellSizeChangeWhileServerSizeDiffersSendsNewCanvas() async throws {

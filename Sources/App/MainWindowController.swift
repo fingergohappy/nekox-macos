@@ -674,6 +674,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    private func enterCopyMode() {
+        if case .overlay = focusZone { return }
+        guard let tab = tabPool.activeTab,
+              let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
+              let client = appState.axonClient
+        else {
+            showNote(
+                title: L10n.s("无法进入复制模式", "Copy mode is not available"),
+                body: L10n.s("目前只支持 Axon 窗口", "It works in Axon panes only")
+            )
+            return
+        }
+        if focusZone != .terminal { focusTerminal() }
+        guard !slot.isInCopyMode else { return }
+        let key = slot.target.key
+        Task { @MainActor [weak self, weak slot] in
+            do {
+                let text = try await client.peekPane(paneKey: key, lines: 2000, ansi: true)
+                // The user may have moved on while the text was loading.
+                guard let self, let slot, slot.target.key == key, self.focusZone == .terminal,
+                      let tab = self.tabPool.activeTab, self.tabPool.activeSlot(for: tab)?.id == slot.id
+                else { return }
+                slot.beginCopyMode(ansi: text, palette: self.themeRegistry.activePalette)
+            } catch {
+                self?.showNote(
+                    title: L10n.s("无法进入复制模式", "Copy mode is not available"),
+                    body: AxonControlClient.extractServerErrorMessage(from: error)
+                )
+            }
+        }
+    }
+
     private func syncSidebarSelectionToActiveTab() {
         guard let key = activeTabSelectionKey else { return }
         if sidebarNav.selectItem(key: key) {
@@ -3056,6 +3088,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         case .copyActivePaneID:
             copyActiveOrSelectedPaneID()
+        case .enterCopyMode:
+            enterCopyMode()
         case .sidebarCopyPaneID:
             copySelectedSidebarID()
         case .sidebarOpenDispatchGraph:

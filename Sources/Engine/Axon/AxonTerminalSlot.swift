@@ -346,6 +346,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var connectionEpoch: UInt64 = 0
     private var resizeDebounceTask: Task<Void, Never>?
     private var gridCheckTask: Task<Void, Never>?
+    private(set) var copyModeView: CopyModeView?
     private static let gridLog = Logger(subsystem: "Nekox", category: "grid")
     /// Focus arrived before the server size was known. The next snapshot settles it once.
     private var reclaimOnNextSnapshot = false
@@ -457,6 +458,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             guard !didTerminate, switchEpoch == myEpoch else { return }
         }
         if !sameKey {
+            endCopyMode()
             memorySession?.receive(Self.paneSwitchModeResetBytes)
         }
 
@@ -599,8 +601,51 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
+    var isInCopyMode: Bool { copyModeView != nil }
+
+    /// Shows the pane's history over the terminal, which keeps running underneath.
+    func beginCopyMode(ansi: String, palette: NekoxThemePalette) {
+        guard !didTerminate, copyModeView == nil, let metrics = lastCellMetrics else { return }
+        let screen = serverViewportSize ?? lastViewportSize
+        var rows = CopyScreenParser.rows(ansi: ansi, columns: screen.columns)
+        // The history ends at the last line with text. Add the blank ones below it, so that no line jumps.
+        let blank = memorySession?.readViewportText()?.components(separatedBy: "\n").reversed()
+            .prefix { $0.allSatisfy(\.isWhitespace) }.count ?? 0
+        rows.append(contentsOf: Array(repeating: CopyRow(), count: min(blank, screen.rows)))
+        let view = CopyModeView(
+            frame: viewportContainerView.bounds,
+            rows: rows,
+            screenRows: screen.rows,
+            cell: NSSize(width: metrics.cellWidthPt, height: metrics.cellHeightPt),
+            padding: NSPoint(x: CGFloat(ThemePresets.terminalPaddingX), y: CGFloat(ThemePresets.terminalPaddingY)),
+            palette: palette
+        )
+        view.onFinish = { [weak self] text in
+            guard let self else { return }
+            if let text, !text.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            let window = self.viewportContainerView.window
+            self.endCopyMode()
+            self.focus(in: window)
+        }
+        copyModeView = view
+        viewportContainerView.addSubview(view)
+        view.takeFocus()
+    }
+
+    func endCopyMode() {
+        copyModeView?.removeFromSuperview()
+        copyModeView = nil
+    }
+
     public func focus(in window: NSWindow?) {
         guard let window else { return }
+        if let copyModeView {
+            copyModeView.takeFocus()
+            return
+        }
         terminalView.fitToSize()
         if !terminalView.acquireProgrammaticFocus() {
             window.makeFirstResponder(terminalView)
@@ -678,6 +723,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
+        endCopyMode()
         switchEpoch &+= 1
         connectionEpoch &+= 1
         connectTask?.cancel()

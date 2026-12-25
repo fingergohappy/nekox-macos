@@ -124,6 +124,7 @@ control_mode = true
 | `⌃⌥H/J/K/L` | Move focus across splits |
 | `⌃⌥P` / `⌃⌥B` | Pull pane into split / move a split to a new or existing window (docked panes just undock) |
 | `⌃⌥Z` | Zoom / unzoom focused split pane |
+| `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
 | `⌘Y` | Copy current pane ID |
 | `⇧⌘P` | Toggle agent persistence |
 | `⌘,` | Open Settings |

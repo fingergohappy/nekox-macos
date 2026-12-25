@@ -63,6 +63,7 @@ public enum FocusAction: Equatable, Sendable {
     case pullPane
     case undockSplitPane
     case copyActivePaneID
+    case enterCopyMode
     case toggleActivePersist
     case openSearchPalette
     case openGlobalSearch
@@ -342,6 +343,8 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_Z || lowerChar == "z" { return .toggleSplitZoom }
             if keyCode == kVK_ANSI_P || lowerChar == "p" { return .pullPane }
             if keyCode == kVK_ANSI_B || lowerChar == "b" { return .undockSplitPane }
+            // The keys many tmux setups use for copy mode.
+            if keyCode == kVK_ANSI_Y || keyCode == kVK_ANSI_LeftBracket { return .enterCopyMode }
             return nil
         }
 
@@ -373,6 +376,10 @@ public final class FocusRouter {
                 return .toggleActivePersist
             }
             return nil
+        }
+
+        if mods == [.command, .option] {
+            return keyCode == kVK_ANSI_Y ? .enterCopyMode : nil
         }
 
         // Cmd+<key>
