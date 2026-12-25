@@ -1514,6 +1514,89 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: leadingDash))
     }
 
+    func testHistoryResumeCommandConfigDirPrefixValidation() {
+        func session(_ provider: AxonHistoryProvider, _ id: String, _ cmd: String) -> AxonHistorySession {
+            AxonHistorySession(hostId: "node-a", provider: provider, nativeSessionId: id, resumeCommand: cmd)
+        }
+
+        // Accepted: bare commands without prefixes.
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "claude --resume sess-1")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.codex, "sess-2", "codex resume sess-2")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.pi, "sess-3", "pi --session sess-3")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.opencode, "sess-4", "opencode --session sess-4")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.agy, "sess-5", "agy --resume sess-5")))
+
+        // Accepted: whitelisted bare absolute config-dir prefixes.
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/.claude-alt claude --resume sess-1")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.codex, "sess-2", "CODEX_HOME=/Users/me/.codex-alt codex resume sess-2")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.pi, "sess-3", "PI_CODING_AGENT_DIR=/Users/me/.pi-alt pi --session sess-3")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.pi, "sess-3", "PI_CODING_AGENT_SESSION_DIR=/Users/me/.pi-sessions pi --session sess-3")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.pi, "sess-3", "PI_CODING_AGENT_DIR=/Users/me/.pi-alt PI_CODING_AGENT_SESSION_DIR=/Users/me/.pi-sessions pi --session sess-3")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.opencode, "sess-4", "XDG_CONFIG_HOME=/Users/me/.xdg-alt opencode --session sess-4")))
+
+        // Accepted: single-quoted absolute paths with spaces and escaped single quotes.
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/my claude' claude --resume sess-1")))
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/o'\\''clock/claude dir' claude --resume sess-1")))
+
+        // Rejected: other provider's env key.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CODEX_HOME=/Users/me/.codex claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.codex, "sess-2", "CLAUDE_CONFIG_DIR=/Users/me/.claude codex resume sess-2")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.agy, "sess-5", "CLAUDE_CONFIG_DIR=/Users/me/.claude agy --resume sess-5")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.pi, "sess-3", "XDG_CONFIG_HOME=/Users/me/.xdg pi --session sess-3")))
+
+        // Rejected: unknown env key.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "FOO=/Users/me/.foo claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "PATH=/usr/bin claude --resume sess-1")))
+
+        // Rejected: relative or tilde path.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=rel/.claude claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=~/.claude claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='rel/my dir' claude --resume sess-1")))
+
+        // Rejected: unquoted shell metacharacters or spaces.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/$(id) claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/a;id claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/my dir claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/`id` claude --resume sess-1")))
+
+        // Rejected: duplicate env var.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/a CLAUDE_CONFIG_DIR=/Users/me/b claude --resume sess-1")))
+
+        // Rejected: extra content after command.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/.claude-alt claude --resume sess-1 --extra")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/.claude-alt claude --resume sess-1; id")))
+
+        // Rejected: session ID mismatch.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/.claude-alt claude --resume sess-2")))
+
+        // Rejected: control characters and paths > 4096 bytes.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/a\nb' claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/a\u{07}b' claude --resume sess-1")))
+        let tooLong = "/" + String(repeating: "a", count: 4096)
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=\(tooLong) claude --resume sess-1")))
+
+        // Rejected: malformed single quotes, non-canonical quoting of bare-safe path, and unsorted Pi vars.
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/my dir claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/o'clock' claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/.claude-alt' claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.pi, "sess-3", "PI_CODING_AGENT_SESSION_DIR=/Users/me/.pi-sessions PI_CODING_AGENT_DIR=/Users/me/.pi-alt pi --session sess-3")))
+
+        // Accepted: normal UTF-8 Chinese directory path (single-quoted).
+        XCTAssertTrue(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/中文目录/.claude' claude --resume sess-1")))
+
+        // Rejected: grapheme-cluster quote bypass attempts (combining marks / ZWJ / variation selector after quote).
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/tmp/a'\u{0308};touch /tmp/x/pwned #' claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/a'\u{0301};id #' claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/a'\u{200D};id #' claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR='/Users/me/a'\u{FE0F};id #' claude --resume sess-1")))
+
+        // Rejected: Unicode-equivalent / homoglyph spoofing (Kelvin sign U+212A for 'K', Greek question mark U+037E for ';').
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "K-1", "claude --resume \u{212A}-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "K-1", "CLAUDE_CONFIG_DIR=/Users/me/.claude-alt claude --resume \u{212A}-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "CLAUDE_CONFIG_DIR=/Users/me/a\u{037E}id claude --resume sess-1")))
+        XCTAssertFalse(AxonHistoryResumeValidator.isValidResumeCommand(for: session(.claude, "sess-1", "claude --resume sess-1\u{037E}id")))
+    }
+
     @MainActor
     func testSessionHistoryModelLoadsInitiallyDebouncesAndCancelsStaleRequests() async throws {
         let model = SessionHistoryModel(

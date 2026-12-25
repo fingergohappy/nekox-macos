@@ -2793,12 +2793,35 @@ public struct AxonHistorySessionsResponse: Codable, Sendable, Equatable {
 }
 
 public enum AxonHistoryResumeValidator: Sendable {
+    private static let maxEnvPathBytes = 4096
+
+    public static func configDirEnvKeys(for provider: AxonHistoryProvider) -> [String] {
+        switch provider {
+        case .claude: ["CLAUDE_CONFIG_DIR"]
+        case .codex: ["CODEX_HOME"]
+        case .pi: ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
+        case .opencode: ["XDG_CONFIG_HOME"]
+        case .agy: []
+        }
+    }
+
     public static func isValidNativeSessionID(_ id: String) -> Bool {
         let bytes = Array(id.utf8)
         guard (1 ... 128).contains(bytes.count) else { return false }
         guard isASCIIAlphanumeric(bytes[0]) else { return false }
-        if id.contains("..") { return false }
-        if id.lowercased().hasSuffix(".jsonl") { return false }
+        // Check for ".." strictly on UTF-8 bytes.
+        if bytes.count >= 2 {
+            for i in 0 ..< (bytes.count - 1) where bytes[i] == 0x2E && bytes[i + 1] == 0x2E {
+                return false
+            }
+        }
+        // Check for case-insensitive ".jsonl" suffix strictly on ASCII bytes.
+        if bytes.count >= 6 {
+            let tail = bytes[(bytes.count - 6)...].map(asciiLower)
+            if tail == [0x2E, 0x6A, 0x73, 0x6F, 0x6E, 0x6C] {
+                return false
+            }
+        }
         for b in bytes {
             let allowed = isASCIIAlphanumeric(b) || b == 0x2E || b == 0x5F || b == 0x2D // '.', '_', '-'
             if !allowed { return false }
@@ -2814,14 +2837,172 @@ public enum AxonHistoryResumeValidator: Sendable {
         return "\(provider.resumePrefix) \(nativeSessionId)"
     }
 
+    /// Validates a history `resumeCommand` strictly at the UTF-8 byte level
+    /// (avoiding `Character` grapheme-cluster coalescing and Unicode-equivalent `String ==`).
     public static func isValidResumeCommand(for session: AxonHistorySession) -> Bool {
-        guard let expected = expectedResumeCommand(
+        guard let baseStr = expectedResumeCommand(
             provider: session.provider,
             nativeSessionId: session.nativeSessionId
         ) else {
             return false
         }
-        return session.resumeCommand == expected
+        let cmdBytes = Array(session.resumeCommand.utf8)
+        let baseBytes = Array(baseStr.utf8)
+        if cmdBytes == baseBytes {
+            return true
+        }
+        let allowedKeys = configDirEnvKeys(for: session.provider).map { Array($0.utf8) }
+        guard !allowedKeys.isEmpty else {
+            return false
+        }
+
+        var pos = 0
+        var seenKeys: Set<[UInt8]> = []
+        var envPairs: [([UInt8], [UInt8])] = []
+
+        while pos < cmdBytes.count {
+            if cmdBytes[pos...].elementsEqual(baseBytes) {
+                break
+            }
+            guard let eqIdx = cmdBytes[pos...].firstIndex(of: 0x3D) else { // '='
+                return false
+            }
+            let keyBytes = Array(cmdBytes[pos ..< eqIdx])
+            guard allowedKeys.contains(keyBytes), !seenKeys.contains(keyBytes) else {
+                return false
+            }
+
+            var valPos = eqIdx + 1
+            guard valPos < cmdBytes.count else { return false }
+            let decoded: [UInt8]
+
+            if cmdBytes[valPos] == 0x27 { // '\''
+                valPos += 1
+                var buf: [UInt8] = []
+                var closed = false
+                while let closeIdx = cmdBytes[valPos...].firstIndex(of: 0x27) {
+                    buf.append(contentsOf: cmdBytes[valPos ..< closeIdx])
+                    if closeIdx + 3 < cmdBytes.count,
+                       cmdBytes[closeIdx + 1] == 0x5C, // '\\'
+                       cmdBytes[closeIdx + 2] == 0x27, // '\''
+                       cmdBytes[closeIdx + 3] == 0x27  // '\''
+                    {
+                        buf.append(0x27)
+                        valPos = closeIdx + 4
+                    } else {
+                        valPos = closeIdx + 1
+                        closed = true
+                        break
+                    }
+                }
+                guard closed else { return false }
+                decoded = buf
+            } else {
+                let endIdx = cmdBytes[valPos...].firstIndex(of: 0x20) ?? cmdBytes.count // ' '
+                let bare = Array(cmdBytes[valPos ..< endIdx])
+                guard isBareSafePathBytes(bare) else { return false }
+                decoded = bare
+                valPos = endIdx
+            }
+
+            guard isValidAbsEnvPathBytes(decoded) else { return false }
+            seenKeys.insert(keyBytes)
+            envPairs.append((keyBytes, decoded))
+
+            guard valPos < cmdBytes.count, cmdBytes[valPos] == 0x20 else { return false } // ' '
+            pos = valPos + 1
+        }
+
+        guard !envPairs.isEmpty, cmdBytes[pos...].elementsEqual(baseBytes) else {
+            return false
+        }
+        guard let canonical = formatResumeCommandBytes(
+            provider: session.provider,
+            nativeSessionId: session.nativeSessionId,
+            env: envPairs
+        ) else {
+            return false
+        }
+        return canonical == cmdBytes
+    }
+
+    private static func formatResumeCommandBytes(
+        provider: AxonHistoryProvider,
+        nativeSessionId: String,
+        env: [([UInt8], [UInt8])]
+    ) -> [UInt8]? {
+        guard let baseStr = expectedResumeCommand(
+            provider: provider,
+            nativeSessionId: nativeSessionId
+        ) else {
+            return nil
+        }
+        let allowedKeys = configDirEnvKeys(for: provider).map { Array($0.utf8) }
+        var seen: Set<[UInt8]> = []
+        for (k, v) in env {
+            guard allowedKeys.contains(k), !seen.contains(k), isValidAbsEnvPathBytes(v) else {
+                return nil
+            }
+            seen.insert(k)
+        }
+        let sorted = env.sorted { $0.0.lexicographicallyPrecedes($1.0) }
+        var out: [UInt8] = []
+        for (k, v) in sorted {
+            out.append(contentsOf: k)
+            out.append(0x3D) // '='
+            out.append(contentsOf: shellQuoteEnvValueBytes(v))
+            out.append(0x20) // ' '
+        }
+        out.append(contentsOf: baseStr.utf8)
+        return out
+    }
+
+    private static func isBareSafePathBytes(_ bytes: [UInt8]) -> Bool {
+        guard !bytes.isEmpty, bytes[0] == 0x2F else { return false } // '/'
+        for b in bytes {
+            let safe = isASCIIAlphanumeric(b)
+                || b == 0x2F // '/'
+                || b == 0x5F // '_'
+                || b == 0x2D // '-'
+                || b == 0x2E // '.'
+                || b == 0x2B // '+'
+                || b == 0x40 // '@'
+                || b == 0x3A // ':'
+            if !safe { return false }
+        }
+        return true
+    }
+
+    private static func isValidAbsEnvPathBytes(_ bytes: [UInt8]) -> Bool {
+        guard !bytes.isEmpty, bytes.count <= maxEnvPathBytes, bytes[0] == 0x2F else {
+            return false
+        }
+        guard let decoded = String(bytes: bytes, encoding: .utf8) else {
+            return false
+        }
+        return !decoded.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
+
+    private static func shellQuoteEnvValueBytes(_ value: [UInt8]) -> [UInt8] {
+        if isBareSafePathBytes(value) {
+            return value
+        }
+        var out: [UInt8] = []
+        out.reserveCapacity(value.count + 2)
+        out.append(0x27) // '\''
+        for b in value {
+            if b == 0x27 {
+                out.append(contentsOf: [0x27, 0x5C, 0x27, 0x27]) // '\''
+            } else {
+                out.append(b)
+            }
+        }
+        out.append(0x27) // '\''
+        return out
+    }
+
+    private static func asciiLower(_ b: UInt8) -> UInt8 {
+        (b >= 0x41 && b <= 0x5A) ? (b + 0x20) : b
     }
 
     private static func isASCIIAlphanumeric(_ b: UInt8) -> Bool {
