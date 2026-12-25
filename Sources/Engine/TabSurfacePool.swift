@@ -1867,10 +1867,16 @@ public final class TabSurfacePool {
                 ? Set([primaryPaneID])
                 : previousPaneIDs
             let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
-            let userInitiatedSplit = !isInitialMultiPaneLayout && !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
+            let userInitiatedSplit = !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
 
             let chosenFocus: String
-            if isInitialMultiPaneLayout {
+            if userInitiatedSplit {
+                if newlyAddedPanes.contains(targetTree.focusedPaneID) {
+                    chosenFocus = targetTree.focusedPaneID
+                } else {
+                    chosenFocus = newlyAddedPanes.last!
+                }
+            } else if isInitialMultiPaneLayout {
                 if leafSet.contains(primaryPaneID) {
                     chosenFocus = primaryPaneID
                 } else if let current = previousFocus, leafSet.contains(current) {
@@ -1879,12 +1885,6 @@ public final class TabSurfacePool {
                     chosenFocus = targetTree.focusedPaneID
                 } else {
                     chosenFocus = leaves[0]
-                }
-            } else if userInitiatedSplit {
-                if newlyAddedPanes.contains(targetTree.focusedPaneID) {
-                    chosenFocus = targetTree.focusedPaneID
-                } else {
-                    chosenFocus = newlyAddedPanes.last!
                 }
             } else if let current = previousFocus, leafSet.contains(current) {
                 chosenFocus = current

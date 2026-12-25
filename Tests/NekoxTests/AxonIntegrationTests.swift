@@ -576,6 +576,7 @@ final class AxonIntegrationTests: XCTestCase {
             ),
             activePaneId: "p-1"
         )
+        pool.expectUserSplit(in: tab.id)
         let changed = pool.syncAxonWindowLayouts(["alpha:w-1": splitWin], allItemsByKey: [p1.key: p1, p2.key: p2])
         XCTAssertTrue(changed)
         XCTAssertEqual(tab.paneCount, 2)
