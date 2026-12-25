@@ -53,19 +53,41 @@ public final class PaneImagesModel {
     @ObservationIgnored public var isViewing = false
     @ObservationIgnored public var onChange: (() -> Void)?
     @ObservationIgnored public var visiblePaneKeys: () -> Set<String> = { [] }
-    @ObservationIgnored public var source: Source?
+    @ObservationIgnored public private(set) var source: Source?
+    @ObservationIgnored private var startedAt: Date
+    /// Answers for an earlier source are dropped.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var downloads: [String: Task<Data, any Error>] = [:]
     @ObservationIgnored private var focusedKey: String?
     @ObservationIgnored private var unseen: Set<String> = []
-    /// Loaded since the event stream started, and ever.
-    @ObservationIgnored private var fresh: Set<String> = []
-    @ObservationIgnored private var known: Set<String> = []
+    /// Panes loaded since the event stream started, each with the number of its request.
+    @ObservationIgnored private var requests: [String: Int] = [:]
+    @ObservationIgnored private var requestCount = 0
     @ObservationIgnored private let bitmaps: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.totalCostLimit = 48 << 20
         return cache
     }()
 
-    public init() {}
+    public init(startedAt: Date = .now) {
+        self.startedAt = startedAt
+    }
+
+    /// Starts over with another server, or with none.
+    public func connect(to source: Source?) {
+        let hadImages = !images.isEmpty
+        self.source = source
+        generation += 1
+        if generation > 1 { startedAt = .now }
+        imagesByPane = [:]
+        unseen = []
+        requests = [:]
+        downloads = [:]
+        bitmaps.removeAllObjects()
+        present(focusedKey, open: false)
+        if let focusedKey { load(focusedKey) }
+        if hadImages { onChange?() }
+    }
 
     /// Newest first.
     public var images: [PaneImage] { paneKey.flatMap { imagesByPane[$0] } ?? [] }
@@ -74,7 +96,11 @@ public final class PaneImagesModel {
 
     /// Follows the focus. Pictures sent while the user was elsewhere open now.
     public func focus(paneKey key: String?) {
-        guard key != focusedKey, !isViewing else { return }
+        guard !isViewing else { return }
+        guard key != focusedKey else {
+            showFocusedPaneIfNeeded()
+            return
+        }
         focusedKey = key
         present(key, open: key.map(unseen.contains) ?? false)
         if let key { load(key) }
@@ -83,7 +109,14 @@ public final class PaneImagesModel {
     public func toggle() {
         guard !images.isEmpty else { return }
         isOpen.toggle()
+        showFocusedPaneIfNeeded()
         onChange?()
+    }
+
+    /// A picture from the other half of a split takes over the panel, but only while that is open and in view.
+    private func showFocusedPaneIfNeeded() {
+        guard paneKey != focusedKey, !isOpen || !(paneKey.map(visiblePaneKeys().contains) ?? false) else { return }
+        present(focusedKey, open: false)
     }
 
     public func select(_ id: String) {
@@ -99,27 +132,29 @@ public final class PaneImagesModel {
     public func handle(_ event: AxonImageEvent) {
         switch event {
         case .connected:
-            fresh = []
+            requests = [:]
             if let focusedKey { load(focusedKey) }
         case let .sent(sessionID, images):
             guard let source else { return }
-            Task { [weak self] in
-                guard let key = try? await source.paneKey(sessionID) else { return }
-                self?.add(images, to: key, areNew: true)
+            Task { [weak self, generation] in
+                guard let key = try? await source.paneKey(sessionID), let self, self.generation == generation else { return }
+                self.add(images, to: key, areNew: true)
             }
         }
     }
 
     private func load(_ key: String) {
-        guard let source, fresh.insert(key).inserted else { return }
-        Task { [weak self] in
-            guard let found = try? await source.images(key) else {
-                self?.fresh.remove(key)
-                return
+        guard let source, requests[key] == nil else { return }
+        requestCount += 1
+        requests[key] = requestCount
+        Task { [weak self, requestCount, generation] in
+            let found = try? await source.images(key)
+            guard let self, self.generation == generation else { return }
+            if let found {
+                self.add(found, to: key, areNew: false)
+            } else if self.requests[key] == requestCount {
+                self.requests[key] = nil
             }
-            guard let self else { return }
-            // What was sent before the app started is there, but doesn't open by itself.
-            self.add(found, to: key, areNew: !self.known.insert(key).inserted)
         }
     }
 
@@ -129,7 +164,8 @@ public final class PaneImagesModel {
         let added = images.filter { !oldIDs.contains($0.id) }
         guard !added.isEmpty else { return }
         imagesByPane[key] = (added + old).sorted { $0.date > $1.date }
-        if areNew {
+        // What was sent before the app started is there, but doesn't open by itself.
+        if areNew || added.contains(where: { $0.date > startedAt }) {
             if key != focusedKey, !visiblePaneKeys().contains(key) {
                 unseen.insert(key)
             } else if !isViewing {
@@ -152,13 +188,23 @@ public final class PaneImagesModel {
     public func bitmap(of image: PaneImage, maxPixels: Int) async -> NSImage? {
         let cacheKey = "\(image.id)@\(maxPixels)" as NSString
         if let cached = bitmaps.object(forKey: cacheKey) { return cached }
-        guard let data = try? await source?.data(image) else { return nil }
+        guard let data = try? await data(of: image) else { return nil }
         guard let cgImage = await Task.detached(operation: { Self.decode(data, maxPixels: maxPixels) }).value else {
             return NSImage(data: data)
         }
         let result = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         bitmaps.setObject(result, forKey: cacheKey, cost: cgImage.bytesPerRow * cgImage.height)
         return result
+    }
+
+    /// The file itself. Views that ask for the same one at the same time share the download.
+    public func data(of image: PaneImage) async throws -> Data {
+        if let running = downloads[image.id] { return try await running.value }
+        guard let source else { throw URLError(.notConnectedToInternet) }
+        let task = Task { try await source.data(image) }
+        downloads[image.id] = task
+        defer { if downloads[image.id] == task { downloads[image.id] = nil } }
+        return try await task.value
     }
 
     private nonisolated static func decode(_ data: Data, maxPixels: Int) -> CGImage? {
@@ -172,8 +218,17 @@ public final class PaneImagesModel {
     }
 
     public func copySelected() async -> Bool {
-        guard let selected, let data = try? await source?.data(selected), let image = NSImage(data: data) else { return false }
+        guard let selected, let data = try? await data(of: selected), let image = NSImage(data: data) else { return false }
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.writeObjects([image])
+    }
+}
+
+extension PaneImage {
+    /// The name comes from the agent, so it can hold anything.
+    public var fileName: String {
+        let allowed = name.unicodeScalars.filter { !"/:\\".unicodeScalars.contains($0) && !CharacterSet.controlCharacters.contains($0) }
+        let cleaned = String(String.UnicodeScalarView(allowed)).drop { $0 == "." || $0 == " " }
+        return cleaned.isEmpty ? "image.png" : String(cleaned)
     }
 }

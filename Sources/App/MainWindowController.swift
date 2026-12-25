@@ -1128,29 +1128,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard activeOverlay == nil, !appState.paneImages.images.isEmpty else { return }
         appState.paneImages.isViewing = true
         presentOverlay(.imageViewer(appState.paneImages))
+        // Otherwise Command+V would still paste into the terminal below.
+        window?.makeFirstResponder(nil)
     }
 
     private func copyViewedImage() {
         Task { [weak self] in
             guard let self else { return }
+            let name = self.appState.paneImages.selected?.name ?? ""
             let copied = await self.appState.paneImages.copySelected()
             self.showNote(
                 title: copied ? L10n.s("已复制图片", "Picture copied") : L10n.s("复制失败", "Copy failed"),
-                body: self.appState.paneImages.selected?.name ?? ""
+                body: name
             )
         }
     }
 
     private func saveViewedImage() {
         let model = appState.paneImages
-        guard let window, let image = model.selected, let source = model.source else { return }
+        guard let window, window.attachedSheet == nil, let image = model.selected else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = image.name
+        panel.nameFieldStringValue = image.fileName
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor [weak self] in
                 do {
-                    try await source.data(image).write(to: url, options: .atomic)
+                    try await model.data(of: image).write(to: url, options: .atomic)
                     self?.showNote(title: L10n.s("已保存图片", "Picture saved"), body: url.lastPathComponent)
                 } catch {
                     self?.showNote(title: L10n.s("保存失败", "Save failed"), body: error.localizedDescription)

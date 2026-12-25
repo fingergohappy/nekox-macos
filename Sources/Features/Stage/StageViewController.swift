@@ -1112,7 +1112,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     var canUserSeeToasts: () -> Bool = { true }
     var onQueuedToastsUnseen: (([NotificationEvent]) -> Void)?
     private let hoverLinkPill = HoverLinkPillView()
-    private var imagesPanelHost: NSHostingView<PaneImagesPanel>?
+    private var imagesPanelHost: PaneImagesPanelHost?
     public var paneImages: PaneImagesModel? {
         didSet {
             paneImages?.visiblePaneKeys = { [weak self] in self?.pool.visibleItemKeys ?? [] }
@@ -1673,13 +1673,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             if host.rootView.palette != panel.palette { host.rootView = panel }
             return
         }
-        let host = NSHostingView(rootView: panel)
+        let host = PaneImagesPanelHost(rootView: panel)
         host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(host, positioned: .below, relativeTo: notificationToast)
+        view.addSubview(host, positioned: .below, relativeTo: overlayHostView)
         NSLayoutConstraint.activate([
             host.topAnchor.constraint(equalTo: stageHost.topAnchor),
             host.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+            host.leadingAnchor.constraint(greaterThanOrEqualTo: stageHost.leadingAnchor),
         ])
         imagesPanelHost = host
     }
@@ -1706,7 +1707,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
 
         let paneInfo = pool.activeTab?.activePaneIDInfo
-        paneImages?.focus(paneKey: pool.focusedItemKey)
+        // Only Axon passes pictures on.
+        paneImages?.focus(paneKey: paneInfo?.isAxon == true ? pool.focusedItemKey : nil)
         refreshImagesPanel()
         var tabBar = TabBarView(
             tabs: models,
@@ -1825,9 +1827,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         view.addSubview(emptyPlaceholder)
         view.addSubview(loadingOverlay)
         view.addSubview(reconnectingPill)
-        view.addSubview(notificationToast)
         view.addSubview(hoverLinkPill)
         view.addSubview(overlayHostView)
+        // Overlays report through toasts too.
+        view.addSubview(notificationToast)
 
         NSLayoutConstraint.activate([
             headerContainer.topAnchor.constraint(equalTo: view.topAnchor),
@@ -3662,7 +3665,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     return event
                 }
             }
-            if let panel = self.imagesPanelHost, panel.bounds.contains(panel.convert(location, from: nil)) {
+            if let panel = self.imagesPanelHost, panel.isOnCard(panel.convert(location, from: nil)) {
                 return event
             }
             let pointInStage = self.stageHost.convert(location, from: nil)

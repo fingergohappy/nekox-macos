@@ -6,6 +6,12 @@ import XCTest
 final class PaneImagesTests: XCTestCase {
     private actor Server {
         var images: [String: [PaneImage]] = [:]
+        var downloads = 0
+        func download(_: PaneImage) async -> Data {
+            downloads += 1
+            try? await Task.sleep(for: .milliseconds(30))
+            return Data([1])
+        }
         func set(_ list: [PaneImage], for key: String) { images[key] = list }
         func list(_ key: String) throws -> [PaneImage] {
             guard let list = images[key] else { throw URLError(.cannotConnectToHost) }
@@ -18,13 +24,17 @@ final class PaneImagesTests: XCTestCase {
     }
 
     private func makeModel(_ server: Server) -> PaneImagesModel {
-        let model = PaneImagesModel()
-        model.source = .init(
+        let model = PaneImagesModel(startedAt: Date(timeIntervalSince1970: 1000))
+        model.connect(to: source(server))
+        return model
+    }
+
+    private func source(_ server: Server) -> PaneImagesModel.Source {
+        .init(
             images: { try await server.list($0) },
             paneKey: { $0 == "unknown" ? nil : "h1:" + $0 },
-            data: { _ in Data() }
+            data: { await server.download($0) }
         )
-        return model
     }
 
     private func settle() async { try? await Task.sleep(for: .milliseconds(60)) }
@@ -84,10 +94,16 @@ final class PaneImagesTests: XCTestCase {
         await settle()
         XCTAssertEqual(model.images.map(\.id), ["1"])
         XCTAssertFalse(model.isOpen)
-        await server.set([image("1", 1), image("2", 2)], for: "h1:a")
+        await server.set([image("1", 1), image("2", 2000)], for: "h1:a")
+        await server.set([image("3", 3), image("4", 2000)], for: "h1:b")
         model.handle(.connected)
         await settle()
         XCTAssertEqual(model.images.map(\.id), ["2", "1"])
+        XCTAssertTrue(model.isOpen)
+        // Also in a pane the user has not been to yet.
+        model.focus(paneKey: "h1:b")
+        await settle()
+        XCTAssertEqual(model.selected?.id, "4")
         XCTAssertTrue(model.isOpen)
     }
 
@@ -128,6 +144,68 @@ final class PaneImagesTests: XCTestCase {
         XCTAssertEqual(AxonTimelineItem.imagesOfEvent(event("axon_send", "file")), [])
         XCTAssertEqual(AxonTimelineItem.imagesOfEvent(event("phone", "image")), [])
         XCTAssertEqual(AxonTimelineItem.imagesOfEvent(Data("{}".utf8)), [])
+    }
+
+    func testTheButtonReturnsToTheFocusedHalfOfASplit() async {
+        let server = Server()
+        await server.set([image("a", 1)], for: "h1:a")
+        await server.set([image("b", 1)], for: "h1:b")
+        let model = makeModel(server)
+        var visible: Set<String> = ["h1:a", "h1:b"]
+        model.visiblePaneKeys = { visible }
+        model.focus(paneKey: "h1:b")
+        await settle()
+        model.handle(.sent(sessionID: "a", images: [image("new", 2)]))
+        await settle()
+        model.focus(paneKey: "h1:b")
+        XCTAssertEqual(model.selected?.id, "new", "stays while it is open")
+        model.toggle()
+        XCTAssertEqual(model.selected?.id, "b")
+
+        model.handle(.sent(sessionID: "a", images: [image("newer", 3)]))
+        await settle()
+        XCTAssertEqual(model.paneKey, "h1:a")
+        visible = ["h1:b"]
+        model.focus(paneKey: "h1:b")
+        XCTAssertEqual(model.paneKey, "h1:b")
+        XCTAssertFalse(model.isOpen)
+    }
+
+    func testAnotherServerStartsOver() async {
+        let server = Server(), other = Server()
+        await server.set([image("1", 1)], for: "h1:a")
+        await other.set([image("2", 1)], for: "h1:a")
+        let model = PaneImagesModel()
+        // The window can be there before the connection.
+        model.focus(paneKey: "h1:a")
+        model.connect(to: source(server))
+        await settle()
+        XCTAssertEqual(model.images.map(\.id), ["1"])
+        model.handle(.sent(sessionID: "a", images: [image("late", 9)]))
+        model.connect(to: source(other))
+        await settle()
+        XCTAssertEqual(model.images.map(\.id), ["2"])
+        XCTAssertFalse(model.isOpen)
+        model.connect(to: nil)
+        XCTAssertTrue(model.images.isEmpty)
+    }
+
+    func testViewsShareOneDownload() async throws {
+        let server = Server()
+        let model = makeModel(server)
+        let picture = image("1", 1)
+        let first = Task { try await model.data(of: picture) }
+        let second = Task { try await model.data(of: picture) }
+        _ = try await (first.value, second.value)
+        let count = await server.downloads
+        XCTAssertEqual(count, 1)
+    }
+
+    func testFileNamesAreSafe() {
+        let names = ["a b.png": "a b.png", "../../x.png": "x.png", ".hidden": "hidden", "a/b:c\n.png": "abc.png", "..": "image.png", "": "image.png", "图.png": "图.png"]
+        for (name, expected) in names {
+            XCTAssertEqual(PaneImage(id: "", name: name, url: "", date: .now).fileName, expected, name)
+        }
     }
 
     func testViewerKeys() {

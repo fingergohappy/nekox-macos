@@ -324,14 +324,16 @@ public final class AppState {
     }
 
     private func connectImages(_ client: AxonControlClient) async {
-        paneImages.source = PaneImagesModel.Source(
+        guard axonClient === client else { return }
+        paneImages.connect(to: PaneImagesModel.Source(
             images: { try await client.sentImages(paneKey: $0) },
             paneKey: { try await client.paneKey(ofAgentSession: $0) },
             data: { try await client.imageData($0) }
-        )
+        ))
         await client.setOnImages { [weak self] event in
             Task { @MainActor [weak self] in
-                self?.paneImages.handle(event)
+                guard let self, self.axonClient === client else { return }
+                self.paneImages.handle(event)
             }
         }
     }
@@ -535,6 +537,7 @@ public final class AppState {
         }
         guard let endpoint = AxonEndpoint.fromConfig(config) else {
             axonClient = nil
+            paneImages.connect(to: nil)
             if !axonSnapshots.isEmpty || !axonWindowsByKey.isEmpty {
                 axonSnapshots = []
                 axonWindowsByKey = [:]

@@ -43,6 +43,8 @@ private struct PaneImageContent: View {
 /// Hangs below its button at the top right, over the terminal.
 struct PaneImagesPanel: View {
     static let width: CGFloat = 360
+    /// Room for the shadow.
+    static let margins = EdgeInsets(top: 4, leading: 22, bottom: 26, trailing: 6)
 
     let model: PaneImagesModel
     let palette: NekoxThemePalette
@@ -91,11 +93,11 @@ struct PaneImagesPanel: View {
             }
         }
         .padding(10)
-        .frame(width: Self.width)
+        .frame(minWidth: 200, idealWidth: Self.width, maxWidth: Self.width)
         .background(shape.fill(palette.bgElevated.swiftUIColor))
         .overlay(shape.strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 0.8))
         .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.20), radius: 14, y: 6)
-        .padding(EdgeInsets(top: 4, leading: 22, bottom: 26, trailing: 6))
+        .padding(Self.margins)
         .animation(nil, value: model.selectedID)
     }
 
@@ -124,6 +126,22 @@ struct PaneImagesPanel: View {
     }
 }
 
+/// Lets clicks on the shadow through to the terminal.
+final class PaneImagesPanelHost: NSHostingView<PaneImagesPanel> {
+    func isOnCard(_ point: NSPoint) -> Bool {
+        let margins = PaneImagesPanel.margins
+        let top = isFlipped ? margins.top : margins.bottom
+        return NSRect(
+            x: margins.leading, y: top,
+            width: bounds.width - margins.leading - margins.trailing, height: bounds.height - margins.top - margins.bottom
+        ).contains(point)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        isOnCard(convert(point, from: superview)) ? super.hitTest(point) : nil
+    }
+}
+
 /// One picture as large as the stage.
 struct ImageViewerOverlay: View {
     let model: PaneImagesModel
@@ -138,19 +156,12 @@ struct ImageViewerOverlay: View {
                 .onTapGesture(perform: onDismiss)
             VStack(spacing: 12) {
                 if let selected = model.selected {
-                    PaneImageContent(model: model, image: selected, maxPixels: 4096, tint: .white)
+                    PaneImageContent(model: model, image: selected, maxPixels: 3200, tint: .white)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(false)
-                    HStack(spacing: 14) {
-                        Text(selected.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                        if model.images.count > 1 {
-                            Text("\(model.selectedIndex + 1)/\(model.images.count)").monospacedDigit().opacity(0.75)
-                            key("←", L10n.s("上一张", "Previous")) { model.move(by: -1) }
-                            key("→", L10n.s("下一张", "Next")) { model.move(by: 1) }
-                        }
-                        key("⌘C", L10n.s("复制图片", "Copy"), action: onCopy)
-                        key("⌘S", L10n.s("保存", "Save"), action: onSave)
-                        key("Esc", L10n.s("关闭", "Close"), action: onDismiss)
+                    ViewThatFits(in: .horizontal) {
+                        footer(selected, showsLabels: true)
+                        footer(selected, showsLabels: false)
                     }
                     .font(.system(size: 12))
                     .foregroundStyle(.white)
@@ -160,7 +171,22 @@ struct ImageViewerOverlay: View {
         }
     }
 
-    private func key(_ key: String, _ label: String, action: @escaping () -> Void) -> some View {
+    private func footer(_ selected: PaneImage, showsLabels: Bool) -> some View {
+        HStack(spacing: showsLabels ? 14 : 8) {
+            Text(selected.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                .frame(minWidth: 60, idealWidth: showsLabels ? 160 : 60)
+            if model.images.count > 1 {
+                Text("\(model.selectedIndex + 1)/\(model.images.count)").monospacedDigit().opacity(0.75).fixedSize()
+                key("←", L10n.s("上一张", "Previous"), showsLabels) { model.move(by: -1) }
+                key("→", L10n.s("下一张", "Next"), showsLabels) { model.move(by: 1) }
+            }
+            key("⌘C", L10n.s("复制图片", "Copy"), showsLabels, action: onCopy)
+            key("⌘S", L10n.s("保存", "Save"), showsLabels, action: onSave)
+            key("Esc", L10n.s("关闭", "Close"), showsLabels, action: onDismiss)
+        }
+    }
+
+    private func key(_ key: String, _ label: String, _ showsLabel: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(key)
@@ -168,11 +194,12 @@ struct ImageViewerOverlay: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.white.opacity(0.18)))
-                Text(label).opacity(0.85)
+                if showsLabel { Text(label).opacity(0.85) }
             }
             .fixedSize()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }

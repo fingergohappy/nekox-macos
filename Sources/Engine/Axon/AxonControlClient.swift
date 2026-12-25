@@ -107,6 +107,7 @@ public actor AxonControlClient {
     private var onDispatchesUpdate: (@Sendable ([AxonDispatchEdge]) -> Void)?
     private var onImages: (@Sendable (AxonImageEvent) -> Void)?
     private var paneKeysByAgentSession: [String: String] = [:]
+    private var agentSessionsByPaneKey: [String: String] = [:]
 
     public init(endpoint: AxonEndpoint, session: URLSession? = nil) {
         self.endpoint = endpoint
@@ -279,20 +280,29 @@ public actor AxonControlClient {
 
     private func refreshAgentSessions() async throws {
         struct Reply: Decodable {
-            struct Session: Decodable { let id, machineId, paneId: String }
+            struct Session: Decodable {
+                let id: String
+                let machineId, paneId: String?
+                let attached: Bool?
+            }
             let sessions: [Session]
         }
         let reply = try await getJSON(Reply.self, pathAndQuery: "/v1/bootstrap")
-        paneKeysByAgentSession = Dictionary(
-            reply.sessions.map { ($0.id, "\($0.machineId):\($0.paneId)") }, uniquingKeysWith: { first, _ in first }
-        )
+        paneKeysByAgentSession = [:]
+        agentSessionsByPaneKey = [:]
+        for session in reply.sessions {
+            guard let machine = session.machineId, let pane = session.paneId else { continue }
+            let key = "\(machine):\(pane)"
+            paneKeysByAgentSession[session.id] = key
+            if session.attached == true || agentSessionsByPaneKey[key] == nil { agentSessionsByPaneKey[key] = session.id }
+        }
     }
 
     /// The pictures the agent in this pane sent, as far as the latest part of its timeline goes.
     public func sentImages(paneKey: String) async throws -> [PaneImage] {
         struct Reply: Decodable { let items: [AxonTimelineItem] }
         try await refreshAgentSessions()
-        guard let session = paneKeysByAgentSession.first(where: { $0.value == paneKey })?.key else { return [] }
+        guard let session = agentSessionsByPaneKey[paneKey] else { return [] }
         let path = "/v1/sessions/\(Self.escapePathSegment(session))/timeline?limit=1000"
         return try await getJSON(Reply.self, pathAndQuery: path).items.flatMap(\.sentImages)
     }
@@ -817,7 +827,8 @@ public actor AxonControlClient {
         guard let envelope = try? JSONDecoder().decode(AxonEventEnvelope.self, from: data) else {
             return
         }
-        if envelope.type == "timeline.append", let sessionID = envelope.sessionId {
+        // Agents add to the timeline all the time, so look before decoding again.
+        if envelope.type == "timeline.append", let sessionID = envelope.sessionId, data.range(of: Data("axon_send".utf8)) != nil {
             let images = AxonTimelineItem.imagesOfEvent(data)
             if !images.isEmpty { emitImages(.sent(sessionID: sessionID, images: images)) }
         }
