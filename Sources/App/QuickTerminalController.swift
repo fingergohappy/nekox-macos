@@ -55,6 +55,9 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         return screen.map { ($0.frame, $0.visibleFrame) }
     }
 
+    /// The terminal area of the main window, on the screen, and whether the user sees it.
+    var terminalArea: () -> (frame: NSRect, isVisible: Bool)? = { nil }
+
     init(theme: ThemeRegistry, shortcuts: ShortcutRegistry, makeSlot: @escaping () -> any SurfaceSlotHandle) {
         self.theme = theme
         self.shortcuts = shortcuts
@@ -98,10 +101,16 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         isShown ? hide() : show()
     }
 
-    /// The upper part of the screen, below its menu bar.
-    static func frame(in visibleFrame: NSRect) -> NSRect {
-        let height = (visibleFrame.height * heightRatio).rounded()
-        return NSRect(x: visibleFrame.minX, y: visibleFrame.maxY - height, width: visibleFrame.width, height: height)
+    /// The upper part of the screen, below its menu bar. As wide as the terminal area,
+    /// and right above it when the user sees that on this screen.
+    static func frame(in screen: NSRect, over area: (frame: NSRect, isVisible: Bool)?) -> NSRect {
+        let height = (screen.height * heightRatio).rounded()
+        let width = min(area?.frame.width ?? screen.width, screen.width)
+        var x = (screen.midX - width / 2).rounded()
+        if let area, area.isVisible, screen.intersects(area.frame) {
+            x = min(max(area.frame.minX, screen.minX), screen.maxX - width)
+        }
+        return NSRect(x: x, y: screen.maxY - height, width: width, height: height)
     }
 
     func show() {
@@ -109,7 +118,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         isShown = true
         if NSApp.keyWindow !== panel { previousKeyWindow = NSApp.keyWindow }
         shade.setFrame(screen.frame, display: false)
-        panel.setFrame(Self.frame(in: screen.visibleFrame), display: false)
+        panel.setFrame(Self.frame(in: screen.visibleFrame, over: terminalArea()), display: false)
 
         let height = panel.frame.height
         card.frame = NSRect(x: 0, y: height, width: panel.frame.width, height: height)

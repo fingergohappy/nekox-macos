@@ -135,6 +135,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             LocalTerminalSlot(controller: terminalController)
         }
         controller.hostName = { [weak self] in self?.appState.resolveLocalAxonHostID() ?? "" }
+        controller.terminalArea = { [weak self] in
+            guard let self, let window = self.window else { return nil }
+            let view = self.stageViewController.view
+            return (
+                window.convertToScreen(view.convert(view.bounds, to: nil)),
+                window.isVisible && window.occlusionState.contains(.visible)
+            )
+        }
         loadedQuickTerminal = controller
         return controller
     }

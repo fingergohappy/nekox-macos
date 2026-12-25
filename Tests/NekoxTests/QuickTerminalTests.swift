@@ -160,6 +160,20 @@ final class QuickTerminalTests: XCTestCase {
         XCTAssertGreaterThan(controller.panel.level.rawValue, controller.shade.level.rawValue)
     }
 
+    func testItIsAsWideAsTheTerminalArea() {
+        let screen = NSRect(x: 0, y: 64, width: 1920, height: 986)
+        func frame(_ area: NSRect?, visible: Bool = true) -> NSRect {
+            QuickTerminalController.frame(in: screen, over: area.map { ($0, visible) })
+        }
+        let right = NSRect(x: 260, y: 64, width: 1660, height: 986)
+        XCTAssertEqual(frame(right), NSRect(x: 260, y: 557, width: 1660, height: 493), "leaves the sidebar free")
+        XCTAssertEqual(frame(right, visible: false).minX, 130, "centred over another app")
+        XCTAssertEqual(frame(right.offsetBy(dx: 1920, dy: 0)).minX, 130, "the main window is on another screen")
+        XCTAssertEqual(frame(NSRect(x: 1500, y: 100, width: 800, height: 600)).maxX, 1920, "stays on the screen")
+        XCTAssertEqual(frame(NSRect(x: -100, y: 0, width: 2500, height: 1000)).width, 1920)
+        XCTAssertEqual(frame(nil).width, 1920)
+    }
+
     func testShortcut() {
         XCTAssertEqual(ShortcutRegistry.empty.binding(for: .quickTerminal).displayString, "⌥Space")
         XCTAssertEqual(GlobalHotKey.carbonModifiers(of: KeyShortcut(keyCode: 0, option: true)), UInt32(optionKey))

@@ -128,7 +128,7 @@ control_mode = true
 | `⌃⌥P` / `⌃⌥B` | Pull pane into split / move a split to a new or existing window (docked panes just undock) |
 | `⌃⌥Z` | Zoom / unzoom focused split pane |
 | `⌘U` / `⌘D` | Page up / down in the terminal (full-screen programs such as Claude Code and Codex get PageUp / PageDown) |
-| `⌥Space` | Quick terminal that drops down from the top of the screen, from any app |
+| `⌥Space` | Quick terminal that drops down from the top of the screen, as wide as the terminal area, from any app |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
 | `⌘Y` | Copy current pane ID |
 | `⇧⌘P` | Toggle agent persistence |
