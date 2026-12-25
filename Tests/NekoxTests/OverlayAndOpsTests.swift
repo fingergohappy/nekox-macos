@@ -1189,6 +1189,11 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertTrue(wc.appState.hiddenStore.isSessionHidden("h1:other"))
         XCTAssertEqual(wc.appState.unhideCreatedItem(key: "h1:p2", persist: false), [])
         XCTAssertEqual(wc.appState.unhideCreatedItem(key: "h1:missing", persist: false), [])
+
+        // Axon reports the local host by its name, the sidebar hides it by its configured ID.
+        wc.appState.config.hosts = [HostConfig(id: "local", label: "h1", local: true)]
+        wc.appState.hiddenStore.addRule(.host, value: "local")
+        XCTAssertEqual(wc.appState.unhideCreatedItem(key: "h1:p1", persist: false), [HiddenRule(kind: .host, value: "local")])
     }
 
     @MainActor
@@ -1204,6 +1209,7 @@ final class OverlayAndOpsTests: XCTestCase {
         defer { wc.shutdown() }
         let stage = wc.stageViewController
         _ = stage.view
+        stage.canUserSeeToasts = { true }
         stage.queueNotificationToasts([event("a", "A"), event("b", "B1"), event("c", "C")])
         stage.queueNotificationToasts([event("b", "B2")])
         var shown: [String] = []
@@ -1212,6 +1218,27 @@ final class OverlayAndOpsTests: XCTestCase {
             stage.dismissToastForTesting()
         }
         XCTAssertEqual(shown, ["A", "C", "B2"])
+
+        // A note that covers an alert gives it back.
+        stage.queueNotificationToasts([event("a", "A")])
+        stage.showNotificationToast(event("", "note"))
+        XCTAssertEqual(stage.toastTitleForTesting, "note")
+        stage.dismissToastForTesting()
+        XCTAssertEqual(stage.toastTitleForTesting, "A")
+
+        // Alerts still waiting when the user leaves are handed over, not shown to nobody.
+        var unseen: [String] = []
+        stage.onQueuedToastsUnseen = { unseen += $0.map(\.title) }
+        stage.queueNotificationToasts([event("b", "B"), event("c", "C")])
+        stage.canUserSeeToasts = { false }
+        stage.dismissToastForTesting()
+        XCTAssertNil(stage.toastTitleForTesting)
+        XCTAssertEqual(unseen, ["B", "C"])
+
+        XCTAssertTrue(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: false, isUncovered: true))
+        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: true, isUncovered: true))
+        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: false, isMiniaturized: false, isUncovered: false))
+        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: false, isUncovered: false))
     }
 
     @MainActor

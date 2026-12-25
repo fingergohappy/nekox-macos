@@ -5,7 +5,9 @@ import Carbon.HIToolbox
 final class CopyModeView: NSView, NSTextFieldDelegate {
     private(set) var state: CopyModeState
     private let cell: NSSize
-    private let palette: NekoxThemePalette
+    /// Read on every use, so that copy mode follows theme changes.
+    private let currentPalette: @MainActor () -> NekoxThemePalette
+    private var palette: NekoxThemePalette { currentPalette() }
     private let padding: NSPoint
     /// Regular, bold, italic, bold italic.
     private let fonts: [NSFont]
@@ -19,10 +21,10 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
     /// Gets the copied text, or nil when the user left without copying.
     var onFinish: ((String?) -> Void)?
 
-    init(frame: NSRect, rows: [CopyRow], screenRows: Int, cell: NSSize, padding: NSPoint, palette: NekoxThemePalette) {
+    init(frame: NSRect, rows: [CopyRow], screenRows: Int, cell: NSSize, padding: NSPoint, palette: @escaping @MainActor () -> NekoxThemePalette) {
         self.cell = cell
         self.padding = padding
-        self.palette = palette
+        currentPalette = palette
         // The terminal can be zoomed, so take the font size from the cell width.
         let base = NSFont.monospacedSystemFont(ofSize: 100, weight: .regular)
         let advance = ("0" as NSString).size(withAttributes: [.font: base]).width / 100
@@ -39,9 +41,25 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
         searchField.font = fonts[0]
         searchField.delegate = self
         searchField.focusRingType = .none
+        addSubview(searchField)
+        refreshTheme()
+    }
+
+    func refreshTheme() {
         searchField.textColor = palette.textPrimary.nsColor
         searchField.backgroundColor = palette.bgElevated.nsColor
-        addSubview(searchField)
+        needsDisplay = true
+    }
+
+    // The theme may have changed while another tab was shown.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshTheme()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        refreshTheme()
     }
 
     @available(*, unavailable)
@@ -64,10 +82,14 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
-    /// Never takes the focus away from a search that is being typed.
+    /// Goes to the search field while a search is open, without disturbing one that is being typed.
     func takeFocus() {
-        guard searchField.isHidden, window?.firstResponder !== self else { return }
-        window?.makeFirstResponder(self)
+        guard let window else { return }
+        if searchField.isHidden {
+            if window.firstResponder !== self { window.makeFirstResponder(self) }
+        } else if searchField.currentEditor() == nil || window.firstResponder !== searchField.currentEditor() {
+            window.makeFirstResponder(searchField)
+        }
     }
 
     // MARK: - Keys

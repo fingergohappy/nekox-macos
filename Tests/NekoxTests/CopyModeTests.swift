@@ -46,6 +46,10 @@ final class CopyModeTests: XCTestCase {
         var wide = state("abcdefg中\n文", columns: 10)
         type("ggvG", into: &wide)
         XCTAssertEqual(type("y", into: &wide), .copy("abcdefg中文"))
+        // One leading blank is the space between words. An indent starts a new line.
+        var space = state("1234567890\n next\n1234567890\n  indented", columns: 10)
+        type("ggVG", into: &space)
+        XCTAssertEqual(type("y", into: &space), .copy("1234567890 next\n1234567890\n  indented"))
     }
 
     func testCharacterAndBlockSelection() {
@@ -148,7 +152,7 @@ final class CopyModeTests: XCTestCase {
         let view = CopyModeView(
             frame: NSRect(x: 0, y: 0, width: 400, height: 200),
             rows: CopyScreenParser.rows(ansi: "hello world", columns: 40),
-            screenRows: 10, cell: NSSize(width: 8, height: 16), padding: NSPoint(x: 16, y: 14), palette: palette
+            screenRows: 10, cell: NSSize(width: 8, height: 16), padding: NSPoint(x: 16, y: 14), palette: { palette }
         )
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -164,6 +168,14 @@ final class CopyModeTests: XCTestCase {
         XCTAssertFalse(window.firstResponder === view)
         view.takeFocus()
         XCTAssertFalse(window.firstResponder === view, "a refresh must not interrupt typing a search")
+        // Another split took the focus while the search was open. Coming back must not leave the keys there.
+        let other = NSTextView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        view.addSubview(other)
+        window.makeFirstResponder(other)
+        view.takeFocus()
+        XCTAssertFalse(window.firstResponder === other)
+        XCTAssertTrue((window.firstResponder as? NSTextView)?.isFieldEditor == true, "back in the search field")
+        other.removeFromSuperview()
         view.finishSearch("world")
         XCTAssertTrue(window.firstResponder === view)
         XCTAssertEqual(view.state.cursor.cell, 6)

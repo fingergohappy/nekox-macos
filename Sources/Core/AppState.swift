@@ -1273,6 +1273,14 @@ public final class AppState {
     public func unhideCreatedItem(key: String, persist: Bool = true) -> [HiddenRule] {
         guard let item = snapshots.lazy.flatMap(\.items).first(where: { $0.key == key }) else { return [] }
         var removed: [HiddenRule] = []
+        // The sidebar writes rules with the configured host ID, which can differ from the one Axon reports.
+        let hostID = canonicalHostID(for: item.pane.hostID)
+        for rule in [
+            HiddenRule(kind: .session, value: "\(hostID):\(item.pane.session)"),
+            HiddenRule(kind: .host, value: hostID),
+        ] where hiddenStore.removeRule(rule.kind, value: rule.value) {
+            removed.append(rule)
+        }
         while let rule = hiddenStore.matchingRule(for: item), rule.kind != .provider,
               hiddenStore.removeRule(rule.kind, value: rule.value)
         {

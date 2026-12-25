@@ -306,6 +306,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.openNewTab()
         }
 
+        stage.canUserSeeToasts = { [weak self] in
+            self?.canUserSeeMainWindow ?? false
+        }
+        stage.onQueuedToastsUnseen = { [weak self] events in
+            guard let self, !self.appState.notificationsMuted else { return }
+            Task { @MainActor in
+                for event in events {
+                    _ = await self.notificationManager.postSystemNotification(for: event)
+                }
+            }
+        }
+
         stage.onNotificationToastClicked = { [weak self] itemKey in
             guard !itemKey.isEmpty else { return }
             self?.activateItemFromNotification(key: itemKey)
@@ -339,7 +351,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.syncActiveOverlayData()
             let activeNotificationKey = Self.activeNotificationSuppressionKey(
                 focusZone: self.focusZone,
-                isAppActive: NSApp.isActive,
+                isAppActive: self.canUserSeeMainWindow,
                 activeTab: self.tabPool.activeTab,
                 appStateActiveKey: self.appState.activeKey
             )
@@ -348,10 +360,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 hiddenStore: self.appState.hiddenStore,
                 isMuted: self.appState.notificationsMuted,
                 activeKey: activeNotificationKey,
-                isAppActive: NSApp.isActive,
+                isAppActive: self.canUserSeeMainWindow,
                 hideChildUnread: !self.appState.showChildAgents
             )
-            if NSApp.isActive {
+            if self.canUserSeeMainWindow {
                 // No system notifications are sent in this case, so every event needs its own toast.
                 self.stageViewController.queueNotificationToasts(events)
             } else if let latestEvent = events.last {
@@ -374,7 +386,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.pendingNotificationItemKey = nil
                 self.activateItemFromNotification(key: pendingKey)
             }
-            if self.focusZone == .terminal && NSApp.isActive {
+            if self.focusZone == .terminal && self.canUserSeeMainWindow {
                 self.markActiveTabReadIfNeeded()
             }
             self.syncSiliGoIfNeeded()
@@ -667,6 +679,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    /// The app can be active while this window is minimized, closed, covered or on another Space.
+    private var canUserSeeMainWindow: Bool {
+        guard let window else { return false }
+        return Self.canUserSee(
+            isAppActive: NSApp.isActive,
+            isVisible: window.isVisible,
+            isMiniaturized: window.isMiniaturized,
+            isUncovered: window.occlusionState.contains(.visible)
+        )
+    }
+
+    static func canUserSee(isAppActive: Bool, isVisible: Bool, isMiniaturized: Bool, isUncovered: Bool) -> Bool {
+        isAppActive && isVisible && !isMiniaturized && isUncovered
+    }
+
     private func showNote(title: String, body: String) {
         stageViewController.showNotificationToast(
             NotificationEvent(itemKey: "", title: title, body: body, reason: .unreadDone, paneID: ""),
@@ -696,7 +723,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 guard let self, let slot, slot.target.key == key, self.focusZone == .terminal,
                       let tab = self.tabPool.activeTab, self.tabPool.activeSlot(for: tab)?.id == slot.id
                 else { return }
-                slot.beginCopyMode(ansi: text, palette: self.themeRegistry.activePalette)
+                let themeRegistry = self.themeRegistry
+                slot.beginCopyMode(ansi: text) { themeRegistry.activePalette }
             } catch {
                 self?.showNote(
                     title: L10n.s("无法进入复制模式", "Copy mode is not available"),

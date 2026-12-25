@@ -130,7 +130,9 @@ enum CopyScreenParser {
     /// The text has no wrap marks, so a row that reaches the last column counts as wrapped.
     /// Rules and boxes fill the width too, but they are complete lines.
     private static func isWrapped(_ row: CopyRow, next: CopyRow, columns: Int) -> Bool {
-        guard columns > 1, let last = row.cells.last, let first = next.cells.first, !last.isBlank, !first.isBlank else { return false }
+        guard columns > 1, let last = row.cells.last, let first = next.cells.first, !last.isBlank else { return false }
+        // One blank is the space between two words. More than one is the indent of a new line.
+        if first.isBlank, next.cells.count < 2 || next.cells[1].isBlank { return false }
         if let scalar = last.text.unicodeScalars.first, (0x2500 ... 0x259F).contains(scalar.value) { return false }
         // A double-width character that doesn't fit leaves the last column empty.
         return row.width >= columns || (row.width == columns - 1 && first.width == 2)
@@ -288,8 +290,8 @@ struct CopyModeState {
         case .character("e"): jump(to: nextWordEnd())
         case .character("g"): jump(to: Position(row: 0, cell: 0))
         case .character("G"): jump(to: Position(row: rows.lastIndex { $0.lastTextIndex != nil } ?? 0, cell: 0))
-        case .control("d"): scrollPage(viewRows / 2)
-        case .control("u"): scrollPage(-viewRows / 2)
+        case .control("d"): scrollPage(max(1, viewRows / 2))
+        case .control("u"): scrollPage(-max(1, viewRows / 2))
         case .control("f"), .pageDown: scrollPage(viewRows)
         case .control("b"), .pageUp: scrollPage(-viewRows)
         case .character("v"), .character(" "): toggle(.characters)

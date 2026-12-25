@@ -4904,6 +4904,44 @@ final class AxonIntegrationTests: XCTestCase {
         .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: cols, rows: rows, rawBytes: Data("hi".utf8))
     }
 
+    // Output held for a new grid belongs to the old pane and must not reach the next one.
+    @MainActor
+    func testAxonHeldOutputIsDroppedWhenThePaneChanges() async throws {
+        let transport = SizingTransport()
+        let slot = AxonTerminalSlot(
+            target: makeTestAxonItem(hostID: "alpha", paneID: "p-old", windowID: "w-old"),
+            controller: TerminalController(configuration: ThemePresets.baseGhosttyConfiguration),
+            endpoint: .unixSocket(path: "/tmp/unused-held.sock"),
+            transportFactory: { _ in transport }
+        )
+        let container = try XCTUnwrap(slot.nsView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer {
+            slot.terminate()
+            window.contentView = nil
+            window.close()
+        }
+        try slot.start()
+        slot.setVisible(true)
+        for _ in 0 ..< 100 where transport.subscribedStreamID() == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let id = try XCTUnwrap(transport.subscribedStreamID())
+        transport.deliver(sizingLease(), streamID: id)
+        transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: id)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(slot.isHoldingOutputForTesting)
+        XCTAssertEqual(slot.visibleTextForTesting?.contains("hi"), true)
+
+        transport.deliver(.hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 120, rows: 40, rawBytes: Data("\u{1B}[H\u{1B}[JOLDPANE".utf8)), streamID: id)
+        for _ in 0 ..< 20000 where !slot.isHoldingOutputForTesting { await Task.yield() }
+        XCTAssertTrue(slot.isHoldingOutputForTesting, "the new grid is not applied yet")
+        await slot.switchTarget(to: makeTestAxonItem(hostID: "alpha", paneID: "p-new", windowID: "w-new"))
+        XCTAssertFalse(slot.isHoldingOutputForTesting)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(slot.visibleTextForTesting?.contains("OLDPANE"), false)
+    }
+
     @MainActor
     func testAxonCopyModeKeepsFocusAndEndsWithThePane() async throws {
         let (slot, transport, streamID) = try await makeSizingSlot(paneID: "p-copy")
@@ -4918,7 +4956,7 @@ final class AxonIntegrationTests: XCTestCase {
             window.close()
         }
         let palette = ThemePresets.crispDark
-        slot.beginCopyMode(ansi: "one two", palette: palette)
+        slot.beginCopyMode(ansi: "one two") { palette }
         let view = try XCTUnwrap(slot.copyModeView)
         slot.focus(in: window)
         XCTAssertTrue(window.firstResponder === view)
@@ -4928,7 +4966,7 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertFalse(slot.isInCopyMode)
         XCTAssertTrue((window.firstResponder as? NSView)?.isDescendant(of: slot.terminalView) == true)
 
-        slot.beginCopyMode(ansi: "one two", palette: palette)
+        slot.beginCopyMode(ansi: "one two") { palette }
         XCTAssertTrue(slot.isInCopyMode)
         slot.terminate()
         XCTAssertFalse(slot.isInCopyMode)

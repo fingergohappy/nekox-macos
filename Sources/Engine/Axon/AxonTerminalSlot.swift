@@ -459,6 +459,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         if !sameKey {
             endCopyMode()
+            discardHeldOutput()
             memorySession?.receive(Self.paneSwitchModeResetBytes)
         }
 
@@ -482,7 +483,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let wasAgent = target.provider.isAgent
         target = item
         if sameKey && wasAgent && !item.provider.isAgent {
-            memorySession?.receive(Self.keyboardProtocolResetBytes)
+            receiveInOrder(Self.keyboardProtocolResetBytes)
         }
         let nextTitle = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         if !nextTitle.isEmpty && nextTitle != title {
@@ -604,7 +605,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     var isInCopyMode: Bool { copyModeView != nil }
 
     /// Shows the pane's history over the terminal, which keeps running underneath.
-    func beginCopyMode(ansi: String, palette: NekoxThemePalette) {
+    func beginCopyMode(ansi: String, palette: @escaping @MainActor () -> NekoxThemePalette) {
         guard !didTerminate, copyModeView == nil, let metrics = lastCellMetrics else { return }
         let screen = serverViewportSize ?? lastViewportSize
         var rows = CopyScreenParser.rows(ansi: ansi, columns: screen.columns)
@@ -724,6 +725,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard !didTerminate else { return }
         didTerminate = true
         endCopyMode()
+        discardHeldOutput()
         switchEpoch &+= 1
         connectionEpoch &+= 1
         connectTask?.cancel()
@@ -787,13 +789,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             resize: { [weak self] viewport in
                 let rawCols = Int(viewport.columns)
                 let rawRows = Int(viewport.rows)
-                guard rawCols >= 2, rawRows >= 2 else { return }
                 let cols = min(rawCols, Int(AxonTermFrame.maxCols))
                 let rows = min(rawRows, Int(AxonTermFrame.maxRows))
                 Task { @MainActor [weak self] in
                     guard let self, !self.didTerminate else { return }
                     self.appliedGrid = (rawCols, rawRows)
                     self.flushHeldOutputIfReady()
+                    guard rawCols >= 2, rawRows >= 2 else { return }
                     self.updateCellMetrics(from: viewport)
                     // This callback can arrive after the view has changed size again. Never trust its grid
                     // when the container tells us the current one.
@@ -821,6 +823,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard !didTerminate else { return }
         connectionEpoch &+= 1
         let epoch = connectionEpoch
+        discardHeldOutput()
         connectTask?.cancel()
         connectTask = nil
 
@@ -912,6 +915,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
                 isReconnect = true
             }
+            discardHeldOutput()
             outboundSender?.stopAndDiscard()
             outboundSender = nil
             transport = nil
@@ -1127,6 +1131,23 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         for bytes in held {
             memorySession?.receive(bytes)
         }
+        setLoading(false)
+    }
+
+    /// Writes to the terminal, after anything that is still held.
+    private func receiveInOrder(_ bytes: Data) {
+        if heldOutput != nil {
+            heldOutput?.append(bytes)
+        } else {
+            memorySession?.receive(bytes)
+        }
+    }
+
+    /// For output of a stream that has ended. The next stream starts with its own snapshot.
+    private func discardHeldOutput() {
+        heldOutputTimeout?.cancel()
+        heldOutputTimeout = nil
+        heldOutput = nil
     }
 
     /// Logs the settled sizes, so a garbled screen can be traced to a grid mismatch.
@@ -1254,6 +1275,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
+    var isHoldingOutputForTesting: Bool { heldOutput != nil }
+
     var visibleTextForTesting: String? {
         memorySession?.readViewportText()
     }
@@ -1287,6 +1310,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 setConnectionState(.reconnecting)
                 return (.reconnect, false)
             case .exited:
+                flushHeldOutput()
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverViewportSize = nil
                 lastRequestedServerSize = nil
@@ -1321,17 +1345,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     self?.flushHeldOutput()
                 }
             }
-            setLoading(false)
+            // While output is held, `flushHeldOutput` ends the loading state.
+            if heldOutput == nil { setLoading(false) }
             return (.continue, true)
         case let .output(bytes):
             outputSequence &+= 1
             lastOutputAt = .now
-            if heldOutput != nil {
-                heldOutput?.append(bytes)
-            } else {
-                memorySession?.receive(bytes)
-            }
-            if isLoading {
+            receiveInOrder(bytes)
+            if isLoading, heldOutput == nil {
                 setLoading(false)
             }
             return (.continue, false)

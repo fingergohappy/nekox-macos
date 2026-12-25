@@ -912,6 +912,8 @@ private final class NotificationToastView: NSView {
 
     var titleForTesting: String { titleLabel.stringValue }
 
+    var visibleEvent: NotificationEvent? { isHidden ? nil : currentEvent }
+
     @objc private func handleClose() {
         dismiss(animated: true)
     }
@@ -1106,6 +1108,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private let reconnectingPill = ReconnectingPillView()
     private let notificationToast = NotificationToastView()
     private var queuedToasts: [NotificationEvent] = []
+    /// Asked before each queued toast. When it says no, `onQueuedToastsUnseen` gets the ones still waiting.
+    var canUserSeeToasts: () -> Bool = { true }
+    var onQueuedToastsUnseen: (([NotificationEvent]) -> Void)?
     private let hoverLinkPill = HoverLinkPillView()
     private let emptyPlaceholder = EmptyStagePlaceholderView()
     private let overlayHostView = NSView()
@@ -1460,6 +1465,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         updateDividerColors(in: stageHost, color: .clear)
         hoverLinkPill.configure(url: currentHoverURL, palette: palette)
         notificationToast.applyTheme(palette: palette)
+        for case let slot as AxonTerminalSlot in pool.activeSurfaceSlots() {
+            slot.copyModeView?.refreshTheme()
+        }
         updateActivePaneStyles(animated: false)
         updateLoadingOverlay()
         refreshTabBar()
@@ -1477,6 +1485,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     private func showNextQueuedToastIfIdle() {
         guard notificationToast.isHidden, !queuedToasts.isEmpty else { return }
+        guard canUserSeeToasts() else {
+            let unseen = queuedToasts
+            queuedToasts = []
+            onQueuedToastsUnseen?(unseen)
+            return
+        }
         let event = queuedToasts.removeFirst()
         showNotificationToast(event, durationMs: queuedToasts.isEmpty ? 5500 : 3000)
     }
@@ -1491,6 +1505,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     public func showNotificationToast(_ event: NotificationEvent, durationMs: Int = 5500) {
         guard isViewLoaded else { return }
+        // A short note must not swallow an alert. Show the alert again afterwards.
+        if event.itemKey.isEmpty, let covered = notificationToast.visibleEvent, !covered.itemKey.isEmpty {
+            queuedToasts.insert(covered, at: 0)
+        }
         notificationToast.onDismissed = { [weak self] in
             self?.showNextQueuedToastIfIdle()
         }
