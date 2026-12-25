@@ -3629,7 +3629,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if focusZone == .terminal, let key = activeTabSelectionKey {
             sidebarNav.selectItem(key: key)
         }
-        if focusZone != .sidebar { sidebarNav.cancelJumpHints() }
+        if focusZone == .sidebar { sidebarNav.settleOnSelection() } else { sidebarNav.cancelJumpHints() }
         let nextPalette = themeRegistry.activePalette
         if sidebarChromeState.palette != nextPalette {
             sidebarChromeState.palette = nextPalette

@@ -231,11 +231,17 @@ public final class SidebarNavigationModel {
 
     // MARK: - Cursor Movement
 
+    /// The user is at the selected row now, so the next agent is the one next to it, not next to where it was in the active section.
+    public func settleOnSelection() {
+        if rowsAboveGap != nil { rowsAboveGap = nil }
+    }
+
     @discardableResult
     public func selectRow(id: String) -> SidebarNavigationCommand {
         cancelJumpHints()
         guard let row = rows.first(where: { $0.id == id }) else { return .none }
         selectedRowID = row.id
+        settleOnSelection()
         if let item = row.agentItem {
             return .preview(item)
         }

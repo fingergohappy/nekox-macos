@@ -756,6 +756,9 @@ public final class AppState {
                 }
             }
         }
+        // Closed, or a shell again. Another agent can get the same pane.
+        let agents = Set(next.lazy.flatMap(\.items).filter(\.provider.isAgent).map(\.key))
+        for key in pausedKeys.subtracting(agents) { endPause(of: key) }
     }
 
     func endPause(of key: String) {
@@ -1291,6 +1294,7 @@ public final class AppState {
     public func stopPollingLoop() {
         pollLoopTask?.cancel()
         pollLoopTask = nil
+        for key in pausedKeys { endPause(of: key) }
         if let axonClient {
             Task {
                 await axonClient.stopEventStream()

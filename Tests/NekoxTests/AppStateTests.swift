@@ -138,13 +138,15 @@ final class AppStateTests: XCTestCase {
         let host = HostConfig(id: "mac", label: "mac")
         let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())
         state.pauseDelay = .milliseconds(300)
-        func set(_ a: AgentState, _ b: AgentState = .running, provider: AgentProvider = .claude) {
-            let items = [("a", a, provider), ("b", b, .claude)].map { id, agentState, provider in
-                AgentItem(
-                    key: "mac:\(id)",
-                    pane: PaneInfo(hostID: "mac", hostLabel: "mac", paneID: id, session: "work", backendKind: .native),
-                    provider: provider, state: agentState, displayName: id
-                )
+        func set(_ a: AgentState?, provider: AgentProvider = .claude) {
+            let items = [("a", a, provider), ("b", .running, .claude)].compactMap { id, agentState, provider in
+                agentState.map {
+                    AgentItem(
+                        key: "mac:\(id)",
+                        pane: PaneInfo(hostID: "mac", hostLabel: "mac", paneID: id, session: "work", backendKind: .native),
+                        provider: provider, state: $0, displayName: id
+                    )
+                }
             }
             state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: items)], windows: [:])
         }
@@ -178,10 +180,21 @@ final class AppStateTests: XCTestCase {
             XCTAssertEqual(active(), left)
         }
 
-        // The agent quit.
-        set(.running)
-        set(.idle, provider: .shell)
-        XCTAssertEqual(active(), ["mac:b"])
+        // The agent quit or its pane is closed: it is forgotten at once, also when another one starts in the same pane.
+        var updates = 0
+        for gone in [{ set(.idle, provider: .shell) }, { set(nil) }, { state.stopPollingLoop() }] {
+            set(.running)
+            set(.idle)
+            XCTAssertEqual(active(), ["mac:a", "mac:b"])
+            gone()
+            XCTAssertEqual(active(), ["mac:b"])
+            set(.idle)
+            XCTAssertEqual(active(), ["mac:b"])
+            state.onSnapshotsUpdated = { _ in updates += 1 }
+            try await Task.sleep(for: .milliseconds(500))
+            state.onSnapshotsUpdated = nil
+        }
+        XCTAssertEqual(updates, 0, "nothing is left to update")
     }
 
     func testActiveItemsKeepTheOrderOfTheWorkspaces() {

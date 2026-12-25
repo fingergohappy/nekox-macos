@@ -1453,10 +1453,10 @@ final class OverlayAndOpsTests: XCTestCase {
         defer { wc.shutdown() }
         _ = try XCTUnwrap(wc.window).contentViewController?.view
         let items = ["p1", "p2", "p3"].map { axonItem($0) }
-        func set(_ state: AgentState) {
-            let updated = items.map { item in
+        func set(_ state: AgentState, second: AgentState? = nil) {
+            let updated = items.enumerated().map { index, item in
                 var item = item
-                item.state = state
+                item.state = index == 1 ? second ?? state : state
                 return item
             }
             wc.appState.applyAxonUpdate(
@@ -1476,6 +1476,32 @@ final class OverlayAndOpsTests: XCTestCase {
         }
         XCTAssertTrue(wc.appState.projection.activeItems.isEmpty)
         XCTAssertEqual(wc.sidebarNav.selectedRowID, "item:h1:p3")
+
+        // One that leaves the section under the cursor. The terminal goes on from where it was, the sidebar from the row it shows.
+        func leave(from zone: FocusZone) {
+            set(.running)
+            wc.sidebarNav.selectRow(id: "active:h1:p2")
+            wc.handleFocusAction(.sidebarCommitAndFocus)
+            if zone == .sidebar { wc.focusSidebar() }
+            set(.running, second: .idle)
+            XCTAssertEqual(wc.sidebarNav.selectedRowID, "active:h1:p2", "it only pauses")
+            wc.appState.endPause(of: "h1:p2")
+            wc.appState.onSnapshotsUpdated?(wc.appState.snapshots)
+            XCTAssertEqual(wc.sidebarNav.selectedRowID, "item:h1:p2")
+        }
+        let ways: [(String, FocusZone, () -> Void, String)] = [
+            ("stay in the terminal", .terminal, {}, "active:h1:p3"),
+            ("go to the sidebar", .terminal, { wc.focusSidebar() }, "item:h1:p3"),
+            ("look at the sidebar and go back", .terminal, { wc.focusSidebar(); wc.focusTerminal() }, "item:h1:p3"),
+            ("open the selected row", .terminal, { wc.openFromRow(items[1], rowID: "item:h1:p2") }, "item:h1:p3"),
+            ("be in the sidebar", .sidebar, {}, "item:h1:p3"),
+        ]
+        for (name, zone, act, next) in ways {
+            leave(from: zone)
+            act()
+            wc.moveToAgent(forward: true)
+            XCTAssertEqual(wc.sidebarNav.selectedRowID, next, name)
+        }
 
         // Opened with the mouse, while the cursor is in the workspaces.
         set(.running)
