@@ -58,7 +58,7 @@ public struct NotificationEvaluator: Sendable {
                 unreadDone: item.unreadDone,
                 doneRev: item.pane.doneRev
             )
-            if item.pane.doneRev > 0 && item.state != .running && (item.unreadDone || item.state == .done) {
+            if item.pane.doneRev > 0 {
                 lastNotifiedDoneRev[item.key] = max(lastNotifiedDoneRev[item.key] ?? 0, item.pane.doneRev)
             }
         }
@@ -93,11 +93,12 @@ public struct NotificationEvaluator: Sendable {
             let wasWaiting = prev?.state == .waiting
             let wasDone = (prev?.state != .running) && ((prev?.unreadDone ?? false) || prev?.state == .done)
             let isDoneNow = (item.state != .running) && (item.unreadDone || item.state == .done)
+            let tracksDoneRev = item.isAxonBacked
+                || item.pane.doneRev > 0
+                || prevNotifiedRev > 0
+                || (prev?.doneRev ?? 0) > 0
             let hasNewDoneRev = item.pane.doneRev > 0 && item.pane.doneRev > prevNotifiedRev
-            let alreadyNotifiedSameRev = (prev == nil)
-                && item.pane.doneRev > 0
-                && item.pane.doneRev <= prevNotifiedRev
-            let shouldNotifyDone = isDoneNow && !alreadyNotifiedSameRev && (!wasDone || hasNewDoneRev)
+            let shouldNotifyDone = isDoneNow && (tracksDoneRev ? hasNewDoneRev : !wasDone)
 
             // Record doneRev before early-continues so muted/focused/hidden turns never replay after flaps.
             if isDoneNow && item.pane.doneRev > 0 {

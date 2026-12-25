@@ -601,6 +601,95 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(whenDone[0].reason, .unreadDone)
     }
 
+    func testNotificationEvaluatorDedupsDoneRevAcrossFlapsOutOfOrderAndMute() {
+        func makeAxonAgent(state: AgentState, unreadDone: Bool, doneRev: UInt64, summary: String = "done") -> AgentItem {
+            let pane = PaneInfo(
+                hostID: "linux",
+                hostLabel: "linux",
+                paneID: "p-30",
+                session: "work",
+                backendKind: .native,
+                doneRev: doneRev
+            )
+            return AgentItem(
+                key: "linux:p-30",
+                pane: pane,
+                provider: .agy,
+                state: state,
+                unreadDone: unreadDone,
+                displayName: "worker",
+                summary: summary
+            )
+        }
+
+        // 1. running(12) -> done(13) -> running(13) -> done(13) emits exactly 1 alert.
+        var eval1 = NotificationEvaluator()
+        eval1.prime(items: [makeAxonAgent(state: .running, unreadDone: false, doneRev: 12)])
+        let e1a = eval1.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 13)], isMuted: false, activeKey: nil, isAppActive: false)
+        let e1b = eval1.evaluate(items: [makeAxonAgent(state: .running, unreadDone: false, doneRev: 13)], isMuted: false, activeKey: nil, isAppActive: false)
+        let e1c = eval1.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 13)], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertEqual(e1a.count, 1)
+        XCTAssertEqual(e1a[0].reason, .unreadDone)
+        XCTAssertTrue(e1b.isEmpty)
+        XCTAssertTrue(e1c.isEmpty, "same doneRev after running->done flap must not re-notify")
+
+        // 2. state arrives before doneRev (WS pane.state without doneRev, then /v1/topology with doneRev 13) -> 0 on stale rev, 1 total.
+        var eval2 = NotificationEvaluator()
+        eval2.prime(items: [makeAxonAgent(state: .running, unreadDone: false, doneRev: 12)])
+        let e2a = eval2.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 12)], isMuted: false, activeKey: nil, isAppActive: false)
+        let e2b = eval2.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 13)], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertEqual(e2a.count + e2b.count, 1, "state-before-doneRev must emit exactly 1 notification")
+
+        // Brand-new axon pane (doneRev starts at 0): running(0) -> done(0) -> done(1) emits exactly 1.
+        var eval2New = NotificationEvaluator()
+        eval2New.prime(items: [makeAxonAgent(state: .running, unreadDone: false, doneRev: 0)])
+        let e2nA = eval2New.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 0)], isMuted: false, activeKey: nil, isAppActive: false)
+        let e2nB = eval2New.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 1)], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertEqual(e2nA.count + e2nB.count, 1, "brand-new axon pane state-before-doneRev must emit exactly 1 notification")
+
+        // 3. doneRev arrives before state: running(12) -> running(13) -> done(13) emits exactly 1.
+        var eval3 = NotificationEvaluator()
+        eval3.prime(items: [makeAxonAgent(state: .running, unreadDone: false, doneRev: 12)])
+        let e3a = eval3.evaluate(items: [makeAxonAgent(state: .running, unreadDone: false, doneRev: 13)], isMuted: false, activeKey: nil, isAppActive: false)
+        let e3b = eval3.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 13)], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertTrue(e3a.isEmpty)
+        XCTAssertEqual(e3b.count, 1)
+        XCTAssertEqual(e3b[0].reason, .unreadDone)
+
+        // 4. Stale unreadDone not cleared: done(12) -> running(12, unreadDone: true) -> idle(12, unreadDone: true) emits 0.
+        var eval4 = NotificationEvaluator()
+        eval4.prime(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 12)])
+        let e4a = eval4.evaluate(items: [makeAxonAgent(state: .running, unreadDone: true, doneRev: 12)], isMuted: false, activeKey: nil, isAppActive: false)
+        let e4b = eval4.evaluate(items: [makeAxonAgent(state: .idle, unreadDone: true, doneRev: 12)], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertTrue(e4a.isEmpty)
+        XCTAssertTrue(e4b.isEmpty, "stale unreadDone on running->idle with same doneRev must not re-notify")
+
+        // 5. done(13) occurs while muted -> unmuting with done(13) must not replay.
+        var eval5 = NotificationEvaluator()
+        eval5.prime(items: [makeAxonAgent(state: .running, unreadDone: false, doneRev: 12)])
+        let e5a = eval5.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 13)], isMuted: true, activeKey: nil, isAppActive: false)
+        let e5b = eval5.evaluate(items: [makeAxonAgent(state: .done, unreadDone: true, doneRev: 13)], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertTrue(e5a.isEmpty)
+        XCTAssertTrue(e5b.isEmpty, "unmuting after done(13) must not replay")
+
+        // 6. .waiting notification on axon pane still fires normally, and non-axon tmux pane (doneRev == 0) still uses state transitions.
+        let waitEvent = eval5.evaluate(items: [makeAxonAgent(state: .waiting, unreadDone: false, doneRev: 13, summary: "need approval")], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertEqual(waitEvent.count, 1)
+        XCTAssertEqual(waitEvent[0].reason, .waiting)
+
+        let tmuxPane = PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%9", session: "work", backendKind: .tmux, doneRev: 0)
+        func makeTmuxAgent(state: AgentState, unreadDone: Bool) -> AgentItem {
+            AgentItem(key: "linux:%9", pane: tmuxPane, provider: .claude, state: state, unreadDone: unreadDone, displayName: "tmux-w")
+        }
+        var evalTmux = NotificationEvaluator()
+        evalTmux.prime(items: [makeTmuxAgent(state: .running, unreadDone: false)])
+        let t1 = evalTmux.evaluate(items: [makeTmuxAgent(state: .done, unreadDone: true)], isMuted: false, activeKey: nil, isAppActive: false)
+        _ = evalTmux.evaluate(items: [makeTmuxAgent(state: .running, unreadDone: false)], isMuted: false, activeKey: nil, isAppActive: false)
+        let t2 = evalTmux.evaluate(items: [makeTmuxAgent(state: .done, unreadDone: true)], isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertEqual(t1.count, 1)
+        XCTAssertEqual(t2.count, 1)
+    }
+
     @MainActor
     func testNotificationManagerBaselinesLateConnectingHostWithoutStaleAlerts() {
         let manager = NotificationManager()
