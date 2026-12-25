@@ -26,12 +26,11 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
         self.padding = padding
         currentPalette = palette
         // The terminal can be zoomed, so take the font size from the cell width.
-        let base = NSFont.monospacedSystemFont(ofSize: 100, weight: .regular)
+        let base = TerminalFont.faces(ofSize: 100)[0]
         let advance = ("0" as NSString).size(withAttributes: [.font: base]).width / 100
         let size = max(6, (cell.width / advance * 2).rounded() / 2)
-        let upright = [NSFont.Weight.regular, .bold].map { NSFont.monospacedSystemFont(ofSize: size, weight: $0) }
-        fonts = upright + upright.map { NSFontManager.shared.convert($0, toHaveTrait: .italicFontMask) }
-        kern = cell.width - ("0" as NSString).size(withAttributes: [.font: upright[0]]).width
+        fonts = TerminalFont.faces(ofSize: size)
+        kern = cell.width - ("0" as NSString).size(withAttributes: [.font: fonts[0]]).width
         state = CopyModeState(rows: rows, screenRows: screenRows, viewRows: Self.rowCount(height: frame.height, cell: cell, padding: padding))
         super.init(frame: frame)
         autoresizingMask = [.width, .height]
@@ -297,8 +296,12 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
         if look.style.underline { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
         let baseline = area.minY + (cell.height - font.ascender + font.descender) / 2 + font.ascender
+        // Smoothing makes strokes bolder than those of the terminal.
+        context.saveGState()
+        context.setShouldSmoothFonts(false)
         context.textPosition = CGPoint(x: area.minX, y: baseline)
         CTLineDraw(line, context)
+        context.restoreGState()
         if look.style.strikethrough {
             look.foreground.setFill()
             NSRect(x: area.minX, y: baseline - font.xHeight / 2, width: area.width, height: 1).fill()

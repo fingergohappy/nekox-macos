@@ -37,6 +37,9 @@ targets:
       - path: Resources/Providers
         buildPhase: resources
         type: folder
+      - path: Resources/Fonts
+        buildPhase: resources
+        type: folder
     info:
       path: Resources/Info.plist
       properties:

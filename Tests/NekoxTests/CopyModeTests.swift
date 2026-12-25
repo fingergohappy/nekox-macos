@@ -185,4 +185,15 @@ final class CopyModeTests: XCTestCase {
         }
         XCTAssertEqual(results, ["world"])
     }
+
+    @MainActor
+    func testTextIsDrawnWithTheFontOfTheTerminal() {
+        let faces = TerminalFont.faces(ofSize: 13)
+        XCTAssertEqual(faces.count, 4)
+        if NSFontManager.shared.availableMembers(ofFontFamily: TerminalFont.family) == nil {
+            XCTAssertEqual(faces.map(\.fontName), ["Regular", "Bold", "Italic", "BoldItalic"].map { "JetBrainsMono-" + $0 })
+        }
+        let widths = Set(faces.map { ("0" as NSString).size(withAttributes: [.font: $0]).width })
+        XCTAssertEqual(widths.count, 1, "all faces share one grid")
+    }
 }

@@ -492,7 +492,7 @@ public enum ThemePresets {
     public static let terminalPaddingY = 14
 
     public static let baseGhosttyConfiguration = TerminalConfiguration { builder in
-        builder.withFontFamily("SF Mono")
+        builder.withFontFamily(TerminalFont.family)
         builder.withFontSize(13)
         builder.withCursorStyle(.block)
         builder.withCursorStyleBlink(true)
