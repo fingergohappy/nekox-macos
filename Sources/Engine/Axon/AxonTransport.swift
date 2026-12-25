@@ -51,6 +51,7 @@ public enum AxonTransportError: Error, LocalizedError, Sendable {
     case invalidSocketPath(String)
     case connectFailed(errno: Int32, path: String)
     case socketClosed
+    case timeout(TimeInterval)
     case ioError(errno: Int32)
     case invalidHTTPResponse(String)
     case httpStatus(code: Int, body: String)
@@ -62,6 +63,7 @@ public enum AxonTransportError: Error, LocalizedError, Sendable {
         case let .invalidSocketPath(p): "invalid axon unix socket path: \(p)"
         case let .connectFailed(e, p): "failed to connect to axon socket \(p): \(String(cString: strerror(e)))"
         case .socketClosed: "axon connection closed"
+        case let .timeout(s): "axon unix socket timed out after \(String(format: "%.1f", s))s"
         case let .ioError(e): "axon socket I/O error: \(String(cString: strerror(e)))"
         case let .invalidHTTPResponse(m): "invalid axon HTTP response: \(m)"
         case let .httpStatus(code, body):
@@ -78,6 +80,7 @@ final class AxonRawFD: @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32
     private var readBuffer = Data()
+    private var timeoutSeconds: TimeInterval?
 
     init(fd: Int32, initialBuffer: Data = Data()) {
         self.fd = fd
@@ -141,6 +144,28 @@ final class AxonRawFD: @unchecked Sendable {
         lock.withLock { fd }
     }
 
+    func applyTimeouts(seconds: TimeInterval) {
+        let clamped = max(0.05, seconds)
+        let sock = currentFD()
+        guard sock >= 0 else { return }
+        let whole = Int(clamped)
+        let usec = Int32((clamped - TimeInterval(whole)) * 1_000_000)
+        var tv = timeval(tv_sec: whole, tv_usec: usec)
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, size)
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, size)
+        lock.withLock {
+            timeoutSeconds = clamped
+        }
+    }
+
+    private func mapIOError(_ err: Int32) -> AxonTransportError {
+        if err == EAGAIN || err == EWOULDBLOCK, let secs = lock.withLock({ timeoutSeconds }) {
+            return .timeout(secs)
+        }
+        return .ioError(errno: err)
+    }
+
     func writeAll(_ data: Data) throws {
         guard !data.isEmpty else { return }
         let sock = currentFD()
@@ -152,7 +177,7 @@ final class AxonRawFD: @unchecked Sendable {
                 let written = Darwin.send(sock, base.advanced(by: offset), raw.count - offset, 0)
                 if written < 0 {
                     if errno == EINTR { continue }
-                    throw AxonTransportError.ioError(errno: errno)
+                    throw mapIOError(errno)
                 }
                 if written == 0 {
                     throw AxonTransportError.socketClosed
@@ -184,7 +209,7 @@ final class AxonRawFD: @unchecked Sendable {
             let n = Darwin.recv(sock, &temp, toRead, 0)
             if n < 0 {
                 if errno == EINTR { continue }
-                throw AxonTransportError.ioError(errno: errno)
+                throw mapIOError(errno)
             }
             if n == 0 {
                 throw AxonTransportError.socketClosed
@@ -210,7 +235,7 @@ final class AxonRawFD: @unchecked Sendable {
             let n = Darwin.recv(sock, &temp, temp.count, 0)
             if n < 0 {
                 if errno == EINTR { continue }
-                throw AxonTransportError.ioError(errno: errno)
+                throw mapIOError(errno)
             }
             if n == 0 {
                 throw AxonTransportError.socketClosed
@@ -229,7 +254,7 @@ final class AxonRawFD: @unchecked Sendable {
             let n = Darwin.recv(sock, &temp, temp.count, 0)
             if n < 0 {
                 if errno == EINTR { continue }
-                throw AxonTransportError.ioError(errno: errno)
+                throw mapIOError(errno)
             }
             if n == 0 { break }
             out.append(contentsOf: temp[0 ..< n])
@@ -308,10 +333,12 @@ final class AxonRawFD: @unchecked Sendable {
         method: String,
         pathAndQuery: String,
         body: Data? = nil,
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        timeoutSeconds: TimeInterval = 5.0
     ) throws -> (statusCode: Int, body: Data) {
         let conn = try connectUnix(path: socketPath)
         defer { conn.close() }
+        conn.applyTimeouts(seconds: timeoutSeconds)
 
         var req = "\(method) \(pathAndQuery) HTTP/1.1\r\n"
         req += "Host: localhost\r\n"

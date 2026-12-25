@@ -36,7 +36,7 @@ public struct HiddenQuickAddContext: Sendable, Equatable {
         case let .session(session):
             return HiddenQuickAddContext(
                 paneKey: nil,
-                hostSession: session.id,
+                hostSession: "\(session.hostID):\(session.name)",
                 hostID: session.hostID,
                 provider: nil
             )

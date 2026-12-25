@@ -887,4 +887,51 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(pullModel.selectedItem()?.key, "linux:%2", "PullPaneModel must preserve selection by key after reorder")
         _ = host
     }
+
+    func testHiddenQuickAddContextUsesHostColonSessionNameForSessionRow() {
+        let session = SessionGroup(
+            hostID: "linux",
+            hostLabel: "linux",
+            name: "work",
+            isAxon: true,
+            isCollapsed: false,
+            isHidden: false,
+            waitCount: 0,
+            runCount: 0,
+            doneCount: 0,
+            items: []
+        )
+        XCTAssertEqual(session.id, "linux:axon:work")
+        let ctx = HiddenQuickAddContext.from(row: .session(session))
+        XCTAssertEqual(ctx.hostSession, "linux:work")
+        XCTAssertEqual(ctx.hostID, "linux")
+    }
+
+    func testNotificationSuppressionReturnsNilForLocalNativeTab() {
+        let localTab = ManagedTab(kind: .localNative, title: "zsh")
+        XCTAssertNil(
+            MainWindowController.activeNotificationSuppressionKey(
+                focusZone: .terminal,
+                isAppActive: true,
+                activeTab: localTab,
+                appStateActiveKey: "linux:%1"
+            )
+        )
+        let remoteItem = AgentItem(
+            key: "linux:%1",
+            pane: PaneInfo(hostID: "linux", hostLabel: "linux", paneID: "%1", session: "s", windowName: "w"),
+            provider: .claude,
+            state: .idle
+        )
+        let remoteTab = ManagedTab(kind: .committedTmux, title: "w", item: remoteItem)
+        XCTAssertEqual(
+            MainWindowController.activeNotificationSuppressionKey(
+                focusZone: .terminal,
+                isAppActive: true,
+                activeTab: remoteTab,
+                appStateActiveKey: nil
+            ),
+            "linux:%1"
+        )
+    }
 }

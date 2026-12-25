@@ -312,4 +312,25 @@ final class ConfigStoreTests: XCTestCase {
         cfg.normalize(hostname: "mac")
         XCTAssertEqual(cfg.hosts.map(\.id), ["box", "box-2", "box-3"])
     }
+
+    func testConfigSaveUses0600ForNewFilesAndPreservesExistingMode() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-cfg-perm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("config.toml")
+        try ConfigStore.save(.defaults(hostname: "mac"), to: url, hostname: "mac")
+        let initialAttrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let initialMode = (initialAttrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(initialMode, 0o600, "new config.toml must be created with 0600 permissions")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: url.path)
+        var updated = try ConfigStore.load(from: url, hostname: "mac")
+        updated.showBareShells = false
+        try ConfigStore.save(updated, to: url, hostname: "mac")
+        let preservedAttrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let preservedMode = (preservedAttrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(preservedMode, 0o640, "existing config.toml permissions must be preserved on atomic rewrite")
+    }
 }

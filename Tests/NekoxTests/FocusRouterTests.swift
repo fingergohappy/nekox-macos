@@ -361,4 +361,15 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: [.command, .control]))
         XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: .control))
     }
+
+    func testOverlayLeavesCmdArrowsForTextInputAndMapsCmdWToDismiss() {
+        for kind in [OverlayKind.search, .globalSearch, .sessionHistory, .renameAgent, .newSession, .settings] {
+            XCTAssertNil(FocusRouter.route(snap(kVK_LeftArrow, mods: [.command]), zone: .overlay(kind)), "expected Cmd+Left free in \(kind)")
+            XCTAssertNil(FocusRouter.route(snap(kVK_RightArrow, mods: [.command]), zone: .overlay(kind)), "expected Cmd+Right free in \(kind)")
+            XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_W, mods: [.command], charsIgnoringMods: "w"), zone: .overlay(kind)), .overlayDismiss)
+        }
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_W, mods: [.command], charsIgnoringMods: "w"), zone: .overlay(.help)), .overlayDismiss)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_W, mods: [.command], charsIgnoringMods: "w"), zone: .overlay(.pullPane)), .overlayDismiss)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_LeftArrow, mods: [.command]), zone: .overlay(.pullPane)), .overlayDockDirection(.left))
+    }
 }

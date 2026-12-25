@@ -185,6 +185,51 @@ public struct TmuxKeyChord: Hashable, Sendable, CustomStringConvertible {
         // Ignore redundant shift flag when matching tmux `C-M-r` vs `C-M-S-r` letters; keep explicit shift.
         return TmuxKeyChord(key: key, control: control, option: option, shift: shift)
     }
+
+    public func terminalInputBytes() -> Data? {
+        var bytes: [UInt8] = []
+        if option {
+            bytes.append(0x1B)
+        }
+        switch key {
+        case let .char(str):
+            guard let scalar = str.unicodeScalars.first, str.unicodeScalars.count == 1 else {
+                return nil
+            }
+            if control {
+                let value = scalar.value
+                if value >= 0x61 && value <= 0x7A { // a-z
+                    bytes.append(UInt8(value - 0x60))
+                } else if value >= 0x41 && value <= 0x5A { // A-Z
+                    bytes.append(UInt8(value - 0x40))
+                } else if value >= 0x40 && value <= 0x5F { // @ [ \ ] ^ _
+                    bytes.append(UInt8(value - 0x40))
+                } else if value == 0x20 { // space
+                    bytes.append(0x00)
+                } else if value == 0x3F { // ?
+                    bytes.append(0x7F)
+                } else {
+                    return nil
+                }
+            } else {
+                let s = shift ? str.uppercased() : str
+                bytes.append(contentsOf: s.utf8)
+            }
+        case .space:
+            bytes.append(control ? 0x00 : 0x20)
+        case .tab:
+            bytes.append(0x09)
+        case .enter:
+            bytes.append(0x0D)
+        case .escape:
+            bytes.append(0x1B)
+        case .backspace:
+            bytes.append(0x7F)
+        default:
+            return nil
+        }
+        return Data(bytes)
+    }
 }
 
 public enum TmuxParsedAction: Sendable, Equatable {

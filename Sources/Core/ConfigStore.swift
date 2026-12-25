@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import TOMLKit
 
@@ -352,7 +353,45 @@ public struct ConfigStore: Sendable {
         let dir = targetURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = Data(serialize(config, hostname: hostname).utf8)
-        try data.write(to: targetURL, options: .atomic)
+        try writeAtomicallyPreservingPermissions(data, to: targetURL)
+    }
+
+    private static func writeAtomicallyPreservingPermissions(_ data: Data, to targetURL: URL) throws {
+        let path = targetURL.path
+        var st = stat()
+        let mode: mode_t = (stat(path, &st) == 0) ? (st.st_mode & 0o777) : 0o600
+        let dirURL = targetURL.deletingLastPathComponent()
+        let tmpURL = dirURL.appendingPathComponent(".\(targetURL.lastPathComponent).tmp.\(UUID().uuidString)")
+        let tmpPath = tmpURL.path
+        let fd = open(tmpPath, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var succeeded = false
+        defer {
+            close(fd)
+            if !succeeded {
+                unlink(tmpPath)
+            }
+        }
+        _ = fchmod(fd, mode)
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let written = write(fd, base.advanced(by: offset), raw.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                offset += written
+            }
+        }
+        _ = fsync(fd)
+        guard rename(tmpPath, path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        succeeded = true
     }
 
     /// Reloads the current `config.toml` from disk (refusing to overwrite an unparseable file),
@@ -419,7 +458,7 @@ public struct ConfigStore: Sendable {
         config.theme = resolvedTheme
         let dir = targetURL.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try Data(updated.utf8).write(to: targetURL, options: .atomic)
+        try writeAtomicallyPreservingPermissions(Data(updated.utf8), to: targetURL)
     }
 
     private static func rewriteThemeValue(in toml: String, newTheme: String) -> String {

@@ -173,4 +173,17 @@ final class TmuxLayoutAndKeymapTests: XCTestCase {
             ]
         )
     }
+
+    func testTmuxKeyChordTerminalInputBytes() {
+        XCTAssertEqual(TmuxKeyChord(key: .char("a"), control: true).terminalInputBytes(), Data([0x01]))
+        XCTAssertEqual(TmuxKeyChord(key: .char("b"), control: true).terminalInputBytes(), Data([0x02]))
+        XCTAssertEqual(TmuxKeyChord(key: .char("a"), option: true).terminalInputBytes(), Data([0x1B, 0x61]))
+        XCTAssertEqual(TmuxKeyChord(key: .space).terminalInputBytes(), Data([0x20]))
+        XCTAssertEqual(TmuxKeyChord(key: .space, control: true).terminalInputBytes(), Data([0x00]))
+        XCTAssertEqual(TmuxKeyChord(key: .tab).terminalInputBytes(), Data([0x09]))
+        XCTAssertEqual(TmuxKeyChord(key: .enter).terminalInputBytes(), Data([0x0D]))
+        XCTAssertEqual(TmuxKeyChord(key: .escape).terminalInputBytes(), Data([0x1B]))
+        XCTAssertEqual(TmuxKeyChord(key: .backspace).terminalInputBytes(), Data([0x7F]))
+        XCTAssertNil(TmuxKeyChord(key: .function(1)).terminalInputBytes())
+    }
 }

@@ -98,4 +98,21 @@ final class PairingURIHelperTests: XCTestCase {
         )
         XCTAssertNil(PairingURIHelper.parseFirstPairingURI(in: "no pairing uri here"))
     }
+
+    @MainActor
+    func testApplyImportedPairingURIClearsQuicAddrWhenMissing() {
+        var cfg = NekoxConfig.defaults()
+        cfg.axonQuicAddr = "old.example.ts.net:7421"
+        let model = SettingsViewModel(config: cfg)
+        XCTAssertEqual(model.axonQuicAddr, "old.example.ts.net:7421")
+
+        let noQuic = model.applyImportedPairingURI("siligo://pair?url=https%3A%2F%2Fnew.example.ts.net%3A7420&token=tok1&name=hub")
+        XCTAssertNotNil(noQuic)
+        XCTAssertEqual(model.axonURL, "https://new.example.ts.net:7420")
+        XCTAssertEqual(model.axonQuicAddr, "", "importing a URI without quicPort must clear stale axonQuicAddr")
+
+        let withQuic = model.applyImportedPairingURI("siligo://pair?url=https%3A%2F%2Fnew.example.ts.net%3A7420&token=tok2&name=hub&quicPort=7422")
+        XCTAssertNotNil(withQuic)
+        XCTAssertEqual(model.axonQuicAddr, "new.example.ts.net:7422")
+    }
 }

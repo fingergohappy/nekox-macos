@@ -613,4 +613,34 @@ final class AppStateTests: XCTestCase {
         _ = state.projection
         XCTAssertEqual(state.projection.allItems.count, 0)
     }
+
+    func testRefreshNowCoalescesConcurrentCallersAndRunsFollowUpCycle() async {
+        final class CountingDiscoveryRunner: ScriptRunning, @unchecked Sendable {
+            private let lock = NSLock()
+            var callCount = 0
+            func runScript(host _: HostConfig, controlDir _: String, script _: String, timeout _: TimeInterval) async throws -> ShellRunResult {
+                let n = lock.withLock { () -> Int in
+                    callCount += 1
+                    return callCount
+                }
+                if n == 1 {
+                    try? await Task.sleep(for: .milliseconds(120))
+                }
+                return ShellRunResult(stdout: "", stderr: "", exitCode: 0)
+            }
+            func count() -> Int { lock.withLock { callCount } }
+        }
+
+        let runner = CountingDiscoveryRunner()
+        let engine = DiscoveryEngine(runner: runner)
+        let host = HostConfig(id: "local", label: "mac", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host]), hiddenStore: HiddenStore(), discoveryEngine: engine)
+
+        async let first: Void = state.refreshNow()
+        try? await Task.sleep(for: .milliseconds(25))
+        async let second: Void = state.refreshNow()
+        _ = await (first, second)
+
+        XCTAssertGreaterThanOrEqual(runner.count(), 2, "concurrent refreshNow caller must receive a fresh poll started after its arrival")
+    }
 }

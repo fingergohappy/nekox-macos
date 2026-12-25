@@ -133,6 +133,7 @@ public final class SettingsViewModel {
     public var configLoadError: String?
     public var statusMessage: String?
     public var errorMessage: String?
+    public weak var settingsWindow: NSWindow?
 
     private let allCommunityThemes: [GhosttyThemeDefinition]
 
@@ -177,6 +178,23 @@ public final class SettingsViewModel {
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
         self.config = config
         self.activeSelection = activeSelection
+    }
+
+    @discardableResult
+    public func applyImportedPairingURI(_ rawURI: String) -> PairingPayload? {
+        guard let imported = PairingURIHelper.parse(rawURI) else {
+            return nil
+        }
+        let quicAddr = PairingURIHelper.buildQuicAddr(fromURL: imported.url, quicPort: imported.quicPort) ?? ""
+        axonURL = imported.url
+        axonToken = imported.token
+        axonQuicAddr = quicAddr
+        pairingURL = imported.url
+        pairingToken = imported.token
+        pairingName = imported.name
+        pairingQuicPort = imported.quicPort.map(String.init) ?? ""
+        importPairingURIInput = ""
+        return imported
     }
 
     public var activePreviewPalette: NekoxThemePalette {
@@ -253,14 +271,30 @@ private struct SettingsWindowDragArea: NSViewRepresentable {
 @MainActor
 private final class ShortcutCaptureMonitor {
     private nonisolated(unsafe) var monitor: Any?
+    private nonisolated(unsafe) var resignObserver: NSObjectProtocol?
 
     func start(
+        targetWindow: NSWindow?,
         onCapture: @escaping @MainActor (KeyShortcut) -> Void,
         onCancel: @escaping @MainActor () -> Void,
         onInvalid: @escaping @MainActor () -> Void
     ) {
         stop()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        if let targetWindow {
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: targetWindow,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    onCancel()
+                }
+            }
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak targetWindow] event in
+            if let targetWindow, event.window !== targetWindow {
+                return event
+            }
             if event.keyCode == 53 { // kVK_Escape
                 onCancel()
                 return nil
@@ -279,11 +313,18 @@ private final class ShortcutCaptureMonitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
     }
 
     deinit {
         if let monitor {
             NSEvent.removeMonitor(monitor)
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
         }
     }
 }
@@ -422,6 +463,7 @@ public struct SettingsView: View {
         model.errorMessage = nil
         model.statusMessage = L10n.s("请按下「\(action.localizedTitle)」的新快捷键（Esc 取消）", "Press a new shortcut for “\(action.localizedTitle)” (Esc to cancel)")
         captureMonitor.start(
+            targetWindow: model.settingsWindow,
             onCapture: { shortcut in
                 let registry = ShortcutRegistry(configMap: model.config.shortcuts)
                 if let conflict = registry.conflictingAction(for: shortcut, excluding: action) {
@@ -2027,7 +2069,7 @@ public struct SettingsView: View {
                     text: $model.importPairingURIInput
                 )
                 Button(L10n.s("导入并保存", "Import & Save")) {
-                    guard let imported = PairingURIHelper.parse(model.importPairingURIInput) else {
+                    guard let imported = model.applyImportedPairingURI(model.importPairingURIInput) else {
                         model.errorMessage = L10n.s(
                             "配对链接格式无效，需为 siligo://pair?url=…&token=…",
                             "Invalid pairing URI; expected siligo://pair?url=…&token=…"
@@ -2035,23 +2077,11 @@ public struct SettingsView: View {
                         model.statusMessage = nil
                         return
                     }
-                    let quicAddr = PairingURIHelper.buildQuicAddr(fromURL: imported.url, quicPort: imported.quicPort) ?? ""
-                    model.axonURL = imported.url
-                    model.axonToken = imported.token
-                    if !quicAddr.isEmpty {
-                        model.axonQuicAddr = quicAddr
-                    }
-                    model.pairingURL = imported.url
-                    model.pairingToken = imported.token
-                    model.pairingName = imported.name
-                    model.pairingQuicPort = imported.quicPort.map(String.init) ?? ""
-                    model.importPairingURIInput = ""
+                    let quicAddr = model.axonQuicAddr
                     onUpdateConfig { cfg in
                         cfg.axonURL = imported.url
                         cfg.axonToken = imported.token
-                        if !quicAddr.isEmpty {
-                            cfg.axonQuicAddr = quicAddr
-                        }
+                        cfg.axonQuicAddr = quicAddr
                     }
                     model.errorMessage = nil
                     model.statusMessage = L10n.s(
@@ -2266,6 +2296,7 @@ public final class SettingsWindowController: NSWindowController {
         hosting.sizingOptions = []
         hosting.safeAreaRegions = []
         window.contentView = hosting
+        model.settingsWindow = window
 
         super.init(window: window)
     }

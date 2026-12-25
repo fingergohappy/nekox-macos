@@ -3988,6 +3988,59 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(recorder.all().last, ep2)
     }
 
+    func testPerformUnixHTTPTimesOutOnSilentPeer() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nx-uds-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sockPath = dir.appendingPathComponent("s").path
+        let listenFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(listenFD, 0)
+        defer { Darwin.close(listenFD) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(sockPath.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for i in 0 ..< bytes.count { raw[i] = bytes[i] }
+            raw[bytes.count] = 0
+        }
+        let bindRC = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bindRC, 0)
+        XCTAssertEqual(Darwin.listen(listenFD, 1), 0)
+
+        let serverQueue = DispatchQueue(label: "test.silent.uds")
+        var acceptedFD: Int32 = -1
+        serverQueue.async {
+            acceptedFD = Darwin.accept(listenFD, nil, nil)
+        }
+        defer {
+            if acceptedFD >= 0 { Darwin.close(acceptedFD) }
+        }
+
+        let start = ContinuousClock.now
+        XCTAssertThrowsError(
+            try AxonRawFD.performUnixHTTP(
+                socketPath: sockPath,
+                method: "GET",
+                pathAndQuery: "/v1/topology",
+                timeoutSeconds: 0.25
+            )
+        ) { error in
+            guard case AxonTransportError.timeout = error else {
+                XCTFail("expected AxonTransportError.timeout, got \(error)")
+                return
+            }
+        }
+        let elapsed = start.duration(to: .now)
+        XCTAssertLessThan(elapsed, .seconds(2))
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",

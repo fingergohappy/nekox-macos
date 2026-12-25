@@ -208,6 +208,12 @@ public final class AppState {
     @ObservationIgnored
     private var pollLoopTask: Task<Void, Never>?
     @ObservationIgnored
+    private var activePollTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var pollRequestedSeq: UInt64 = 0
+    @ObservationIgnored
+    private var pollCompletedSeq: UInt64 = 0
+    @ObservationIgnored
     private var dismissedWaitingSignatures: [String: String] = [:]
 
     private static func waitingSignature(for item: AgentItem) -> String {
@@ -930,23 +936,46 @@ public final class AppState {
     // MARK: - Polling
 
     public func refreshNow() async {
-        guard !isPolling else { return }
-        isPolling = true
-        defer { isPolling = false }
-
-        let client = axonClient
-        let hosts = config.hosts
-        let currentActiveKey = activeKey
-        async let axonRefresh: Void = {
-            if let client {
-                _ = try? await client.fetchTopology()
+        pollRequestedSeq &+= 1
+        let targetSeq = pollRequestedSeq
+        if let existing = activePollTask {
+            await existing.value
+            if pollCompletedSeq >= targetSeq {
+                return
             }
-        }()
-        async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey)
-        _ = await axonRefresh
-        let result = await tmuxResult
-        tmuxSnapshots = result
-        rebuildMergedSnapshots()
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runPollCycle()
+        }
+        activePollTask = task
+        await task.value
+    }
+
+    private func runPollCycle() async {
+        isPolling = true
+        defer {
+            isPolling = false
+            activePollTask = nil
+        }
+
+        while pollCompletedSeq < pollRequestedSeq {
+            let cycleTarget = pollRequestedSeq
+            let client = axonClient
+            let hosts = config.hosts
+            let currentActiveKey = activeKey
+            async let axonRefresh: Void = {
+                if let client {
+                    _ = try? await client.fetchTopology()
+                }
+            }()
+            async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey)
+            let result = await tmuxResult
+            tmuxSnapshots = result
+            rebuildMergedSnapshots()
+            _ = await axonRefresh
+            pollCompletedSeq = cycleTarget
+        }
     }
 
     public func startPollingLoop() {

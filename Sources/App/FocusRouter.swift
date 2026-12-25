@@ -268,12 +268,30 @@ public final class FocusRouter {
                 }
             }
         }
+        if case let .overlay(kind) = zone {
+            if kind.isTextInput && kind != .pullPane {
+                let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+                let mods = snapshot.modifierFlags.intersection(relevant)
+                if mods == [.command],
+                   Int(snapshot.keyCode) == kVK_LeftArrow || Int(snapshot.keyCode) == kVK_RightArrow
+                {
+                    return nil
+                }
+            }
+            if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts) {
+                if global == .closeCurrentPaneOrTab {
+                    return .overlayDismiss
+                }
+                return global
+            }
+            return matchOverlayAction(snapshot, kind: kind)
+        }
         if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts) {
             return global
         }
         switch zone {
-        case let .overlay(kind):
-            return matchOverlayAction(snapshot, kind: kind)
+        case .overlay:
+            return nil
         case .terminal:
             return nil
         case .sidebar:

@@ -337,9 +337,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
             self.sidebarNav.sync(with: self.appState.projection)
             self.syncActiveOverlayData()
-            let activeNotificationKey: String? = (self.focusZone == .terminal && NSApp.isActive)
-                ? (self.tabPool.activeTab?.itemKey ?? self.appState.activeKey)
-                : nil
+            let activeNotificationKey = Self.activeNotificationSuppressionKey(
+                focusZone: self.focusZone,
+                isAppActive: NSApp.isActive,
+                activeTab: self.tabPool.activeTab,
+                appStateActiveKey: self.appState.activeKey
+            )
             let events = self.notificationManager.processSnapshots(
                 snapshots,
                 hiddenStore: self.appState.hiddenStore,
@@ -425,7 +428,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if tmuxPrefixArmed {
             clearTmuxPrefixState()
             if let binding = keymap.prefixBindings[chord] {
-                performTmuxBinding(binding, tab: tab, slot: slot)
+                performTmuxBinding(binding, chord: chord, tab: tab, slot: slot)
                 return true
             }
             if keymap.isPrefix(chord) {
@@ -446,16 +449,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         if let binding = keymap.rootBindings[chord] {
-            performTmuxBinding(binding, tab: tab, slot: slot)
+            performTmuxBinding(binding, chord: chord, tab: tab, slot: slot)
             return true
         }
 
         return false
     }
 
-    private func performTmuxBinding(_ binding: TmuxKeyBinding, tab: ManagedTab, slot: TmuxCCSlot) {
+    private func performTmuxBinding(_ binding: TmuxKeyBinding, chord: TmuxKeyChord, tab: ManagedTab, slot: TmuxCCSlot) {
         switch binding.action {
         case .sendPrefix:
+            if let bytes = chord.terminalInputBytes() {
+                slot.sendInput(bytes)
+            }
             return
 
         case let .selectPane(direction):
@@ -868,7 +874,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    public static func activeNotificationSuppressionKey(
+        focusZone: FocusZone,
+        isAppActive: Bool,
+        activeTab: ManagedTab?,
+        appStateActiveKey _: String?
+    ) -> String? {
+        guard focusZone == .terminal && isAppActive, let tab = activeTab else {
+            return nil
+        }
+        if tab.isDockedComposite {
+            return (tab.focusedDockedSlot as? any TmuxSlotHandle)?.target.key
+        }
+        if tab.kind == .localNative {
+            return nil
+        }
+        return tab.focusedTmuxSlot?.target.key ?? tab.itemKey
+    }
+
     public func closeFocusedPaneOrTab() {
+        if activeOverlay != nil {
+            dismissOverlay()
+            return
+        }
         if let tab = tabPool.activeTab, tab.isDockedComposite {
             // Closing in a composite tab removes only the focused pane; never kills any remote pane.
             undockActiveSplitPane()
@@ -1595,6 +1623,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask = nil
         activeOverlay = nil
         stageViewController.setOverlayView(nil)
+        if case .overlay = focusZone {
+            let restored: FocusZone = (previousFocusZone == .terminal && tabPool.activeTab != nil) ? .terminal : .sidebar
+            focusZone = restored
+            activeFocusRouter?.zone = restored
+            stageViewController.focusZone = restored
+        }
     }
 
     private func makeSearchCandidates() -> [ProjectedItem] {
@@ -2691,6 +2725,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .newLocalTab:
             openNewTab()
         case .closeCurrentPaneOrTab:
+            if activeOverlay != nil {
+                dismissOverlay()
+                break
+            }
             clearOverlayState()
             closeFocusedPaneOrTab()
         case .previousTab:

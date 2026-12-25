@@ -92,6 +92,8 @@ final class TmuxCCIntegrationTests: XCTestCase {
             killProc.standardError = Pipe()
             try? killProc.run()
             killProc.waitUntilExit()
+            let socketPath = "/private/tmp/tmux-\(getuid())/\(socketName)"
+            try? FileManager.default.removeItem(atPath: socketPath)
             try? FileManager.default.removeItem(at: tempDir)
         }
 
@@ -868,5 +870,31 @@ final class TmuxCCIntegrationTests: XCTestCase {
         // Wait past run #1's 0.35s exit deadline.
         try? await Task.sleep(for: .milliseconds(600))
         XCTAssertEqual(exits.get(), 0, "stale PTYProcess exit from before reattach must not fire onExit")
+    }
+
+    // Item 28: acquiring a connection and releasing it unused without subscribing disconnects & removes it.
+    func testSessionManagerReleaseUnusedConnectionIfEmptyDisconnectsAndRemoves() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-unused", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: [
+            "new-session", "-d", "-s", "unused", "-n", "main", "/bin/cat"
+        ])
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+
+        let key = CCSessionKey(hostID: "local", session: "unused")
+        let conn = try await manager.acquireConnection(host: host, session: "unused")
+        let countBefore = await manager.activeConnectionCount
+        XCTAssertEqual(countBefore, 1)
+
+        await manager.releaseUnusedConnectionIfEmpty(for: key, connection: conn)
+        let countAfter = await manager.activeConnectionCount
+        XCTAssertEqual(countAfter, 0, "unused control-mode connection must be removed")
+        let state = await conn.state
+        XCTAssertEqual(state, .disconnected, "unused control-mode connection must be disconnected")
     }
 }
