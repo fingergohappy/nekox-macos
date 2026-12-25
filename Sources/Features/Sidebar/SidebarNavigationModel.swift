@@ -38,8 +38,9 @@ public enum SidebarRow: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// The window behind this row. Nil when it is closed, so no command can act on it.
     public var agentItem: AgentItem? {
-        projectedItem?.item
+        projectedItem.flatMap { $0.isClosed ? nil : $0.item }
     }
 }
 
@@ -56,6 +57,7 @@ public enum SidebarNavigationCommand: Equatable, Sendable {
 public final class SidebarNavigationModel {
     public private(set) var rows: [SidebarRow] = []
     public private(set) var selectedRowID: String?
+    private var parentKeys: [String: String] = [:]
 
     public init() {}
 
@@ -81,6 +83,7 @@ public final class SidebarNavigationModel {
         let previousIndex = selectedIndex
         let nextRows = Self.flatten(projection: projection)
         rows = nextRows
+        parentKeys = projection.parentKeys
 
         if let currentID = selectedRowID,
            nextRows.contains(where: { $0.id == currentID })
@@ -112,18 +115,18 @@ public final class SidebarNavigationModel {
         }()
         let pinnedMatch: SidebarRow? = currentlyPinned
             ? rows.first(where: {
-                if case let .pinnedItem(p) = $0 { return p.item.key == key }
+                if case let .pinnedItem(p) = $0 { return p.item.key == key && !p.isClosed }
                 return false
             })
             : nil
         let match = pinnedMatch
             ?? rows.first(where: { row in
                 if case let .treeItem(p, _, _) = row {
-                    return p.item.key == key
+                    return p.item.key == key && !p.isClosed
                 }
                 return false
             })
-            ?? rows.first(where: { $0.agentItem?.key == key })
+            ?? firstRow(forKey: key)
         guard let match, selectedRowID != match.id else { return false }
         selectedRowID = match.id
         return true
@@ -208,7 +211,7 @@ public final class SidebarNavigationModel {
              let .unreadItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
-            return .commitAndFocus(p.item)
+            return p.isClosed ? .none : .commitAndFocus(p.item)
         case let .host(host):
             _ = try? appState.toggleHostCollapsed(hostID: host.id, persist: persist)
             sync(with: appState.projection)
@@ -244,7 +247,7 @@ public final class SidebarNavigationModel {
              let .unreadItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
-            return .commitAndFocus(p.item)
+            return p.isClosed ? .none : .commitAndFocus(p.item)
         case let .host(host):
             if host.isCollapsed {
                 appState.hiddenStore.setHostCollapsed(host.id, collapsed: false)
@@ -276,19 +279,16 @@ public final class SidebarNavigationModel {
     /// `c`: lists the selected agent's children below it, or folds them. On a child it folds its parent.
     @discardableResult
     public func handleToggleChildren(appState: AppState, key: String? = nil) -> SidebarNavigationCommand {
-        guard let key = key ?? selectedItem?.key else { return .none }
-        var target = key
-        if !appState.toggleChildren(of: key) {
-            guard let parent = appState.projection.allItems.first(where: { $0.key == key })?.parentKey,
-                  appState.expandedParentKeys.contains(parent)
-            else { return .none }
-            appState.toggleChildren(of: parent)
+        let selected = selectedRow
+        let row = key == nil ? selected?.projectedItem : nil
+        guard var target = key ?? row?.item.key else { return .none }
+        if row?.isClosed == true || !appState.toggleChildren(of: target) {
+            guard let parent = row?.listedUnder, appState.toggleChildren(of: parent) else { return .none }
             target = parent
         }
-        let selected = selectedItem
         sync(with: appState.projection)
         // The selected child is gone, so go to the row it was under.
-        if let selected, !rows.contains(where: { $0.agentItem?.key == selected.key }) {
+        if let selected, !rows.contains(where: { $0.id == selected.id }) {
             selectItem(key: target)
         }
         return .stateChanged
@@ -375,7 +375,7 @@ public final class SidebarNavigationModel {
         }
         if persist { try? appState.hiddenStore.save() }
         sync(with: appState.projection)
-        if let currentKey, let matching = rows.first(where: { $0.agentItem?.key == currentKey }) {
+        if let currentKey, let matching = firstRow(forKey: currentKey) {
             selectedRowID = matching.id
         }
         return .stateChanged
@@ -476,7 +476,7 @@ public final class SidebarNavigationModel {
             return false
         }) {
             selectedRowID = pinnedRow.id
-        } else if let anyRow = rows.first(where: { $0.agentItem?.key == key }) {
+        } else if let anyRow = firstRow(forKey: key) {
             selectedRowID = anyRow.id
         }
         return .stateChanged
@@ -538,7 +538,7 @@ public final class SidebarNavigationModel {
         sync(with: appState.projection)
         switch restored.kind {
         case .pane:
-            if let match = rows.first(where: { $0.agentItem?.key == restored.value }) {
+            if let match = firstRow(forKey: restored.value) {
                 selectedRowID = match.id
             }
         case .session:
@@ -603,7 +603,7 @@ public final class SidebarNavigationModel {
             try? appState.hiddenStore.save()
         }
         sync(with: appState.projection)
-        if selectedItem?.key != key, let row = rows.first(where: { $0.agentItem?.key == key }) {
+        if selectedItem?.key != key, let row = firstRow(forKey: key) {
             selectedRowID = row.id
         }
         return found
@@ -640,6 +640,18 @@ public final class SidebarNavigationModel {
     }
 
     // MARK: - Private
+
+    /// The window's row. While it is folded, the row of the closest agent it works for.
+    private func firstRow(forKey key: String) -> SidebarRow? {
+        var current = key
+        var seen: Set<String> = []
+        while seen.insert(current).inserted {
+            if let row = rows.first(where: { $0.agentItem?.key == current }) { return row }
+            guard let up = parentKeys[current] else { return nil }
+            current = up
+        }
+        return nil
+    }
 
     private func moveToIndex(_ index: Int) -> SidebarNavigationCommand {
         guard index >= 0, index < rows.count else { return .none }

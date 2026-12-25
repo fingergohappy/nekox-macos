@@ -285,6 +285,142 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(rows(), ["linux:p-1", "linux:p-9"])
     }
 
+    func testDispatchedChildrenStayListedAfterTheyFinishAndClose() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mac = HostConfig(id: "mac", label: "mac", local: true)
+        let linux = HostConfig(id: "linux", label: "linux")
+        func makeState() -> AppState {
+            AppState(
+                config: NekoxConfig(hosts: [mac, linux], showBareShells: true),
+                hiddenStore: HiddenStore(fileURL: folder.appendingPathComponent("hidden.json"))
+            )
+        }
+        var state = makeState()
+        let nav = SidebarNavigationModel()
+        let lead = makePane(key: "mac:lead", paneID: "lead", name: "lead", state: .running)
+        let shell = makePane(key: "mac:build", paneID: "build", name: "build", provider: .shell, parentPaneKey: "mac:lead")
+        let opened = makePane(key: "linux:review", hostID: "linux", paneID: "review", name: "review", state: .running, parentPaneKey: "mac:lead")
+        var peer = makePane(key: "mac:peer", paneID: "peer", name: "peer", state: .running)
+        func show(_ macItems: [AgentItem], _ linuxItems: [AgentItem], linuxOnline: Bool = true) {
+            state.applyAxonUpdate(snapshots: [
+                HostSnapshot(host: mac, online: true, items: macItems),
+                HostSnapshot(host: linux, online: linuxOnline, items: linuxItems),
+            ], windows: [:])
+            nav.sync(with: state.projection)
+        }
+        func edge(_ id: String, _ from: String, _ to: String, done: Bool = false, ago: TimeInterval = 60) -> AxonDispatchEdge {
+            let time = Date(timeIntervalSinceNow: -ago).ISO8601Format()
+            return AxonDispatchEdge(
+                dispatchId: id, senderPaneKey: from, targetPaneKey: to, headline: "task \(id)",
+                status: "delivered", watchClosed: done, createdAt: time, updatedAt: time
+            )
+        }
+        func rows() -> [String] {
+            nav.sync(with: state.projection)
+            return nav.rows.compactMap(\.projectedItem?.id)
+        }
+
+        // A shell the lead opened is no child agent, and reporting back doesn't put the lead below its child.
+        show([lead, shell, peer], [opened])
+        XCTAssertEqual(state.projection.childSummaries["mac:lead"]?.totalCount, 1)
+        XCTAssertEqual(rows(), ["mac:lead", "mac:peer"])
+        state.applyAxonDispatches([
+            edge("1", "mac:lead", "linux:review"),
+            edge("2", "mac:lead", "mac:peer"),
+            edge("3", "linux:review", "mac:lead", ago: 30),
+            edge("4", "mac:peer", "mac:old", done: true, ago: 25 * 3600),
+        ])
+        XCTAssertEqual(state.projection.childSummaries["mac:lead"]?.totalCount, 2)
+        XCTAssertNil(state.projection.childSummaries["linux:review"])
+        XCTAssertNil(state.projection.childSummaries["mac:peer"], "too long ago")
+
+        // Whoever dispatched has it, in one place, and folds it. Focusing it then selects the lead.
+        nav.selectItem(key: "mac:peer")
+        XCTAssertEqual(rows(), ["mac:lead"])
+        nav.selectItem(key: "mac:peer")
+        XCTAssertEqual(nav.selectedItem?.key, "mac:lead")
+        nav.handleToggleChildren(appState: state)
+        XCTAssertEqual(rows().sorted(), ["linux:review", "mac:lead", "mac:peer"])
+        XCTAssertEqual(rows().first, "mac:lead")
+        nav.selectItem(key: "mac:peer")
+        XCTAssertEqual(nav.selectedItem?.key, "mac:peer")
+        nav.handleToggleChildren(appState: state)
+        XCTAssertEqual(nav.selectedItem?.key, "mac:lead")
+
+        // It is never lost: not in the attention lists, and not when the lead has no row.
+        peer.state = .waiting
+        show([lead, shell, peer], [opened])
+        state.filter = .waiting
+        XCTAssertEqual(rows(), ["mac:peer"])
+        state.filter = .all
+        show([shell, peer], [opened])
+        XCTAssertTrue(rows().contains("mac:peer"))
+        peer.state = .running
+        show([lead, shell, peer], [opened])
+        XCTAssertEqual(rows(), ["mac:lead"])
+
+        // A later dispatch moves a window to the new sender, also when another agent opened it.
+        state.applyAxonDispatches([
+            edge("1", "mac:lead", "linux:review"), edge("2", "mac:lead", "mac:peer"), edge("5", "mac:peer", "linux:review", ago: 20),
+        ])
+        XCTAssertEqual(state.projection.parentKeys, ["mac:peer": "mac:lead", "linux:review": "mac:peer"])
+        state.applyAxonDispatches([edge("1", "mac:lead", "linux:review", ago: 10), edge("2", "mac:lead", "mac:peer")])
+        XCTAssertEqual(state.projection.parentKeys, ["mac:peer": "mac:lead", "linux:review": "mac:lead"])
+
+        // An offline host says nothing about its windows.
+        show([lead, shell, peer], [], linuxOnline: false)
+        XCTAssertNil(try XCTUnwrap(state.childHistory.records["linux:review"]).closedAt)
+
+        // Axon forgets a finished dispatch once the window is closed. The row stays, also after a restart.
+        nav.handleToggleChildren(appState: state, key: "mac:lead")
+        state.applyAxonDispatches([edge("1", "mac:lead", "linux:review", done: true, ago: 5), edge("2", "mac:lead", "mac:peer", done: true)])
+        state.applyAxonDispatches([edge("2", "mac:lead", "mac:peer", done: true)])
+        show([lead, shell, peer], [])
+        state = makeState()
+        show([lead, shell, peer], [])
+        XCTAssertEqual(rows(), ["mac:lead", "mac:peer", "closed:linux:review"])
+        let closed = try XCTUnwrap(state.projection.hostGroups[0].sessions[0].items.first(where: \.isClosed))
+        XCTAssertEqual(closed.item.displayName, "review")
+        XCTAssertEqual(closed.record?.headline, "task 1")
+        XCTAssertNotNil(closed.record?.finishedAt)
+        XCTAssertEqual(state.projection.childSummaries["mac:lead"]?.totalCount, 2)
+
+        // There is no window behind it to open or change.
+        XCTAssertEqual(nav.selectRow(id: "item:closed:linux:review"), .stateChanged)
+        XCTAssertNil(nav.selectedItem)
+        XCTAssertEqual(nav.handleEnter(appState: state), .none)
+        XCTAssertEqual(nav.handleRightArrow(appState: state), .none)
+
+        // An agent that quit leaves a shell in its window. Both are listed, and focus goes to the shell.
+        var quit = peer
+        quit.provider = .shell
+        show([lead, shell, quit], [])
+        XCTAssertEqual(rows(), ["mac:lead", "closed:linux:review", "closed:mac:peer", "mac:peer"].sorted { a, b in
+            let order = ["mac:lead": 0, "mac:peer": 2]
+            return (order[a] ?? 1, a) < (order[b] ?? 1, b)
+        })
+        nav.selectItem(key: "mac:peer")
+        XCTAssertEqual(nav.selectedRowID, "item:mac:peer")
+        show([lead, shell, peer], [])
+        XCTAssertEqual(rows(), ["mac:lead", "mac:peer", "closed:linux:review"])
+
+        // A day later both finished tasks are gone. A window goes back to whoever opened it.
+        let tomorrow = Date(timeIntervalSinceNow: 25 * 3600)
+        var history = state.childHistory
+        XCTAssertTrue(history.update(items: [lead, shell, peer], openers: [:], edges: [], isOnline: { _ in true }, now: tomorrow))
+        XCTAssertTrue(history.records.isEmpty)
+        history = state.childHistory
+        XCTAssertTrue(history.update(
+            items: [lead, shell, peer], openers: ["mac:peer": "mac:build"], edges: [], isOnline: { _ in true }, now: tomorrow
+        ))
+        XCTAssertEqual(history.records.mapValues(\.parent), ["mac:peer": "mac:build"])
+        peer.displayName = "new title"
+        XCTAssertFalse(history.update(
+            items: [lead, shell, peer], openers: ["mac:peer": "mac:build"], edges: [], isOnline: { _ in true }, now: tomorrow
+        ), "a title alone is not worth a write")
+    }
+
     func testExpandedParentsInACycleStayListed() {
         let host = HostConfig(id: "mac", label: "mac", local: true)
         let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())

@@ -543,11 +543,49 @@ public struct AgentRowView: View {
         self.includeHost = includeHost
         self.indented = indented
         self.showSubtitle = showSubtitle
-        self.childSummary = childSummary
+        self.childSummary = projected.isClosed ? nil : childSummary
         self.isExpanded = isExpanded
         self.onToggleChildren = onToggleChildren
         self.onSelect = onSelect
-        self.onCommit = onCommit
+        self.onCommit = projected.isClosed ? {} : onCommit
+    }
+
+    /// How long ago a child ended, short enough for a nested row.
+    static func age(since date: Date, now: Date) -> String {
+        let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
+        if minutes < 1 { return L10n.s("刚刚", "now") }
+        if minutes < 60 { return L10n.s("\(minutes) 分钟前", "\(minutes)m ago") }
+        return L10n.s("\(minutes / 60) 小时前", "\(minutes / 60)h ago")
+    }
+
+    /// When the child finished or closed. Nil while it still works.
+    private var ending: (date: Date, isFinished: Bool)? {
+        guard let record = projected.record, let date = record.endedAt else { return nil }
+        let isBusy = projected.item.state == .running || projected.item.state == .waiting
+        return isBusy && !projected.isClosed ? nil : (date, record.finishedAt != nil)
+    }
+
+    private func endingLabel(_ ending: (date: Date, isFinished: Bool)) -> some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            HStack(spacing: 3) {
+                Image(systemName: ending.isFinished ? "checkmark" : "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle((ending.isFinished ? palette.stateDone : palette.textSecondary).swiftUIColor)
+                Text(Self.age(since: ending.date, now: context.date))
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+            }
+        }
+        .fixedSize()
+        .help(ending.isFinished ? L10n.s("派的活已完成", "The dispatched task is done") : L10n.s("窗口已关闭，没有收到完成回报", "Closed without reporting back"))
+    }
+
+    /// The task, and that a closed row can't be opened.
+    private var tooltip: String {
+        let task = projected.record?.headline ?? ""
+        guard projected.isClosed else { return task }
+        let closed = L10n.s("窗口已关闭", "The window is closed")
+        return task.isEmpty ? closed : "\(task)\n\(closed)"
     }
 
     /// 3-tier width-adaptive right tag ensuring `%paneID` stays legible alongside CJK titles.
@@ -612,6 +650,8 @@ public struct AgentRowView: View {
             ? (item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel)
             : Self.compactPaneTag(for: item, includeHost: includeHost)
         let raised = isRaisedGlass
+        // A window that Nekox never saw has no name, only its task.
+        let title = [item.displayName, item.pane.windowName, projected.record?.headline ?? "", item.pane.paneID].first { !$0.isEmpty } ?? ""
 
         HStack(spacing: 8.5) {
             if projected.depth > 0 {
@@ -650,7 +690,7 @@ public struct AgentRowView: View {
             .fixedSize()
 
             VStack(alignment: .leading, spacing: 1.5) {
-                Text(item.displayName.isEmpty ? item.pane.windowName : item.displayName)
+                Text(title)
                     .font(.system(size: 12.5, weight: (isSelected || projected.isUnread) ? .semibold : (isAgent ? .medium : .regular)))
                     .foregroundStyle(isAgent || isSelected ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
@@ -771,7 +811,10 @@ public struct AgentRowView: View {
                             .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(0.82))
                             .fixedSize()
                     }
-                    if !tag.isEmpty {
+                    if let ending {
+                        endingLabel(ending)
+                    }
+                    if !tag.isEmpty, !projected.isClosed {
                         Text(tag)
                             .font(.system(size: 10, weight: .regular, design: .monospaced))
                             .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(raised ? 0.90 : 0.78))
@@ -783,7 +826,8 @@ public struct AgentRowView: View {
             }
             .layoutPriority(1)
         }
-        .opacity(projected.isHidden && !isSelected ? 0.72 : 1.0)
+        .opacity(projected.isClosed ? 0.6 : projected.isHidden && !isSelected ? 0.72 : 1.0)
+        .help(tooltip)
         .padding(.leading, indented ? 10 : 8)
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 6)

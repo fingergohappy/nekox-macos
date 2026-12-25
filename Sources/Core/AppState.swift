@@ -2,13 +2,21 @@ import Foundation
 import Observation
 
 public struct ProjectedItem: Sendable, Equatable, Identifiable {
-    public var id: String { item.key }
+    /// When an agent quits, its window can live on as a shell with a row of its own.
+    public var id: String { isClosed ? "closed:\(item.key)" : item.key }
     public let item: AgentItem
     public let hiddenReason: HiddenRuleKind?
     public let isPinned: Bool
     public let isUnread: Bool
-    /// Above 0 for a child agent that is listed under its parent.
+    /// Above 0 for an agent that is listed under the one it works for.
     public let depth: Int
+    /// The agent whose row this one is listed below.
+    public let listedUnder: String?
+    /// What that agent dispatched, and whether it is done.
+    public let record: ChildRecord?
+
+    /// The window is gone: there is nothing to open.
+    public var isClosed: Bool { record?.closedAt != nil }
 
     public var isHidden: Bool {
         hiddenReason != nil
@@ -23,9 +31,13 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
         hiddenReason: HiddenRuleKind? = nil,
         isPinned: Bool = false,
         isUnread: Bool = false,
-        depth: Int = 0
+        depth: Int = 0,
+        listedUnder: String? = nil,
+        record: ChildRecord? = nil
     ) {
         self.depth = depth
+        self.listedUnder = listedUnder
+        self.record = record
         self.item = item
         self.hiddenReason = hiddenReason
         self.isPinned = isPinned
@@ -130,6 +142,8 @@ public struct SidebarProjection: Sendable, Equatable {
     public let hiddenItemCount: Int
     public let childSummaries: [String: ChildAgentSummary]
     public let hiddenChildCount: Int
+    /// Which agent each agent works for.
+    public let parentKeys: [String: String]
 
     public var attentionCount: Int {
         unreadItems.count
@@ -146,7 +160,8 @@ public struct SidebarProjection: Sendable, Equatable {
         hasWaitingUnread: Bool,
         hiddenItemCount: Int,
         childSummaries: [String: ChildAgentSummary] = [:],
-        hiddenChildCount: Int = 0
+        hiddenChildCount: Int = 0,
+        parentKeys: [String: String] = [:]
     ) {
         self.allItems = allItems
         self.filteredItems = filteredItems
@@ -159,6 +174,7 @@ public struct SidebarProjection: Sendable, Equatable {
         self.hiddenItemCount = hiddenItemCount
         self.childSummaries = childSummaries
         self.hiddenChildCount = hiddenChildCount
+        self.parentKeys = parentKeys
     }
 }
 
@@ -182,8 +198,9 @@ public final class AppState {
     public var searchQuery: String = ""
     public var peekHidden: Bool = false
     public var showChildAgents: Bool = false
+    public private(set) var childHistory: ChildHistory
     /// Agents whose children are listed right below them.
-    public private(set) var expandedParentKeys: Set<String> = []
+    public var expandedParentKeys: Set<String> { childHistory.expanded }
     public var notificationsMuted: Bool
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
@@ -234,6 +251,9 @@ public final class AppState {
     ) {
         self.config = config
         self.hiddenStore = hiddenStore
+        self.childHistory = ChildHistory(
+            fileURL: hiddenStore.fileURL?.deletingLastPathComponent().appendingPathComponent("children.json")
+        )
         self.showBareShells = config.showBareShells
         self.notificationsMuted = config.disableNotifications
         self.discoveryEngine = discoveryEngine ?? DiscoveryEngine(controlDir: config.sshControlDir)
@@ -276,27 +296,64 @@ public final class AppState {
         axonSnapshots = nextAxon
         axonWindowsByKey = windows
         rebuildMergedSnapshots()
+        updateChildHistory()
+    }
+
+    private func updateChildHistory() {
+        // Without a snapshot yet, every window would look closed.
+        guard !axonSnapshots.isEmpty else { return }
+        let items = axonSnapshots.flatMap(\.items)
+        let onlineHosts = Set(axonSnapshots.filter(\.online).map { canonicalHostID(for: $0.host.id) })
+        var next = childHistory
+        let isWorthSaving = next.update(
+            items: items,
+            openers: Self.openers(of: items),
+            edges: dispatchEdges,
+            isOnline: { onlineHosts.contains(self.canonicalHostID(for: String($0.prefix { $0 != ":" }))) }
+        )
+        if next != childHistory { childHistory = next }
+        if isWorthSaving { childHistory.save() }
     }
 
     public func applyAxonDispatches(_ edges: [AxonDispatchEdge]) {
         dispatchEdges = edges
+        updateChildHistory()
         onDispatchesUpdated?(edges)
     }
 
     /// Lists the children of `key` below it, or folds them again. Returns false when it has none.
     @discardableResult
     public func toggleChildren(of key: String) -> Bool {
-        if expandedParentKeys.remove(key) != nil { return true }
-        guard snapshots.contains(where: { $0.items.contains { $0.parentKey == key } }) else { return false }
-        expandedParentKeys.insert(key)
+        if childHistory.expanded.remove(key) == nil {
+            guard projection.childSummaries[key] != nil else { return false }
+            childHistory.expanded.insert(key)
+        }
+        childHistory.save()
         return true
+    }
+
+    /// Which agent opened each agent. A shell in between is skipped, because shells are not listed as children.
+    static func openers(of items: [AgentItem]) -> [String: String] {
+        let byKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var result: [String: String] = [:]
+        for item in items where item.provider.isAgent {
+            guard var parent = item.parentKey else { continue }
+            var seen: Set<String> = [item.key]
+            while seen.insert(parent).inserted, let shell = byKey[parent], !shell.provider.isAgent, let next = shell.parentKey {
+                parent = next
+            }
+            if parent != item.key { result[item.key] = parent }
+        }
+        return result
     }
 
     /// Children to list below each expanded parent that is in `listed`. A child has one place only,
     /// also when parents form a cycle.
-    static func nestedChildren(of listed: [AgentItem], candidates: [AgentItem], expanded: Set<String>) -> [String: [AgentItem]] {
+    static func nestedChildren(
+        of listed: [AgentItem], candidates: [AgentItem], parents: [String: String], expanded: Set<String>
+    ) -> [String: [AgentItem]] {
         guard !expanded.isEmpty else { return [:] }
-        let byParent = Dictionary(grouping: candidates.filter { $0.parentKey != nil }, by: { $0.parentKey ?? "" })
+        let byParent = Dictionary(grouping: candidates.filter { parents[$0.key] != nil }, by: { parents[$0.key] ?? "" })
         let listedKeys = Set(listed.map(\.key))
         var placed = Set<String>()
         var result: [String: [AgentItem]] = [:]
@@ -309,7 +366,7 @@ public final class AppState {
         }
         // Items that may end up below a listed parent wait until that parent had its turn.
         let waits: (AgentItem) -> Bool = { item in
-            guard let parent = item.parentKey else { return false }
+            guard let parent = parents[item.key] else { return false }
             return expanded.contains(parent) && listedKeys.contains(parent)
         }
         for item in listed where !waits(item) { place(item.key) }
@@ -317,13 +374,14 @@ public final class AppState {
         return result
     }
 
-    public static func buildChildSummaries(from items: [AgentItem]) -> [String: ChildAgentSummary] {
-        var childrenByParent: [String: [AgentItem]] = [:]
-        for item in items where item.isSpawnedChildAgent {
-            guard let parent = item.parentPaneKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !parent.isEmpty,
-                  parent != item.key
-            else { continue }
+    /// Counts the agents that work for each agent, children of children included.
+    public static func buildChildSummaries(
+        from items: [AgentItem], parents: [String: String]? = nil, closed: [String: [ProjectedItem]] = [:]
+    ) -> [String: ChildAgentSummary] {
+        let parents = parents ?? openers(of: items)
+        var childrenByParent = closed.mapValues { $0.map(\.item) }
+        for item in items {
+            guard let parent = parents[item.key] else { continue }
             childrenByParent[parent, default: []].append(item)
         }
         guard !childrenByParent.isEmpty else { return [:] }
@@ -333,7 +391,7 @@ public final class AppState {
 
         for parentKey in childrenByParent.keys {
             var visited = Set<String>([parentKey])
-            var queue: [AgentItem] = childrenByParent[parentKey] ?? []
+            var queue = childrenByParent[parentKey] ?? []
             var total = 0
             var running = 0
             var waiting = 0
@@ -633,6 +691,20 @@ public final class AppState {
 
     // MARK: - Projection
 
+    /// Children whose window is gone, by parent, latest first.
+    private func closedChildren() -> [String: [ProjectedItem]] {
+        var rows: [(end: Date, row: ProjectedItem)] = []
+        for record in childHistory.records.values {
+            guard record.closedAt != nil, let end = record.endedAt else { continue }
+            let item = record.closedItem
+            let (isHidden, reason) = hiddenStore.isItemHidden(item)
+            if isHidden && !peekHidden { continue }
+            rows.append((end, ProjectedItem(item: item, hiddenReason: reason, depth: 1, listedUnder: record.parent, record: record)))
+        }
+        rows.sort { $0.end == $1.end ? $0.row.id < $1.row.id : $0.end > $1.end }
+        return Dictionary(grouping: rows.map(\.row), by: { $0.listedUnder ?? "" })
+    }
+
     public var projection: SidebarProjection {
         var allItems: [AgentItem] = []
         for snapshot in snapshots {
@@ -650,7 +722,13 @@ public final class AppState {
             uniquingKeysWith: { first, _ in first }
         )
 
-        let childSummaries = Self.buildChildSummaries(from: allItems)
+        var parentKeys = Self.openers(of: allItems)
+        for item in allItems {
+            guard let record = childHistory.records[item.key], record.closedAt == nil else { continue }
+            parentKeys[item.key] = record.parent
+        }
+        let closedChildren = closedChildren()
+        let childSummaries = Self.buildChildSummaries(from: allItems, parents: parentKeys, closed: closedChildren)
 
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         decorated.reserveCapacity(allItems.count)
@@ -771,25 +849,50 @@ public final class AppState {
         // From here on, a child listed under its parent no longer has a row of its own.
         let nested: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
             of: decorated.map(\.item),
-            candidates: allItems.filter { item in
-                (item.provider.isAgent || showBareShells) && (peekHidden || !hiddenStore.isItemHidden(item).hidden)
-            },
+            candidates: allItems.filter { peekHidden || !hiddenStore.isItemHidden($0).hidden },
+            parents: parentKeys,
             expanded: expandedParentKeys
         )
         let nestedKeys = Set(nested.values.joined().map(\.key))
         let listedKeys = Set(decorated.map(\.item.key))
+        // A window that was dispatched to folds with the agent it works for. It keeps its own row when that
+        // agent has none, and in the lists of what needs attention.
+        var foldedKeys: Set<String> = []
+        if !isSearching, !showChildAgents, !peekHidden, ![.waiting, .unread, .attention].contains(filter) {
+            for key in listedKeys {
+                var seen: Set<String> = [key]
+                var current = key
+                while let up = parentKeys[current], seen.insert(up).inserted {
+                    if listedKeys.contains(up) {
+                        foldedKeys.insert(key)
+                        break
+                    }
+                    current = up
+                }
+            }
+        }
+        hiddenChildCount += foldedKeys.subtracting(nestedKeys).count
         hiddenChildCount = max(0, hiddenChildCount - nestedKeys.subtracting(listedKeys).count)
-        decorated.removeAll { nestedKeys.contains($0.item.key) }
+        decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
         func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
-            [parent] + (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in
+            let opened = (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in
                 let reason = hiddenStore.isItemHidden(child).reason
                 return withChildren(ProjectedItem(
                     item: child,
                     hiddenReason: reason,
                     isPinned: isPinned(child),
                     isUnread: isUnreadEntry((child, reason)),
-                    depth: parent.depth + 1
+                    depth: parent.depth + 1,
+                    listedUnder: parent.item.key,
+                    record: childHistory.records[child.key]
                 ), leavingOut: skipped)
+            }
+            guard !isSearching, expandedParentKeys.contains(parent.item.key) else { return [parent] + opened }
+            return [parent] + opened + (closedChildren[parent.item.key] ?? []).map {
+                ProjectedItem(
+                    item: $0.item, hiddenReason: $0.hiddenReason, depth: parent.depth + 1,
+                    listedUnder: $0.listedUnder, record: $0.record
+                )
             }
         }
         // A pinned child already has its own row in that section, with its own children below it.
@@ -834,7 +937,8 @@ public final class AppState {
                 hasWaitingUnread: hasWaitingUnread,
                 hiddenItemCount: hiddenItemCount,
                 childSummaries: childSummaries,
-                hiddenChildCount: hiddenChildCount
+                hiddenChildCount: hiddenChildCount,
+                parentKeys: parentKeys
             )
         }
 
@@ -987,7 +1091,8 @@ public final class AppState {
             hasWaitingUnread: hasWaitingUnread,
             hiddenItemCount: hiddenItemCount,
             childSummaries: childSummaries,
-            hiddenChildCount: hiddenChildCount
+            hiddenChildCount: hiddenChildCount,
+            parentKeys: parentKeys
         )
     }
 
