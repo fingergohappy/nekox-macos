@@ -496,6 +496,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var hookState: String
     public var hookStateTS: Int64
     public var hookMsg: String
+    public var bgStopTS: Int64
     public var backendKind: PaneBackendKind
     public var windowID: String
     public var sessionID: String
@@ -524,6 +525,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         hookState: String = "",
         hookStateTS: Int64 = 0,
         hookMsg: String = "",
+        bgStopTS: Int64 = 0,
         backendKind: PaneBackendKind = .tmux,
         windowID: String = "",
         sessionID: String = "",
@@ -551,6 +553,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         self.hookState = hookState
         self.hookStateTS = hookStateTS
         self.hookMsg = hookMsg
+        self.bgStopTS = bgStopTS
         self.backendKind = backendKind
         self.windowID = windowID
         self.sessionID = sessionID

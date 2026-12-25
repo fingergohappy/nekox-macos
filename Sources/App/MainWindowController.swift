@@ -538,6 +538,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusSidebar()
         activeFocusRouter?.start()
         notificationManager.start()
+        syncInstalledHookScriptsIfNeeded()
         desktopPresenceReporter.configure(
             enabled: appState.config.muteMobilePushWhenDesktopActive,
             idleThresholdSec: appState.config.desktopIdleThresholdSec,
@@ -547,6 +548,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         desktopPresenceReporter.start()
         if startPolling {
             appState.startPollingLoop()
+        }
+    }
+
+    private func syncInstalledHookScriptsIfNeeded() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let hosts = appState.config.hosts.filter { !$0.local && !$0.ssh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let controlDir = appState.config.sshControlDir
+        let updateScript = DiscoveryScripts.buildUpdateInstalledHookScript()
+        Task.detached(priority: .utility) {
+            _ = DiscoveryScripts.syncLocalHookScriptIfInstalled()
+            let runner = ShellRunner()
+            for host in hosts {
+                _ = try? await runner.runScript(
+                    host: host,
+                    controlDir: controlDir,
+                    script: updateScript,
+                    timeout: 5.0
+                )
+            }
         }
     }
 

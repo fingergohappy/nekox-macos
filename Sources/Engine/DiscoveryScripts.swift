@@ -19,6 +19,9 @@ public enum DiscoveryScripts: Sendable {
     public static let markerPaneInfo = "===NX_PANE_INFO==="
     public static let markerPS = "===NX_PS==="
     public static let paneFieldSep = "<|NX|>"
+    public static let hookScriptVersion = 2
+    public static let hookScriptMarker = "# nekox lifecycle hook:"
+    public static let hookScriptVersionHeader = "# nekox-hook-version: \(hookScriptVersion)"
 
     /// Validates tmux pane IDs (e.g. `%42`) to prevent injection into tmux target syntax.
     public static func isValidPaneID(_ paneID: String) -> Bool {
@@ -91,6 +94,177 @@ public enum DiscoveryScripts: Sendable {
         return "_nx_\(sanitizeSessionComponent(deckID))_\(sanitizeSessionComponent(targetSession))_\(hash)"
     }
 
+    /// Zero-dependency POSIX sh lifecycle hook script installed as `~/.local/bin/nekox-hook`.
+    /// Updates tmux pane user options (`@nx_state`, `@nx_state_ts`, `@nx_state_msg`, `@nx_bg_stop_ts`)
+    /// for `$TMUX_PANE` and always prints `{}` and exits 0 so agents are never blocked.
+    public static func buildHookScript() -> String {
+        #"""
+        #!/bin/sh
+        # nekox lifecycle hook: writes @nx_state / @nx_state_ts / @nx_state_msg / @nx_bg_stop_ts on $TMUX_PANE.
+        # nekox-hook-version: \#(hookScriptVersion)
+        # Always drains stdin, outputs {}, and exits 0 so agents are never blocked.
+
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        export PATH
+
+        finish() {
+          printf '{}\n'
+          exit 0
+        }
+
+        is_fully_idle_false() {
+          printf '%s' "$1" | awk '
+            { buf = buf $0 }
+            END {
+              gsub(/\\\\/, "", buf)
+              gsub(/\\"/, "", buf)
+              if (buf ~ /"fullyIdle"[[:space:]]*:[[:space:]]*false([[:space:]]*[,}])/) exit 0
+              exit 1
+            }
+          '
+        }
+
+        PROVIDER=""
+        STATE=""
+        MSG=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --provider) PROVIDER="${2:-}"; shift 2 2>/dev/null || shift ;;
+            --state) STATE="${2:-}"; shift 2 2>/dev/null || shift ;;
+            --msg) MSG="${2:-}"; shift 2 2>/dev/null || shift ;;
+            *) shift ;;
+          esac
+        done
+
+        RAW="$(cat 2>/dev/null || true)"
+
+        case "$STATE" in
+          tool)
+            case "$RAW" in
+              *'"AskUserQuestion"'*|*'"ask_question"'*)
+                STATE="waiting"
+                [ -n "$MSG" ] || MSG="等待回答"
+                ;;
+              *)
+                STATE="running"
+                ;;
+            esac
+            ;;
+          notify)
+            case "$RAW" in
+              *'"idle_prompt"'*)
+                STATE="idle"
+                ;;
+              *)
+                STATE="waiting"
+                [ -n "$MSG" ] || MSG="等待确认"
+                ;;
+            esac
+            ;;
+        esac
+
+        if [ -n "$MSG" ]; then
+          MSG="$(printf '%s' "$MSG" | tr '\r\n\t' '   ' | awk '{ gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print substr($0, 1, 80) }')"
+        fi
+
+        [ -n "${TMUX_PANE:-}" ] || finish
+        command -v tmux >/dev/null 2>&1 || finish
+        [ -n "$STATE" ] || finish
+
+        if [ "$STATE" = "clear" ]; then
+          tmux set-option -p -u -t "$TMUX_PANE" @nx_state >/dev/null 2>&1 || true
+          tmux set-option -p -u -t "$TMUX_PANE" @nx_state_ts >/dev/null 2>&1 || true
+          tmux set-option -p -u -t "$TMUX_PANE" @nx_state_msg >/dev/null 2>&1 || true
+          tmux set-option -p -u -t "$TMUX_PANE" @nx_bg_stop_ts >/dev/null 2>&1 || true
+          tmux set-option -p -u -t "$TMUX_PANE" @ad_state >/dev/null 2>&1 || true
+          tmux set-option -p -u -t "$TMUX_PANE" @ad_state_ts >/dev/null 2>&1 || true
+          tmux set-option -p -u -t "$TMUX_PANE" @ad_state_msg >/dev/null 2>&1 || true
+          finish
+        fi
+
+        TS="$(date +%s 2>/dev/null || printf '0')"
+        BG_STOP_TS=""
+        if [ "$PROVIDER" = "agy" ] && [ "$STATE" = "idle" ] && is_fully_idle_false "$RAW" 2>/dev/null; then
+          STATE="running"
+          BG_STOP_TS="$TS"
+        fi
+
+        tmux set-option -p -t "$TMUX_PANE" @nx_state "$STATE" >/dev/null 2>&1 || true
+        tmux set-option -p -t "$TMUX_PANE" @nx_state_ts "$TS" >/dev/null 2>&1 || true
+        if [ -n "$BG_STOP_TS" ]; then
+          tmux set-option -p -t "$TMUX_PANE" @nx_bg_stop_ts "$BG_STOP_TS" >/dev/null 2>&1 || true
+        else
+          tmux set-option -p -u -t "$TMUX_PANE" @nx_bg_stop_ts >/dev/null 2>&1 || true
+        fi
+        if [ -n "$MSG" ]; then
+          tmux set-option -p -t "$TMUX_PANE" @nx_state_msg "$MSG" >/dev/null 2>&1 || true
+        else
+          tmux set-option -p -u -t "$TMUX_PANE" @nx_state_msg >/dev/null 2>&1 || true
+        fi
+
+        finish
+
+        """#
+    }
+
+    /// Updates `<homeDirectory>/.local/bin/nekox-hook` atomically only if it already exists as a
+    /// regular file carrying Nekox's hook marker and differs from the bundled script.
+    @discardableResult
+    public static func syncLocalHookScriptIfInstalled(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let fm = FileManager.default
+        let binDir = homeDirectory.appendingPathComponent(".local/bin", isDirectory: true)
+        let targetURL = binDir.appendingPathComponent("nekox-hook", isDirectory: false)
+
+        guard let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
+              let fileType = attrs[.type] as? FileAttributeType,
+              fileType == .typeRegular
+        else {
+            return false
+        }
+        guard let existingData = try? Data(contentsOf: targetURL),
+              let existing = String(data: existingData, encoding: .utf8),
+              existing.contains(hookScriptMarker)
+        else {
+            return false
+        }
+        let desired = buildHookScript()
+        guard existing != desired else {
+            return false
+        }
+
+        let tmpURL = binDir.appendingPathComponent(".nekox-hook.tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)")
+        do {
+            try Data(desired.utf8).write(to: tmpURL, options: [.atomic])
+            try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: tmpURL.path)
+            _ = try fm.replaceItemAt(targetURL, withItemAt: tmpURL)
+            try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: targetURL.path)
+            return true
+        } catch {
+            try? fm.removeItem(at: tmpURL)
+            return false
+        }
+    }
+
+    /// POSIX sh script for remote SSH hosts that atomically updates `$HOME/.local/bin/nekox-hook`
+    /// only if it already exists as a regular file containing Nekox's hook marker and is outdated.
+    public static func buildUpdateInstalledHookScript() -> String {
+        let desired = buildHookScript()
+        let marker = "__NEKOX_HOOK_EOF__"
+        return """
+        TARGET="$HOME/.local/bin/nekox-hook"
+        [ -f "$TARGET" ] && [ ! -L "$TARGET" ] || exit 0
+        grep -qF \(ShellRunner.shellQuote(hookScriptMarker)) "$TARGET" 2>/dev/null || exit 0
+        grep -qF \(ShellRunner.shellQuote(hookScriptVersionHeader)) "$TARGET" 2>/dev/null && exit 0
+        TMP="$HOME/.local/bin/.nekox-hook.tmp.$$"
+        cat <<'\(marker)' > "$TMP" || { rm -f "$TMP"; exit 0; }
+        \(desired)\(marker)
+        chmod 755 "$TMP" 2>/dev/null && mv -f "$TMP" "$TARGET" 2>/dev/null || rm -f "$TMP"
+        exit 0
+        """
+    }
+
     /// Single-round-trip zero-capture-pane discovery script using `<|NX|>` delimiters.
     public static func buildCollectScript(tmuxBin: String = NekoxConfig.defaultTmuxBin) -> String {
         let tb = ShellRunner.shellQuote(tmuxBin)
@@ -109,6 +283,7 @@ public enum DiscoveryScripts: Sendable {
             "#{@nx_state_ts}",
             "#{@nx_state_msg}",
             "#{@axon_pane}",
+            "#{@nx_bg_stop_ts}",
         ].joined(separator: paneFieldSep)
         let fmtQ = ShellRunner.shellQuote(paneFmt)
 

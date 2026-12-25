@@ -55,6 +55,8 @@ final class DiscoveryScriptsTests: XCTestCase {
         try checkPOSIXSyntax(DiscoveryScripts.buildSwitchClientScript(deckID: "deck1", oldTarget: target, newTarget: target2), name: "buildSwitchClientScript")
         try checkPOSIXSyntax(DiscoveryScripts.buildDetachViewScript(deckID: "deck1", target: target), name: "buildDetachViewScript")
         try checkPOSIXSyntax(DiscoveryScripts.buildRefreshClientScript(deckID: "deck1", target: target), name: "buildRefreshClientScript")
+        try checkPOSIXSyntax(DiscoveryScripts.buildHookScript(), name: "buildHookScript")
+        try checkPOSIXSyntax(DiscoveryScripts.buildUpdateInstalledHookScript(), name: "buildUpdateInstalledHookScript")
     }
 
     func testCollectScriptUsesZeroCapturePaneAndHookOptions() {
@@ -339,5 +341,144 @@ final class DiscoveryScriptsTests: XCTestCase {
         XCTAssertTrue(destroyed, "view sessions must auto-destroy after client detaches")
         XCTAssertEqual(runTmux(["has-session", "-t", "=work"]).status, 0)
         XCTAssertEqual(runTmux(["has-session", "-t", "=other"]).status, 0)
+    }
+
+    func testHookScriptHandlesAgyFullyIdleAndAlwaysExitsZero() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("nekox-hook-test-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let hookURL = tempDir.appendingPathComponent("nekox-hook")
+        try Data(DiscoveryScripts.buildHookScript().utf8).write(to: hookURL)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: hookURL.path)
+
+        let logURL = tempDir.appendingPathComponent("tmux.log")
+        let mockTmuxURL = tempDir.appendingPathComponent("tmux")
+        let mockTmux = """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> \(ShellRunner.shellQuote(logURL.path))
+        exit 0
+        """
+        try Data(mockTmux.utf8).write(to: mockTmuxURL)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: mockTmuxURL.path)
+
+        func runHook(args: [String], stdin: String) throws -> (exitCode: Int32, stdout: String, tmuxCalls: String) {
+            try? fm.removeItem(at: logURL)
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+            proc.arguments = [hookURL.path] + args
+            proc.environment = [
+                "HOME": tempDir.path,
+                "PATH": "\(tempDir.path):/usr/bin:/bin",
+                "TMUX_PANE": "%7",
+            ]
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            proc.standardInput = inPipe
+            proc.standardOutput = outPipe
+            proc.standardError = Pipe()
+            try proc.run()
+            try inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
+            try inPipe.fileHandleForWriting.close()
+            proc.waitUntilExit()
+            let stdout = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let calls = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+            return (proc.terminationStatus, stdout, calls)
+        }
+
+        // Compact protojson: fullyIdle:false
+        let compactFalse = try runHook(args: ["--provider", "agy", "--state", "idle"], stdin: #"{"executionNum":0,"fullyIdle":false,"hookEventName":"Stop"}"#)
+        XCTAssertEqual(compactFalse.exitCode, 0)
+        XCTAssertEqual(compactFalse.stdout, "{}\n")
+        XCTAssertTrue(compactFalse.tmuxCalls.contains("@nx_state running"))
+        XCTAssertTrue(compactFalse.tmuxCalls.contains("@nx_bg_stop_ts "))
+        XCTAssertFalse(compactFalse.tmuxCalls.contains("@nx_state idle"))
+
+        // Spaced JSON: "fullyIdle": false
+        let spacedFalse = try runHook(args: ["--provider", "agy", "--state", "idle"], stdin: #"{"executionNum": 0, "fullyIdle": false, "hookEventName": "Stop"}"#)
+        XCTAssertEqual(spacedFalse.exitCode, 0)
+        XCTAssertEqual(spacedFalse.stdout, "{}\n")
+        XCTAssertTrue(spacedFalse.tmuxCalls.contains("@nx_state running"))
+        XCTAssertTrue(spacedFalse.tmuxCalls.contains("@nx_bg_stop_ts "))
+
+        // Trailing brace variant: {"fullyIdle":false}
+        let endFalse = try runHook(args: ["--provider", "agy", "--state", "idle"], stdin: #"{"fullyIdle":false}"#)
+        XCTAssertEqual(endFalse.exitCode, 0)
+        XCTAssertEqual(endFalse.stdout, "{}\n")
+        XCTAssertTrue(endFalse.tmuxCalls.contains("@nx_state running"))
+
+        // fullyIdle:true -> idle + unsets @nx_bg_stop_ts
+        let trueCase = try runHook(args: ["--provider", "agy", "--state", "idle"], stdin: #"{"executionNum":0,"fullyIdle":true,"hookEventName":"Stop"}"#)
+        XCTAssertEqual(trueCase.exitCode, 0)
+        XCTAssertEqual(trueCase.stdout, "{}\n")
+        XCTAssertTrue(trueCase.tmuxCalls.contains("@nx_state idle"))
+        XCTAssertTrue(trueCase.tmuxCalls.contains("-u -t %7 @nx_bg_stop_ts"))
+
+        // Missing field -> legacy behavior (idle)
+        let missingCase = try runHook(args: ["--provider", "agy", "--state", "idle"], stdin: "{}")
+        XCTAssertEqual(missingCase.exitCode, 0)
+        XCTAssertEqual(missingCase.stdout, "{}\n")
+        XCTAssertTrue(missingCase.tmuxCalls.contains("@nx_state idle"))
+        XCTAssertTrue(missingCase.tmuxCalls.contains("-u -t %7 @nx_bg_stop_ts"))
+
+        // Escaped text containing \"fullyIdle\":false while actual field is true -> must NOT falsely match
+        let spoofedText = #"{"lastUserInput":"\"fullyIdle\":false","fullyIdle":true}"#
+        let spoofedCase = try runHook(args: ["--provider", "agy", "--state", "idle"], stdin: spoofedText)
+        XCTAssertEqual(spoofedCase.exitCode, 0)
+        XCTAssertEqual(spoofedCase.stdout, "{}\n")
+        XCTAssertTrue(spoofedCase.tmuxCalls.contains("@nx_state idle"))
+
+        // Non-agy provider ignores fullyIdle:false
+        let claudeCase = try runHook(args: ["--provider", "claude", "--state", "idle"], stdin: #"{"fullyIdle":false}"#)
+        XCTAssertEqual(claudeCase.exitCode, 0)
+        XCTAssertEqual(claudeCase.stdout, "{}\n")
+        XCTAssertTrue(claudeCase.tmuxCalls.contains("@nx_state idle"))
+
+        // agy running clears @nx_bg_stop_ts
+        let runCase = try runHook(args: ["--provider", "agy", "--state", "running"], stdin: "{}")
+        XCTAssertEqual(runCase.exitCode, 0)
+        XCTAssertEqual(runCase.stdout, "{}\n")
+        XCTAssertTrue(runCase.tmuxCalls.contains("@nx_state running"))
+        XCTAssertTrue(runCase.tmuxCalls.contains("-u -t %7 @nx_bg_stop_ts"))
+
+        // clear unsets @nx_bg_stop_ts
+        let clearCase = try runHook(args: ["--provider", "agy", "--state", "clear"], stdin: "{}")
+        XCTAssertEqual(clearCase.exitCode, 0)
+        XCTAssertEqual(clearCase.stdout, "{}\n")
+        XCTAssertTrue(clearCase.tmuxCalls.contains("-u -t %7 @nx_bg_stop_ts"))
+    }
+
+    func testSyncLocalHookScriptUpdatesOnlyExistingNekoxHook() throws {
+        let fm = FileManager.default
+        let fakeHome = fm.temporaryDirectory.appendingPathComponent("nekox-sync-hook-\(UUID().uuidString)")
+        let binDir = fakeHome.appendingPathComponent(".local/bin", isDirectory: true)
+        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        let hookURL = binDir.appendingPathComponent("nekox-hook")
+
+        // 1. Missing file -> untouched, returns false.
+        XCTAssertFalse(DiscoveryScripts.syncLocalHookScriptIfInstalled(homeDirectory: fakeHome))
+        XCTAssertFalse(fm.fileExists(atPath: hookURL.path))
+
+        // 2. Custom non-nekox script -> untouched, returns false.
+        let custom = "#!/bin/sh\necho custom\n"
+        try Data(custom.utf8).write(to: hookURL)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: hookURL.path)
+        XCTAssertFalse(DiscoveryScripts.syncLocalHookScriptIfInstalled(homeDirectory: fakeHome))
+        XCTAssertEqual(try String(contentsOf: hookURL, encoding: .utf8), custom)
+
+        // 3. Old nekox hook -> updated with 0755, returns true; second run returns false.
+        let legacy = "#!/bin/sh\n# nekox lifecycle hook: old version\nprintf '{}\\n'\n"
+        try Data(legacy.utf8).write(to: hookURL)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: hookURL.path)
+        XCTAssertTrue(DiscoveryScripts.syncLocalHookScriptIfInstalled(homeDirectory: fakeHome))
+        let updated = try String(contentsOf: hookURL, encoding: .utf8)
+        XCTAssertEqual(updated, DiscoveryScripts.buildHookScript())
+        let attrs = try fm.attributesOfItem(atPath: hookURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(perms & 0o777, 0o755)
+        XCTAssertFalse(DiscoveryScripts.syncLocalHookScriptIfInstalled(homeDirectory: fakeHome))
     }
 }

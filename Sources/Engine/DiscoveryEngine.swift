@@ -41,6 +41,7 @@ public enum DiscoveryError: Error, LocalizedError, Sendable, Equatable {
 }
 
 public actor DiscoveryEngine {
+    public static let backgroundStopFallbackSeconds: TimeInterval = 600
     private static let commBaseScore = 0.95
     private static let argsBaseScore = 0.92
     private static let depthPenalty = 0.05
@@ -177,7 +178,7 @@ public actor DiscoveryEngine {
         var panes: [PaneInfo] = []
         var seenPaneIDs = Set<String>()
         for line in paneLines {
-            let cols = splitMax(line, separator: DiscoveryScripts.paneFieldSep, maxParts: 14)
+            let cols = splitMax(line, separator: DiscoveryScripts.paneFieldSep, maxParts: 15)
             guard cols.count >= 9 else { continue }
             let paneID = cols[0].trimmingCharacters(in: .whitespacesAndNewlines)
             let session = cols[1]
@@ -195,6 +196,7 @@ public actor DiscoveryEngine {
             let hookTS = cols.count >= 12 ? (Int64(cols[11].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) : 0
             let hookMsg = cols.count >= 13 ? cols[12].trimmingCharacters(in: .whitespacesAndNewlines) : ""
             let wrappedAxonKey = cols.count >= 14 ? cols[13].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let bgStopTS = cols.count >= 15 ? (Int64(cols[14].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) : 0
 
             panes.append(PaneInfo(
                 hostID: host.id,
@@ -217,6 +219,7 @@ public actor DiscoveryEngine {
                 hookState: hookState,
                 hookStateTS: hookTS,
                 hookMsg: hookMsg,
+                bgStopTS: bgStopTS,
                 wrappedAxonKey: wrappedAxonKey
             ))
         }
@@ -379,7 +382,7 @@ public actor DiscoveryEngine {
         host: HostConfig,
         raw: String,
         activeKey: String = "",
-        now _: Date = Date()
+        now: Date = Date()
     ) -> [AgentItem] {
         let (panes, tree) = Self.parseHostOutput(host: host, raw: raw)
         var items: [AgentItem] = []
@@ -397,6 +400,13 @@ public actor DiscoveryEngine {
                 tracked.dismissedWaitingHookTS = nil
             }
             var state = rawHookState
+            if provider.isAgent,
+               rawHookState == .running,
+               pane.bgStopTS > 0,
+               now.timeIntervalSince1970 - Double(pane.bgStopTS) >= Self.backgroundStopFallbackSeconds
+            {
+                state = .idle
+            }
             if state == .waiting && tracked.dismissedWaitingHookTS == pane.hookStateTS {
                 state = .idle
             }

@@ -176,6 +176,67 @@ final class DiscoveryParserTests: XCTestCase {
         XCTAssertEqual(fmt2.primary, "nvim")
         XCTAssertEqual(fmt2.contextSuffix, "")
     }
+
+    func testAgyBackgroundStopSuppressesPrematureDoneAndFallsBackAfterTenMinutes() async {
+        let engine = DiscoveryEngine(controlDir: "/tmp")
+        let host = HostConfig(id: "local", label: "mini", local: true)
+        let sep = DiscoveryScripts.paneFieldSep
+
+        func makeRaw(state: String, ts: String, bgStopTS: String) -> String {
+            [
+                DiscoveryScripts.markerPanes,
+                ["%1", "work", "1", "agy", "0", "100", "/dev/ttys001", "agy", "/tmp/demo", "", state, ts, "", "", bgStopTS].joined(separator: sep),
+                DiscoveryScripts.markerPS,
+                "100 1 Ss ttys001 -zsh",
+                "101 100 S+ ttys001 agy",
+            ].joined(separator: "\n")
+        }
+
+        // Case 1: running -> Stop(fullyIdle:false) -> stays running -> final Stop(fullyIdle:true) -> done once.
+        var evaluator = NotificationEvaluator()
+        let t0 = await engine.buildItems(host: host, raw: makeRaw(state: "running", ts: "1000", bgStopTS: ""), now: Date(timeIntervalSince1970: 1000))
+        evaluator.prime(items: t0)
+        XCTAssertEqual(t0[0].state, .running)
+
+        let t1 = await engine.buildItems(host: host, raw: makeRaw(state: "running", ts: "1005", bgStopTS: "1005"), now: Date(timeIntervalSince1970: 1010))
+        XCTAssertEqual(t1[0].state, .running, "agy Stop with fullyIdle=false must keep pane running before 10m")
+        XCTAssertEqual(t1[0].pane.bgStopTS, 1005)
+        XCTAssertTrue(evaluator.evaluate(items: t1, isMuted: false, activeKey: nil, isAppActive: false).isEmpty)
+
+        let t2 = await engine.buildItems(host: host, raw: makeRaw(state: "idle", ts: "1040", bgStopTS: ""), now: Date(timeIntervalSince1970: 1040))
+        XCTAssertEqual(t2[0].state, .done)
+        XCTAssertTrue(t2[0].unreadDone)
+        let e2 = evaluator.evaluate(items: t2, isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertEqual(e2.count, 1)
+        XCTAssertEqual(e2[0].reason, .unreadDone)
+
+        // Case 2: background service stays up -> after 10 minutes (600s) emits done exactly once.
+        let engine2 = DiscoveryEngine(controlDir: "/tmp")
+        var eval2 = NotificationEvaluator()
+        let d0 = await engine2.buildItems(host: host, raw: makeRaw(state: "running", ts: "2000", bgStopTS: "2000"), now: Date(timeIntervalSince1970: 2000))
+        eval2.prime(items: d0)
+        XCTAssertEqual(d0[0].state, .running)
+
+        let d599 = await engine2.buildItems(host: host, raw: makeRaw(state: "running", ts: "2000", bgStopTS: "2000"), now: Date(timeIntervalSince1970: 2599))
+        XCTAssertEqual(d599[0].state, .running)
+        XCTAssertTrue(eval2.evaluate(items: d599, isMuted: false, activeKey: nil, isAppActive: false).isEmpty)
+
+        let d600 = await engine2.buildItems(host: host, raw: makeRaw(state: "running", ts: "2000", bgStopTS: "2000"), now: Date(timeIntervalSince1970: 2600))
+        XCTAssertEqual(d600[0].state, .done)
+        XCTAssertTrue(d600[0].unreadDone)
+        let ed600 = eval2.evaluate(items: d600, isMuted: false, activeKey: nil, isAppActive: false)
+        XCTAssertEqual(ed600.count, 1)
+        XCTAssertEqual(ed600[0].reason, .unreadDone)
+
+        let d610 = await engine2.buildItems(host: host, raw: makeRaw(state: "running", ts: "2000", bgStopTS: "2000"), now: Date(timeIntervalSince1970: 2610))
+        XCTAssertEqual(d610[0].state, .done)
+        XCTAssertTrue(eval2.evaluate(items: d610, isMuted: false, activeKey: nil, isAppActive: false).isEmpty)
+
+        await engine2.markRead(key: d610[0].key)
+        let d620 = await engine2.buildItems(host: host, raw: makeRaw(state: "running", ts: "2000", bgStopTS: "2000"), now: Date(timeIntervalSince1970: 2620))
+        XCTAssertEqual(d620[0].state, .idle)
+        XCTAssertTrue(eval2.evaluate(items: d620, isMuted: false, activeKey: nil, isAppActive: false).isEmpty)
+    }
 }
 
 private struct StubScriptRunner: ScriptRunning {
