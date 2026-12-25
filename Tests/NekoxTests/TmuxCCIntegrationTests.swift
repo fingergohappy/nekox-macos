@@ -1299,8 +1299,19 @@ final class TmuxCCIntegrationTests: XCTestCase {
             ccSessionManager: manager,
             hostConfigProvider: { _ in host }
         )
-        let pool = TabSurfacePool(slotFactory: factory)
-        defer { pool.terminateAll() }
+        var config = NekoxConfig.defaults()
+        config.hosts = [host]
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        config.axonSocketPath = ""
+        config.axonURL = ""
+        let wc = MainWindowController(
+            config: config,
+            hiddenStore: HiddenStore(fileURL: nil),
+            slotFactoryOverride: factory
+        )
+        defer { wc.shutdown() }
+        let pool = wc.tabPool
 
         let item = AgentItem(
             key: "local:\(panesBefore[0])",
@@ -1317,8 +1328,8 @@ final class TmuxCCIntegrationTests: XCTestCase {
         XCTAssertEqual(tmuxTab.paneCount, 2)
 
         // 1. Remote multi-split tmux tab -> closes viewer tab, both live tmux panes survive!
-        let tmuxAction = MainWindowController.closeFocusedTabOrPane(in: pool)
-        XCTAssertEqual(tmuxAction, .closeRemoteViewerTab(tmuxTab.id))
+        XCTAssertEqual(MainWindowController.closeFocusedBehavior(for: tmuxTab), .closeRemoteViewerTab(tmuxTab.id))
+        wc.closeFocusedPaneOrTab()
         XCTAssertTrue(pool.tabs.isEmpty)
         try? await Task.sleep(for: .milliseconds(200))
         let panesAfter = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r11:w1", "-F", "#{pane_id}"])
@@ -1339,16 +1350,16 @@ final class TmuxCCIntegrationTests: XCTestCase {
             focusedPaneID: "p1"
         )
         axonTab.tmuxPaneSlots = [:]
-        let axonAction = MainWindowController.closeFocusedTabOrPane(in: pool)
-        XCTAssertEqual(axonAction, .closeRemoteViewerTab(axonTab.id))
+        XCTAssertEqual(MainWindowController.closeFocusedBehavior(for: axonTab), .closeRemoteViewerTab(axonTab.id))
+        wc.closeFocusedPaneOrTab()
         XCTAssertTrue(pool.tabs.isEmpty)
 
         // 3. Local 2-pane split tab -> closes only focused local pane, 1 remains.
         let localTab = pool.newLocalTab()
         _ = pool.splitFocusedLocal(axis: .horizontal)
         XCTAssertEqual(localTab.paneCount, 2)
-        let localAction = MainWindowController.closeFocusedTabOrPane(in: pool)
-        XCTAssertEqual(localAction, .closeLocalPaneOrTab)
+        XCTAssertEqual(MainWindowController.closeFocusedBehavior(for: localTab), .closeLocalPaneOrTab)
+        wc.closeFocusedPaneOrTab()
         XCTAssertEqual(localTab.paneCount, 1)
 
         // 4. Composite mixed tab -> undocks only focused pane.
@@ -1361,8 +1372,8 @@ final class TmuxCCIntegrationTests: XCTestCase {
         )
         _ = pool.dockPane(item: remoteOverlay, position: .right, in: localTab.id)
         XCTAssertTrue(localTab.isDockedComposite)
-        let compAction = MainWindowController.closeFocusedTabOrPane(in: pool)
-        XCTAssertEqual(compAction, .undockCompositeFocusedPane)
+        XCTAssertEqual(MainWindowController.closeFocusedBehavior(for: localTab), .undockCompositeFocusedPane)
+        wc.closeFocusedPaneOrTab()
         XCTAssertFalse(localTab.isDockedComposite)
         XCTAssertEqual(localTab.paneCount, 1)
     }

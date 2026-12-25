@@ -129,7 +129,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public init(
         config: NekoxConfig = .defaults(),
         hiddenStore: HiddenStore = HiddenStore(),
-        configLoadError: String? = nil
+        configLoadError: String? = nil,
+        slotFactoryOverride: (any TabSurfaceSlotFactory)? = nil
     ) {
         self.configLoadError = configLoadError
         let savedWidth = UserDefaults.standard.object(forKey: Self.sidebarWidthDefaultsKey) as? Double
@@ -174,7 +175,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         )
         let pool = TabSurfacePool(
-            slotFactory: slotFactory,
+            slotFactory: slotFactoryOverride ?? slotFactory,
             maxCommittedTmuxSurfaces: 12,
             maxPreviewSlots: 6
         )
@@ -936,23 +937,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return .closeRemoteViewerTab(tab.id)
         }
         return .closeLocalPaneOrTab
-    }
-
-    @discardableResult
-    public static func closeFocusedTabOrPane(in tabPool: TabSurfacePool) -> CloseTabOrPaneBehavior? {
-        guard let tab = tabPool.activeTab else { return nil }
-        let behavior = closeFocusedBehavior(for: tab)
-        switch behavior {
-        case .undockCompositeFocusedPane:
-            if let focusedID = tab.dockedSplitTree?.focusedPaneID {
-                tabPool.undockPane(paneID: focusedID, in: tab.id)
-            }
-        case let .closeRemoteViewerTab(tabID):
-            tabPool.closeTab(id: tabID)
-        case .closeLocalPaneOrTab:
-            tabPool.closeFocusedPaneOrTab()
-        }
-        return behavior
     }
 
     public func closeFocusedPaneOrTab() {
