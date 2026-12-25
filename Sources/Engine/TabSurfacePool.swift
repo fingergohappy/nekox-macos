@@ -356,12 +356,23 @@ public final class TabSurfacePool {
 
     @discardableResult
     public func preview(item: AgentItem) -> ManagedTab {
+        // A merged tab can hold the pane next to others. Show the tab with the focus on that pane.
+        for tab in tabs where tab.isDockedComposite {
+            guard let slotID = tab.dockedSplitTree?.paneIDs.first(where: {
+                (tab.dockedSlots[$0] as? any TmuxSlotHandle)?.target.key == item.key
+            }) else { continue }
+            focusDockedPane(paneID: slotID, in: tab.id)
+            activateTab(id: tab.id)
+            return tab
+        }
+
         // Avoid duplicating a pane (or sibling pane inside the same split window) already pinned in a committed tab.
         if let existingCommitted = tabs.first(where: { $0.kind == .committedTmux && $0.itemKey == item.key }) {
             existingCommitted.item = item
             existingCommitted.title = Self.displayTitle(for: item)
             existingCommitted.tmuxSlot?.updateMetadata(from: item)
             activateTab(id: existingCommitted.id)
+            focusTmuxPane(paneID: item.pane.paneID, in: existingCommitted.id)
             return existingCommitted
         }
         if let existingSplitCommitted = tabs.first(where: {
@@ -435,7 +446,9 @@ public final class TabSurfacePool {
                     wireControlModeLayoutTracking(ccSlot, in: previewTab)
                 }
                 previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
-                previewSwitchTasks[pKey] = Task { @MainActor [weak existingHostSlot] in
+                previewSwitchTasks[pKey] = Task { @MainActor [weak existingHostSlot, weak previewTab] in
+                    // The user can be back at the first pane, or further on, before this starts.
+                    guard !Task.isCancelled, previewTab?.itemKey == item.key else { return }
                     await existingHostSlot?.switchTarget(to: item)
                 }
             } else {

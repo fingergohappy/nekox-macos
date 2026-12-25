@@ -5032,6 +5032,13 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertFalse(slot.isInCopyMode)
         XCTAssertTrue((window.firstResponder as? NSView)?.isDescendant(of: slot.terminalView) == true)
 
+        // Another pane in the same terminal ends it too, and the keys go to that pane.
+        slot.beginCopyMode(ansi: "one two") { palette }
+        XCTAssertTrue(window.firstResponder === slot.copyModeView)
+        await slot.switchTarget(to: makeTestAxonItem(hostID: "alpha", paneID: "p-next", windowID: "w-next"))
+        XCTAssertFalse(slot.isInCopyMode)
+        XCTAssertTrue((window.firstResponder as? NSView)?.isDescendant(of: slot.terminalView) == true)
+
         slot.beginCopyMode(ansi: "one two") { palette }
         XCTAssertTrue(slot.isInCopyMode)
         slot.terminate()

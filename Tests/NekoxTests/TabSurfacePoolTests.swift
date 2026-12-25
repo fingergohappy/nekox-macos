@@ -559,6 +559,13 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(pool.tabs.count, tabCountBeforeCommit)
         XCTAssertEqual(activeTab.dockedSplitTree?.focusedPaneID, pulledSlot.id)
 
+        // So does moving to one of its panes in the sidebar.
+        for item in [primaryItem, axonItem] {
+            XCTAssertEqual(pool.preview(item: item).id, activeTab.id)
+            XCTAssertEqual((activeTab.focusedDockedSlot as? MockSurfaceSlot)?.target.key, item.key)
+            XCTAssertEqual(pool.tabs.count, tabCountBeforeCommit)
+        }
+
         // Undocking the pulled pane terminates ONLY its local viewer and collapses back to primary.
         let primarySlot = try XCTUnwrap(activeTab.tmuxSlot as? MockSurfaceSlot)
         XCTAssertTrue(pool.undockPane(paneID: pulledSlot.id, in: activeTab.id))
@@ -767,6 +774,14 @@ final class TabSurfacePoolTests: XCTestCase {
 
         let slot = try? XCTUnwrap(factory.created.first)
         XCTAssertEqual(slot?.cancelledTargets, ["h1:%2"])
+        XCTAssertEqual(slot?.completedTargets, ["h1:%3"])
+        XCTAssertEqual(slot?.target.key, "h1:%3")
+
+        // Away and back before the switch starts: the terminal must stay with the pane that is shown.
+        pool.preview(item: p1)
+        pool.preview(item: p3)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(pool.activeTab?.itemKey, "h1:%3")
         XCTAssertEqual(slot?.completedTargets, ["h1:%3"])
         XCTAssertEqual(slot?.target.key, "h1:%3")
     }

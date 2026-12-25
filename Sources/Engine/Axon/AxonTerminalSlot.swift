@@ -449,6 +449,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
         switchEpoch &+= 1
         let myEpoch = switchEpoch
+        if !sameKey { endCopyMode() }
 
         // Unsubscribe previous stream before allocating a fresh monotonic non-zero streamID.
         if let sender = outboundSender, leaseMachine.activeStreamID != 0 {
@@ -459,7 +460,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             guard !didTerminate, switchEpoch == myEpoch else { return }
         }
         if !sameKey {
-            endCopyMode()
             discardHeldOutput()
             memorySession?.receive(Self.paneSwitchModeResetBytes)
         }
@@ -628,9 +628,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             }
-            let window = self.viewportContainerView.window
             self.endCopyMode()
-            self.focus(in: window)
         }
         copyModeView = view
         viewportContainerView.addSubview(view)
@@ -638,8 +636,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     func endCopyMode() {
-        copyModeView?.removeFromSuperview()
+        guard let view = copyModeView else { return }
+        let window = view.window
+        let hadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+        view.removeFromSuperview()
         copyModeView = nil
+        // Without this the keys would go nowhere.
+        if hadFocus, !didTerminate { focus(in: window) }
     }
 
     public func focus(in window: NSWindow?) {

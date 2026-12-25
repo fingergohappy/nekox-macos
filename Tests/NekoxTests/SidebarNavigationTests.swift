@@ -74,6 +74,31 @@ final class SidebarNavigationTests: XCTestCase {
         return state
     }
 
+    func testNextAgentStopsOnceAtAPinnedWindow() throws {
+        let state = makeFixtureState()
+        try state.togglePinned(key: "linux:%10", persist: false)
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        let order = ["linux:%10", "local:%1", "local:%2", "linux:%11"]
+        XCTAssertEqual(nav.selectedRowID, "pin:linux:%10")
+        for key in order.dropFirst() {
+            nav.moveToAgent(forward: true)
+            XCTAssertEqual(nav.selectedItem?.key, key)
+        }
+        XCTAssertEqual(nav.moveToAgent(forward: true), .none)
+        for key in order.reversed().dropFirst() {
+            nav.moveToAgent(forward: false)
+            XCTAssertEqual(nav.selectedItem?.key, key)
+        }
+        // From the second row, every press still goes to another window.
+        _ = nav.selectRow(id: "item:linux:%10")
+        nav.moveToAgent(forward: true)
+        XCTAssertEqual(nav.selectedItem?.key, "linux:%11")
+        _ = nav.selectRow(id: "item:linux:%10")
+        nav.moveToAgent(forward: false)
+        XCTAssertEqual(nav.selectedItem?.key, "local:%2")
+    }
+
     func testFlattenMoveAndJumpBounds() throws {
         let state = makeFixtureState()
         try state.togglePinned(key: "linux:%10", persist: false)

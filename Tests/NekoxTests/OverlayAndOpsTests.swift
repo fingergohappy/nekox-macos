@@ -1155,6 +1155,14 @@ final class OverlayAndOpsTests: XCTestCase {
         wc.focusSplit(direction: .left)
         XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p1")
 
+        // The next and previous window can be the other half of the split.
+        for (forward, pane) in [(true, "p2"), (false, "p1"), (true, "p2"), (false, "p1")] {
+            wc.moveToAgent(forward: forward)
+            XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, pane)
+            XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:\(pane)")
+            XCTAssertEqual(wc.tabPool.tabs.count, 1)
+        }
+
         // While the user moves through the sidebar, the selection is theirs.
         wc.focusSidebar()
         _ = wc.sidebarNav.selectItem(key: "h1:p2")

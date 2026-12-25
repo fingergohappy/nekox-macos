@@ -233,10 +233,15 @@ public final class SidebarNavigationModel {
     }
 
     /// Goes to the next or previous window, past hosts, sessions and closed windows.
+    /// A pinned window has a second row further down. That one is not a stop.
     @discardableResult
     public func moveToAgent(forward: Bool) -> SidebarNavigationCommand {
         let current = selectedIndex ?? (forward ? -1 : rows.count)
-        let candidates = rows.indices.filter { rows[$0].agentItem != nil && (forward ? $0 > current : $0 < current) }
+        var seen: Set<String> = []
+        let candidates = rows.indices.filter { index in
+            guard let key = rows[index].agentItem?.key, seen.insert(key).inserted, key != selectedItem?.key else { return false }
+            return forward ? index > current : index < current
+        }
         guard let index = forward ? candidates.first : candidates.last else { return .none }
         return moveToIndex(index)
     }
