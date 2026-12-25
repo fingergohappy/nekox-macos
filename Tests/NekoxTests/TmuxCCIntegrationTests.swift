@@ -897,4 +897,319 @@ final class TmuxCCIntegrationTests: XCTestCase {
         let state = await conn.state
         XCTAssertEqual(state, .disconnected, "unused control-mode connection must be disconnected")
     }
+
+    // R2: input typed while connecting or switching target must be preserved and delivered in order.
+    @MainActor
+    func testCCSlotPreservesPreConnectAndSwitchInputInOrder() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r2", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r2", "-n", "w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-t", "r2", "-n", "w2", "/bin/cat"])
+        let pane1ID = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r2:w1", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let pane2ID = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r2:w2", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+
+        let item1 = AgentItem(
+            key: "local:\(pane1ID)",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r2", local: true, tmuxBin: wrapperPath, paneID: pane1ID, session: "r2", windowIndex: 0, windowName: "w1", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "w1"
+        )
+        let item2 = AgentItem(
+            key: "local:\(pane2ID)",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r2", local: true, tmuxBin: wrapperPath, paneID: pane2ID, session: "r2", windowIndex: 1, windowName: "w2", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "w2"
+        )
+
+        let slot = TmuxCCSlot(target: item1, controller: controller, sessionManager: manager, hostConfig: host, controlDir: tempDir.path)
+        try slot.start()
+        defer { slot.terminate() }
+
+        // Type immediately before control-mode connection finishes attaching.
+        slot.sendInput(Data("PRE1_".utf8))
+        for _ in 0 ..< 100 {
+            if slot.activeCCConnection != nil && !slot.isLoading { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        slot.sendInput(Data("POST1\n".utf8))
+
+        var cap1 = ""
+        for _ in 0 ..< 60 {
+            cap1 = (try? runTmux(wrapperPath: wrapperPath, args: ["capture-pane", "-p", "-t", pane1ID])) ?? ""
+            if cap1.contains("PRE1_POST1") { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(cap1.contains("PRE1_POST1"), "expected pre-connect input preserved in order, got: \(cap1)")
+
+        // Type immediately during switchTarget after beginNewTarget() executes and before subscribe finishes.
+        let swTask = Task { @MainActor in await slot.switchTarget(to: item2) }
+        await Task.yield()
+        slot.sendInput(Data("PRE2_".utf8))
+        await swTask.value
+        slot.sendInput(Data("POST2\n".utf8))
+
+        var cap2 = ""
+        for _ in 0 ..< 60 {
+            cap2 = (try? runTmux(wrapperPath: wrapperPath, args: ["capture-pane", "-p", "-t", pane2ID])) ?? ""
+            if cap2.contains("PRE2_POST2") { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let cap1After = (try? runTmux(wrapperPath: wrapperPath, args: ["capture-pane", "-p", "-t", pane1ID])) ?? ""
+        XCTAssertTrue(cap2.contains("PRE2_POST2"), "expected switch pre-subscribe input preserved in order, got: \(cap2)")
+        XCTAssertFalse(cap1After.contains("PRE2_"), "input for pane2 must not leak to pane1, got: \(cap1After)")
+    }
+
+    // R3: applyTmuxLayout must honor user-initiated 1->2 split focus and consume pendingUserSplitAt.
+    @MainActor
+    func testApplyTmuxLayoutHonorsUserSplitOn1To2AndDoesNotStealOnExternalSplit() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r3", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r3", "-n", "main", "/bin/cat"])
+        let p1 = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r3:main", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let factory = LiveTabSurfaceSlotFactory(
+            controller: controller,
+            controlDir: tempDir.path,
+            ccSessionManager: manager,
+            hostConfigProvider: { _ in host }
+        )
+        let pool = TabSurfacePool(slotFactory: factory)
+        let item = AgentItem(
+            key: "local:\(p1)",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r3", local: true, tmuxBin: wrapperPath, paneID: p1, session: "r3", windowIndex: 0, windowName: "main", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "main"
+        )
+        let tab = pool.commit(item: item, activate: true)
+        defer { pool.terminateAll() }
+
+        var liveConn: TmuxCCConnection?
+        for _ in 0 ..< 100 {
+            if let cc = tab.tmuxSlot as? TmuxCCSlot, let c = cc.activeCCConnection {
+                liveConn = c
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let conn = try XCTUnwrap(liveConn)
+
+        func makeLayout(_ ids: [String], active: String) -> TmuxWindowLayoutUpdate {
+            var root: SplitNode<String> = .leaf(ids[0])
+            for id in ids.dropFirst() {
+                root = .split(axis: .horizontal, ratio: 0.5, first: root, second: .leaf(id))
+            }
+            return TmuxWindowLayoutUpdate(
+                windowID: "@1",
+                layout: TmuxParsedLayout(root: root, paneRects: [:], activePaneID: active, windowWidth: 120, windowHeight: 40),
+                isZoomed: false,
+                activePaneID: active
+            )
+        }
+
+        // User-initiated 1 -> 2 split must focus %2 and consume pendingUserSplitAt.
+        pool.expectUserSplit(in: tab.id)
+        pool.applyTmuxLayout(makeLayout([p1, "%201"], active: "%201"), toTabID: tab.id, connection: conn)
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "%201", "user-initiated 1->2 tmux split must focus new pane")
+        XCTAssertFalse(tab.consumePendingUserSplit(), "pendingUserSplitAt must be consumed on 1->2 split")
+
+        // External 2 -> 3 split without expectUserSplit must NOT steal focus.
+        pool.applyTmuxLayout(makeLayout([p1, "%201", "%202"], active: "%202"), toTabID: tab.id, connection: conn)
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "%201", "external 2->3 tmux split must not steal focus")
+
+        // User-initiated 3 -> 4 split focuses %203.
+        pool.expectUserSplit(in: tab.id)
+        pool.applyTmuxLayout(makeLayout([p1, "%201", "%202", "%203"], active: "%203"), toTabID: tab.id, connection: conn)
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "%203", "user-initiated 3->4 tmux split must focus new pane")
+
+        // Initial 1 -> 2 layout WITHOUT expectUserSplit keeps focus on primary pane.
+        let tab2 = pool.commit(item: AgentItem(
+            key: "local:%99",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r3", local: true, tmuxBin: wrapperPath, paneID: "%99", session: "r3", windowIndex: 0, windowName: "main", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "main"
+        ), activate: false)
+        pool.applyTmuxLayout(makeLayout(["%99", "%100"], active: "%100"), toTabID: tab2.id, connection: conn)
+        XCTAssertEqual(tab2.tmuxSplitTree?.focusedPaneID, "%99", "non-user initial 1->2 layout must keep focus on primary pane")
+    }
+
+    // R4: concurrent acquireConnection callers share a hold; first caller abandoning must not disconnect second caller.
+    func testConcurrentAcquireSurvivesFirstCallerAbandonment() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r4", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r4", "-n", "main", "/bin/cat"])
+        let paneID = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r4:main", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+        let key = CCSessionKey(hostID: "local", session: "r4")
+
+        async let c1 = manager.acquireConnection(host: host, session: "r4")
+        async let c2 = manager.acquireConnection(host: host, session: "r4")
+        let (conn1, conn2) = try await (c1, c2)
+        XCTAssertTrue(conn1 === conn2, "concurrent acquires must share one connection")
+
+        // Caller 1 abandons before caller 2 subscribes.
+        await manager.releaseUnusedConnectionIfEmpty(for: key, connection: conn1)
+        let stateAfterFirstRelease = await conn2.state
+        let activeCountAfterFirstRelease = await manager.activeConnectionCount
+        XCTAssertEqual(stateAfterFirstRelease, .connected, "abandoning first acquire must not disconnect second holder")
+        XCTAssertEqual(activeCountAfterFirstRelease, 1)
+
+        // Caller 2 subscribes, completes its acquire hold, and receives live output.
+        let output = LockedDataBuffer()
+        let token = try await conn2.subscribe(paneID: paneID, hydrate: false, onOutput: { data in
+            output.append(data)
+        })
+        await manager.finishAcquire(for: key, connection: conn2, subscribed: true)
+        try await conn2.sendInput(paneID: paneID, data: Data("R4_ALIVE\n".utf8))
+        for _ in 0 ..< 60 {
+            if output.string().contains("R4_ALIVE") { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(output.string().contains("R4_ALIVE"), "second holder must subscribe and receive output, got: \(output.string())")
+
+        await manager.releaseSubscriber(for: key, token: token)
+        let finalCount = await manager.activeConnectionCount
+        let finalState = await conn2.state
+        XCTAssertEqual(finalCount, 0)
+        XCTAssertEqual(finalState, .disconnected)
+    }
+
+    // R4b: a disconnected connection must be replaced immediately even while another caller still holds a pending acquire.
+    func testAcquireReplacesDisconnectedConnectionEvenWhenAnotherCallerHoldsPendingAcquire() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r4b", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r4b", "-n", "main", "/bin/cat"])
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+        let key = CCSessionKey(hostID: "local", session: "r4b")
+
+        let conn1 = try await manager.acquireConnection(host: host, session: "r4b")
+        // Intentionally do NOT release conn1's hold, and force conn1 to disconnect.
+        await conn1.disconnect()
+
+        let start = ContinuousClock.now
+        let conn2 = try await manager.acquireConnection(host: host, session: "r4b")
+        let elapsed = start.duration(to: .now)
+        XCTAssertLessThan(elapsed, .seconds(2), "acquire must not spin on disconnected held connection")
+        XCTAssertFalse(conn1 === conn2, "expected fresh connection after prior connection disconnected")
+        let state2 = await conn2.state
+        XCTAssertEqual(state2, .connected)
+
+        // Late release of stale conn1 must not affect conn2.
+        await manager.releaseUnusedConnectionIfEmpty(for: key, connection: conn1)
+        let state2After = await conn2.state
+        let countAfter = await manager.activeConnectionCount
+        XCTAssertEqual(state2After, .connected)
+        XCTAssertEqual(countAfter, 1)
+
+        await manager.releaseUnusedConnectionIfEmpty(for: key, connection: conn2)
+    }
+
+    // R7: undocking back to single-pane or same-window multi-pane remote split must reattach layout tracking and viewport sync.
+    @MainActor
+    func testUndockPaneRestoresLiveLayoutTrackingAndSplitViewportSync() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r7", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r7", "-n", "w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-window", "-t", "r7", "-n", "w2", "/bin/cat"])
+        let p1 = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r7:w1", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let w1 = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r7:w1", "-F", "#{window_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let p2 = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r7:w2", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let w2 = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r7:w2", "-F", "#{window_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let factory = LiveTabSurfaceSlotFactory(
+            controller: controller,
+            controlDir: tempDir.path,
+            ccSessionManager: manager,
+            hostConfigProvider: { _ in host }
+        )
+        let pool = TabSurfacePool(slotFactory: factory)
+        defer { pool.terminateAll() }
+
+        let item1 = AgentItem(
+            key: "local:\(p1)",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r7", local: true, tmuxBin: wrapperPath, paneID: p1, session: "r7", windowIndex: 0, windowName: "w1", paneIndex: 0, cwd: "/tmp", windowID: w1),
+            provider: .shell,
+            state: .idle,
+            displayName: "w1"
+        )
+        let item2 = AgentItem(
+            key: "local:\(p2)",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r7", local: true, tmuxBin: wrapperPath, paneID: p2, session: "r7", windowIndex: 1, windowName: "w2", paneIndex: 0, cwd: "/tmp", windowID: w2),
+            provider: .shell,
+            state: .idle,
+            displayName: "w2"
+        )
+
+        let tab = pool.commit(item: item1, activate: true)
+        for _ in 0 ..< 100 {
+            if let cc = tab.tmuxSlot as? TmuxCCSlot, cc.activeCCConnection != nil, !cc.isLoading { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+
+        // Dock w2, then undock w2 -> collapses back to single-pane w1; live split must still be tracked!
+        let docked1 = try XCTUnwrap(pool.dockPane(item: item2, position: .right, in: tab.id))
+        XCTAssertTrue(tab.isDockedComposite)
+        pool.undockPane(paneID: docked1.id, in: tab.id)
+        XCTAssertFalse(tab.isDockedComposite)
+        try? await Task.sleep(for: .milliseconds(200))
+
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["split-window", "-h", "-t", p1, "/bin/cat"])
+        for _ in 0 ..< 80 {
+            if tab.paneCount == 2 { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(tab.paneCount, 2, "single-pane undock must restore live layout tracking")
+
+        // Dock w2 into the 2-pane tab, then undock w2 -> collapses back to 2-pane same-window split.
+        let docked2 = try XCTUnwrap(pool.dockPane(item: item2, position: .bottom, in: tab.id))
+        XCTAssertTrue(tab.isDockedComposite)
+        pool.undockPane(paneID: docked2.id, in: tab.id)
+        XCTAssertFalse(tab.isDockedComposite)
+        XCTAssertEqual(tab.tmuxSplitTree?.paneCount, 2)
+        for slot in tab.tmuxPaneSlots.values {
+            let cc = try XCTUnwrap(slot as? TmuxCCSlot)
+            XCTAssertNotNil(cc.onViewportSizeChange, "surviving control-mode split panes must restore viewport size sync")
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["split-window", "-v", "-t", p1, "/bin/cat"])
+        for _ in 0 ..< 80 {
+            if tab.paneCount == 3 { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(tab.paneCount, 3, "multi-pane undock must restore live layout tracking")
+    }
 }

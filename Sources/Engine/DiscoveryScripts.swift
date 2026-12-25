@@ -412,6 +412,7 @@ public enum DiscoveryScripts: Sendable {
         let tb = ShellRunner.shellQuote(effectiveTmuxBin(for: target))
         let viewRaw = viewSessionName(deckID: deckID, targetSession: target.session)
         let viewExact = ShellRunner.shellQuote("=\(viewRaw)")
+        let viewPaneTarget = ShellRunner.shellQuote("=\(viewRaw):")
         let viewSess = ShellRunner.shellQuote(viewRaw)
         let targetExact = ShellRunner.shellQuote("=\(target.session)")
         let winTarget = ShellRunner.shellQuote("=\(viewRaw):\(target.windowIndex)")
@@ -419,8 +420,8 @@ public enum DiscoveryScripts: Sendable {
 
         return "\(ShellRunner.remotePathExport)" +
             "\(tb) has-session -t \(viewExact) 2>/dev/null || \(tb) new-session -d -t \(targetExact) -s \(viewSess); " +
-            "\(tb) set-option -t \(viewExact) status off >/dev/null 2>&1 || true; " +
-            "\(tb) set-hook -t \(viewExact) client-attached 'set-option destroy-unattached on' >/dev/null 2>&1 || true; " +
+            "\(tb) set-option -t \(viewPaneTarget) status off >/dev/null 2>&1 || true; " +
+            "\(tb) set-hook -t \(viewPaneTarget) client-attached 'set-option destroy-unattached on' >/dev/null 2>&1 || true; " +
             "\(tb) select-window -t \(winTarget) >/dev/null 2>&1 || true; " +
             "\(tb) select-pane -t \(paneID) >/dev/null 2>&1 || true; " +
             "exec \(tb) -u attach-session -t \(viewExact)"
@@ -451,6 +452,7 @@ public enum DiscoveryScripts: Sendable {
         let oldViewExact = ShellRunner.shellQuote("=\(oldViewRaw)")
         let newViewRaw = viewSessionName(deckID: deckID, targetSession: newTarget.session)
         let newViewExact = ShellRunner.shellQuote("=\(newViewRaw)")
+        let newViewPaneTarget = ShellRunner.shellQuote("=\(newViewRaw):")
         let newView = ShellRunner.shellQuote(newViewRaw)
         let targetExact = ShellRunner.shellQuote("=\(newTarget.session)")
         let winTarget = ShellRunner.shellQuote("=\(newViewRaw):\(newTarget.windowIndex)")
@@ -460,10 +462,10 @@ public enum DiscoveryScripts: Sendable {
         \(ShellRunner.remotePathExport)client_tty=$(\(tb) list-clients -t \(oldViewExact) -F '#{client_tty}' | head -n1)
         [ -n "$client_tty" ] || exit 42
         \(tb) has-session -t \(newViewExact) 2>/dev/null || \(tb) new-session -d -t \(targetExact) -s \(newView)
-        \(tb) set-option -t \(newViewExact) status off >/dev/null 2>&1 || true
+        \(tb) set-option -t \(newViewPaneTarget) status off >/dev/null 2>&1 || true
         \(tb) switch-client -c "$client_tty" -t \(winTarget)
         \(tb) select-pane -t \(paneID) >/dev/null 2>&1 || true
-        \(tb) set-option -t \(newViewExact) destroy-unattached on >/dev/null 2>&1 || true
+        \(tb) set-option -t \(newViewPaneTarget) destroy-unattached on >/dev/null 2>&1 || true
         """
     }
 

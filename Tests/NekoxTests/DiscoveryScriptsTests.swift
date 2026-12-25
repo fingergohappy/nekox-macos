@@ -228,4 +228,116 @@ final class DiscoveryScriptsTests: XCTestCase {
         XCTAssertNotEqual(run(["has-session", "-t", "=_nx_d_api"]), 0)
         XCTAssertEqual(run(["has-session", "-t", "=_nx_d_api-gateway"]), 0)
     }
+
+    // R1: set-option and set-hook require '=name:' (trailing colon) so status off and destroy-unattached apply on live tmux.
+    func testAttachAndSwitchViewScriptsSetStatusOffAndDestroyUnattachedOnLiveTmux() async throws {
+        guard let tmuxPath = ShellRunner.findExecutable(named: "tmux")
+            ?? (FileManager.default.isExecutableFile(atPath: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/tmux").path)
+                ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/tmux").path : nil)
+        else {
+            throw XCTSkip("tmux not installed")
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-r1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let socket = "nekox_r1_test_\(getpid())_\(UUID().uuidString.prefix(6))"
+        let wrapperURL = tempDir.appendingPathComponent("tmux-r1")
+        let wrapperBody = """
+        #!/bin/sh
+        exec \(ShellRunner.shellQuote(tmuxPath)) -L \(ShellRunner.shellQuote(socket)) -f /dev/null "$@"
+        """
+        try Data(wrapperBody.utf8).write(to: wrapperURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapperURL.path)
+
+        let env = ShellRunner.envWithoutTMUX(ProcessInfo.processInfo.environment)
+        func runTmux(_ args: [String]) -> (status: Int32, stdout: String) {
+            let p = Process()
+            p.executableURL = wrapperURL
+            p.arguments = args
+            p.environment = env
+            let out = Pipe()
+            let err = Pipe()
+            p.standardOutput = out
+            p.standardError = err
+            try? p.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return (p.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        func runSh(_ script: String) -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", script]
+            p.environment = env
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            try? p.run()
+            p.waitUntilExit()
+            return p.terminationStatus
+        }
+        defer {
+            _ = runTmux(["kill-server"])
+            try? FileManager.default.removeItem(atPath: "/private/tmp/tmux-\(getuid())/\(socket)")
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        XCTAssertEqual(runTmux(["new-session", "-d", "-s", "work", "-n", "main", "/bin/cat"]).status, 0)
+        XCTAssertEqual(runTmux(["new-session", "-d", "-s", "work-extra", "-n", "main", "/bin/cat"]).status, 0)
+        XCTAssertEqual(runTmux(["new-session", "-d", "-s", "other", "-n", "main", "/bin/cat"]).status, 0)
+        let workPaneID = runTmux(["list-panes", "-t", "=work:", "-F", "#{pane_id}"]).stdout
+        let otherPaneID = runTmux(["list-panes", "-t", "=other:", "-F", "#{pane_id}"]).stdout
+
+        let workPane = PaneInfo(hostID: "h", local: true, tmuxBin: wrapperURL.path, paneID: workPaneID, session: "work", windowIndex: 0)
+        let otherPane = PaneInfo(hostID: "h", local: true, tmuxBin: wrapperURL.path, paneID: otherPaneID, session: "other", windowIndex: 0)
+        let viewWork = DiscoveryScripts.viewSessionName(deckID: "r1", targetSession: "work")
+        let viewOther = DiscoveryScripts.viewSessionName(deckID: "r1", targetSession: "other")
+
+        let attachCmd = DiscoveryScripts.buildAttachCommand(deckID: "r1", target: workPane)
+        let pty = PTYProcess(
+            config: PTYProcess.LaunchConfig(
+                executable: "/bin/sh",
+                arguments: ["-c", attachCmd],
+                environment: env,
+                workingDirectory: "/tmp"
+            ),
+            onOutput: { _ in },
+            onExit: { _, _ in }
+        )
+        try pty.start()
+        defer { pty.terminate() }
+
+        var attached = false
+        for _ in 0 ..< 60 {
+            if !runTmux(["list-clients", "-t", "=\(viewWork)", "-F", "#{client_tty}"]).stdout.isEmpty {
+                attached = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(attached, "expected client attached to \(viewWork)")
+
+        XCTAssertEqual(runTmux(["show-options", "-v", "-t", "=\(viewWork):", "status"]).stdout, "off", "attach script must set status off")
+        XCTAssertTrue(runTmux(["show-hooks", "-t", "=\(viewWork):"]).stdout.contains("client-attached"), "attach script must install client-attached hook")
+        XCTAssertEqual(runTmux(["show-options", "-v", "-t", "=\(viewWork):", "destroy-unattached"]).stdout, "on", "client-attached hook must set destroy-unattached on")
+
+        let switchCmd = DiscoveryScripts.buildSwitchClientScript(deckID: "r1", oldTarget: workPane, newTarget: otherPane)
+        XCTAssertEqual(runSh(switchCmd), 0)
+        XCTAssertEqual(runTmux(["show-options", "-v", "-t", "=\(viewOther):", "status"]).stdout, "off", "switch script must set status off")
+        XCTAssertEqual(runTmux(["show-options", "-v", "-t", "=\(viewOther):", "destroy-unattached"]).stdout, "on", "switch script must set destroy-unattached on")
+
+        pty.terminate()
+        var destroyed = false
+        for _ in 0 ..< 60 {
+            let hasWork = runTmux(["has-session", "-t", "=\(viewWork)"]).status == 0
+            let hasOther = runTmux(["has-session", "-t", "=\(viewOther)"]).status == 0
+            if !hasWork && !hasOther {
+                destroyed = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(destroyed, "view sessions must auto-destroy after client detaches")
+        XCTAssertEqual(runTmux(["has-session", "-t", "=work"]).status, 0)
+        XCTAssertEqual(runTmux(["has-session", "-t", "=other"]).status, 0)
+    }
 }

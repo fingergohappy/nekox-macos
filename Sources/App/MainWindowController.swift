@@ -500,12 +500,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
 
         case let .rawCommand(command):
+            if Self.isTmuxSplitCommand(command) {
+                tabPool.expectUserSplit(in: tab.id)
+            }
             let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
             let targeted = TmuxKeymap.commandWithTarget(command, paneID: activePaneID)
             if let conn = slot.activeCCConnection {
                 Task { await conn.runControlCommand(targeted) }
             }
         }
+    }
+
+    public nonisolated static func isTmuxSplitCommand(_ command: String) -> Bool {
+        for segment in command.split(separator: ";") {
+            let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let tokens = trimmed.split(whereSeparator: \.isWhitespace)
+            guard let first = tokens.first else { continue }
+            let verb = first.lowercased()
+            if verb == "split-window" || verb == "splitw" {
+                return true
+            }
+        }
+        return false
     }
 
     @available(*, unavailable)

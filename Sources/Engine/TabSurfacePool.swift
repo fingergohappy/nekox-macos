@@ -1699,11 +1699,17 @@ public final class TabSurfacePool {
             ? Set([primaryPaneID].compactMap { $0 })
             : previousPaneIDs
         let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
-        let userInitiatedSplit = !isInitialMultiPaneLayout && !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
+        let userInitiatedSplit = !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
 
         let currentFocused = previousFocus
         let chosenFocus: String
-        if isInitialMultiPaneLayout {
+        if userInitiatedSplit {
+            if let active = update.activePaneID, newlyAddedPanes.contains(active) {
+                chosenFocus = active
+            } else {
+                chosenFocus = newlyAddedPanes.last!
+            }
+        } else if isInitialMultiPaneLayout {
             if let primaryPaneID, leafSet.contains(primaryPaneID) {
                 chosenFocus = primaryPaneID
             } else if let currentFocused, leafSet.contains(currentFocused) {

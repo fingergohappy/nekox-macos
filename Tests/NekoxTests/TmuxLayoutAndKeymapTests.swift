@@ -186,4 +186,12 @@ final class TmuxLayoutAndKeymapTests: XCTestCase {
         XCTAssertEqual(TmuxKeyChord(key: .backspace).terminalInputBytes(), Data([0x7F]))
         XCTAssertNil(TmuxKeyChord(key: .function(1)).terminalInputBytes())
     }
+
+    func testIsTmuxSplitCommandDetectsSplitWindowAndSplitw() {
+        XCTAssertTrue(MainWindowController.isTmuxSplitCommand("split-window -h"))
+        XCTAssertTrue(MainWindowController.isTmuxSplitCommand("splitw -v -c \"#{pane_current_path}\""))
+        XCTAssertTrue(MainWindowController.isTmuxSplitCommand("display-message hi; split-window -h"))
+        XCTAssertFalse(MainWindowController.isTmuxSplitCommand("select-pane -L"))
+        XCTAssertFalse(MainWindowController.isTmuxSplitCommand("kill-pane"))
+    }
 }
