@@ -585,6 +585,121 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(rows(), [])
     }
 
+    private func agent(
+        _ key: String, _ state: AgentState = .running, parent: String? = nil, provider: AgentProvider = .claude, pinned: Bool = false
+    ) -> AgentItem {
+        let host = String(key.prefix { $0 != ":" }), id = String(key.dropFirst(host.count + 1))
+        var item = AgentItem(
+            key: key,
+            pane: PaneInfo(hostID: host, hostLabel: host, paneID: id, session: "work", windowName: id, backendKind: .native),
+            provider: provider, state: state, displayName: id, parentPaneKey: parent
+        )
+        item.pinned = pinned
+        return item
+    }
+
+    private func sidebar(_ items: [AgentItem], hosts: [HostConfig] = [HostConfig(id: "mac", label: "mac")]) -> (AppState, SidebarNavigationModel) {
+        let state = AppState(config: NekoxConfig(hosts: hosts, showBareShells: true), hiddenStore: HiddenStore())
+        let snapshots = Dictionary(grouping: items, by: \.pane.hostID).sorted { $0.key < $1.key }.map {
+            HostSnapshot(host: HostConfig(id: $0.key, label: $0.key), online: true, items: $0.value)
+        }
+        state.applyAxonUpdate(snapshots: snapshots, windows: [:])
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        return (state, nav)
+    }
+
+    private func tree(_ state: AppState) -> [String] {
+        state.projection.hostGroups.flatMap(\.sessions).flatMap(\.items).map { String(repeating: ">", count: $0.depth) + $0.id }
+    }
+
+    // Lists that show every match keep the children where they are, and say so by having nothing to fold.
+    func testNothingFoldsInListsThatShowEveryMatch() {
+        let (state, nav) = sidebar([agent("mac:a", .waiting), agent("mac:b", .waiting, parent: "mac:a")])
+        XCTAssertTrue(state.toggleChildren(of: "mac:a"))
+        XCTAssertEqual(tree(state), ["mac:a"])
+        XCTAssertTrue(state.projection.hasWaitingUnread, "the folded one waits as well")
+        XCTAssertEqual(state.projection.unreadItems.map(\.id).sorted(), ["mac:a", "mac:b"])
+        let changes: [(String, (Bool) -> Void)] = [
+            ("waiting", { state.filter = $0 ? .waiting : .all }),
+            ("children", { state.showChildAgents = $0 }),
+            ("hidden", { state.peekHidden = $0 }),
+        ]
+        for (name, change) in changes {
+            change(true)
+            XCTAssertEqual(tree(state), ["mac:a", ">mac:b"], name)
+            XCTAssertTrue(state.projection.childSummaries.isEmpty, name)
+            XCTAssertFalse(state.toggleChildren(of: "mac:a"), name)
+            change(false)
+        }
+        state.searchQuery = "work"
+        XCTAssertFalse(state.toggleChildren(of: "mac:a"))
+        state.searchQuery = ""
+        XCTAssertEqual(tree(state), ["mac:a"], "still folded where it was")
+
+        // Folded in one list, and without children in another: `z` folds the session there.
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: HostConfig(id: "mac", label: "mac"), online: true, items: [
+            agent("mac:a"), agent("mac:b", .idle, parent: "mac:a"),
+        ])], windows: [:])
+        state.filter = .running
+        nav.sync(with: state.projection)
+        nav.selectItem(key: "mac:a")
+        nav.handleToggleCollapse(appState: state, persist: false)
+        XCTAssertEqual(nav.selectedRowID, "session:mac:axon:work")
+        XCTAssertEqual(state.foldedParentKeys, ["mac:a"])
+    }
+
+    func testChildrenFollowTheHostFilterAndHiddenHosts() {
+        let hosts = [HostConfig(id: "linux", label: "linux"), HostConfig(id: "local", label: "mini", local: true)]
+        let (state, _) = sidebar([agent("linux:lead"), agent("mini:worker", parent: "linux:lead"), agent("mini:own", .waiting)], hosts: hosts)
+        XCTAssertEqual(state.canonicalHostID(for: "mini"), "local")
+        XCTAssertEqual(tree(state), ["linux:lead", ">mini:worker", "mini:own"])
+        XCTAssertEqual(state.projection.hostGroups.map(\.totalItemCount), [2, 1])
+        XCTAssertEqual(state.projection.hostGroups.map(\.runCount), [2, 0])
+        state.hostFilter = "linux"
+        XCTAssertEqual(tree(state), ["linux:lead"])
+        state.hostFilter = "local"
+        XCTAssertEqual(tree(state), ["mini:own", "mini:worker"])
+        state.hostFilter = ""
+        state.hiddenStore.addRule(.host, value: "local")
+        XCTAssertEqual(tree(state), ["linux:lead"])
+        XCTAssertTrue(state.projection.unreadItems.isEmpty)
+        state.peekHidden = true
+        XCTAssertEqual(tree(state), ["linux:lead", ">mini:worker", "mini:own"])
+    }
+
+    func testAShellIsNoParent() {
+        let (state, _) = sidebar([
+            agent("mac:s", .idle, provider: .shell), agent("mac:a", parent: "mac:s"),
+            agent("mac:t", .idle, parent: "mac:a", provider: .shell), agent("mac:u", parent: "mac:t"), agent("mac:v", parent: "mac:gone"),
+        ])
+        XCTAssertEqual(state.projection.parentKeys, ["mac:u": "mac:a", "mac:v": "mac:gone"])
+        XCTAssertEqual(tree(state), ["mac:a", ">mac:u", "mac:s", "mac:v"])
+    }
+
+    func testAPinnedChildIsInThePinnedSectionToo() {
+        let (state, nav) = sidebar([agent("mac:a"), agent("mac:b", parent: "mac:a", pinned: true)])
+        XCTAssertEqual(state.projection.pinnedItems.map(\.id), ["mac:b"])
+        XCTAssertEqual(tree(state), ["mac:a", ">mac:b"])
+        state.toggleChildren(of: "mac:a")
+        XCTAssertEqual(state.projection.pinnedItems.map(\.id), ["mac:b"])
+        XCTAssertEqual(tree(state), ["mac:a"])
+        state.toggleChildren(of: "mac:a")
+
+        // Folding from a row in the tree stays in the tree when the parent is pinned.
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: HostConfig(id: "mac", label: "mac"), online: true, items: [
+            agent("mac:a", pinned: true), agent("mac:b", parent: "mac:a"),
+        ])], windows: [:])
+        nav.sync(with: state.projection)
+        nav.selectRow(id: "item:mac:b")
+        nav.handleToggleChildren(appState: state)
+        XCTAssertEqual(nav.selectedRowID, "item:mac:a")
+        nav.handleToggleChildren(appState: state)
+        nav.selectRow(id: "pin:mac:b")
+        nav.handleToggleChildren(appState: state)
+        XCTAssertEqual(nav.selectedRowID, "pin:mac:a")
+    }
+
     func testChildHistoryKeepsParentsAndDropsOldTasks() {
         let a = makePane(key: "mac:a", paneID: "a", name: "a", state: .running)
         let b = makePane(key: "linux:b", hostID: "linux", paneID: "b", name: "b", state: .running)

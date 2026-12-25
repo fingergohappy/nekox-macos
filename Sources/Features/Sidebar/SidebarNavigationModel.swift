@@ -344,9 +344,16 @@ public final class SidebarNavigationModel {
             target = parent
         }
         sync(with: appState.projection)
-        // The selected child is gone, so go to the row it was under.
+        // The selected child is gone, so go to the row it was under, not to that agent's row in another section.
         if let selected, !rows.contains(where: { $0.id == selected.id }) {
-            selectItem(key: target)
+            let isPinnedRow = { (row: SidebarRow) in
+                if case .pinnedItem = row { return true }
+                return false
+            }
+            let parent = rows.first {
+                isPinnedRow($0) == isPinnedRow(selected) && $0.projectedItem?.item.key == target && $0.projectedItem?.isClosed == false
+            }
+            if let parent { selectedRowID = parent.id } else { selectItem(key: target) }
         }
         return .stateChanged
     }

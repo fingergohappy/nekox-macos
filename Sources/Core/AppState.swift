@@ -322,8 +322,9 @@ public final class AppState {
     /// Folds the children of `key`, or lists them below it again. Returns false when it has none.
     @discardableResult
     public func toggleChildren(of key: String) -> Bool {
+        // Only where the list has something to fold, also when it is folded in another one.
+        guard projection.childSummaries[key] != nil else { return false }
         if childHistory.folded.remove(key) == nil {
-            guard projection.childSummaries[key] != nil else { return false }
             childHistory.folded.insert(key)
         }
         childHistory.save()
@@ -347,7 +348,15 @@ public final class AppState {
         return true
     }
 
-    /// Which agent opened each agent. A shell in between is skipped, because shells are not listed as children.
+    /// Whether the user hid the item. Panes of this Mac carry its own name, while its row, which can be hidden, has the configured ID.
+    public func hiddenState(of item: AgentItem) -> (hidden: Bool, reason: HiddenRuleKind?) {
+        let state = hiddenStore.isItemHidden(item)
+        guard !state.hidden, hiddenStore.isHostHidden(canonicalHostID(for: item.pane.hostID)) else { return state }
+        return (true, .host)
+    }
+
+    /// Which agent opened each agent. Shells are neither parents nor children: one in between is skipped,
+    /// and what was opened from a shell of the user is on its own.
     static func openers(of items: [AgentItem]) -> [String: String] {
         let byKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var result: [String: String] = [:]
@@ -357,7 +366,8 @@ public final class AppState {
             while seen.insert(parent).inserted, let shell = byKey[parent], !shell.provider.isAgent, let next = shell.parentKey {
                 parent = next
             }
-            if parent != item.key { result[item.key] = parent }
+            // An opener that isn't known now may be on a host that is offline.
+            if parent != item.key, byKey[parent]?.provider.isAgent != false { result[item.key] = parent }
         }
         return result
     }
@@ -729,7 +739,7 @@ public final class AppState {
         for record in childHistory.records.values {
             guard record.closedAt != nil, let end = record.endedAt else { continue }
             let item = record.closedItem
-            let (isHidden, reason) = hiddenStore.isItemHidden(item)
+            let (isHidden, reason) = hiddenState(of: item)
             if isHidden && !peekHidden { continue }
             rows.append((end, ProjectedItem(item: item, hiddenReason: reason, depth: 1, listedUnder: record.parent, record: record)))
         }
@@ -756,9 +766,10 @@ public final class AppState {
 
         let parentKeys = Self.openers(of: allItems)
         let closedChildren = filter == .all ? closedChildren() : [:]
-        // An agent the user hid is no way to reach the ones that work for it.
-        let shownItems = allItems.filter { peekHidden || !hiddenStore.isItemHidden($0).hidden }
         let isAttentionFilter = [.waiting, .unread, .attention].contains(filter)
+        // These lists show every match, so there is nothing to fold in them.
+        let canFold = !isSearching && !showChildAgents && !peekHidden && !isAttentionFilter
+        let foldedParents = canFold ? foldedParentKeys : []
 
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         decorated.reserveCapacity(allItems.count)
@@ -774,7 +785,7 @@ public final class AppState {
             if !hostFilter.isEmpty && canonicalHostID(for: item.pane.hostID) != hostFilter {
                 continue
             }
-            let (isHidden, reason) = hiddenStore.isItemHidden(item)
+            let (isHidden, reason) = hiddenState(of: item)
             if isHidden {
                 hiddenItemCount += 1
             }
@@ -800,20 +811,19 @@ public final class AppState {
             decorated.append((item, reason))
         }
 
-        // What a parent can list below it: the same kind of agents as the rest of the list.
-        let childItems = isAttentionFilter ? decorated.map(\.item) : shownItems.filter { filter.matches($0) }
-        let childSummaries = Self.buildChildSummaries(from: childItems, parents: parentKeys, closed: closedChildren)
-        let rowKeys = Set(decorated.map(\.item).filter {
-            peekHidden || !hiddenStore.isHostHidden(canonicalHostID(for: $0.pane.hostID))
-        }.map(\.key))
-        let foldedKeys: Set<String> = isSearching || showChildAgents || peekHidden || isAttentionFilter ? [] : Self.foldedKeys(
-            of: decorated.map(\.item.key), rows: rowKeys, parents: parentKeys, shown: Set(childItems.map(\.key))
-        )
-        // The ones their parent opened itself are not pinned or unread on their own either, unless they wait for the user.
-        let foldedWaiting = decorated.filter {
-            $0.item.isSpawnedChildAgent && foldedKeys.contains($0.item.key) && $0.item.isWaitingForConfirmation
+        // A parent lists the ones that match, and an agent the user hid is no way to reach the ones it opened.
+        let listedItems = decorated.map(\.item)
+        let childSummaries = canFold ? Self.buildChildSummaries(from: listedItems, parents: parentKeys, closed: closedChildren) : [:]
+        let listedKeys = Set(listedItems.map(\.key))
+        let foldedKeys = canFold
+            ? Self.foldedKeys(of: listedItems.map(\.key), rows: listedKeys, parents: parentKeys, shown: listedKeys)
+            : []
+        // The ones their parent opened itself have no row of their own, unless the user pinned them.
+        let isBelowParent: (AgentItem) -> Bool = { [self] in
+            $0.isSpawnedChildAgent && foldedKeys.contains($0.key) && !isPinned($0)
         }
-        decorated.removeAll { $0.item.isSpawnedChildAgent && foldedKeys.contains($0.item.key) }
+        let foldedWaiting = decorated.filter { isBelowParent($0.item) && $0.item.isWaitingForConfirmation }
+        decorated.removeAll { isBelowParent($0.item) }
 
         decorated.sort { lhs, rhs in
             let a = lhs.item
@@ -850,7 +860,7 @@ public final class AppState {
         var pinnedItems: [ProjectedItem] = []
         var pinnedKeys = Set<String>()
         var unreadRaw: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
-        var hasWaitingUnread = false
+        var hasWaitingUnread = !foldedWaiting.isEmpty
         for entry in decorated {
             let isPinned = isPinned(entry.item)
             let isUnread = isUnreadEntry(entry)
@@ -893,17 +903,17 @@ public final class AppState {
         // From here on, a child listed under its parent no longer has a row of its own.
         let nested: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
             of: decorated.map(\.item).filter {
-                rowKeys.contains($0.key) && (!foldedKeys.contains($0.key) || pinnedKeys.contains($0.key))
+                !foldedKeys.contains($0.key) || pinnedKeys.contains($0.key)
             },
-            candidates: childItems,
+            candidates: listedItems,
             parents: parentKeys,
-            folded: foldedParentKeys
+            folded: foldedParents
         )
         let nestedKeys = Set(nested.values.joined().map(\.key))
         decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
         func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
             let opened = (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in
-                let reason = hiddenStore.isItemHidden(child).reason
+                let reason = hiddenState(of: child).reason
                 return withChildren(ProjectedItem(
                     item: child,
                     hiddenReason: reason,
@@ -914,7 +924,7 @@ public final class AppState {
                     record: childHistory.records[child.key]
                 ), leavingOut: skipped)
             }
-            guard !isSearching, !foldedParentKeys.contains(parent.item.key) else { return [parent] + opened }
+            guard !isSearching, !foldedParents.contains(parent.item.key) else { return [parent] + opened }
             return [parent] + opened + (closedChildren[parent.item.key] ?? []).map {
                 ProjectedItem(
                     item: $0.item, hiddenReason: $0.hiddenReason, depth: parent.depth + 1,
@@ -1005,28 +1015,24 @@ public final class AppState {
             let snap = snapshotByHost[host.id]
             let seen = snap != nil
             let online = snap?.online ?? false
-            let hostEntries = byHost[host.id] ?? []
-
-            var hWait = 0
-            var hRun = 0
-            var hDone = 0
-            var hostHasHidden = false
-            for entry in hostEntries {
-                if entry.hiddenReason != nil { hostHasHidden = true }
-                switch entry.item.state {
-                case .waiting: hWait += 1
-                case .running: hRun += 1
-                case .done: hDone += 1
-                case .idle: break
-                }
+            // With the children listed below them, so that every count is about the rows there are.
+            let hostEntries = (byHost[host.id] ?? []).map { entry in
+                (item: entry.item, rows: withChildren(ProjectedItem(
+                    item: entry.item,
+                    hiddenReason: entry.hiddenReason,
+                    isPinned: pinnedKeys.contains(entry.item.key),
+                    isUnread: isUnreadEntry(entry)
+                )))
             }
+            let hostRows = hostEntries.flatMap(\.rows).filter { !$0.isClosed }
+            let hostHasHidden = hostRows.contains { $0.hiddenReason != nil }
 
             let hostCollapsed = !isSearching
                 && !(peekHidden && (hostHidden || hostHasHidden))
                 && hiddenStore.isHostCollapsed(host.id)
 
             // Bucket host entries by (session, backend) preserving sorted order so same-name Axon & tmux sessions stay distinct.
-            var sessionBuckets: [(name: String, isAxon: Bool, entries: [(item: AgentItem, hiddenReason: HiddenRuleKind?)])] = []
+            var sessionBuckets: [(name: String, isAxon: Bool, entries: [(item: AgentItem, rows: [ProjectedItem])])] = []
             for entry in hostEntries {
                 let sname = entry.item.pane.session
                 let isAxon = entry.item.isAxonBacked
@@ -1043,19 +1049,9 @@ public final class AppState {
             var sessionGroups: [SessionGroup] = []
             sessionGroups.reserveCapacity(sessionBuckets.count)
             for bucket in sessionBuckets {
-                var sWait = 0
-                var sRun = 0
-                var sDone = 0
-                var sessHasHidden = false
-                for entry in bucket.entries {
-                    if entry.hiddenReason != nil { sessHasHidden = true }
-                    switch entry.item.state {
-                    case .waiting: sWait += 1
-                    case .running: sRun += 1
-                    case .done: sDone += 1
-                    case .idle: break
-                    }
-                }
+                let projectedItems = bucket.entries.flatMap(\.rows)
+                let sessionRows = projectedItems.filter { !$0.isClosed }
+                let sessHasHidden = sessionRows.contains { $0.hiddenReason != nil }
                 let sessionID = bucket.isAxon ? "\(host.id):axon:\(bucket.name)" : "\(host.id):\(bucket.name)"
                 let hostSession = "\(host.id):\(bucket.name)"
                 let sessHidden = hiddenStore.isSessionHidden(hostSession)
@@ -1063,14 +1059,6 @@ public final class AppState {
                     && !(peekHidden && (sessHidden || sessHasHidden))
                     && hiddenStore.isSessionCollapsed(sessionID)
 
-                let projectedItems = bucket.entries.flatMap {
-                    withChildren(ProjectedItem(
-                        item: $0.item,
-                        hiddenReason: $0.hiddenReason,
-                        isPinned: pinnedKeys.contains($0.item.key),
-                        isUnread: isUnreadEntry($0)
-                    ))
-                }
                 let group = SessionGroup(
                     hostID: host.id,
                     hostLabel: host.effectiveLabel,
@@ -1078,9 +1066,9 @@ public final class AppState {
                     isAxon: bucket.isAxon,
                     isCollapsed: sessCollapsed,
                     isHidden: sessHidden,
-                    waitCount: sWait,
-                    runCount: sRun,
-                    doneCount: sDone,
+                    waitCount: sessionRows.count { $0.item.state == .waiting },
+                    runCount: sessionRows.count { $0.item.state == .running },
+                    doneCount: sessionRows.count { $0.item.state == .done },
                     items: projectedItems
                 )
                 sessionGroups.append(group)
@@ -1098,10 +1086,10 @@ public final class AppState {
                 error: snap?.error ?? "",
                 isCollapsed: hostCollapsed,
                 isHidden: hostHidden,
-                waitCount: hWait,
-                runCount: hRun,
-                doneCount: hDone,
-                totalItemCount: hostEntries.count,
+                waitCount: hostRows.count { $0.item.state == .waiting },
+                runCount: hostRows.count { $0.item.state == .running },
+                doneCount: hostRows.count { $0.item.state == .done },
+                totalItemCount: hostRows.count,
                 sessions: sessionGroups
             ))
         }

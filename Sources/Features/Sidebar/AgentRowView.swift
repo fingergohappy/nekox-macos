@@ -756,6 +756,15 @@ public struct AgentRowView: View {
 
                 if let summary = childSummary, summary.totalCount > 0 {
                     let hidesWaiting = !isExpanded && summary.hasWaiting
+                    let hint = hidesWaiting
+                        ? L10n.s(
+                            "\(summary.totalCount) 个子 Agent，\(summary.waitingCount) 个待确认，点击展开 (z)",
+                            "\(summary.totalCount) child agents, \(summary.waitingCount) waiting, click to show (z)"
+                        )
+                        : L10n.s(
+                            "\(summary.totalCount) 个子 Agent，点击展开或收起 (z)",
+                            "\(summary.totalCount) child agents, click to show or hide (z)"
+                        )
                     Button {
                         onToggleChildren?()
                     } label: {
@@ -770,17 +779,9 @@ public struct AgentRowView: View {
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
-                    .help(
-                        hidesWaiting
-                            ? L10n.s(
-                                "\(summary.totalCount) 个子 Agent，\(summary.waitingCount) 个待确认，点击展开 (z)",
-                                "\(summary.totalCount) child agents, \(summary.waitingCount) waiting, click to show (z)"
-                            )
-                            : L10n.s(
-                                "\(summary.totalCount) 个子 Agent，点击展开或收起 (z)",
-                                "\(summary.totalCount) child agents, click to show or hide (z)"
-                            )
-                    )
+                    .help(hint)
+                    .accessibilityLabel(hint)
+                    .accessibilityValue(isExpanded ? L10n.s("已展开", "Shown") : L10n.s("已收起", "Folded"))
                 }
 
                 if item.state != .idle || item.unreadDone {

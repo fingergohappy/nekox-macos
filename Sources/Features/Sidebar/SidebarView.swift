@@ -269,14 +269,13 @@ public struct SidebarView: View {
             (appState.showBareShells || $0.provider.isAgent)
                 && appState.backendFilter.matches($0)
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
-                && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
+                && (!appState.hiddenState(of: $0).hidden || appState.peekHidden)
         }
         let visibleScoped = baseScoped.filter {
             !$0.isSpawnedChildAgent || appState.showChildAgents || appState.peekHidden
         }
         let countedAgents = baseScoped.filter {
-            (!$0.isSpawnedChildAgent || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden)
-                && (appState.peekHidden || !appState.hiddenStore.isHostHidden(appState.canonicalHostID(for: $0.pane.hostID)))
+            !$0.isSpawnedChildAgent || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
         }
         let totalTabCount = countedAgents.count
         // Always include waiting spawned children so approvals are never missed.
@@ -291,7 +290,7 @@ public struct SidebarView: View {
         let backendScopedItems = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
-                && (!appState.hiddenStore.isItemHidden($0).0 || appState.peekHidden)
+                && (!appState.hiddenState(of: $0).hidden || appState.peekHidden)
         }
         let axonCount = backendScopedItems.filter(\.isAxonBacked).count
         let tmuxCount = backendScopedItems.count - axonCount
@@ -300,7 +299,7 @@ public struct SidebarView: View {
         let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
         let queueCount = projection.allItems.filter {
             $0.needsAttention
-                && !appState.hiddenStore.isItemHidden($0).0
+                && !appState.hiddenState(of: $0).hidden
                 && (!$0.isSpawnedChildAgent || appState.showChildAgents || $0.isWaitingForConfirmation)
         }.count
 
@@ -716,6 +715,8 @@ public struct SidebarView: View {
         isIdleActive: Bool
     ) -> some View {
         let statusKey = isWaitingActive ? "waiting" : (isUnreadActive ? "unread" : (isWorkingActive ? "working" : (isIdleActive ? "idle" : "all")))
+        let idleAccent = palette.ansiPalette[5]
+            .ensuringContrast(against: palette.bgSidebar, minRatio: 3.0, preferLight: palette.isDark).swiftUIColor
         let tabs = { (showsLabel: Bool) in
             HStack(spacing: 0) {
                 statusFilterTab(
@@ -772,7 +773,7 @@ public struct SidebarView: View {
                     symbol: "moon",
                     showsLabel: showsLabel,
                     active: isIdleActive,
-                    accent: Color.purple,
+                    accent: idleAccent,
                     count: idleCount,
                     emphasizeAccent: false
                 ) {
@@ -836,7 +837,7 @@ public struct SidebarView: View {
             .background {
                 if active {
                     shape.fill(accent.opacity(palette.isDark ? 0.20 : 0.12))
-                        .matchedGeometryEffect(id: "statusFilterThumb", in: statusFilterNS)
+                        .matchedGeometryEffect(id: showsLabel ? "statusFilterName" : "statusFilterIcon", in: statusFilterNS)
                 }
             }
         }
@@ -1836,7 +1837,7 @@ private struct SidebarSessionRow: View {
                 HiddenBadgeView(palette: palette)
                     .fixedSize()
             } else {
-                Text("\(session.items.count)")
+                Text("\(session.items.count { !$0.isClosed })")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
                     .fixedSize()

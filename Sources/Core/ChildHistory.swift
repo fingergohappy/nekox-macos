@@ -138,8 +138,11 @@ public struct ChildHistory: Sendable, Equatable {
                 return record
             }
         }
-        let isWorthSaving = withoutTitles(next) != withoutTitles(records)
+        // An agent that opens another one after all of its children are gone starts unfolded again.
+        let stillFolded = folded.intersection(next.values.map(\.parent))
+        let isWorthSaving = withoutTitles(next) != withoutTitles(records) || stillFolded != folded
         records = next
+        folded = stillFolded
         return isWorthSaving
     }
 
