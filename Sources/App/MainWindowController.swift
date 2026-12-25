@@ -709,7 +709,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     func registerQuickTerminalHotKey() {
         let registry = ShortcutRegistry(configMap: appState.config.shortcuts)
         let shortcut = registry.binding(for: .quickTerminal)
-        quickTerminal.shortcuts = registry
+        loadedQuickTerminal?.shortcuts = registry
         let hotKey = quickTerminalHotKey ?? GlobalHotKey { [weak self] in self?.quickTerminal.toggle() }
         quickTerminalHotKey = hotKey
         let isNew = hotKey.shortcut != shortcut
