@@ -651,23 +651,18 @@ public final class SidebarNavigationModel {
         {
             home = parent
         }
-        let hostID = appState.canonicalHostID(for: home.pane.hostID)
-        let sessionID = home.isAxonBacked
-            ? "\(hostID):axon:\(home.pane.session)"
-            : "\(hostID):\(home.pane.session)"
-        var expanded = false
-        if appState.hiddenStore.isHostCollapsed(hostID) {
+        // Its own session comes second: it is there when none of those agents has a row.
+        for item in [home, found] where !rows.contains(where: { $0.agentItem?.key == key }) {
+            let hostID = appState.canonicalHostID(for: item.pane.hostID)
+            let sessionID = item.isAxonBacked
+                ? "\(hostID):axon:\(item.pane.session)"
+                : "\(hostID):\(item.pane.session)"
+            guard appState.hiddenStore.isHostCollapsed(hostID) || appState.hiddenStore.isSessionCollapsed(sessionID) else { continue }
             appState.hiddenStore.setHostCollapsed(hostID, collapsed: false)
-            expanded = true
-        }
-        if appState.hiddenStore.isSessionCollapsed(sessionID) {
             appState.hiddenStore.setSessionCollapsed(sessionID, collapsed: false)
-            expanded = true
+            if persist { try? appState.hiddenStore.save() }
+            sync(with: appState.projection)
         }
-        if expanded && persist {
-            try? appState.hiddenStore.save()
-        }
-        sync(with: appState.projection)
         if selectedItem?.key != key, let row = firstRow(forKey: key) {
             selectedRowID = row.id
         }

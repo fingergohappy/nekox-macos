@@ -474,6 +474,10 @@ final class DispatchGraphTests: XCTestCase {
         // Without the lead's row there is nothing to unfold them from. The shell it opened stays out.
         state.hiddenStore.addRule(.host, value: "local")
         XCTAssertEqual(rows(), [peer.key, opened.key])
+        state.hiddenStore.setSessionCollapsed("linux:axon:work", collapsed: true)
+        XCTAssertEqual(rows(), [])
+        nav.selectItem(key: peer.key, appState: state)
+        XCTAssertEqual(nav.selectedItem?.key, peer.key, "a jump opens the session it is in")
         state.hiddenStore.removeRule(.host, value: "local")
         show([])
         XCTAssertEqual(rows(), [peer.key, opened.key])
