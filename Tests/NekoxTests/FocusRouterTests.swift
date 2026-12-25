@@ -38,8 +38,6 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_RightBracket, mods: [.command, .shift], charsIgnoringMods: "}"), .nextTab),
             (snap(kVK_LeftArrow, mods: [.command, .numericPad, .function]), .previousTab),
             (snap(kVK_RightArrow, mods: [.command, .numericPad, .function]), .nextTab),
-            (snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), .splitHorizontal),
-            (snap(kVK_ANSI_D, mods: [.command, .shift], charsIgnoringMods: "D"), .splitVertical),
             (snap(kVK_ANSI_V, mods: [.control, .option], charsIgnoringMods: "v"), .splitHorizontal),
             (snap(kVK_ANSI_S, mods: [.control, .option], charsIgnoringMods: "s"), .splitVertical),
             (snap(kVK_ANSI_H, mods: [.control, .option], charsIgnoringMods: "h"), .focusSplitLeft),
@@ -57,7 +55,7 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_F, mods: [.command], charsIgnoringMods: "f"), .openSearchPalette),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .previousAgent),
             (snap(kVK_ANSI_U, mods: [.command], charsIgnoringMods: "u"), .pageUp),
-            (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .pageDown),
+            (snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), .pageDown),
             (snap(kVK_ANSI_F, mods: [.command, .shift], charsIgnoringMods: "F"), .openGlobalSearch),
             (snap(kVK_ANSI_H, mods: [.command, .shift], charsIgnoringMods: "H"), .openSessionHistory),
             (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .nextAgent),
@@ -216,6 +214,8 @@ final class FocusRouterTests: XCTestCase {
         // Extra modifiers on global keys must pass through.
         XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_T, mods: [.command, .control], charsIgnoringMods: "t"), zone: .terminal))
         XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_D, mods: [.command, .option], charsIgnoringMods: "d"), zone: .terminal))
+        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_D, mods: [.command, .shift], charsIgnoringMods: "D"), zone: .terminal))
+        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), zone: .terminal))
     }
 
     func testTextInputOverlayPassesTypingAndIMERespectsMarkedText() {

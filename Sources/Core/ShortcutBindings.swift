@@ -215,7 +215,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pageUp:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_U), command: true)
         case .pageDown:
-            KeyShortcut(keyCode: UInt16(kVK_ANSI_P), command: true)
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_D), command: true)
         case .copyMode:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Y), command: true, option: true)
         case .copyPaneID:

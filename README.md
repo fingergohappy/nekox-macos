@@ -122,11 +122,11 @@ control_mode = true
 | `⌘E` / `⌥H` | Focus sidebar |
 | `⌥L` | Focus terminal |
 | `⌘B` / `⌥\` | Toggle Zen mode (collapse/expand sidebar) |
-| `⌃⌥V` / `⌃⌥S` | Split horizontally / vertically (`⌘D` / `⇧⌘D` also supported) |
+| `⌃⌥V` / `⌃⌥S` | Split horizontally / vertically |
 | `⌃⌥H/J/K/L` | Move focus across splits |
 | `⌃⌥P` / `⌃⌥B` | Pull pane into split / move a split to a new or existing window (docked panes just undock) |
 | `⌃⌥Z` | Zoom / unzoom focused split pane |
-| `⌘U` / `⌘P` | Page up / down in the terminal (full-screen programs such as Claude Code and Codex get PageUp / PageDown) |
+| `⌘U` / `⌘D` | Page up / down in the terminal (full-screen programs such as Claude Code and Codex get PageUp / PageDown) |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
 | `⌘Y` | Copy current pane ID |
 | `⇧⌘P` | Toggle agent persistence |

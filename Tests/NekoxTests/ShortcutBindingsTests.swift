@@ -150,8 +150,9 @@ final class ShortcutBindingsTests: XCTestCase {
         XCTAssertNil(
             FocusRouter.route(snap(kVK_ANSI_V, mods: [.control, .option], charsIgnoringMods: "v"), zone: .terminal, shortcuts: overridden)
         )
-        XCTAssertNil(
-            FocusRouter.route(snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), zone: .terminal, shortcuts: overridden)
+        XCTAssertEqual(
+            FocusRouter.route(snap(kVK_ANSI_D, mods: [.command], charsIgnoringMods: "d"), zone: .terminal, shortcuts: overridden),
+            .pageDown
         )
         XCTAssertEqual(
             FocusRouter.route(snap(kVK_ANSI_W, mods: [.control, .option], charsIgnoringMods: "w"), zone: .terminal, shortcuts: overridden),

@@ -1,9 +1,9 @@
 import Foundation
 
 public enum SplitAxis: String, Sendable, Equatable, Codable {
-    /// Side-by-side left | right split (`⌘D`).
+    /// Side-by-side left | right split (`⌃⌥V`).
     case horizontal
-    /// Stacked top / bottom split (`⌘⇧D`).
+    /// Stacked top / bottom split (`⌃⌥S`).
     case vertical
 }
 
