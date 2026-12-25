@@ -95,7 +95,7 @@ flowchart LR
 | Tab 类型 | 触发方式 | 底层后端 | 生命周期与切换 |
 | :--- | :--- | :--- | :--- |
 | **预览 Tab**（斜体标题，全局最多 1 个） | 侧栏 `j/k` 上下移动防抖触发 | 按 Host 复用常驻预览 Surface（grouped `_nx_` session） | 跨主机 **0ms 瞬切**；同主机 `switch-client` + `select-pane`（~60–120ms）；绝不把顶栏塞满临时 Tab |
-| **固化 tmux Tab**（正体标题 + host 标签） | 侧栏按 `Enter` / `l` / `t` 固化 | 独立 `AppTerminalView` + 专属 SSH/tmux viewer PTY | **同机不同窗口 + 跨主机全部 0ms 瞬切**；`⌘W` 仅关闭本地查看器并 detach，不杀远端进程（杀进程树仍用 `K`） |
+| **固化 tmux Tab**（正体标题 + host 标签） | 侧栏按 `Enter` / `l` / `t` 固化 | 独立 `AppTerminalView` + 专属 SSH/tmux viewer PTY | **同机不同窗口 + 跨主机全部 0ms 瞬切**；`⌘W` 仅关闭本地查看器并 detach（单分屏与多分屏均不杀远端 pane/进程；关闭当前分屏用 `⌃⌥Q`，杀进程树用 `K`） |
 | **本机原生终端 Tab**（`⌘T`，无 tmux） | `⌘T` 或点顶栏 `+` | 直连本机 login shell（如 `/bin/zsh -l`），支持 `⌘D` / `⌘⇧D` 原生分屏树 | 满血 Ghostty 体验；`⌘W` 干净结束本地 shell 进程 |
 
 - **资源上限与 GPU 省电**：所有非前台 Tab 立即设 `setSurfaceVisible(false)`（仅暂停 Metal 绘制，保留滚动缓冲与连接）。固化 tmux Tab 软上限 `12` 个，超限时按 LRU 回收最久未访问的非本地/非活跃 Surface（Tab 元数据保留，下次切回透明重连）。
@@ -135,7 +135,7 @@ enum FocusZone: Equatable {
 | `⌥H` / `⌃⇧H` | 聚焦左侧边栏 | 若侧栏已收起则自动展开，并把焦点切至 `.sidebar` |
 | `⌥L` / `⌃⇧L` | 聚焦右侧终端 | 立即把 First Responder 交给当前 Tab 前台 `AppTerminalView` |
 | `⌘T` | **新建本机原生终端 Tab** | 直接在右侧打开干净的本机 `libghostty` zsh（不依赖 tmux） |
-| `⌘W` | **关闭当前 Tab** | 本地原生 Tab 结束 shell；tmux Tab 仅 detach 不杀远端进程（杀进程树请用 `K`） |
+| `⌘W` | **关闭标签页 / 本地分屏** | 远端标签（含多分屏、Axon/tmux）仅关闭本地查看器不杀远端 pane/进程；混合分屏仅移出焦点 pane；本地原生 Tab 结束焦点 shell（关闭当前分屏用 `⌃⌥Q`，杀进程树请用 `K`） |
 | `⌘⇧[` / `⌘⇧]` | 切换上一个 / 下一个顶栏 Tab | 0ms 瞬切（含本机原生 Tab 与固化 tmux Tab） |
 | `⌘1`..`⌘9` | 直达顶部第 1..9 个 Tab | 无视焦点位置，直达并保持/切换至终端 |
 | `⌘D` / `⌘⇧D` | 原生水平 / 垂直分屏 | 针对当前 `⌘T` 本机原生终端 Tab 执行原生分屏 |

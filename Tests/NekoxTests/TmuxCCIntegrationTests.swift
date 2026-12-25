@@ -1273,4 +1273,95 @@ final class TmuxCCIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(tab.paneCount, 3, "multi-pane undock must restore live layout tracking")
     }
+
+    // R11: Cmd+W closes viewer tab only on remote single/multi-split tabs without killing remote panes.
+    @MainActor
+    func testCmdWClosesRemoteMultiSplitViewerOnlyWithoutKillingPanes() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-r11", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "r11", "-n", "w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["split-window", "-h", "-t", "r11:w1", "/bin/cat"])
+        let panesBefore = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r11:w1", "-F", "#{pane_id}"])
+            .split(whereSeparator: \.isNewline).map(String.init)
+        XCTAssertEqual(panesBefore.count, 2)
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let factory = LiveTabSurfaceSlotFactory(
+            controller: controller,
+            controlDir: tempDir.path,
+            ccSessionManager: manager,
+            hostConfigProvider: { _ in host }
+        )
+        let pool = TabSurfacePool(slotFactory: factory)
+        defer { pool.terminateAll() }
+
+        let item = AgentItem(
+            key: "local:\(panesBefore[0])",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r11", local: true, tmuxBin: wrapperPath, paneID: panesBefore[0], session: "r11", windowIndex: 0, windowName: "w1", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "w1"
+        )
+        let tmuxTab = pool.commit(item: item, activate: true)
+        for _ in 0 ..< 100 {
+            if tmuxTab.paneCount == 2 { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(tmuxTab.paneCount, 2)
+
+        // 1. Remote multi-split tmux tab -> closes viewer tab, both live tmux panes survive!
+        let tmuxAction = MainWindowController.closeFocusedTabOrPane(in: pool)
+        XCTAssertEqual(tmuxAction, .closeRemoteViewerTab(tmuxTab.id))
+        XCTAssertTrue(pool.tabs.isEmpty)
+        try? await Task.sleep(for: .milliseconds(200))
+        let panesAfter = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "r11:w1", "-F", "#{pane_id}"])
+            .split(whereSeparator: \.isNewline).map(String.init)
+        XCTAssertEqual(panesAfter.count, 2, "Cmd+W on remote multi-split tmux tab must NOT kill any remote pane")
+
+        // 2. Remote multi-split Axon tab -> closes viewer tab cleanly.
+        let axon1 = AgentItem(
+            key: "ax:p1",
+            pane: PaneInfo(hostID: "ax", hostLabel: "ax", paneID: "p1", session: "s", windowIndex: 0, windowName: "w", paneIndex: 0, cwd: "/tmp", backendKind: .native, windowID: "w1"),
+            provider: .shell,
+            state: .idle,
+            displayName: "p1"
+        )
+        let axonTab = pool.commit(item: axon1, activate: true)
+        axonTab.tmuxSplitTree = SplitTree(
+            root: .split(axis: .horizontal, ratio: 0.5, first: .leaf("p1"), second: .leaf("p2")),
+            focusedPaneID: "p1"
+        )
+        axonTab.tmuxPaneSlots = [:]
+        let axonAction = MainWindowController.closeFocusedTabOrPane(in: pool)
+        XCTAssertEqual(axonAction, .closeRemoteViewerTab(axonTab.id))
+        XCTAssertTrue(pool.tabs.isEmpty)
+
+        // 3. Local 2-pane split tab -> closes only focused local pane, 1 remains.
+        let localTab = pool.newLocalTab()
+        _ = pool.splitFocusedLocal(axis: .horizontal)
+        XCTAssertEqual(localTab.paneCount, 2)
+        let localAction = MainWindowController.closeFocusedTabOrPane(in: pool)
+        XCTAssertEqual(localAction, .closeLocalPaneOrTab)
+        XCTAssertEqual(localTab.paneCount, 1)
+
+        // 4. Composite mixed tab -> undocks only focused pane.
+        let remoteOverlay = AgentItem(
+            key: "local:\(panesBefore[0])",
+            pane: PaneInfo(hostID: "local", hostLabel: "cc-r11", local: true, tmuxBin: wrapperPath, paneID: panesBefore[0], session: "r11", windowIndex: 0, windowName: "w1", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "w1"
+        )
+        _ = pool.dockPane(item: remoteOverlay, position: .right, in: localTab.id)
+        XCTAssertTrue(localTab.isDockedComposite)
+        let compAction = MainWindowController.closeFocusedTabOrPane(in: pool)
+        XCTAssertEqual(compAction, .undockCompositeFocusedPane)
+        XCTAssertFalse(localTab.isDockedComposite)
+        XCTAssertEqual(localTab.paneCount, 1)
+    }
 }

@@ -319,7 +319,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems[.undockSplitPane] = undockPane
         shellMenu.addItem(.separator())
         let closeItem = shellMenu.addItem(
-            withTitle: L10n.s("关闭分屏或标签页", "Close Pane or Tab"),
+            withTitle: L10n.s("关闭标签页或本地分屏", "Close Tab or Local Split"),
             action: #selector(closePaneOrTabAction(_:)),
             keyEquivalent: "w"
         )

@@ -909,42 +909,56 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return tab.focusedTmuxSlot?.target.key ?? tab.itemKey
     }
 
+    public enum CloseTabOrPaneBehavior: Equatable, Sendable {
+        case undockCompositeFocusedPane
+        case closeRemoteViewerTab(UUID)
+        case closeLocalPaneOrTab
+    }
+
+    public static func closeFocusedBehavior(for tab: ManagedTab) -> CloseTabOrPaneBehavior {
+        if tab.isDockedComposite {
+            return .undockCompositeFocusedPane
+        }
+        if tab.kind != .localNative {
+            return .closeRemoteViewerTab(tab.id)
+        }
+        return .closeLocalPaneOrTab
+    }
+
+    @discardableResult
+    public static func closeFocusedTabOrPane(in tabPool: TabSurfacePool) -> CloseTabOrPaneBehavior? {
+        guard let tab = tabPool.activeTab else { return nil }
+        let behavior = closeFocusedBehavior(for: tab)
+        switch behavior {
+        case .undockCompositeFocusedPane:
+            if let focusedID = tab.dockedSplitTree?.focusedPaneID {
+                tabPool.undockPane(paneID: focusedID, in: tab.id)
+            }
+        case let .closeRemoteViewerTab(tabID):
+            tabPool.closeTab(id: tabID)
+        case .closeLocalPaneOrTab:
+            tabPool.closeFocusedPaneOrTab()
+        }
+        return behavior
+    }
+
     public func closeFocusedPaneOrTab() {
         if activeOverlay != nil {
             dismissOverlay()
             return
         }
-        if let tab = tabPool.activeTab, tab.isDockedComposite {
-            // Closing in a composite tab removes only the focused pane; never kills any remote pane.
+        guard let tab = tabPool.activeTab else { return }
+        switch Self.closeFocusedBehavior(for: tab) {
+        case .undockCompositeFocusedPane:
+            // Mixed composite tab: remove only the focused pane; never kill any remote pane.
             undockActiveSplitPane()
             return
+        case let .closeRemoteViewerTab(tabID):
+            // Remote tabs (single or multi-split, Axon or tmux): close local viewer only; keep remote panes/processes alive.
+            stageViewController.closeTab(id: tabID)
+        case .closeLocalPaneOrTab:
+            stageViewController.closeFocusedPaneOrTab()
         }
-        if let tab = tabPool.activeTab,
-           tab.kind != .localNative,
-           tab.paneCount > 1
-        {
-            if let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
-               let axonClient = appState.axonClient
-            {
-                let paneKey = slot.target.key
-                Task { @MainActor [weak self] in
-                    try? await axonClient.closeSplitPane(paneKey: paneKey)
-                    await self?.appState.refreshNow()
-                }
-                return
-            }
-            if let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
-               let conn = slot.activeCCConnection
-            {
-                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
-                guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
-                Task {
-                    await conn.runControlCommand("kill-pane -t \(activePaneID)")
-                }
-                return
-            }
-        }
-        stageViewController.closeFocusedPaneOrTab()
         if tabPool.activeTab == nil && focusZone == .terminal {
             focusSidebar()
         }

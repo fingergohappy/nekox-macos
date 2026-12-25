@@ -73,7 +73,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .widenSidebar: "加宽侧边栏"
         case .resetSidebarWidth: "重置侧边栏宽度"
         case .newLocalTab: "新建终端标签页"
-        case .closeCurrentPaneOrTab: "关闭分屏或标签页"
+        case .closeCurrentPaneOrTab: "关闭标签页或本地分屏"
         case .previousTab: "上一个标签页"
         case .nextTab: "下一个标签页"
         case .splitHorizontal: "左右分屏"
@@ -107,7 +107,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .widenSidebar: L10n.s("加宽侧边栏", "Widen Sidebar")
         case .resetSidebarWidth: L10n.s("重置侧边栏宽度", "Reset Sidebar Width")
         case .newLocalTab: L10n.s("新建终端标签页", "New Terminal Tab")
-        case .closeCurrentPaneOrTab: L10n.s("关闭分屏或标签页", "Close Split or Tab")
+        case .closeCurrentPaneOrTab: L10n.s("关闭标签页或本地分屏", "Close Tab or Local Split")
         case .previousTab: L10n.s("上一个标签页", "Previous Tab")
         case .nextTab: L10n.s("下一个标签页", "Next Tab")
         case .splitHorizontal: L10n.s("左右分屏", "Split Horizontally")

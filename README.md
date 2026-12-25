@@ -116,7 +116,7 @@ control_mode = true
 | `⌘G` | Agent Dispatch Graph overlay |
 | `⌘J` | Unread & waiting agent queue |
 | `⌘T` | New terminal tab (creates/reuses local Axon `default` session, falls back to local shell) |
-| `⌘W` | Close current pane or tab (keeps remote process alive) |
+| `⌘W` | Close viewer tab on remote tabs (single or multi-split, keeps remote panes & processes alive); close focused pane/shell on local tabs; undock focused pane on mixed composite tabs |
 | `⌘E` / `⌥H` | Focus sidebar |
 | `⌥L` | Focus terminal |
 | `⌘B` / `⌥\` | Toggle Zen mode (collapse/expand sidebar) |
