@@ -318,8 +318,7 @@ public struct SidebarView: View {
                 totalCount: totalTabCount,
                 waitingCount: waitingTabCount,
                 unreadCount: unreadTabCount,
-                workingCount: workingTabCount,
-                hiddenChildCount: projection.hiddenChildCount
+                workingCount: workingTabCount
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)
@@ -483,8 +482,7 @@ public struct SidebarView: View {
         totalCount: Int,
         waitingCount: Int,
         unreadCount: Int,
-        workingCount: Int,
-        hiddenChildCount: Int
+        workingCount: Int
     ) -> some View {
         let isShellActive = appState.filter == .shells
         let isAllKindActive = !isShellActive && appState.showBareShells
@@ -518,7 +516,7 @@ public struct SidebarView: View {
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
 
-            if !appState.hostFilter.isEmpty || appState.peekHidden || hiddenChildCount > 0 || appState.showChildAgents {
+            if !appState.hostFilter.isEmpty || appState.peekHidden || appState.showChildAgents {
                 HStack(spacing: 5) {
                     if appState.peekHidden {
                         Button(action: onTogglePeekHidden) {
@@ -538,30 +536,18 @@ public struct SidebarView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if hiddenChildCount > 0 || appState.showChildAgents {
+                    if appState.showChildAgents {
                         Button(action: onToggleShowChildAgents) {
                             HStack(spacing: 3.5) {
-                                Text(
-                                    appState.showChildAgents
-                                        ? L10n.s("↳ 展开子 Agent", "↳ Showing Children")
-                                        : L10n.s("↳ 已折叠 \(hiddenChildCount) 个子 Agent", "↳ \(hiddenChildCount) Hidden Children")
-                                )
-                                .font(.system(size: 10, weight: .medium))
+                                Text(L10n.s("↳ 展开子 Agent", "↳ Showing Children"))
+                                    .font(.system(size: 10, weight: .medium))
                             }
-                            .foregroundStyle(
-                                appState.showChildAgents
-                                    ? palette.borderFocusSidebar.swiftUIColor
-                                    : palette.textSecondary.swiftUIColor
-                            )
+                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(
-                                        appState.showChildAgents
-                                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11)
-                                            : palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06)
-                                    )
+                                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
                             )
                         }
                         .buttonStyle(.plain)

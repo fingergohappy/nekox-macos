@@ -141,7 +141,6 @@ public struct SidebarProjection: Sendable, Equatable {
     public let hasWaitingUnread: Bool
     public let hiddenItemCount: Int
     public let childSummaries: [String: ChildAgentSummary]
-    public let hiddenChildCount: Int
     /// Which agent each agent works for.
     public let parentKeys: [String: String]
 
@@ -160,7 +159,6 @@ public struct SidebarProjection: Sendable, Equatable {
         hasWaitingUnread: Bool,
         hiddenItemCount: Int,
         childSummaries: [String: ChildAgentSummary] = [:],
-        hiddenChildCount: Int = 0,
         parentKeys: [String: String] = [:]
     ) {
         self.allItems = allItems
@@ -173,7 +171,6 @@ public struct SidebarProjection: Sendable, Equatable {
         self.hasWaitingUnread = hasWaitingUnread
         self.hiddenItemCount = hiddenItemCount
         self.childSummaries = childSummaries
-        self.hiddenChildCount = hiddenChildCount
         self.parentKeys = parentKeys
     }
 }
@@ -771,7 +768,6 @@ public final class AppState {
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         decorated.reserveCapacity(allItems.count)
         var hiddenItemCount = 0
-        var hiddenChildCount = 0
 
         for item in allItems {
             if filter != .shells && !showBareShells && !item.provider.isAgent {
@@ -793,9 +789,6 @@ public final class AppState {
             // Nothing to unfold it from, so it stays. The attention lists have their own rule below.
             let keepsRow = ![.waiting, .unread, .attention].contains(filter) && isOrphan(item)
             let isFoldedChild = item.isSpawnedChildAgent && !showChildAgents && !peekHidden && !keepsRow
-            if isFoldedChild && !isHidden {
-                hiddenChildCount += 1
-            }
             if isFoldedChild {
                 // Always surface spawned children waiting for user confirmation in the Confirm tab.
                 let surfaceForConfirmation = [.waiting, .attention].contains(filter) && item.isWaitingForConfirmation
@@ -911,8 +904,6 @@ public final class AppState {
                 }
             }
         }
-        hiddenChildCount += foldedKeys.subtracting(nestedKeys).count
-        hiddenChildCount = max(0, hiddenChildCount - nestedKeys.subtracting(listedKeys).count)
         decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
         func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
             let opened = (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in
@@ -977,7 +968,6 @@ public final class AppState {
                 hasWaitingUnread: hasWaitingUnread,
                 hiddenItemCount: hiddenItemCount,
                 childSummaries: childSummaries,
-                hiddenChildCount: hiddenChildCount,
                 parentKeys: parentKeys
             )
         }
@@ -1131,7 +1121,6 @@ public final class AppState {
             hasWaitingUnread: hasWaitingUnread,
             hiddenItemCount: hiddenItemCount,
             childSummaries: childSummaries,
-            hiddenChildCount: hiddenChildCount,
             parentKeys: parentKeys
         )
     }

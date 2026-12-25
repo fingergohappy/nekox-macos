@@ -165,7 +165,6 @@ final class DispatchGraphTests: XCTestCase {
         state.filter = .all
         let allProj = state.projection
         XCTAssertEqual(Set(allProj.filteredItems.map(\.id)), Set(["mac:p-1", "mac:p-4"]))
-        XCTAssertEqual(allProj.hiddenChildCount, 2)
         // Parent summary includes grandchild transitively.
         XCTAssertEqual(allProj.childSummaries["mac:p-1"]?.totalCount, 2)
         XCTAssertEqual(allProj.childSummaries["mac:p-1"]?.waitingCount, 1)
@@ -194,7 +193,6 @@ final class DispatchGraphTests: XCTestCase {
         // Toggling showChildAgents reveals all children.
         state.showChildAgents = true
         XCTAssertEqual(state.projection.filteredItems.count, 4)
-        XCTAssertEqual(state.projection.hiddenChildCount, 0)
 
         // NotificationEvaluator suppresses routine child unreadDone while still alerting on child waiting.
         var evaluator = NotificationEvaluator()
@@ -242,7 +240,6 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(nav.handleToggleChildren(appState: state, key: "linux:p-1"), .stateChanged)
         XCTAssertEqual(rows(), ["linux:p-1", "mac:p-2", "linux:p-9"])
         XCTAssertEqual(depths(), [0, 1, 0])
-        XCTAssertEqual(state.projection.hiddenChildCount, 1)
         XCTAssertEqual(nav.selectedItem?.key, "linux:p-9")
         nav.selectItem(key: "mac:p-2")
         XCTAssertEqual(nav.handleToggleChildren(appState: state), .stateChanged)
