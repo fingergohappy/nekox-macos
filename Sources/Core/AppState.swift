@@ -362,6 +362,24 @@ public final class AppState {
         return result
     }
 
+    /// The keys without a row of their own: a row further up leads to them. An agent that isn't shown breaks the way.
+    static func foldedKeys(
+        of keys: [String], rows: Set<String>, parents: [String: String], shown: Set<String>
+    ) -> Set<String> {
+        Set(keys.filter { key in
+            var path = [key]
+            while let up = parents[path[path.count - 1]], shown.contains(up) {
+                if path.contains(up) {
+                    // In a loop one of them has to stay.
+                    if up == key, path.filter(rows.contains).min() == key { return false }
+                    break
+                }
+                path.append(up)
+            }
+            return path.dropFirst().contains(where: rows.contains)
+        })
+    }
+
     /// Children to list below each expanded parent that is in `listed`. A child has one place only,
     /// also when parents form a cycle.
     static func nestedChildren(
@@ -743,27 +761,10 @@ public final class AppState {
             parentKeys[item.key] = record.parent
         }
         let closedChildren = closedChildren()
-        let childSummaries = Self.buildChildSummaries(from: allItems, parents: parentKeys, closed: closedChildren)
-
-        // Whether an item can have a row at all, whatever its state. Its children are only folded if so.
-        func canHaveRow(_ item: AgentItem) -> Bool {
-            let hostID = canonicalHostID(for: item.pane.hostID)
-            return (item.provider.isAgent || showBareShells || filter == .shells)
-                && backendFilter.matches(item)
-                && (hostFilter.isEmpty || hostID == hostFilter)
-                && (peekHidden || !(hiddenStore.isItemHidden(item).hidden || hiddenStore.isHostHidden(hostID)))
-        }
-        let parentsWithRow = Set(allItems.filter(canHaveRow).map(\.key))
-        func isOrphan(_ item: AgentItem) -> Bool {
-            guard item.provider.isAgent else { return false }
-            var seen: Set<String> = [item.key]
-            var current = item.key
-            while let up = parentKeys[current], seen.insert(up).inserted {
-                if parentsWithRow.contains(up) { return false }
-                current = up
-            }
-            return true
-        }
+        // An agent the user hid is no way to reach the ones that work for it.
+        let shownItems = allItems.filter { peekHidden || !hiddenStore.isItemHidden($0).hidden }
+        let childSummaries = Self.buildChildSummaries(from: shownItems, parents: parentKeys, closed: closedChildren)
+        let isAttentionFilter = [.waiting, .unread, .attention].contains(filter)
 
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         decorated.reserveCapacity(allItems.count)
@@ -786,9 +787,9 @@ public final class AppState {
             if isHidden && !peekHidden {
                 continue
             }
-            // Nothing to unfold it from, so it stays. The attention lists have their own rule below.
-            let keepsRow = ![.waiting, .unread, .attention].contains(filter) && isOrphan(item)
-            let isFoldedChild = item.isSpawnedChildAgent && !showChildAgents && !peekHidden && !keepsRow
+            // Agents fold further down, where it is known which rows there are to unfold them from.
+            let isFoldedChild = item.isSpawnedChildAgent && !showChildAgents && !peekHidden
+                && (isAttentionFilter || !item.provider.isAgent)
             if isFoldedChild {
                 // Always surface spawned children waiting for user confirmation in the Confirm tab.
                 let surfaceForConfirmation = [.waiting, .attention].contains(filter) && item.isWaitingForConfirmation
@@ -804,6 +805,15 @@ public final class AppState {
             }
             decorated.append((item, reason))
         }
+
+        let rowKeys = Set(decorated.map(\.item).filter {
+            peekHidden || !hiddenStore.isHostHidden(canonicalHostID(for: $0.pane.hostID))
+        }.map(\.key))
+        let foldedKeys: Set<String> = isSearching || showChildAgents || peekHidden || isAttentionFilter ? [] : Self.foldedKeys(
+            of: decorated.map(\.item.key), rows: rowKeys, parents: parentKeys, shown: Set(shownItems.map(\.key))
+        )
+        // The ones their parent opened itself are not pinned or unread on their own either.
+        decorated.removeAll { $0.item.isSpawnedChildAgent && foldedKeys.contains($0.item.key) }
 
         decorated.sort { lhs, rhs in
             let a = lhs.item
@@ -881,29 +891,14 @@ public final class AppState {
 
         // From here on, a child listed under its parent no longer has a row of its own.
         let nested: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
-            of: decorated.map(\.item).filter { parentsWithRow.contains($0.key) },
-            candidates: allItems.filter { peekHidden || !hiddenStore.isItemHidden($0).hidden },
+            of: decorated.map(\.item).filter {
+                rowKeys.contains($0.key) && (!foldedKeys.contains($0.key) || pinnedKeys.contains($0.key))
+            },
+            candidates: shownItems,
             parents: parentKeys,
             expanded: expandedParentKeys
         )
         let nestedKeys = Set(nested.values.joined().map(\.key))
-        let listedKeys = Set(decorated.map(\.item.key))
-        // A window that was dispatched to folds with the agent it works for. It keeps its own row when that
-        // agent has none, and in the lists of what needs attention.
-        var foldedKeys: Set<String> = []
-        if !isSearching, !showChildAgents, !peekHidden, ![.waiting, .unread, .attention].contains(filter) {
-            for key in listedKeys {
-                var seen: Set<String> = [key]
-                var current = key
-                while let up = parentKeys[current], seen.insert(up).inserted {
-                    if listedKeys.contains(up), parentsWithRow.contains(up) {
-                        foldedKeys.insert(key)
-                        break
-                    }
-                    current = up
-                }
-            }
-        }
         decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
         func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
             let opened = (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in

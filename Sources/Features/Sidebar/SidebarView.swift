@@ -263,6 +263,17 @@ public struct SidebarView: View {
         }
     }
 
+    /// As many as the list has: a child agent counts when there is no row to unfold it from.
+    private func listedCount(_ items: [AgentItem], in projection: SidebarProjection) -> Int {
+        guard !appState.showChildAgents, !appState.peekHidden else { return items.count }
+        let agents = items.filter { !$0.isSpawnedChildAgent || $0.provider.isAgent }
+        let folded = AppState.foldedKeys(
+            of: agents.filter(\.isSpawnedChildAgent).map(\.key), rows: Set(agents.map(\.key)), parents: projection.parentKeys,
+            shown: Set(projection.allItems.filter { !appState.hiddenStore.isItemHidden($0).0 }.map(\.key))
+        )
+        return agents.count - folded.count
+    }
+
     public var body: some View {
         let projection = appState.projection
         let baseScoped = projection.allItems.filter {
@@ -274,14 +285,12 @@ public struct SidebarView: View {
         let visibleScoped = baseScoped.filter {
             !$0.isSpawnedChildAgent || appState.showChildAgents || appState.peekHidden
         }
-        let totalTabCount = visibleScoped.count
+        let totalTabCount = listedCount(baseScoped, in: projection)
         // Always include waiting spawned children so approvals are never missed.
         let waitingTabCount = baseScoped.filter(\.isWaitingForConfirmation).count
         // Exclude folded spawned children from Unread completions.
         let unreadTabCount = visibleScoped.filter(\.isUnreadCompletion).count
-        let workingTabCount = visibleScoped.filter {
-            $0.state == .running
-        }.count
+        let workingTabCount = listedCount(baseScoped.filter { $0.state == .running }, in: projection)
         let hasWaitingFoldedChild = baseScoped.contains {
             $0.isSpawnedChildAgent && !appState.showChildAgents && $0.isWaitingForConfirmation
         }

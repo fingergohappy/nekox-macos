@@ -480,6 +480,49 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(rows(), [peer.key, opened.key])
     }
 
+    func testEveryAgentHasARowOrOneToUnfoldItFrom() throws {
+        let mac = HostConfig(id: "mac", label: "mac", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [mac], showBareShells: true), hiddenStore: HiddenStore())
+        let nav = SidebarNavigationModel()
+        func show(_ items: [AgentItem]) { state.snapshots = [HostSnapshot(host: mac, online: true, items: items)] }
+        func rows() -> [String] {
+            nav.sync(with: state.projection)
+            return nav.rows.compactMap(\.agentItem?.key).sorted()
+        }
+        func pane(_ id: String, _ agentState: AgentState = .running, parent: String? = nil) -> AgentItem {
+            makePane(key: "mac:\(id)", paneID: id, name: id, state: agentState, parentPaneKey: parent.map { "mac:\($0)" })
+        }
+
+        // The lead waits for its child: the list of running agents has only the child.
+        show([pane("a", .idle), pane("b", parent: "a"), pane("c", parent: "b")])
+        XCTAssertEqual(rows(), ["mac:a"])
+        state.filter = .running
+        XCTAssertEqual(rows(), ["mac:b"])
+        XCTAssertEqual(nav.handleToggleChildren(appState: state, key: "mac:b"), .stateChanged)
+        XCTAssertEqual(rows(), ["mac:b", "mac:c"])
+        nav.handleToggleChildren(appState: state, key: "mac:b")
+        state.filter = .all
+
+        // Hiding the one in the middle leaves nothing to unfold the last one from.
+        show([pane("a"), pane("b", parent: "a"), pane("c", parent: "b")])
+        XCTAssertEqual(rows(), ["mac:a"])
+        state.hiddenStore.addRule(.pane, value: "mac:b")
+        XCTAssertEqual(rows(), ["mac:a", "mac:c"])
+        XCTAssertNil(state.projection.childSummaries["mac:a"], "no badge that unfolds nothing")
+        state.filter = .running
+        XCTAssertEqual(rows(), ["mac:a", "mac:c"])
+        state.filter = .all
+        state.hiddenStore.removeRule(.pane, value: "mac:b")
+
+        // Two that name each other, whichever is unfolded.
+        show([pane("a", parent: "b"), pane("b", parent: "a"), pane("c", parent: "b")])
+        XCTAssertEqual(rows(), ["mac:a"])
+        nav.handleToggleChildren(appState: state, key: "mac:b")
+        XCTAssertEqual(rows(), ["mac:a"])
+        nav.handleToggleChildren(appState: state, key: "mac:a")
+        XCTAssertEqual(rows(), ["mac:a", "mac:b", "mac:c"])
+    }
+
     func testChildHistoryKeepsParentsAndDropsOldTasks() {
         let a = makePane(key: "mac:a", paneID: "a", name: "a", state: .running)
         let b = makePane(key: "linux:b", hostID: "linux", paneID: "b", name: "b", state: .running)
