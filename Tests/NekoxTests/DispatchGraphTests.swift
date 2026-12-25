@@ -232,6 +232,10 @@ final class DispatchGraphTests: XCTestCase {
             return nav.rows.compactMap(\.agentItem?.key)
         }
         func depths() -> [Int] { state.projection.hostGroups.flatMap(\.sessions).flatMap(\.items).map(\.depth) }
+        XCTAssertEqual(rows(), ["linux:p-1", "mac:p-2", "mac:p-3", "linux:p-9"], "listed without a click")
+        XCTAssertEqual(depths(), [0, 1, 2, 0])
+        nav.handleToggleChildren(appState: state, key: "mac:p-2")
+        nav.handleToggleChildren(appState: state, key: "linux:p-1")
         XCTAssertEqual(rows(), ["linux:p-1", "linux:p-9"])
         nav.selectItem(key: "linux:p-9")
         XCTAssertEqual(nav.handleToggleChildren(appState: state), .none, "no children, nothing to do")
@@ -298,7 +302,7 @@ final class DispatchGraphTests: XCTestCase {
         let lead = makePane(key: "mac:lead", paneID: "lead", name: "lead", state: .running)
         let shell = makePane(key: "mac:build", paneID: "build", name: "build", provider: .shell, parentPaneKey: "mac:lead")
         let opened = makePane(key: "linux:review", hostID: "linux", paneID: "review", name: "review", state: .running, parentPaneKey: "mac:lead")
-        var peer = makePane(key: "mac:peer", paneID: "peer", name: "peer", state: .running)
+        var peer = makePane(key: "mac:peer", paneID: "peer", name: "peer", state: .running, parentPaneKey: "mac:lead")
         func show(_ macItems: [AgentItem], _ linuxItems: [AgentItem], linuxOnline: Bool = true) {
             state.applyAxonUpdate(snapshots: [
                 HostSnapshot(host: mac, online: true, items: macItems),
@@ -320,8 +324,8 @@ final class DispatchGraphTests: XCTestCase {
 
         // A shell the lead opened is no child agent, and reporting back doesn't put the lead below its child.
         show([lead, shell, peer], [opened])
-        XCTAssertEqual(state.projection.childSummaries["mac:lead"]?.totalCount, 1)
-        XCTAssertEqual(rows(), ["mac:lead", "mac:peer"])
+        XCTAssertEqual(state.projection.childSummaries["mac:lead"]?.totalCount, 2)
+        nav.handleToggleChildren(appState: state, key: "mac:lead")
         state.applyAxonDispatches([
             edge("1", "mac:lead", "linux:review"),
             edge("2", "mac:lead", "mac:peer"),
@@ -332,7 +336,7 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertNil(state.projection.childSummaries["linux:review"])
         XCTAssertNil(state.projection.childSummaries["mac:peer"], "too long ago")
 
-        // Whoever dispatched has it, in one place, and folds it. Focusing it then selects the lead.
+        // Focusing a folded one selects the lead.
         nav.selectItem(key: "mac:peer")
         XCTAssertEqual(rows(), ["mac:lead"])
         XCTAssertEqual(nav.selectedItem?.key, "mac:lead", "the selection goes with the folded row")
@@ -358,12 +362,10 @@ final class DispatchGraphTests: XCTestCase {
         show([lead, shell, peer], [opened])
         XCTAssertEqual(rows(), ["mac:lead"])
 
-        // A later dispatch moves a window to the new sender, also when another agent opened it.
+        // A later dispatch from another agent doesn't move a window away from the one that opened it.
         state.applyAxonDispatches([
             edge("1", "mac:lead", "linux:review"), edge("2", "mac:lead", "mac:peer"), edge("5", "mac:peer", "linux:review", ago: 20),
         ])
-        XCTAssertEqual(state.projection.parentKeys, ["mac:peer": "mac:lead", "linux:review": "mac:peer"])
-        state.applyAxonDispatches([edge("1", "mac:lead", "linux:review", ago: 10), edge("2", "mac:lead", "mac:peer")])
         XCTAssertEqual(state.projection.parentKeys, ["mac:peer": "mac:lead", "linux:review": "mac:lead"])
 
         // An offline host says nothing about its windows.
@@ -392,16 +394,16 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(nav.handleEnter(appState: state), .none)
         XCTAssertEqual(nav.handleRightArrow(appState: state), .none)
 
-        // An agent that quit leaves a shell in its window. Both are listed, and focus goes to the shell.
+        // An agent that quit leaves a shell in its window. When both are listed, focus goes to the shell.
         var quit = peer
         quit.provider = .shell
         show([lead, shell, quit], [])
-        XCTAssertEqual(rows(), ["mac:lead", "closed:linux:review", "closed:mac:peer", "mac:peer"].sorted { a, b in
-            let order = ["mac:lead": 0, "mac:peer": 2]
-            return (order[a] ?? 1, a) < (order[b] ?? 1, b)
-        })
+        XCTAssertEqual(rows(), ["mac:lead", "closed:linux:review", "closed:mac:peer"])
+        state.showChildAgents = true
+        XCTAssertEqual(Set(rows()), ["mac:lead", "mac:build", "closed:linux:review", "closed:mac:peer", "mac:peer"])
         nav.selectItem(key: "mac:peer")
         XCTAssertEqual(nav.selectedRowID, "item:mac:peer")
+        state.showChildAgents = false
         show([lead, shell, peer], [])
         XCTAssertEqual(rows(), ["mac:lead", "mac:peer", "closed:linux:review"])
 
@@ -427,7 +429,7 @@ final class DispatchGraphTests: XCTestCase {
         let state = AppState(config: NekoxConfig(hosts: [local, linux], showBareShells: true), hiddenStore: HiddenStore())
         let nav = SidebarNavigationModel()
         let lead = makePane(key: "mini:lead", hostID: "mini", paneID: "lead", name: "lead", state: .running)
-        var peer = makePane(key: "linux:peer", hostID: "linux", paneID: "peer", name: "peer", state: .running)
+        var peer = makePane(key: "linux:peer", hostID: "linux", paneID: "peer", name: "peer", state: .running, parentPaneKey: "mini:lead")
         var opened = makePane(key: "linux:opened", hostID: "linux", paneID: "opened", name: "opened", state: .running, parentPaneKey: "mini:lead")
         let shell = makePane(key: "linux:build", hostID: "linux", paneID: "build", name: "build", provider: .shell, parentPaneKey: "mini:lead")
         func show(_ leads: [AgentItem]) {
@@ -442,11 +444,10 @@ final class DispatchGraphTests: XCTestCase {
         }
         // The rows built while the snapshots change already know who works for whom.
         state.onSnapshotsUpdated = { _ in nav.sync(with: state.projection) }
-        state.applyAxonDispatches([AxonDispatchEdge(
-            dispatchId: "1", senderPaneKey: lead.key, targetPaneKey: peer.key, status: "delivered", createdAt: Date().ISO8601Format()
-        )])
         show([lead])
-        XCTAssertEqual(nav.rows.compactMap(\.agentItem?.key), [lead.key])
+        XCTAssertEqual(nav.rows.compactMap(\.agentItem?.key), [lead.key, peer.key, opened.key])
+        nav.handleToggleChildren(appState: state, key: lead.key)
+        XCTAssertEqual(rows(), [lead.key])
 
         // Tab goes to a folded window that waits, and unfolds it, also from a collapsed session.
         peer.state = .waiting
@@ -495,6 +496,9 @@ final class DispatchGraphTests: XCTestCase {
 
         // The lead waits for its child: the list of running agents has only the child.
         show([pane("a", .idle), pane("b", parent: "a"), pane("c", parent: "b")])
+        XCTAssertEqual(rows(), ["mac:a", "mac:b", "mac:c"])
+        nav.handleToggleChildren(appState: state, key: "mac:b")
+        nav.handleToggleChildren(appState: state, key: "mac:a")
         XCTAssertEqual(rows(), ["mac:a"])
         state.filter = .running
         XCTAssertEqual(rows(), ["mac:b"])
@@ -502,6 +506,15 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(rows(), ["mac:b", "mac:c"])
         nav.handleToggleChildren(appState: state, key: "mac:b")
         state.filter = .all
+
+        // A list of running agents has no others in it, and none is lost because of that.
+        show([pane("a"), pane("b", .idle, parent: "a"), pane("c", parent: "b"), pane("d", parent: "c"), pane("e", .idle, parent: "c")])
+        nav.handleToggleChildren(appState: state, key: "mac:a")
+        state.filter = .running
+        XCTAssertEqual(rows(), ["mac:a", "mac:c", "mac:d"])
+        XCTAssertNil(state.projection.childSummaries["mac:a"])
+        state.filter = .all
+        nav.handleToggleChildren(appState: state, key: "mac:a")
 
         // Hiding the one in the middle leaves nothing to unfold the last one from.
         show([pane("a"), pane("b", parent: "a"), pane("c", parent: "b")])
@@ -521,6 +534,55 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(rows(), ["mac:a"])
         nav.handleToggleChildren(appState: state, key: "mac:a")
         XCTAssertEqual(rows(), ["mac:a", "mac:b", "mac:c"])
+    }
+
+    // Two windows the user opened stay on their own when one gives the other a task.
+    func testADispatchDoesNotMakeAChild() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        // Written by the version that took it for one.
+        try Data("""
+        {"expanded": ["mac:a"], "records": [{"parent": "mac:a", "child": "mac:b", "title": "b", "headline": "handover", "provider": "claude",
+        "hostID": "mac", "hostLabel": "mac", "session": "work"}]}
+        """.utf8).write(to: file)
+        var history = ChildHistory(fileURL: file)
+        XCTAssertEqual(history.records.count, 1)
+        let a = makePane(key: "mac:a", paneID: "a", name: "a", state: .running)
+        let b = makePane(key: "mac:b", paneID: "b", name: "b", state: .running)
+        let c = makePane(key: "mac:c", paneID: "c", name: "c", state: .running, parentPaneKey: "mac:b")
+        let time = Date().ISO8601Format()
+        let edges = [AxonDispatchEdge(dispatchId: "1", senderPaneKey: "mac:a", targetPaneKey: "mac:b", status: "delivered", createdAt: time, updatedAt: time)]
+        XCTAssertTrue(history.update(items: [a, b, c], openers: ["mac:c": "mac:b"], edges: edges, isOnline: { _ in true }))
+        XCTAssertEqual(history.records.mapValues(\.parent), ["mac:c": "mac:b"])
+
+        let host = HostConfig(id: "mac", label: "mac", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())
+        let nav = SidebarNavigationModel()
+        state.applyAxonDispatches(edges)
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: [a, b, c])], windows: [:])
+        func rows() -> [String] {
+            nav.sync(with: state.projection)
+            return nav.rows.compactMap(\.agentItem?.key)
+        }
+        XCTAssertEqual(rows(), ["mac:a", "mac:b", "mac:c"])
+        XCTAssertNil(state.projection.childSummaries["mac:a"])
+
+        // `z` folds the children, from the parent or from a child, before it folds the session.
+        nav.selectItem(key: "mac:c")
+        XCTAssertEqual(nav.handleToggleCollapse(appState: state, persist: false), .stateChanged)
+        XCTAssertEqual(rows(), ["mac:a", "mac:b"])
+        XCTAssertEqual(nav.selectedItem?.key, "mac:b")
+        nav.handleToggleCollapse(appState: state, persist: false)
+        XCTAssertEqual(rows(), ["mac:a", "mac:b", "mac:c"])
+        nav.selectItem(key: "mac:a")
+        nav.handleToggleCollapse(appState: state, persist: false)
+        XCTAssertEqual(rows(), [])
+        XCTAssertEqual(nav.selectedRowID, "session:mac:axon:work")
+        nav.handleToggleCollapse(appState: state, persist: false)
+        XCTAssertEqual(rows(), ["mac:a", "mac:b", "mac:c"])
+        nav.selectItem(key: "mac:c")
+        XCTAssertEqual(nav.handleLeftArrow(appState: state, persist: false), .stateChanged)
+        XCTAssertEqual(rows(), [])
     }
 
     func testChildHistoryKeepsParentsAndDropsOldTasks() {
@@ -543,14 +605,14 @@ final class DispatchGraphTests: XCTestCase {
             )
         }
 
-        // An older sender doesn't get the window back just because the current one's host is offline.
-        let edges = [edge("mac:a", 1), edge("linux:b", 2)]
+        // Only the agent that opened it has it, also while that one's host is offline.
+        let edges = [edge("linux:b", 1), edge("mac:a", 2)]
+        XCTAssertTrue(update([a, b, worker], edges, opener: "linux:b"))
+        XCTAssertEqual(history.records["mac:w"]?.parent, "linux:b")
+        XCTAssertEqual(history.records["mac:w"]?.dispatchedAt, start.addingTimeInterval(60))
+        XCTAssertFalse(update([a, worker], edges, opener: "linux:b", offline: "linux"))
         XCTAssertTrue(update([a, b, worker], edges))
-        XCTAssertEqual(history.records["mac:w"]?.parent, "linux:b")
-        XCTAssertFalse(update([a, worker], edges, offline: "linux"))
-        XCTAssertEqual(history.records["mac:w"]?.parent, "linux:b")
-        XCTAssertTrue(update([a, worker], edges))
-        XCTAssertEqual(history.records["mac:w"]?.parent, "mac:a", "really closed")
+        XCTAssertTrue(history.records.isEmpty, "the user opened it")
 
         // Axon keeps a finished dispatch while the window is open. After a day the mark goes, and stays away.
         history = ChildHistory()
@@ -567,8 +629,9 @@ final class DispatchGraphTests: XCTestCase {
         broken.createdAt = ""
         broken.updatedAt = ""
         history = ChildHistory()
-        XCTAssertFalse(update([a, worker], [broken]))
-        XCTAssertTrue(history.records.isEmpty)
+        XCTAssertTrue(update([a, worker], [broken], opener: "mac:a"))
+        XCTAssertNil(history.records["mac:w"]?.finishedAt)
+        XCTAssertFalse(update([a, worker], [broken], opener: "mac:a"))
     }
 
     func testExpandedParentsInACycleStayListed() {
@@ -579,8 +642,6 @@ final class DispatchGraphTests: XCTestCase {
             makePane(key: "mac:b", paneID: "b", name: "b", state: .running, parentPaneKey: "mac:a"),
         ])]
         state.showChildAgents = true
-        state.toggleChildren(of: "mac:a")
-        state.toggleChildren(of: "mac:b")
         XCTAssertEqual(state.projection.hostGroups.flatMap(\.sessions).flatMap(\.items).map(\.id), ["mac:a", "mac:b"])
     }
 

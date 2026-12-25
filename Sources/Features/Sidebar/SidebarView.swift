@@ -263,20 +263,6 @@ public struct SidebarView: View {
         }
     }
 
-    /// As many as the list has: a child agent counts when there is no row to unfold it from.
-    private func listedCount(_ items: [AgentItem], in projection: SidebarProjection) -> Int {
-        guard !appState.showChildAgents, !appState.peekHidden else { return items.count }
-        let agents = items.filter {
-            (!$0.isSpawnedChildAgent || $0.provider.isAgent)
-                && !appState.hiddenStore.isHostHidden(appState.canonicalHostID(for: $0.pane.hostID))
-        }
-        let folded = AppState.foldedKeys(
-            of: agents.map(\.key), rows: Set(agents.map(\.key)), parents: projection.parentKeys,
-            shown: Set(projection.allItems.filter { !appState.hiddenStore.isItemHidden($0).0 }.map(\.key))
-        )
-        return agents.count - folded.count
-    }
-
     public var body: some View {
         let projection = appState.projection
         let baseScoped = projection.allItems.filter {
@@ -288,12 +274,17 @@ public struct SidebarView: View {
         let visibleScoped = baseScoped.filter {
             !$0.isSpawnedChildAgent || appState.showChildAgents || appState.peekHidden
         }
-        let totalTabCount = listedCount(baseScoped, in: projection)
+        let countedAgents = baseScoped.filter {
+            (!$0.isSpawnedChildAgent || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden)
+                && (appState.peekHidden || !appState.hiddenStore.isHostHidden(appState.canonicalHostID(for: $0.pane.hostID)))
+        }
+        let totalTabCount = countedAgents.count
         // Always include waiting spawned children so approvals are never missed.
         let waitingTabCount = baseScoped.filter(\.isWaitingForConfirmation).count
         // Exclude folded spawned children from Unread completions.
         let unreadTabCount = visibleScoped.filter(\.isUnreadCompletion).count
-        let workingTabCount = listedCount(baseScoped.filter { $0.state == .running }, in: projection)
+        let workingTabCount = countedAgents.filter { $0.state == .running }.count
+        let idleTabCount = countedAgents.filter { SidebarFilter.idle.matches($0) }.count
         let hasWaitingFoldedChild = baseScoped.contains {
             $0.isSpawnedChildAgent && !appState.showChildAgents && $0.isWaitingForConfirmation
         }
@@ -330,7 +321,8 @@ public struct SidebarView: View {
                 totalCount: totalTabCount,
                 waitingCount: waitingTabCount,
                 unreadCount: unreadTabCount,
-                workingCount: workingTabCount
+                workingCount: workingTabCount,
+                idleCount: idleTabCount
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)
@@ -494,7 +486,8 @@ public struct SidebarView: View {
         totalCount: Int,
         waitingCount: Int,
         unreadCount: Int,
-        workingCount: Int
+        workingCount: Int,
+        idleCount: Int
     ) -> some View {
         let isShellActive = appState.filter == .shells
         let isAllKindActive = !isShellActive && appState.showBareShells
@@ -505,6 +498,7 @@ public struct SidebarView: View {
         let isWaitingActive = appState.filter == .waiting
         let isUnreadActive = appState.filter == .unread || appState.filter == .attention
         let isWorkingActive = appState.filter == .running
+        let isIdleActive = appState.filter == .idle
 
         return VStack(alignment: .leading, spacing: 6) {
             kindSegmentedControl(
@@ -520,10 +514,12 @@ public struct SidebarView: View {
                     waitingCount: waitingCount,
                     unreadCount: unreadCount,
                     workingCount: workingCount,
+                    idleCount: idleCount,
                     isAllActive: isStatusAllActive,
                     isWaitingActive: isWaitingActive,
                     isUnreadActive: isUnreadActive,
-                    isWorkingActive: isWorkingActive
+                    isWorkingActive: isWorkingActive,
+                    isIdleActive: isIdleActive
                 )
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
@@ -712,55 +708,85 @@ public struct SidebarView: View {
         waitingCount: Int,
         unreadCount: Int,
         workingCount: Int,
+        idleCount: Int,
         isAllActive: Bool,
         isWaitingActive: Bool,
         isUnreadActive: Bool,
-        isWorkingActive: Bool
+        isWorkingActive: Bool,
+        isIdleActive: Bool
     ) -> some View {
-        let statusKey = isWaitingActive ? "waiting" : (isUnreadActive ? "unread" : (isWorkingActive ? "working" : "all"))
-        return VStack(spacing: 0) {
+        let statusKey = isWaitingActive ? "waiting" : (isUnreadActive ? "unread" : (isWorkingActive ? "working" : (isIdleActive ? "idle" : "all")))
+        let tabs = { (showsLabel: Bool) in
             HStack(spacing: 0) {
                 statusFilterTab(
                     label: L10n.s("全部", "All"),
+                    key: "a",
+                    symbol: "tray.full",
+                    showsLabel: showsLabel,
                     active: isAllActive,
-                    accent: palette.borderFocusSidebar.swiftUIColor,
-                    showsDot: false,
-                    count: totalCount > 0 ? totalCount : nil,
+                    accent: palette.textPrimary.swiftUIColor,
+                    count: totalCount,
                     emphasizeAccent: false
                 ) {
                     onFilterChange(.all)
                 }
                 statusFilterTab(
                     label: L10n.s("待确认", "Confirm"),
+                    key: "b",
+                    symbol: "exclamationmark.circle",
+                    showsLabel: showsLabel,
                     active: isWaitingActive,
                     accent: palette.stateDanger.swiftUIColor,
-                    showsDot: waitingCount > 0 || isWaitingActive,
-                    count: waitingCount > 0 ? waitingCount : nil,
+                    count: waitingCount,
                     emphasizeAccent: waitingCount > 0
                 ) {
                     onFilterChange(.waiting)
                 }
                 statusFilterTab(
                     label: L10n.s("未读", "Unread"),
+                    key: "",
+                    symbol: "checkmark.circle",
+                    showsLabel: showsLabel,
                     active: isUnreadActive,
                     accent: palette.stateDone.swiftUIColor,
-                    showsDot: unreadCount > 0 || isUnreadActive,
-                    count: unreadCount > 0 ? unreadCount : nil,
+                    count: unreadCount,
                     emphasizeAccent: false
                 ) {
                     onFilterChange(.unread)
                 }
                 statusFilterTab(
                     label: L10n.s("运行", "Working"),
+                    key: "w",
+                    symbol: "bolt",
+                    showsLabel: showsLabel,
                     active: isWorkingActive,
                     accent: palette.stateRunning.swiftUIColor,
-                    showsDot: workingCount > 0 || isWorkingActive,
-                    count: workingCount > 0 ? workingCount : nil,
+                    count: workingCount,
                     emphasizeAccent: false
                 ) {
                     onFilterChange(.running)
                 }
+                statusFilterTab(
+                    label: L10n.s("空闲", "Idle"),
+                    key: "i",
+                    symbol: "moon",
+                    showsLabel: showsLabel,
+                    active: isIdleActive,
+                    accent: Color.purple,
+                    count: idleCount,
+                    emphasizeAccent: false
+                ) {
+                    onFilterChange(.idle)
+                }
             }
+        }
+        return VStack(spacing: 0) {
+            // The name of the active one goes before the sidebar gets wider than its window.
+            ViewThatFits(in: .horizontal) {
+                tabs(true)
+                tabs(false)
+            }
+            .padding(.bottom, 4)
             .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: statusKey)
 
             Rectangle()
@@ -769,61 +795,55 @@ public struct SidebarView: View {
         }
     }
 
+    /// An icon and a number. Only the active one has room for its name, in the narrowest sidebar too.
     private func statusFilterTab(
         label: String,
+        key: String,
+        symbol: String,
+        showsLabel: Bool,
         active: Bool,
         accent: Color,
-        showsDot: Bool,
-        count: Int?,
-        emphasizeAccent: Bool = false,
+        count: Int,
+        emphasizeAccent: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let isLit = active || count > 0
+        return Button(action: action) {
             HStack(spacing: 3) {
-                if showsDot {
-                    Circle()
-                        .fill(accent)
-                        .frame(width: 4.5, height: 4.5)
+                Image(systemName: active || emphasizeAccent ? "\(symbol).fill" : symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isLit ? accent : palette.textMuted.swiftUIColor.opacity(0.7))
+                if active, showsLabel {
+                    Text(label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(accent)
                 }
-                Text(label)
-                    .font(.system(size: 10.5, weight: (active || emphasizeAccent) ? .semibold : .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.80)
-                    .foregroundStyle(
-                        emphasizeAccent
-                            ? accent
-                            : (active
-                                ? palette.textPrimary.swiftUIColor
-                                : palette.textSecondary.swiftUIColor.opacity(0.82))
-                    )
-                if let count {
+                if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 9.5, weight: emphasizeAccent ? .bold : .medium, design: .monospaced))
-                        .foregroundStyle(
-                            emphasizeAccent
-                                ? accent
-                                : (active
-                                    ? palette.textSecondary.swiftUIColor
-                                    : palette.textMuted.swiftUIColor.opacity(0.88))
-                        )
+                        .font(.system(size: 10, weight: active || emphasizeAccent ? .bold : .medium, design: .monospaced))
+                        .foregroundStyle(active || emphasizeAccent ? accent : palette.textSecondary.swiftUIColor)
                         .contentTransition(.numericText())
                         .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 26)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, active ? 6 : 1)
+            .frame(maxWidth: active ? nil : .infinity)
+            .frame(height: 24)
             .contentShape(Rectangle())
-            .overlay(alignment: .bottom) {
+            .background {
                 if active {
-                    Capsule(style: .continuous)
-                        .fill(accent)
-                        .frame(height: 2)
-                        .padding(.horizontal, 6)
-                        .matchedGeometryEffect(id: "statusFilterUnderline", in: statusFilterNS)
+                    shape.fill(accent.opacity(palette.isDark ? 0.20 : 0.12))
+                        .matchedGeometryEffect(id: "statusFilterThumb", in: statusFilterNS)
                 }
             }
         }
         .buttonStyle(.plain)
+        .help(key.isEmpty ? label : "\(label) (\(key))")
+        .accessibilityLabel(count > 0 ? "\(label) \(count)" : label)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func backendMenuLabel(label: String?, isFiltered: Bool) -> some View {
@@ -898,7 +918,7 @@ public struct SidebarView: View {
                                 indented: false,
                                 showSubtitle: true,
                                 childSummary: projection.childSummaries[projected.item.key],
-                                isExpanded: appState.expandedParentKeys.contains(projected.item.key),
+                                isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
                                 onToggleChildren: { onToggleChildren(projected.item.key) },
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
@@ -951,7 +971,7 @@ public struct SidebarView: View {
                                 indented: false,
                                 showSubtitle: true,
                                 childSummary: projection.childSummaries[projected.item.key],
-                                isExpanded: appState.expandedParentKeys.contains(projected.item.key),
+                                isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
                                 onToggleChildren: { onToggleChildren(projected.item.key) },
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
@@ -1049,7 +1069,7 @@ public struct SidebarView: View {
                                                             indented: true,
                                                             showSubtitle: false,
                                                             childSummary: projection.childSummaries[projected.item.key],
-                                                            isExpanded: appState.expandedParentKeys.contains(projected.item.key),
+                                                            isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
                                                             onToggleChildren: { onToggleChildren(projected.item.key) },
                                                             onSelect: { onSelectRow(itemRowID) },
                                                             onCommit: { onCommitItem(projected.item) }

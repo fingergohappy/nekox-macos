@@ -196,8 +196,8 @@ public final class AppState {
     public var peekHidden: Bool = false
     public var showChildAgents: Bool = false
     public private(set) var childHistory: ChildHistory
-    /// Agents whose children are listed right below them.
-    public var expandedParentKeys: Set<String> { childHistory.expanded }
+    /// Agents whose children the user folded. The others have them right below.
+    public var foldedParentKeys: Set<String> { childHistory.folded }
     public var notificationsMuted: Bool
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
@@ -319,12 +319,12 @@ public final class AppState {
         onDispatchesUpdated?(edges)
     }
 
-    /// Lists the children of `key` below it, or folds them again. Returns false when it has none.
+    /// Folds the children of `key`, or lists them below it again. Returns false when it has none.
     @discardableResult
     public func toggleChildren(of key: String) -> Bool {
-        if childHistory.expanded.remove(key) == nil {
+        if childHistory.folded.remove(key) == nil {
             guard projection.childSummaries[key] != nil else { return false }
-            childHistory.expanded.insert(key)
+            childHistory.folded.insert(key)
         }
         childHistory.save()
         return true
@@ -334,15 +334,15 @@ public final class AppState {
     @discardableResult
     public func expandParents(of key: String, persist: Bool = true) -> Bool {
         let parents = projection.parentKeys
-        var expanded = childHistory.expanded
+        var folded = childHistory.folded
         var seen: Set<String> = [key]
         var current = key
         while let up = parents[current], seen.insert(up).inserted {
-            expanded.insert(up)
+            folded.remove(up)
             current = up
         }
-        guard expanded != childHistory.expanded else { return false }
-        childHistory.expanded = expanded
+        guard folded != childHistory.folded else { return false }
+        childHistory.folded = folded
         if persist { childHistory.save() }
         return true
     }
@@ -380,18 +380,17 @@ public final class AppState {
         })
     }
 
-    /// Children to list below each expanded parent that is in `listed`. A child has one place only,
+    /// Children to list below each parent in `listed` that isn't folded. A child has one place only,
     /// also when parents form a cycle.
     static func nestedChildren(
-        of listed: [AgentItem], candidates: [AgentItem], parents: [String: String], expanded: Set<String>
+        of listed: [AgentItem], candidates: [AgentItem], parents: [String: String], folded: Set<String>
     ) -> [String: [AgentItem]] {
-        guard !expanded.isEmpty else { return [:] }
         let byParent = Dictionary(grouping: candidates.filter { parents[$0.key] != nil }, by: { parents[$0.key] ?? "" })
         let listedKeys = Set(listed.map(\.key))
         var placed = Set<String>()
         var result: [String: [AgentItem]] = [:]
         func place(_ key: String) {
-            guard placed.insert(key).inserted, expanded.contains(key) else { return }
+            guard placed.insert(key).inserted, !folded.contains(key) else { return }
             for child in byParent[key] ?? [] where !placed.contains(child.key) {
                 result[key, default: []].append(child)
                 place(child.key)
@@ -400,7 +399,7 @@ public final class AppState {
         // Items that may end up below a listed parent wait until that parent had its turn.
         let waits: (AgentItem) -> Bool = { item in
             guard let parent = parents[item.key] else { return false }
-            return expanded.contains(parent) && listedKeys.contains(parent)
+            return !folded.contains(parent) && listedKeys.contains(parent)
         }
         for item in listed where !waits(item) { place(item.key) }
         for item in listed where waits(item) { place(item.key) }
@@ -755,15 +754,10 @@ public final class AppState {
             uniquingKeysWith: { first, _ in first }
         )
 
-        var parentKeys = Self.openers(of: allItems)
-        for item in allItems {
-            guard let record = childHistory.records[item.key], record.closedAt == nil else { continue }
-            parentKeys[item.key] = record.parent
-        }
-        let closedChildren = closedChildren()
+        let parentKeys = Self.openers(of: allItems)
+        let closedChildren = filter == .all ? closedChildren() : [:]
         // An agent the user hid is no way to reach the ones that work for it.
         let shownItems = allItems.filter { peekHidden || !hiddenStore.isItemHidden($0).hidden }
-        let childSummaries = Self.buildChildSummaries(from: shownItems, parents: parentKeys, closed: closedChildren)
         let isAttentionFilter = [.waiting, .unread, .attention].contains(filter)
 
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
@@ -806,13 +800,19 @@ public final class AppState {
             decorated.append((item, reason))
         }
 
+        // What a parent can list below it: the same kind of agents as the rest of the list.
+        let childItems = isAttentionFilter ? decorated.map(\.item) : shownItems.filter { filter.matches($0) }
+        let childSummaries = Self.buildChildSummaries(from: childItems, parents: parentKeys, closed: closedChildren)
         let rowKeys = Set(decorated.map(\.item).filter {
             peekHidden || !hiddenStore.isHostHidden(canonicalHostID(for: $0.pane.hostID))
         }.map(\.key))
         let foldedKeys: Set<String> = isSearching || showChildAgents || peekHidden || isAttentionFilter ? [] : Self.foldedKeys(
-            of: decorated.map(\.item.key), rows: rowKeys, parents: parentKeys, shown: Set(shownItems.map(\.key))
+            of: decorated.map(\.item.key), rows: rowKeys, parents: parentKeys, shown: Set(childItems.map(\.key))
         )
-        // The ones their parent opened itself are not pinned or unread on their own either.
+        // The ones their parent opened itself are not pinned or unread on their own either, unless they wait for the user.
+        let foldedWaiting = decorated.filter {
+            $0.item.isSpawnedChildAgent && foldedKeys.contains($0.item.key) && $0.item.isWaitingForConfirmation
+        }
         decorated.removeAll { $0.item.isSpawnedChildAgent && foldedKeys.contains($0.item.key) }
 
         decorated.sort { lhs, rhs in
@@ -870,6 +870,7 @@ public final class AppState {
                 }
             }
         }
+        unreadRaw += foldedWaiting
         unreadRaw.sort { $0.item.state.priority < $1.item.state.priority }
         let unreadItems = unreadRaw.map {
             ProjectedItem(
@@ -894,9 +895,9 @@ public final class AppState {
             of: decorated.map(\.item).filter {
                 rowKeys.contains($0.key) && (!foldedKeys.contains($0.key) || pinnedKeys.contains($0.key))
             },
-            candidates: shownItems,
+            candidates: childItems,
             parents: parentKeys,
-            expanded: expandedParentKeys
+            folded: foldedParentKeys
         )
         let nestedKeys = Set(nested.values.joined().map(\.key))
         decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
@@ -913,7 +914,7 @@ public final class AppState {
                     record: childHistory.records[child.key]
                 ), leavingOut: skipped)
             }
-            guard !isSearching, expandedParentKeys.contains(parent.item.key) else { return [parent] + opened }
+            guard !isSearching, !foldedParentKeys.contains(parent.item.key) else { return [parent] + opened }
             return [parent] + opened + (closedChildren[parent.item.key] ?? []).map {
                 ProjectedItem(
                     item: $0.item, hiddenReason: $0.hiddenReason, depth: parent.depth + 1,

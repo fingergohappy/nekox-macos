@@ -1,6 +1,6 @@
 import Foundation
 
-/// An agent and the one it works for: whoever dispatched to it last, else whoever opened it.
+/// An agent and the one that opened it. A dispatch between two windows the user opened makes neither a child.
 public struct ChildRecord: Codable, Sendable, Equatable {
     public let parent: String
     public let child: String
@@ -10,9 +10,9 @@ public struct ChildRecord: Codable, Sendable, Equatable {
     public var hostID: String
     public var hostLabel: String
     public var session: String
-    /// Nil when the parent opened it and has not dispatched to it.
+    /// Nil when the parent has not dispatched to it.
     public var dispatchedAt: Date?
-    /// When the last dispatched task was reported as done.
+    /// When the last task from its parent was reported as done.
     public var finishedAt: Date?
     /// When the window, or the agent in it, was gone.
     public var closedAt: Date?
@@ -54,14 +54,15 @@ public struct ChildHistory: Sendable, Equatable {
 
     private struct Contents: Codable {
         var records: [ChildRecord]
-        var expanded: [String]
+        /// Missing in files from when children were folded unless listed as expanded.
+        var folded: [String]?
     }
 
     public let fileURL: URL?
     /// By child, so that each one has a single place.
     public private(set) var records: [String: ChildRecord] = [:]
-    /// Parents whose children are listed right below them.
-    public var expanded: Set<String> = []
+    /// Parents whose children the user folded.
+    public var folded: Set<String> = []
 
     /// A missing or damaged file means an empty history: nothing in it is worth an error.
     public init(fileURL: URL? = nil) {
@@ -70,14 +71,14 @@ public struct ChildHistory: Sendable, Equatable {
               let contents = try? JSONDecoder().decode(Contents.self, from: data)
         else { return }
         records = Dictionary(contents.records.map { ($0.child, $0) }, uniquingKeysWith: { first, _ in first })
-        expanded = Set(contents.expanded)
+        folded = Set(contents.folded ?? [])
     }
 
     public func save() {
         guard let fileURL else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let contents = Contents(records: records.values.sorted { $0.child < $1.child }, expanded: expanded.sorted())
+        let contents = Contents(records: records.values.sorted { $0.child < $1.child }, folded: folded.sorted())
         guard let data = try? encoder.encode(contents) else { return }
         try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: fileURL, options: .atomic)
@@ -94,56 +95,22 @@ public struct ChildHistory: Sendable, Equatable {
         let live = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var next = records
 
-        func parent(of key: String) -> String? { next[key]?.parent ?? openers[key] }
-        func isBelow(_ key: String, _ ancestor: String) -> Bool {
-            var seen: Set<String> = []
-            var current = key
-            while seen.insert(current).inserted, let up = parent(of: current) {
-                if up == ancestor { return true }
-                current = up
-            }
-            return false
-        }
-
-        for (child, opener) in openers where live[child] != nil {
-            if let record = next[child], record.parent == opener || live[record.parent] != nil || !isOnline(record.parent) { continue }
-            next[child] = Self.record(parent: opener, child: child, item: live[child])
+        // Also moves the ones that were listed below an agent that only dispatched to them.
+        for (child, item) in live where item.provider.isAgent {
+            guard let opener = openers[child] else { next[child] = nil; continue }
+            if next[child]?.parent != opener { next[child] = Self.record(parent: opener, child: child, item: item) }
         }
 
         let arrived = edges.filter { !$0.isInternalReply && ["delivered", "queued"].contains($0.status.lowercased()) }
-        let groups = Dictionary(grouping: arrived, by: { [$0.senderPaneKey, $0.targetPaneKey] }).map { pair, group in
-            (
-                sender: pair[0],
-                child: pair[1],
-                latest: group.max { $0.createdAt < $1.createdAt } ?? group[0],
-                // Without a readable time it counts as long over, rather than as new on every update.
-                updated: group.compactMap { Self.date($0.updatedAt) ?? Self.date($0.createdAt) }.max() ?? .distantPast,
-                isActive: group.contains(where: \.isActive)
-            )
-        }
-        for group in groups.sorted(by: { ($0.latest.createdAt, $0.sender) < ($1.latest.createdAt, $1.sender) }) {
-            let (sender, child) = (group.sender, group.child)
-            let sentAt = Self.date(group.latest.createdAt) ?? group.updated
-            let finished = group.isActive ? nil : group.updated
-            if next[child]?.parent != sender || next[child]?.dispatchedAt == nil {
-                if let finished, now.timeIntervalSince(finished) > Self.lifetime { continue }
-            }
-            if next[child]?.parent != sender {
-                // Reporting back to an agent you work for doesn't make it work for you.
-                guard sender != child, live[sender] != nil, !isBelow(sender, child) else { continue }
-                if let current = next[child], let known = current.dispatchedAt, known >= sentAt,
-                   live[current.parent] != nil || !isOnline(current.parent) { continue }
-                if let target = live[child], !target.provider.isAgent { continue }
-                let isGone = live[child] == nil && isOnline(child)
-                let ended = finished ?? (isGone ? group.updated : nil)
-                if let ended, now.timeIntervalSince(ended) > Self.lifetime { continue }
-                var record = Self.record(parent: sender, child: child, item: live[child])
-                if isGone { record.closedAt = ended }
-                next[child] = record
-            }
-            next[child]?.dispatchedAt = sentAt
+        for (child, group) in Dictionary(grouping: arrived.filter { next[$0.targetPaneKey]?.parent == $0.senderPaneKey }, by: \.targetPaneKey) {
+            let latest = group.max { $0.createdAt < $1.createdAt } ?? group[0]
+            // Without a readable time it counts as long over, rather than as new on every update.
+            let updated = group.compactMap { Self.date($0.updatedAt) ?? Self.date($0.createdAt) }.max() ?? .distantPast
+            let finished = group.contains(where: \.isActive) ? nil : updated
+            if next[child]?.dispatchedAt == nil, let finished, now.timeIntervalSince(finished) > Self.lifetime { continue }
+            next[child]?.dispatchedAt = Self.date(latest.createdAt) ?? updated
             next[child]?.finishedAt = finished
-            next[child]?.headline = group.latest.headline
+            next[child]?.headline = latest.headline
         }
 
         for (child, var record) in next {

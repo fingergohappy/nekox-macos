@@ -648,22 +648,17 @@ public struct AgentRowView: View {
         let iconKind = SidebarIconKind.resolve(for: item)
         let isAgent = item.provider.isAgent
         let subtitle = showSubtitle && isAgent ? item.plainSummary : ""
-        // A nested row is narrow: keep the room for the name. The pane ID is in the tooltip.
-        let tag = projected.depth > 0
+        // Below an agent on another host, the host matters more than the pane ID, which is in the tooltip.
+        let hostKey = item.key.prefix { $0 != ":" }
+        let isOnOtherHost = projected.listedUnder.map { $0.prefix { $0 != ":" } != hostKey } ?? false
+        let tag = isOnOtherHost
             ? (item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel)
-            : Self.compactPaneTag(for: item, includeHost: includeHost)
+            : Self.compactPaneTag(for: item, includeHost: includeHost && projected.depth == 0)
         let raised = isRaisedGlass
         // A window that Nekox never saw has no name, only its task.
         let title = [item.displayName, item.pane.windowName, projected.record?.headline ?? "", item.pane.paneID].first { !$0.isEmpty } ?? ""
 
         HStack(spacing: 8.5) {
-            if projected.depth > 0 {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.7))
-                    .padding(.leading, CGFloat(min(projected.depth, 4) - 1) * 14 + 6)
-                    .fixedSize()
-            }
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
@@ -760,52 +755,30 @@ public struct AgentRowView: View {
                 }
 
                 if let summary = childSummary, summary.totalCount > 0 {
-                    let badgeTint: Color = summary.hasWaiting
-                        ? palette.stateDanger.swiftUIColor
-                        : (summary.runningCount > 0
-                            ? palette.stateRunning.swiftUIColor
-                            : palette.textSecondary.swiftUIColor)
+                    let hidesWaiting = !isExpanded && summary.hasWaiting
                     Button {
                         onToggleChildren?()
                     } label: {
-                        HStack(spacing: 2.5) {
-                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 7.5, weight: .bold))
-                                .frame(width: 8)
-                            Text(L10n.s("子 \(summary.totalCount)", "Sub \(summary.totalCount)"))
-                                .font(.system(size: 9.5, weight: .semibold))
-                            if summary.waitingCount > 0 {
-                                Circle()
-                                    .fill(palette.stateDanger.swiftUIColor)
-                                    .frame(width: 4, height: 4)
-                                Text("!\(summary.waitingCount)")
-                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            }
-                        }
-                        .foregroundStyle(badgeTint)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(badgeTint.opacity(palette.isDark ? 0.18 : 0.11))
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(badgeTint.opacity(palette.isDark ? 0.42 : 0.30), lineWidth: 0.5)
-                        )
-                        .contentShape(Capsule(style: .continuous))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .foregroundStyle(
+                                hidesWaiting ? palette.stateDanger.swiftUIColor : palette.textSecondary.swiftUIColor.opacity(0.75)
+                            )
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
                     .help(
-                        summary.hasWaiting
+                        hidesWaiting
                             ? L10n.s(
-                                "已派生 \(summary.totalCount) 个子 Agent（\(summary.waitingCount) 个待确认），点击展开或收起 (c)",
-                                "\(summary.totalCount) spawned child agents (\(summary.waitingCount) waiting), click to show or hide (c)"
+                                "\(summary.totalCount) 个子 Agent，\(summary.waitingCount) 个待确认，点击展开 (z)",
+                                "\(summary.totalCount) child agents, \(summary.waitingCount) waiting, click to show (z)"
                             )
                             : L10n.s(
-                                "已派生 \(summary.totalCount) 个子 Agent，点击展开或收起 (c)",
-                                "\(summary.totalCount) spawned child agents, click to show or hide (c)"
+                                "\(summary.totalCount) 个子 Agent，点击展开或收起 (z)",
+                                "\(summary.totalCount) child agents, click to show or hide (z)"
                             )
                     )
                 }
@@ -843,7 +816,7 @@ public struct AgentRowView: View {
         }
         .opacity(projected.isClosed ? 0.6 : projected.isHidden && !isSelected ? 0.72 : 1.0)
         .help(tooltip)
-        .padding(.leading, indented ? 10 : 8)
+        .padding(.leading, (indented ? 10 : 8) + CGFloat(min(projected.depth, 4)) * 16)
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 6)
         .frame(minHeight: subtitle.isEmpty ? 32 : 42)

@@ -24,11 +24,11 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
 - **GPU-Accelerated Terminal & Flexible Splits**: Built on `libghostty` with native tabs, horizontal/vertical splits (`⌃⌥V` / `⌃⌥S`), zoom (`⌃⌥Z`), and client-side docked splits (`⌃⌥P` / `⌃⌥B`) across hosts and backends.
 - **Dual-Stack Multi-Host Engine**: Seamlessly manages both **Axon** native PTY panes (with real-time WebSocket state sync) and traditional **`tmux -C`** control-mode panes over SSH/Mosh.
 - **4-Tab Triage & Click-to-Jump Notifications**:
-  - Permanent sidebar status tabs: **`All` | `Confirm` (red, awaiting approval/input) | `Unread` (green, completed) | `Working` (blue)**.
+  - Permanent sidebar status tabs: **`All` | `Confirm` (red, awaiting approval/input) | `Unread` (green, completed) | `Working` (blue) | `Idle`**.
   - Press **`Space`** on any agent row in the sidebar to mark it read without stealing focus (and collapse/expand on host/session rows).
   - Menu bar status popover + in-app frosted banner + macOS system notifications that jump straight back to the target pane (including docked split panes).
 - **Child-Agent Folding & Dispatch Graph Canvas (`⌘G` / `d`)**:
-  - Spawned child agents (`parentPaneKey != nil`) are automatically folded under their parent's **`↳N`** badge, suppressing routine completion noise while **always surfacing `waiting` confirmation prompts** into the red `Confirm` tab, menu bar, and notifications.
+  - Spawned child agents (`parentPaneKey != nil`) are listed, indented, below the agent that opened them (`z` folds them), suppressing routine completion noise while **always surfacing `waiting` confirmation prompts** into the red `Confirm` tab, menu bar, and notifications.
   - Persistent peer windows are never hidden.
   - Interactive frosted-glass graph overlay renders solid edges for spawned children and dashed edges for cross-pane dispatches, with keyboard navigation (`h/j/k/l`), jump (`↵`), and pull-into-split (`v`).
 - **Cluster Search, History & Persistence**:
@@ -144,7 +144,7 @@ control_mode = true
 | `Tab` | Jump to next waiting/unread agent |
 | `d` | Open Dispatch Graph scoped to selected agent |
 | `p` / `P` | Pin / toggle persistence |
-| `c` | Show / hide the child agents below the selected agent |
+| `z` / `c` | Show / hide the child agents below the selected agent |
 | `y` | Copy pane ID |
 | `r` / `R` | Rename display name / window name |
 | `n` / `N` | New window / new session |

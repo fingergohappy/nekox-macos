@@ -351,18 +351,15 @@ public final class SidebarNavigationModel {
         return .stateChanged
     }
 
-    /// `Space` / `z`: folds parent session when on a tree item; toggles host/session directly.
+    /// `Space` / `z`: folds or lists the children of an agent, else its session; toggles host/session directly.
     @discardableResult
     public func handleToggleCollapse(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         guard let row = selectedRow else { return .none }
+        // An agent with children, or one of them, folds those first.
+        if row.projectedItem != nil, handleToggleChildren(appState: appState) != .none { return .stateChanged }
         switch row {
-        case let .treeItem(_, hostID, sessionName):
-            let hostSession = "\(hostID):\(sessionName)"
-            appState.hiddenStore.setSessionCollapsed(hostSession, collapsed: true)
-            if persist { try? appState.hiddenStore.save() }
-            sync(with: appState.projection)
-            selectedRowID = "session:\(hostSession)"
-            return .stateChanged
+        case .treeItem:
+            return foldSessionOfSelection(appState: appState, persist: persist)
         case let .host(host):
             _ = try? appState.toggleHostCollapsed(hostID: host.id, persist: persist)
             sync(with: appState.projection)
@@ -378,19 +375,28 @@ public final class SidebarNavigationModel {
         }
     }
 
+    private func foldSessionOfSelection(appState: AppState, persist: Bool) -> SidebarNavigationCommand {
+        // The row knows its exact ID. An Axon and a tmux session can have the same name.
+        let above = rows.prefix(selectedIndex ?? 0).last {
+            if case .session = $0 { return true }
+            return false
+        }
+        guard case let .session(session)? = above else { return .none }
+        appState.hiddenStore.setSessionCollapsed(session.id, collapsed: true)
+        if persist { try? appState.hiddenStore.save() }
+        sync(with: appState.projection)
+        selectedRowID = "session:\(session.id)"
+        return .stateChanged
+    }
+
     /// `←`: on tree item folds parent session; on expanded session folds it;
     /// on collapsed session jumps to parent host; on expanded host folds it.
     @discardableResult
     public func handleLeftArrow(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         guard let row = selectedRow else { return .none }
         switch row {
-        case let .treeItem(_, hostID, sessionName):
-            let hostSession = "\(hostID):\(sessionName)"
-            appState.hiddenStore.setSessionCollapsed(hostSession, collapsed: true)
-            if persist { try? appState.hiddenStore.save() }
-            sync(with: appState.projection)
-            selectedRowID = "session:\(hostSession)"
-            return .stateChanged
+        case .treeItem:
+            return foldSessionOfSelection(appState: appState, persist: persist)
         case let .session(session):
             if !session.isCollapsed {
                 appState.hiddenStore.setSessionCollapsed(session.id, collapsed: true)
