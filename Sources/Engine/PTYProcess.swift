@@ -135,6 +135,12 @@ public final class PTYProcess: @unchecked Sendable {
             throw PTYProcessError.alreadyStarted
         }
 
+        guard access(config.executable, X_OK) == 0 else {
+            let err = errno
+            lock.withLock { isClosed = true }
+            throw PTYProcessError.spawnFailed(err)
+        }
+
         var winSize = winsize(
             ws_row: config.initialRows,
             ws_col: config.initialColumns,
@@ -175,7 +181,7 @@ public final class PTYProcess: @unchecked Sendable {
         posix_spawnattr_init(&spawnAttrs)
         defer { posix_spawnattr_destroy(&spawnAttrs) }
 
-        // Start a new session so opening the slave PTY without O_NOCTTY assigns it as controlling tty.
+        // The new session gets its controlling terminal below.
         let flags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF)
         posix_spawnattr_setflags(&spawnAttrs, flags)
 
@@ -208,7 +214,10 @@ public final class PTYProcess: @unchecked Sendable {
             }
         }
 
-        let argvStrings = [config.executable] + config.arguments
+        // Opening the terminal gives it to the session only after posix_spawn is done, not in its file actions.
+        // Without that Ctrl+C interrupts nothing, so sh opens it once more and then becomes the program.
+        let launcher = "/bin/sh"
+        let argvStrings = [launcher, "-c", ": <>\"$0\"; exec \"$@\"", slavePath, config.executable] + config.arguments
         let envStrings = Self.normalizedEnvironment(config.environment)
             .sorted(by: { $0.key < $1.key })
             .map { "\($0.key)=\($0.value)" }
@@ -221,7 +230,7 @@ public final class PTYProcess: @unchecked Sendable {
         }
 
         var spawnedPID: pid_t = -1
-        let spawnStatus = config.executable.withCString { execPath in
+        let spawnStatus = launcher.withCString { execPath in
             posix_spawn(&spawnedPID, execPath, &fileActions, &spawnAttrs, cArgv, cEnvp)
         }
 

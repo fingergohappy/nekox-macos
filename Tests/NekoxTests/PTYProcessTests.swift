@@ -139,6 +139,39 @@ final class PTYProcessTests: XCTestCase {
         XCTAssertNil(customEnv["LANG"])
     }
 
+    /// Without a controlling terminal the tty echoes ^C but interrupts nothing.
+    /// Not with sh: it gets itself one.
+    func testControlCInterruptsAndArgumentsArriveUnchanged() throws {
+        let ready = expectation(description: "The program runs")
+        let ended = expectation(description: "Ctrl+C ends it")
+        let output = OutputCollector()
+        let exitCode = ExitCodeBox()
+        let pty = PTYProcess(
+            config: .init(
+                executable: "/bin/zsh",
+                arguments: ["-f", "-c", "trap 'exit 7' INT; echo \"<$1|$2>\"; while :; do sleep 0.05; done", "name", "a  b", "$HOME '\""],
+                workingDirectory: NSTemporaryDirectory()
+            ),
+            onOutput: { if output.append($0, matching: "<a  b|$HOME '\">") { ready.fulfill() } },
+            onExit: { code, _ in
+                exitCode.set(code)
+                ended.fulfill()
+            }
+        )
+        defer { pty.terminate(gracePeriod: 0.1) }
+        try pty.start()
+        wait(for: [ready], timeout: 5)
+        pty.write(Data([3]))
+        wait(for: [ended], timeout: 3)
+        XCTAssertEqual(exitCode.get(), 7)
+    }
+
+    func testAMissingProgramFailsToStart() {
+        let pty = PTYProcess(config: .init(executable: "/nowhere/shell"), onOutput: { _ in })
+        XCTAssertThrowsError(try pty.start())
+        XCTAssertFalse(pty.isRunning)
+    }
+
     func testTerminateStopsStubbornProcessWithoutZombie() throws {
         let pty = PTYProcess(
             config: .init(
