@@ -1217,6 +1217,14 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(wc.focusZone, .sidebar)
     }
 
+    /// What has the focus in the terminal counts as opened at the end of the turn.
+    @MainActor
+    private func settle() {
+        let settled = expectation(description: "end of the turn")
+        DispatchQueue.main.async { settled.fulfill() }
+        wait(for: [settled], timeout: 5)
+    }
+
     @MainActor
     private func openFromSidebar(_ key: String, in wc: MainWindowController) {
         wc.focusSidebar()
@@ -1236,6 +1244,7 @@ final class OverlayAndOpsTests: XCTestCase {
         wc.sidebarNav.sync(with: wc.appState.projection)
         func shown() -> [String?] { [wc.tabPool.activeTab?.itemKey, wc.sidebarNav.selectedItem?.key] }
         func goBack(to key: String, line: UInt = #line) {
+            settle()
             wc.handleFocusAction(.lastAgent)
             XCTAssertEqual(shown(), [key, key], line: line)
             XCTAssertEqual(wc.focusZone, .terminal, line: line)
@@ -1255,8 +1264,20 @@ final class OverlayAndOpsTests: XCTestCase {
         for key in ["h1:p1", "h1:p2", "h1:p1"] { goBack(to: key) }
         wc.focusSidebar()
         goBack(to: "h1:p2")
-        wc.openSearchPalette()
+        wc.handleFocusAction(.sidebarToggleHelp)
+        XCTAssertEqual(wc.focusZone, .overlay(.help))
         goBack(to: "h1:p1")
+
+        // What someone is typing stays.
+        wc.focusSidebar()
+        for (action, kind) in [(FocusAction.sidebarRenameDisplayName, OverlayKind.renameAgent), (.sidebarOpenSearch, .search)] {
+            wc.handleFocusAction(action)
+            XCTAssertEqual(wc.focusZone, .overlay(kind))
+            wc.handleFocusAction(.lastAgent)
+            XCTAssertEqual(wc.focusZone, .overlay(kind))
+            XCTAssertEqual(shown(), ["h1:p1", "h1:p1"])
+            wc.dismissOverlay()
+        }
 
         // Passing one in the sidebar shows it, but does not open it.
         wc.focusSidebar()
@@ -1269,8 +1290,10 @@ final class OverlayAndOpsTests: XCTestCase {
         wc.appState.onPreviewDebounced?(items[2])
         wc.focusTerminal()
         for key in ["h1:p1", "h1:p3", "h1:p1"] { goBack(to: key) }
+        settle()
         wc.moveToAgent(forward: true)
         for key in ["h1:p1", "h1:p2"] { goBack(to: key) }
+        settle()
 
         // A local terminal has no row to go back to.
         wc.tabPool.newLocalTab()
@@ -1340,7 +1363,9 @@ final class OverlayAndOpsTests: XCTestCase {
         wc.sidebarNav.sync(with: wc.appState.projection)
         openFromSidebar("h1:p1", in: wc)
         XCTAssertEqual(wc.tabPool.activeTab?.tmuxSplitTree?.paneCount, 2)
+        settle()
         wc.focusSplit(direction: .right)
+        settle()
         for pane in ["h1:p1", "h1:p2"] {
             wc.handleFocusAction(.lastAgent)
             XCTAssertEqual(wc.tabPool.focusedItemKey, pane)
@@ -1349,15 +1374,117 @@ final class OverlayAndOpsTests: XCTestCase {
 
         // Its tab comes back with the focus on the other half, which was not open in between.
         openFromSidebar("h1:p0", in: wc)
+        settle()
         wc.moveToAgent(forward: true)
+        settle()
         XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p1")
         XCTAssertEqual(wc.tabPool.openedItemKeys, ["h1:p1", "h1:p0", "h1:p2"])
         openFromSidebar("h1:p3", in: wc)
+        settle()
         wc.moveToAgent(forward: false)
+        settle()
         XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p2")
         XCTAssertEqual(wc.tabPool.openedItemKeys, ["h1:p2", "h1:p3", "h1:p1", "h1:p0"])
         wc.handleFocusAction(.lastAgent)
         XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p3")
+    }
+
+    @MainActor
+    func testLastAgentFollowsTheFocusWithoutTheSidebar() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        let window = AxonWindowSummary(
+            hostId: "h1", sessionId: "s1", windowId: "w1", windowIndex: 0, windowName: "win",
+            splitTree: AxonSplitTree(
+                root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p1"), second: .leaf(paneId: "p2")),
+                focusedPaneId: "p1"
+            ),
+            activePaneId: "p1"
+        )
+        let items = [axonItem("p0", session: "a", window: "w0"), axonItem("p1", session: "b"), axonItem("p2", session: "b")]
+        wc.appState.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: items)], windows: ["h1:w1": window]
+        )
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        openFromSidebar("h1:p1", in: wc)
+        openFromSidebar("h1:p0", in: wc)
+        let split = try XCTUnwrap(wc.tabPool.tabs.first { $0.tmuxSplitTree?.paneCount == 2 })
+        func opened() -> [String] {
+            settle()
+            return wc.tabPool.openedItemKeys
+        }
+        XCTAssertEqual(opened(), ["h1:p0", "h1:p1"])
+
+        // The search leaves no row to select, and the tab changes all the same. This is what the menu calls.
+        wc.appState.searchQuery = "nothing"
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        XCTAssertNil(wc.sidebarNav.rows.first { $0.agentItem != nil })
+        wc.stageViewController.selectPreviousTab()
+        XCTAssertEqual(opened(), ["h1:p1", "h1:p0"])
+        wc.focusSplit(direction: .right)
+        XCTAssertEqual(opened(), ["h1:p2", "h1:p1", "h1:p0"])
+        wc.handleFocusAction(.lastAgent)
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p1")
+        settle()
+
+        // tmux's own keys and new splits only tell the pool.
+        wc.tabPool.focusTmuxPane(paneID: "p2", in: split.id)
+        XCTAssertEqual(opened(), ["h1:p2", "h1:p1", "h1:p0"])
+
+        // A click on the other half: the terminal gets the focus first, and the half that had it is not opened by that.
+        wc.appState.searchQuery = ""
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        openFromSidebar("h1:p0", in: wc)
+        wc.focusSidebar()
+        wc.tabPool.activateTab(id: split.id)
+        wc.tabPool.focusTmuxPane(paneID: "p2", in: split.id)
+        XCTAssertEqual(opened(), ["h1:p0", "h1:p2", "h1:p1"], "only looked at from the sidebar")
+        wc.focusTerminal()
+        wc.tabPool.focusTmuxPane(paneID: "p1", in: split.id)
+        XCTAssertEqual(opened(), ["h1:p1", "h1:p0", "h1:p2"])
+        wc.handleFocusAction(.lastAgent)
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p0")
+    }
+
+    @MainActor
+    func testRowsOfTheActiveSectionKeepTheCursor() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        let items = ["p1", "p2", "p3"].map { axonItem($0) }
+        func set(_ state: AgentState) {
+            let updated = items.map { item in
+                var item = item
+                item.state = state
+                return item
+            }
+            wc.appState.applyAxonUpdate(
+                snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: updated)], windows: [:]
+            )
+            wc.sidebarNav.sync(with: wc.appState.projection)
+        }
+        set(.running)
+        set(.done)
+
+        // Space on one after the other. They leave at once, although they worked a moment ago.
+        wc.sidebarNav.selectRow(id: "active:h1:p1")
+        for next in ["active:h1:p2", "active:h1:p3", "active:h1:p3"] {
+            wc.handleFocusAction(.sidebarMarkReadOrToggleCollapse)
+            XCTAssertEqual(wc.sidebarNav.selectedRowID, next)
+            settle()
+        }
+        XCTAssertTrue(wc.appState.projection.activeItems.isEmpty)
+        XCTAssertEqual(wc.sidebarNav.selectedRowID, "item:h1:p3")
+
+        // Opened with the mouse, while the cursor is in the workspaces.
+        set(.running)
+        for id in ["active:h1:p1", "item:h1:p1"] {
+            wc.sidebarNav.selectRow(id: id == "item:h1:p1" ? "active:h1:p2" : "item:h1:p2")
+            wc.openFromRow(items[0], rowID: id)
+            XCTAssertEqual(wc.sidebarNav.selectedRowID, id)
+            XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p1")
+        }
     }
 
     @MainActor

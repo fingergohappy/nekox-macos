@@ -134,6 +134,56 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(workspaces(), everything)
     }
 
+    func testAnAgentThatPausesStaysActiveForAMoment() async throws {
+        let host = HostConfig(id: "mac", label: "mac")
+        let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())
+        state.pauseDelay = .milliseconds(300)
+        func set(_ a: AgentState, _ b: AgentState = .running, provider: AgentProvider = .claude) {
+            let items = [("a", a, provider), ("b", b, .claude)].map { id, agentState, provider in
+                AgentItem(
+                    key: "mac:\(id)",
+                    pane: PaneInfo(hostID: "mac", hostLabel: "mac", paneID: id, session: "work", backendKind: .native),
+                    provider: provider, state: agentState, displayName: id
+                )
+            }
+            state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: items)], windows: [:])
+        }
+        func active() -> [String] { state.projection.activeItems.map(\.id) }
+        func updateAfterPause() async {
+            let update = expectation(description: "update")
+            state.onSnapshotsUpdated = { _ in update.fulfill() }
+            await fulfillment(of: [update], timeout: 5)
+            state.onSnapshotsUpdated = nil
+        }
+
+        // Nothing moves while it looks idle between two steps.
+        for agentState in [AgentState.running, .idle, .running, .idle] {
+            set(agentState)
+            XCTAssertEqual(active(), ["mac:a", "mac:b"])
+        }
+        set(.idle)
+        XCTAssertEqual(active(), ["mac:a", "mac:b"], "it pauses no longer with every update")
+        await updateAfterPause()
+        XCTAssertEqual(active(), ["mac:b"])
+        set(.idle)
+        XCTAssertEqual(active(), ["mac:b"], "it did not work since")
+
+        // Done is listed as done, once. Read in its terminal it can go on working, read in the sidebar it is gone.
+        for (readInSidebar, left) in [(false, ["mac:a", "mac:b"]), (true, ["mac:b"])] {
+            set(.running)
+            set(.done)
+            XCTAssertEqual(state.projection.activeItems.map(\.isUnread), [true, false])
+            if readInSidebar { state.endPause(of: "mac:a") }
+            await state.markRead(key: "mac:a")
+            XCTAssertEqual(active(), left)
+        }
+
+        // The agent quit.
+        set(.running)
+        set(.idle, provider: .shell)
+        XCTAssertEqual(active(), ["mac:b"])
+    }
+
     func testActiveItemsKeepTheOrderOfTheWorkspaces() {
         let hosts = [HostConfig(id: "b", label: "b"), HostConfig(id: "a", label: "a")]
         let state = AppState(config: NekoxConfig(hosts: hosts, showBareShells: true), hiddenStore: HiddenStore())

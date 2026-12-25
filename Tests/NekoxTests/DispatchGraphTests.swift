@@ -783,7 +783,18 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(active(state), ["mac:c", "mac:a"])
         XCTAssertEqual(tree(state), ["mac:a"])
         XCTAssertEqual(nav.selectedRowID, "active:mac:a")
-        nav.handleToggleChildren(appState: state)
+
+        // The keys that fold do nothing up there: it would happen in the workspaces, somewhere out of sight.
+        for folded in [true, false] {
+            for id in ["active:mac:a", "active:mac:c"] {
+                nav.selectRow(id: id)
+                XCTAssertEqual(nav.handleToggleChildren(appState: state), .none)
+                XCTAssertEqual(nav.handleToggleCollapse(appState: state, persist: false), .none)
+                XCTAssertEqual(nav.selectedRowID, id)
+                XCTAssertEqual(tree(state), folded ? ["mac:a"] : ["mac:a", ">mac:b", ">>mac:c", ">mac:d"])
+            }
+            if folded { nav.handleToggleChildren(appState: state, key: "mac:a") }
+        }
         nav.selectRow(id: "item:mac:b")
         nav.handleToggleChildren(appState: state, key: "mac:a")
         XCTAssertEqual(nav.selectedRowID, "item:mac:a")

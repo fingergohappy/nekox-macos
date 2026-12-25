@@ -72,7 +72,14 @@ public enum SidebarNavigationCommand: Equatable, Sendable {
 @Observable
 public final class SidebarNavigationModel {
     public private(set) var rows: [SidebarRow] = []
-    public private(set) var selectedRowID: String?
+    public private(set) var selectedRowID: String? {
+        didSet { if selectedRowID != oldValue { rowsAboveGap = nil } }
+    }
+    /// The agent under the cursor left the active section, and the cursor went on to its other row.
+    /// These rows were above it: the way to the next agent starts from there.
+    private var rowsAboveGap: Set<String>?
+    /// Whether the cursor went down to the workspaces by itself. Nobody wants to look there then.
+    public var fellOutOfActiveSection: Bool { rowsAboveGap != nil }
     private var parentKeys: [String: String] = [:]
     public private(set) var jumpHints: JumpHints?
 
@@ -116,6 +123,9 @@ public final class SidebarNavigationModel {
         // Folded or moved to another section: stay with it, or with what it is folded into.
         if let previousKey, let row = closest(to: previousKey, { lastingRow(forKey: $0) ?? foldedGroupRow(forKey: $0) }) {
             selectedRowID = row.id
+            if let previousIndex, previousRows[previousIndex].section == .active, row.section == .list {
+                rowsAboveGap = Set(previousRows[..<previousIndex].map(\.id))
+            }
             return
         }
         if var prev = previousIndex {
@@ -137,7 +147,7 @@ public final class SidebarNavigationModel {
         if selectedItem?.key == key {
             return false
         }
-        let section = selectedRow?.section ?? .list
+        let section = fellOutOfActiveSection ? .active : selectedRow?.section ?? .list
         let sectionMatch: SidebarRow? = section == .list
             ? nil
             : rows.first(where: { $0.section == section && $0.agentItem?.key == key })
@@ -256,7 +266,11 @@ public final class SidebarNavigationModel {
     /// going down there must not pass over a window because it works right now.
     @discardableResult
     public func moveToAgent(forward: Bool) -> SidebarNavigationCommand {
-        let current = selectedIndex ?? (forward ? -1 : rows.count)
+        var current = selectedIndex ?? (forward ? -1 : rows.count)
+        if let rowsAboveGap, let first = rows.firstIndex(where: { $0.section == .active }) {
+            let below = rows.lastIndex { $0.section != .list && rowsAboveGap.contains($0.id) }.map { $0 + 1 } ?? first
+            current = forward ? below - 1 : below
+        }
         var seen: Set<String> = []
         let candidates = rows.indices.filter { index in
             guard let key = rows[index].agentItem?.key, rows[index].section == .active || seen.insert(key).inserted,
@@ -266,6 +280,15 @@ public final class SidebarNavigationModel {
         }
         guard let index = forward ? candidates.first : candidates.last else { return .none }
         return moveToIndex(index)
+    }
+
+    /// Goes to the row next to the selected one in the active section, which the agent `key` leaves now that it is read.
+    @discardableResult
+    public func moveOffReadItem(key: String) -> SidebarNavigationCommand {
+        guard let index = selectedIndex, case let .activeItem(p) = rows[index], p.item.key == key, p.isUnread,
+              let next = [index + 1, index - 1].first(where: { rows.indices.contains($0) && rows[$0].section == .active })
+        else { return .none }
+        return moveToIndex(next)
     }
 
     @discardableResult
@@ -359,6 +382,8 @@ public final class SidebarNavigationModel {
     @discardableResult
     public func handleToggleChildren(appState: AppState, key: String? = nil) -> SidebarNavigationCommand {
         let selected = selectedRow
+        // Nothing is listed below the rows of the active section, so the change would be somewhere out of sight.
+        if key == nil, selected?.section == .active { return .none }
         let row = key == nil ? selected?.projectedItem : nil
         guard var target = key ?? row?.item.key else { return .none }
         if !appState.toggleChildren(of: target) {

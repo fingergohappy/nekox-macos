@@ -259,6 +259,7 @@ public final class ManagedTab: Identifiable {
 @Observable
 public final class TabSurfacePool {
     public static let defaultMaxCommittedTmuxSurfaces = 12
+    static let maxOpenedItemKeys = 64
 
     public let maxCommittedTmuxSurfaces: Int
     public let maxPreviewSlots: Int
@@ -374,9 +375,8 @@ public final class TabSurfacePool {
             existingCommitted.item = item
             existingCommitted.title = Self.displayTitle(for: item)
             existingCommitted.tmuxSlot?.updateMetadata(from: item)
-            // The focus first: the pane that had it before must not count as opened.
-            focusTmuxPane(paneID: item.pane.paneID, in: existingCommitted.id)
             activateTab(id: existingCommitted.id)
+            focusTmuxPane(paneID: item.pane.paneID, in: existingCommitted.id)
             return existingCommitted
         }
         if let existingSplitCommitted = tabs.first(where: {
@@ -384,8 +384,8 @@ public final class TabSurfacePool {
                 && $0.item?.pane.hostID == item.pane.hostID
                 && ($0.tmuxSplitTree?.root.contains(item.pane.paneID) ?? false)
         }) {
-            focusTmuxPane(paneID: item.pane.paneID, in: existingSplitCommitted.id)
             activateTab(id: existingSplitCommitted.id)
+            focusTmuxPane(paneID: item.pane.paneID, in: existingSplitCommitted.id)
             return existingSplitCommitted
         }
 
@@ -1188,6 +1188,8 @@ public final class TabSurfacePool {
         guard openedItemKeys.first != key else { return }
         openedItemKeys.removeAll { $0 == key }
         openedItemKeys.insert(key, at: 0)
+        // Previews and windows that close by themselves have no tab to close, so they stay until then.
+        if openedItemKeys.count > Self.maxOpenedItemKeys { openedItemKeys.removeLast() }
     }
 
     /// The agents and shells on screen: every pane of the active tab, or only the zoomed one.

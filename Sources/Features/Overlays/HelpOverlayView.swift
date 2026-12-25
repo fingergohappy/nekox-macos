@@ -50,7 +50,7 @@ public struct HelpOverlayView: View {
                     ("⌘G", "Agent 派单关系画板"),
                     ("⌥Space", "临时终端，从屏幕顶部滑下（任何应用中可用）"),
                     ("⌘,", "打开设置（主题 / 通用 / 主机）"),
-                    ("⌘E / ⌥H / ⌃⇧H", "聚焦左侧边栏"),
+                    ("⌘E/⌥H/⌃⇧H", "聚焦左侧边栏"),
                     ("⌥L / ⌃⇧L", "聚焦右侧终端"),
                     ("⌘T", "新建终端 Tab（优先 Axon default）"),
                     ("⌘W", "关闭标签页或本地分屏（远端不杀进程）"),
@@ -65,7 +65,7 @@ public struct HelpOverlayView: View {
                     ("⌘Y", "复制当前 Pane ID"),
                     ("⇧⌘P", "切换当前 Agent 持久化"),
                     ("⌘B / ⌥\\", "Zen 禅模式（收起/展开侧栏）"),
-                    ("⌥[ / ⌥] / ⌥=", "调整 / 重置侧栏宽度"),
+                    ("⌥[/⌥]/⌥=", "调整 / 重置侧栏宽度"),
                     ("⌘Q", "干净退出 Nekox"),
                 ])
 
@@ -82,7 +82,7 @@ public struct HelpOverlayView: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 section("侧栏 Vim 导航（IME 免疫）", rows: [
-                    ("j / k · ↑ / ↓", "移动光标并防抖预览"),
+                    ("j/k · ↑/↓", "移动光标并防抖预览"),
                     ("⌥ + 两个字母", "浮现标签并直达对应 Agent"),
                     ("g / G", "跳到顶部 / 底部"),
                     ("↵ / l / →", "固化独立 Tab 并聚焦终端"),
@@ -95,7 +95,7 @@ public struct HelpOverlayView: View {
                     ("p / P", "置顶 / 持久化 Agent"),
                     ("c", "展开 / 收起子 Agent"),
                     ("y / d", "复制 Pane ID / 派单关系画板"),
-                    ("a / s / b / w / i", "全部 / 仅Agent / 等 / 运 / 闲"),
+                    ("a/s/b/w/i", "全部 / 仅Agent / 等 / 运 / 闲"),
                     ("f / o", "切换主机过滤 / 分组模式"),
                 ])
 

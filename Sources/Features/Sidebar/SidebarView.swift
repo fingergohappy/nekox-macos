@@ -11,6 +11,7 @@ private final class NonHitTestingAnchorView: NSView {
 
 private struct RowScrollIntoViewAnchor: NSViewRepresentable {
     let rowID: String
+    var isEnabled = true
 
     final class Coordinator {
         var lastScrolledRowID: String?
@@ -28,7 +29,7 @@ private struct RowScrollIntoViewAnchor: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         let targetID = rowID
-        guard context.coordinator.lastScrolledRowID != targetID else { return }
+        guard isEnabled, context.coordinator.lastScrolledRowID != targetID else { return }
         context.coordinator.lastScrolledRowID = targetID
         DispatchQueue.main.async { [weak nsView] in
             guard let nsView,
@@ -116,7 +117,8 @@ public struct SidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let onSelectRow: (String) -> Void
-    public let onCommitItem: (AgentItem) -> Void
+    /// Gets the row as well: an agent can have more than one.
+    public let onCommitItem: (AgentItem, String) -> Void
     public let onToggleHost: (String) -> Void
     public let onToggleSession: (String) -> Void
     public let onFocusSidebar: () -> Void
@@ -152,6 +154,11 @@ public struct SidebarView: View {
         focusZone == .sidebar
     }
 
+    /// While someone works in the terminal, the list stays where it is when a read agent leaves the active section.
+    private var scrollsToSelection: Bool {
+        isSidebarFocused || !navModel.fellOutOfActiveSection
+    }
+
     private var isThemePickerOpen: Bool {
         focusZone == .overlay(.themePicker) || focusZone == .overlay(.themePickerSearch)
     }
@@ -161,7 +168,7 @@ public struct SidebarView: View {
         navModel: SidebarNavigationModel,
         chromeState: SidebarChromeState,
         onSelectRow: @escaping (String) -> Void,
-        onCommitItem: @escaping (AgentItem) -> Void,
+        onCommitItem: @escaping (AgentItem, String) -> Void,
         onToggleHost: @escaping (String) -> Void,
         onToggleSession: @escaping (String) -> Void,
         onFocusSidebar: @escaping () -> Void,
@@ -959,14 +966,14 @@ public struct SidebarView: View {
                                 isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
                                 onToggleChildren: { onToggleChildren(projected.item.key) },
                                 onSelect: { onSelectRow(rowID) },
-                                onCommit: { onCommitItem(projected.item) }
+                                onCommit: { onCommitItem(projected.item, rowID) }
                             )
                             .contextMenu {
-                                itemContextMenu(for: projected)
+                                itemContextMenu(for: projected, rowID: rowID)
                             }
                             .background {
                                 if isSelected {
-                                    RowScrollIntoViewAnchor(rowID: rowID)
+                                    RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
                                 }
                             }
                             .id(rowID)
@@ -1000,7 +1007,7 @@ public struct SidebarView: View {
                                 )
                                 .background {
                                     if isHostSelected {
-                                        RowScrollIntoViewAnchor(rowID: hostRowID)
+                                        RowScrollIntoViewAnchor(rowID: hostRowID, isEnabled: scrollsToSelection)
                                     }
                                 }
                                 .id(hostRowID)
@@ -1030,7 +1037,7 @@ public struct SidebarView: View {
                                             .padding(.top, sIndex == 0 ? 1 : 5)
                                             .background {
                                                 if isSessSelected {
-                                                    RowScrollIntoViewAnchor(rowID: sessRowID)
+                                                    RowScrollIntoViewAnchor(rowID: sessRowID, isEnabled: scrollsToSelection)
                                                 }
                                             }
                                             .id(sessRowID)
@@ -1073,11 +1080,11 @@ public struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func itemContextMenu(for projected: ProjectedItem) -> some View {
+    private func itemContextMenu(for projected: ProjectedItem, rowID: String) -> some View {
         let item = projected.item
         let shortID = AgentRowView.displayPaneID(for: item.pane.paneID)
         Button {
-            onCommitItem(item)
+            onCommitItem(item, rowID)
         } label: {
             Label(L10n.s("打开终端", "Open Terminal"), systemImage: "terminal")
         }
@@ -1211,14 +1218,14 @@ public struct SidebarView: View {
                     isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
                     onToggleChildren: { onToggleChildren(projected.item.key) },
                     onSelect: { onSelectRow(rowID) },
-                    onCommit: { onCommitItem(projected.item) }
+                    onCommit: { onCommitItem(projected.item, rowID) }
                 )
                 .contextMenu {
-                    itemContextMenu(for: projected)
+                    itemContextMenu(for: projected, rowID: rowID)
                 }
                 .background {
                     if isSelected {
-                        RowScrollIntoViewAnchor(rowID: rowID)
+                        RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
                     }
                 }
                 .id(rowID)
@@ -1297,14 +1304,14 @@ public struct SidebarView: View {
             isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
             onToggleChildren: { onToggleChildren(projected.item.key) },
             onSelect: { onSelectRow(rowID) },
-            onCommit: { onCommitItem(projected.item) }
+            onCommit: { onCommitItem(projected.item, rowID) }
         )
         .contextMenu {
-            itemContextMenu(for: projected)
+            itemContextMenu(for: projected, rowID: rowID)
         }
         .background {
             if rowID == navModel.selectedRowID {
-                RowScrollIntoViewAnchor(rowID: rowID)
+                RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
             }
         }
         .id(rowID)

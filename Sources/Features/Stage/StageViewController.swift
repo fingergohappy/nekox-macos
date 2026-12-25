@@ -1068,10 +1068,14 @@ private final class EmptyStagePlaceholderView: NSView {
 public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public let pool: TabSurfacePool
     public let themeRegistry: ThemeRegistry
+    private var willNoteOpenedItem = false
 
     public var focusZone: FocusZone = .terminal {
         didSet {
             if oldValue != focusZone {
+                // Leaving the terminal: the end of the turn is too late to see what was open in it.
+                if oldValue == .terminal { noteOpenedItem() }
+                noteOpenedItemSoon()
                 refreshTabBar()
                 updateActivePaneStyles(animated: false)
             }
@@ -1185,6 +1189,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         super.init(nibName: nil, bundle: nil)
 
         pool.onChange = { [weak self] in
+            self?.noteOpenedItemSoon()
             self?.refreshUI()
         }
         pool.onHoverLinkChange = { [weak self] url in
@@ -1646,6 +1651,23 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
         }
         return result
+    }
+
+    /// Every way to another terminal changes the pool or the focus zone, so this is the one place that keeps the history.
+    /// It waits for the end of the turn: a pane that has the focus on the way to another one was not opened.
+    private func noteOpenedItemSoon() {
+        guard !willNoteOpenedItem else { return }
+        willNoteOpenedItem = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.willNoteOpenedItem = false
+            if self.focusZone == .terminal { self.noteOpenedItem() }
+        }
+    }
+
+    /// Puts what has the focus in the terminal on top of the history.
+    func noteOpenedItem() {
+        if let key = pool.focusedItemKey { pool.noteOpened(key: key) }
     }
 
     public func refreshUI() {

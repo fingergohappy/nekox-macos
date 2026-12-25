@@ -25,8 +25,8 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
 - **Dual-Stack Multi-Host Engine**: Seamlessly manages both **Axon** native PTY panes (with real-time WebSocket state sync) and traditional **`tmux -C`** control-mode panes over SSH/Mosh.
 - **4-Tab Triage & Click-to-Jump Notifications**:
   - Permanent sidebar status tabs: **`All` | `Confirm` (red, awaiting approval/input) | `Unread` (green, completed) | `Working` (blue) | `Idle`**.
-  - Agents that wait, are unread or work are also listed above the workspaces, in this order. Their rows in the workspaces stay where they are.
-  - Press **`Space`** on any agent row in the sidebar to mark it read without stealing focus (and collapse/expand on host/session rows).
+  - Agents that wait, are unread or work are also listed above the workspaces, in this order. Their rows in the workspaces stay where they are. One that stops stays for 15 more seconds, so that a short pause doesn't move the list.
+  - Press **`Space`** on any agent row in the sidebar to mark it read without stealing focus (and collapse/expand on host/session rows). Above the workspaces the cursor goes on to the next row.
   - Menu bar status popover + in-app frosted banner + macOS system notifications that jump straight back to the target pane (including docked split panes).
 - **Child-Agent Folding & Dispatch Graph Canvas (`⌘G` / `d`)**:
   - The panes of a split window share a box with a split icon. No pane of the window you work in sends a notification.
@@ -114,7 +114,7 @@ control_mode = true
 | Shortcut | Action |
 | --- | --- |
 | `⌘J` / `⌘K` | Next / previous window in the sidebar, from the terminal too |
-| `⌃Tab` | Back to the agent you had open before this one; press again to return |
+| `⌃Tab` | Back to the agent you had open before this one; press again to return. Does nothing while you type in an overlay. Programs in the terminal don't get this key; you can change it in Settings |
 | `⌘F` | Quick jump fuzzy palette |
 | `⇧⌘F` | Axon cross-node global search |
 | `⇧⌘H` | Session history search & resume |

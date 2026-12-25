@@ -2960,6 +2960,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func markItemReadFromSidebar(_ item: AgentItem) {
         guard item.needsAttention || item.unreadDone else { return }
+        if focusZone == .sidebar { handleSidebarCommand(sidebarNav.moveOffReadItem(key: item.key)) }
+        appState.endPause(of: item.key)
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.appState.markRead(key: item.key)
@@ -3537,6 +3539,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Opens the agent that was open before the one on screen, so that the next time leads back.
     func openLastAgent() {
+        // Someone is typing. That would be lost, and so would what the input method has not committed yet.
+        if case let .overlay(kind) = focusZone, kind.isTextInput { return }
+        if focusZone == .terminal { stageViewController.noteOpenedItem() }
         for key in tabPool.openedItemKeys where key != activeTabSelectionKey {
             guard var item = appState.snapshots.lazy.filter(\.online).flatMap(\.items).first(where: { $0.key == key }),
                   !appState.hiddenState(of: item).hidden
@@ -3547,6 +3552,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             refreshAllChrome()
             return
         }
+    }
+
+    /// Selects the row first: an agent can have another one, and the cursor would go there.
+    func openFromRow(_ item: AgentItem, rowID: String) {
+        sidebarNav.selectRow(id: rowID)
+        handleSidebarCommand(.commitAndFocus(item))
     }
 
     private func handleSidebarCommand(_ command: SidebarNavigationCommand) {
@@ -3617,7 +3628,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         // So follow the focused pane on every refresh, not only when the user switches panes.
         if focusZone == .terminal, let key = activeTabSelectionKey {
             sidebarNav.selectItem(key: key)
-            tabPool.noteOpened(key: key)
         }
         if focusZone != .sidebar { sidebarNav.cancelJumpHints() }
         let nextPalette = themeRegistry.activePalette
@@ -3646,9 +3656,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let cmd = self.sidebarNav.selectRow(id: rowID)
                 self.handleSidebarCommand(cmd)
             },
-            onCommitItem: { [weak self] item in
-                self?.handleSidebarCommand(.commitAndFocus(item))
-            },
+            onCommitItem: { [weak self] item, rowID in self?.openFromRow(item, rowID: rowID) },
             onToggleHost: { [weak self] hostID in
                 guard let self else { return }
                 if self.focusZone != .sidebar {

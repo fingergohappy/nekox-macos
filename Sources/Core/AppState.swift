@@ -281,6 +281,14 @@ public final class AppState {
     @ObservationIgnored
     private var dismissedWaitingSignatures: [String: String] = [:]
 
+    /// Agents that worked a moment ago. Many look idle again and again in the middle of a turn, mostly for up to 14 seconds,
+    /// and everything below the active section would move up and down with each of them.
+    private var pausedKeys: Set<String> = []
+    @ObservationIgnored
+    private var pauseTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored
+    var pauseDelay: Duration = .seconds(15)
+
     private static func waitingSignature(for item: AgentItem) -> String {
         "\(item.pane.doneRev)|\(item.summary)"
     }
@@ -479,10 +487,14 @@ public final class AppState {
     }
 
     /// Flat copies of the rows that wait for the user, are unread or work, in this order and otherwise as in `rows`.
-    static func activeItems(in rows: [ProjectedItem]) -> [ProjectedItem] {
+    /// An agent in `paused` still counts as working.
+    static func activeItems(in rows: [ProjectedItem], paused: Set<String> = []) -> [ProjectedItem] {
         let waiting = rows.filter { $0.isUnread && $0.item.isWaitingForConfirmation }
         let unread = rows.filter { $0.isUnread && !$0.item.isWaitingForConfirmation }
-        let running = rows.filter { !$0.isHidden && $0.item.provider.isAgent && $0.item.state == .running }
+        let running = rows.filter {
+            !$0.isHidden && !$0.isUnread && $0.item.provider.isAgent
+                && ($0.item.state == .running || paused.contains($0.item.key))
+        }
         return (waiting + unread + running).map {
             ProjectedItem(item: $0.item, isUnread: $0.isUnread, record: $0.record)
         }
@@ -721,9 +733,34 @@ public final class AppState {
                 merged.append(groupedAxon)
             }
         }
+        notePauses(in: merged)
         snapshots = merged
         lastUpdatedAt = Date()
         onSnapshotsUpdated?(merged)
+    }
+
+    private func notePauses(in next: [HostSnapshot]) {
+        let working = Set(snapshots.lazy.flatMap(\.items).filter { $0.state == .running }.map(\.key))
+        for item in next.lazy.flatMap(\.items) {
+            if item.state == .running {
+                endPause(of: item.key)
+            } else if working.contains(item.key) {
+                let key = item.key
+                pausedKeys.insert(key)
+                pauseTasks[key]?.cancel()
+                pauseTasks[key] = Task { [weak self, pauseDelay] in
+                    try? await Task.sleep(for: pauseDelay)
+                    guard !Task.isCancelled, let self else { return }
+                    self.endPause(of: key)
+                    self.onSnapshotsUpdated?(self.snapshots)
+                }
+            }
+        }
+    }
+
+    func endPause(of key: String) {
+        guard pausedKeys.remove(key) != nil else { return }
+        pauseTasks.removeValue(forKey: key)?.cancel()
     }
 
     public func updateSiliGoMatches(_ matches: [String: SiliGoMatchedSession]) {
@@ -1154,7 +1191,8 @@ public final class AppState {
             let leftOut = Set(pinnedItems.map(\.id))
             let treeKeys = Set(treeItems.map(\.id))
             activeItems = Self.activeItems(
-                in: (treeItems + unreadItems.filter { !treeKeys.contains($0.id) }).filter { !leftOut.contains($0.id) }
+                in: (treeItems + unreadItems.filter { !treeKeys.contains($0.id) }).filter { !leftOut.contains($0.id) },
+                paused: pausedKeys
             )
         }
 

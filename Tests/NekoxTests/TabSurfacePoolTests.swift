@@ -570,6 +570,10 @@ final class TabSurfacePoolTests: XCTestCase {
         pool.noteOpened(key: items[4].key)
         pool.closeTab(id: tab.id)
         XCTAssertEqual(opened(), ["4", "3", "2"])
+
+        for number in 0 ..< 200 { pool.noteOpened(key: "h:%\(number)") }
+        XCTAssertEqual(pool.openedItemKeys.count, 64)
+        XCTAssertEqual(opened().first, "199")
     }
 
     func testWhatIsInViewFollowsThePreviewAtOnce() {
