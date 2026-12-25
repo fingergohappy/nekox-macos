@@ -4694,6 +4694,12 @@ final class AxonIntegrationTests: XCTestCase {
         func clear() {
             lock.withLock { frames.removeAll() }
         }
+        func inputText() -> String {
+            lock.withLock {
+                frames.compactMap { if case let .input(d) = $0.payload { return String(decoding: d, as: UTF8.self) }; return nil }
+                    .filter { $0.contains("200~") || $0.contains("/remote") || $0.contains("201~") }.joined()
+            }
+        }
     }
 
     /// Slot with no window, so the only cell metrics are the ones the test reports.
@@ -4709,8 +4715,8 @@ final class AxonIntegrationTests: XCTestCase {
         let container = try XCTUnwrap(slot.nsView)
         container.frame = NSRect(x: 0, y: 0, width: 1200, height: 700)
         slot.terminalDidResize(sizingMetrics(cellPoints: 10, by: 20))
-        XCTAssertEqual(slot.lastViewportSize.columns, 120)
-        XCTAssertEqual(slot.lastViewportSize.rows, 35)
+        XCTAssertEqual(slot.lastViewportSize.columns, 116)
+        XCTAssertEqual(slot.lastViewportSize.rows, 33)
         try slot.start()
         for _ in 0 ..< 100 {
             if let id = transport.subscribedStreamID() {
@@ -4727,8 +4733,8 @@ final class AxonIntegrationTests: XCTestCase {
     private func sizingMetrics(cellPoints width: Int, by height: Int) -> TerminalGridMetrics {
         let scale = Int(NSScreen.main?.backingScaleFactor ?? 2.0)
         return TerminalGridMetrics(
-            columns: UInt16(1200 / width),
-            rows: UInt16(700 / height),
+            columns: UInt16((1200 - ThemePresets.terminalPaddingX * 2) / width),
+            rows: UInt16((700 - ThemePresets.terminalPaddingY * 2) / height),
             widthPixels: UInt32(1200 * scale),
             heightPixels: UInt32(700 * scale),
             cellWidthPixels: UInt32(width * scale),
@@ -4756,9 +4762,177 @@ final class AxonIntegrationTests: XCTestCase {
 
         slot.terminalDidResize(sizingMetrics(cellPoints: 20, by: 40))
         try await Task.sleep(for: .milliseconds(350))
-        XCTAssertEqual(transport.resizes(), [[60, 17]])
-        XCTAssertEqual(slot.lastViewportSize.columns, 60)
-        XCTAssertEqual(slot.lastViewportSize.rows, 17)
+        XCTAssertEqual(transport.resizes(), [[58, 16]])
+        XCTAssertEqual(slot.lastViewportSize.columns, 58)
+        XCTAssertEqual(slot.lastViewportSize.rows, 16)
+    }
+
+    // The real terminal grid must equal the server grid after every window resize. One row or column off
+    // garbles the screen and pushes the last lines out of view.
+    @MainActor
+    func testAxonRealGridMatchesServerAcrossWindowSizes() async throws {
+        let transport = SizingTransport()
+        let slot = AxonTerminalSlot(
+            target: makeTestAxonItem(hostID: "alpha", paneID: "p-sweep", windowID: "w-sweep"),
+            controller: TerminalController(configuration: ThemePresets.baseGhosttyConfiguration),
+            endpoint: .unixSocket(path: "/tmp/unused-sweep.sock"),
+            transportFactory: { _ in transport }
+        )
+        let container = try XCTUnwrap(slot.nsView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 780), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer {
+            slot.terminate()
+            window.contentView = nil
+            window.close()
+        }
+        try slot.start()
+        slot.setVisible(true)
+        var streamID: UInt32?
+        for _ in 0 ..< 100 where streamID == nil {
+            streamID = transport.subscribedStreamID()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let id = try XCTUnwrap(streamID)
+        transport.deliver(sizingLease(), streamID: id)
+
+        // Like axon: keep a PTY size, and answer each change with a snapshot.
+        var server: [UInt16] = [80, 24]
+        transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: id)
+        var seen = 0
+        for step in 0 ..< 24 {
+            // Change the size in quick succession, as a live drag or launch layout does, so that late
+            // callbacks for an old size meet the new bounds. Odd steps cover every remainder of the cell size.
+            for (dx, dy, pause) in [(-173, 91, 0), (88, -64, 4), (-31, 45, 0), (0, 0, 0)] {
+                window.setContentSize(NSSize(width: 700 + (step * 37) % 420 + dx, height: 500 + (step * 23) % 330 + dy))
+                container.layoutSubtreeIfNeeded()
+                if pause > 0 { try await Task.sleep(for: .milliseconds(pause)) }
+            }
+            if step == 0 { slot.focus(in: window) }
+            var quiet = 0
+            while quiet < 9 {
+                try await Task.sleep(for: .milliseconds(20))
+                let all = transport.resizes()
+                if all.count > seen {
+                    seen = all.count
+                    quiet = 0
+                    if let last = all.last, last != server {
+                        server = last
+                        transport.deliver(sizingSnapshot(cols: last[0], rows: last[1]), streamID: id)
+                    }
+                } else {
+                    quiet += 1
+                }
+            }
+            let grid = try XCTUnwrap(slot.reportedGrid)
+            XCTAssertEqual([UInt16(grid.columns), UInt16(grid.rows)], server, "step \(step) size \(container.bounds.size)")
+            XCTAssertEqual(slot.terminalView.frame.size, container.bounds.size, "step \(step)")
+        }
+        XCTAssertLessThan(seen, 24 * 2 + 4, "sizes must settle, not ping-pong")
+    }
+
+    @MainActor
+    func testAxonAttachmentsReadImagesAndFilesFromPasteboard() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("nekox-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let tiff = try XCTUnwrap(rep.tiffRepresentation)
+
+        // Screenshots may offer only TIFF. They are sent as PNG.
+        pasteboard.clearContents()
+        pasteboard.setData(tiff, forType: .tiff)
+        let image = try XCTUnwrap(AxonAttachmentFile.read(from: pasteboard, preferImage: false, includeFileURLs: true))
+        XCTAssertEqual(image.map(\.name), ["image.png"])
+        XCTAssertEqual(image[0].mimeType, "image/png")
+        XCTAssertEqual(Array(image[0].data.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+
+        // Text wins on paste, the image wins on drop.
+        pasteboard.setString("cell text", forType: .string)
+        XCTAssertNil(try AxonAttachmentFile.read(from: pasteboard, preferImage: false, includeFileURLs: true))
+        XCTAssertNotNil(try AxonAttachmentFile.read(from: pasteboard, preferImage: true, includeFileURLs: true))
+
+        // Files go to remote hosts only. Local panes keep pasting the original path.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nx-att-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("my shot.jpg")
+        try Data("jpeg".utf8).write(to: file)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([file as NSURL])
+        XCTAssertEqual(
+            try AxonAttachmentFile.read(from: pasteboard, preferImage: false, includeFileURLs: true),
+            [AxonAttachmentFile(name: "my shot.jpg", mimeType: "image/jpeg", data: Data("jpeg".utf8))]
+        )
+        XCTAssertNil(try AxonAttachmentFile.read(from: pasteboard, preferImage: false, includeFileURLs: false))
+        pasteboard.clearContents()
+        pasteboard.writeObjects([dir as NSURL])
+        XCTAssertThrowsError(try AxonAttachmentFile.read(from: pasteboard, preferImage: false, includeFileURLs: true))
+
+        XCTAssertEqual(AxonAttachmentFile.shellEscaped("/a/my shot(1).png"), "/a/my\\ shot\\(1\\).png")
+        let body = String(decoding: AxonAttachmentFile.multipartBody([AxonAttachmentFile(name: "a\"b.txt", mimeType: "text/plain", data: Data("hi".utf8))], boundary: "B"), as: UTF8.self)
+        XCTAssertEqual(body, "--B\r\nContent-Disposition: form-data; name=\"files\"; filename=\"a_b.txt\"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--B--\r\n")
+    }
+
+    @MainActor
+    func testAxonPastedImageUploadsToPaneAndPastesRemotePath() async throws {
+        final class Calls: @unchecked Sendable {
+            let lock = NSLock()
+            var keys: [String] = []
+        }
+        let calls = Calls()
+        let transport = SizingTransport()
+        let slot = AxonTerminalSlot(
+            target: makeTestAxonItem(hostID: "beta", paneID: "p-img", windowID: "w-img"),
+            controller: TerminalController(configuration: ThemePresets.baseGhosttyConfiguration),
+            endpoint: .unixSocket(path: "/tmp/unused-img.sock"),
+            uploader: { _, key, files in
+                calls.lock.withLock { calls.keys.append(key) }
+                if files[0].data.count < 60 { throw AxonTransportError.httpStatus(code: 404, body: "") }
+                return ["/remote/media/x_image.png"]
+            },
+            transportFactory: { _ in transport }
+        )
+        let container = try XCTUnwrap(slot.nsView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer {
+            slot.terminate()
+            window.contentView = nil
+            window.close()
+        }
+        try slot.start()
+        slot.setVisible(true)
+        var streamID: UInt32?
+        for _ in 0 ..< 100 where streamID == nil {
+            streamID = transport.subscribedStreamID()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let id = try XCTUnwrap(streamID)
+        transport.deliver(sizingLease(), streamID: id)
+        // The remote program enables bracketed paste, as agents do.
+        transport.deliver(.hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 80, rows: 24, rawBytes: Data("\u{1B}[?2004h".utf8)), streamID: id)
+        try await Task.sleep(for: .milliseconds(250))
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("nekox-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        pasteboard.clearContents()
+        pasteboard.setData(try XCTUnwrap(rep.representation(using: .png, properties: [:])), forType: .png)
+        XCTAssertTrue(slot.uploadFiles(from: pasteboard, isDrop: false))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(calls.lock.withLock { calls.keys }, ["beta:p-img"])
+        XCTAssertEqual(transport.inputText(), "\u{1B}[200~/remote/media/x_image.png\u{1B}[201~")
+
+        // An old remote axon has no such route. Say so instead of failing silently.
+        var message: String?
+        slot.onUploadError = { message = $0 }
+        pasteboard.clearContents()
+        pasteboard.setData(Data("tiny".utf8), forType: .png)
+        XCTAssertTrue(slot.uploadFiles(from: pasteboard, isDrop: false))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(message, L10n.s("目标机器的 axon 版本太旧，请先更新。", "The axon version on the remote host is too old. Update it first."))
     }
 
     // Focusing a pane before its first snapshot must reclaim the canvas size once that snapshot shows another size.
@@ -4773,10 +4947,10 @@ final class AxonIntegrationTests: XCTestCase {
         transport.deliver(sizingLease(), streamID: streamID)
         transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: streamID)
         try await Task.sleep(for: .milliseconds(250))
-        XCTAssertEqual(transport.resizes(), [[80, 24], [120, 35]])
+        XCTAssertEqual(transport.resizes(), [[80, 24], [116, 33]])
 
         // Another client takes the size back: no ping-pong without a new interaction.
-        transport.deliver(sizingSnapshot(cols: 120, rows: 35), streamID: streamID)
+        transport.deliver(sizingSnapshot(cols: 116, rows: 33), streamID: streamID)
         transport.clear()
         transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: streamID)
         try await Task.sleep(for: .milliseconds(250))

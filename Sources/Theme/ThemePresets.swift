@@ -487,13 +487,17 @@ public struct NekoxThemePalette: Sendable, Hashable, Identifiable {
 }
 
 public enum ThemePresets {
+    /// Padding on each side of the grid, in points. `AxonTerminalSlot` computes grid sizes from it.
+    public static let terminalPaddingX = 16
+    public static let terminalPaddingY = 14
+
     public static let baseGhosttyConfiguration = TerminalConfiguration { builder in
         builder.withFontFamily("SF Mono")
         builder.withFontSize(13)
         builder.withCursorStyle(.block)
         builder.withCursorStyleBlink(true)
-        builder.withWindowPaddingX(16)
-        builder.withWindowPaddingY(14)
+        builder.withWindowPaddingX(terminalPaddingX)
+        builder.withWindowPaddingY(terminalPaddingY)
         builder.withCustom("window-padding-balance", "true")
         builder.withCustom("adjust-cell-height", "12%")
         builder.withCustom("scrollback-limit", "2000000")

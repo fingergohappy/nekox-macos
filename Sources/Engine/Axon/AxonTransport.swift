@@ -333,6 +333,7 @@ final class AxonRawFD: @unchecked Sendable {
         method: String,
         pathAndQuery: String,
         body: Data? = nil,
+        contentType: String = "application/json",
         headers: [String: String] = [:],
         timeoutSeconds: TimeInterval = 25.0
     ) throws -> (statusCode: Int, body: Data) {
@@ -347,7 +348,7 @@ final class AxonRawFD: @unchecked Sendable {
             req += "\(k): \(v)\r\n"
         }
         if let body {
-            req += "Content-Type: application/json\r\n"
+            req += "Content-Type: \(contentType)\r\n"
             req += "Content-Length: \(body.count)\r\n"
         }
         req += "\r\n"

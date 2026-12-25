@@ -1,4 +1,98 @@
+import AppKit
 import Foundation
+import UniformTypeIdentifiers
+
+public typealias AxonAttachmentUploader = @Sendable (AxonEndpoint, String, [AxonAttachmentFile]) async throws -> [String]
+
+/// A file taken from the pasteboard, to be stored on the pane's host.
+public struct AxonAttachmentFile: Sendable, Equatable {
+    /// Limits of axon's upload endpoint.
+    static let maxBytes = 20 << 20
+    static let maxCount = 10
+
+    public var name: String
+    public var mimeType: String
+    public var data: Data
+
+    enum ReadError: Error, Equatable {
+        case tooLarge(String)
+        case tooMany
+        case notAFile(String)
+    }
+
+    private static let imageTypes: [UTType] = [.png, .jpeg, .gif, .webP, .heic, .tiff]
+
+    /// Nil when the pasteboard holds nothing to upload. Text wins over an image on paste,
+    /// because rich text often carries a rendered copy. A dragged web image carries its URL as text.
+    @MainActor
+    static func read(from pasteboard: NSPasteboard, preferImage: Bool, includeFileURLs: Bool) throws -> [AxonAttachmentFile]? {
+        let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if !urls.isEmpty {
+            guard includeFileURLs else { return nil }
+            guard urls.count <= maxCount else { throw ReadError.tooMany }
+            return try urls.map { url in
+                let name = url.lastPathComponent
+                let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard info.isRegularFile == true else { throw ReadError.notAFile(name) }
+                guard (info.fileSize ?? 0) <= maxBytes else { throw ReadError.tooLarge(name) }
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                return AxonAttachmentFile(name: name, mimeType: mime, data: try Data(contentsOf: url))
+            }
+        }
+        if !preferImage, pasteboard.string(forType: .string)?.isEmpty == false { return nil }
+        for type in imageTypes {
+            guard var data = pasteboard.data(forType: NSPasteboard.PasteboardType(type.identifier)) else { continue }
+            var stored = type
+            if type == .tiff || type == .heic {
+                guard let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) else { continue }
+                data = png
+                stored = .png
+            }
+            let name = "image." + (stored.preferredFilenameExtension ?? "png")
+            guard data.count <= maxBytes else { throw ReadError.tooLarge(name) }
+            return [AxonAttachmentFile(name: name, mimeType: stored.preferredMIMEType ?? "image/png", data: data)]
+        }
+        return nil
+    }
+
+    static func multipartBody(_ files: [AxonAttachmentFile], boundary: String) -> Data {
+        var body = Data()
+        for file in files {
+            let name = String(file.name.map { $0 == "\"" || $0.isNewline ? "_" : $0 })
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"files\"; filename=\"\(name)\"\r\nContent-Type: \(file.mimeType)\r\n\r\n".utf8))
+            body.append(file.data)
+            body.append(Data("\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
+        return body
+    }
+
+    static func shellEscaped(_ path: String) -> String {
+        let special = Set("\\ ()[]{}<>\"'`!#$&;|*?\t".unicodeScalars)
+        var out = String.UnicodeScalarView()
+        for scalar in path.unicodeScalars {
+            if special.contains(scalar) { out.append("\\") }
+            out.append(scalar)
+        }
+        return String(out)
+    }
+
+    @MainActor
+    static func message(for error: Error) -> String {
+        switch error {
+        case let ReadError.tooLarge(name):
+            L10n.s("「\(name)」超过 20 MB。", "\"\(name)\" is larger than 20 MB.")
+        case ReadError.tooMany:
+            L10n.s("一次最多传 10 个文件。", "You can send at most 10 files at once.")
+        case let ReadError.notAFile(name):
+            L10n.s("「\(name)」是文件夹，只能传文件。", "\"\(name)\" is a folder. Only files can be sent.")
+        case AxonTransportError.httpStatus(404, let body) where body.isEmpty:
+            L10n.s("目标机器的 axon 版本太旧，请先更新。", "The axon version on the remote host is too old. Update it first.")
+        default:
+            AxonControlClient.extractServerErrorMessage(from: error)
+        }
+    }
+}
 
 public actor AxonControlClient {
     public let endpoint: AxonEndpoint
@@ -67,7 +161,8 @@ public actor AxonControlClient {
             let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
             if let data = trimmed.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let msg = (obj["error"] as? String) ?? (obj["message"] as? String),
+               let msg = (obj["error"] as? String) ?? (obj["message"] as? String)
+               ?? ((obj["error"] as? [String: Any])?["message"] as? String),
                !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
                 return msg.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -89,6 +184,7 @@ public actor AxonControlClient {
         method: String,
         pathAndQuery: String,
         body: Data? = nil,
+        contentType: String = "application/json",
         timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds
     ) async throws -> Data {
         let (status, respBody): (Int, Data)
@@ -108,6 +204,7 @@ public actor AxonControlClient {
                             method: method,
                             pathAndQuery: pathAndQuery,
                             body: body,
+                            contentType: contentType,
                             headers: reqHeaders,
                             timeoutSeconds: reqTimeout
                         )
@@ -132,7 +229,7 @@ public actor AxonControlClient {
                 req.setValue(deviceID, forHTTPHeaderField: "X-SiliGo-Device-Id")
             }
             if let body {
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
                 req.httpBody = body
             }
             let (data, response) = try await urlSession.data(for: req)
@@ -170,6 +267,20 @@ public actor AxonControlClient {
     }
 
     // MARK: - Control Plane REST RPCs
+
+    /// Stores files on the pane's host and returns their absolute paths there.
+    public func uploadAttachments(paneKey: String, files: [AxonAttachmentFile]) async throws -> [String] {
+        struct Reply: Decodable { let localPaths: [String] }
+        let boundary = "nekox-\(UUID().uuidString)"
+        let data = try await request(
+            method: "POST",
+            pathAndQuery: "/v1/panes/\(Self.escapePathSegment(paneKey))/attachments",
+            body: AxonAttachmentFile.multipartBody(files, boundary: boundary),
+            contentType: "multipart/form-data; boundary=\(boundary)",
+            timeoutSeconds: 65
+        )
+        return try JSONDecoder().decode(Reply.self, from: data).localPaths
+    }
 
     public func health() async throws -> AxonHealthResponse {
         try await getJSON(AxonHealthResponse.self, pathAndQuery: "/v1/health", timeoutSeconds: Self.pollingTimeoutSeconds)

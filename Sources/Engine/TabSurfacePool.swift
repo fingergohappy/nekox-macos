@@ -36,6 +36,7 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
     private let hostConfigProvider: (@MainActor (String) -> HostConfig?)?
     private let axonEndpointProvider: (@MainActor () -> AxonEndpoint?)?
     private let initialViewportProvider: (@MainActor () -> (columns: Int, rows: Int)?)?
+    private let isLocalAxonHost: @MainActor (String) -> Bool
 
     public init(
         controller: TerminalController,
@@ -44,8 +45,10 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
         ccSessionManager: TmuxCCSessionManager? = nil,
         hostConfigProvider: (@MainActor (String) -> HostConfig?)? = nil,
         axonEndpointProvider: (@MainActor () -> AxonEndpoint?)? = nil,
-        initialViewportProvider: (@MainActor () -> (columns: Int, rows: Int)?)? = nil
+        initialViewportProvider: (@MainActor () -> (columns: Int, rows: Int)?)? = nil,
+        isLocalAxonHost: @escaping @MainActor (String) -> Bool = { _ in false }
     ) {
+        self.isLocalAxonHost = isLocalAxonHost
         self.controller = controller
         self.controlDir = controlDir
         self.scriptRunner = scriptRunner
@@ -100,7 +103,8 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
                 target: item,
                 controller: controller,
                 endpoint: endpoint,
-                initialViewport: initialViewportProvider?()
+                initialViewport: initialViewportProvider?(),
+                isLocalHost: isLocalAxonHost
             )
         }
         let resolvedHost = hostConfigProvider?(item.pane.hostID) ?? item.pane.hostConfig

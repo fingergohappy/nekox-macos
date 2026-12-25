@@ -172,6 +172,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             initialViewportProvider: {
                 poolBox.pool?.lastKnownSinglePaneViewport
+            },
+            isLocalAxonHost: { [weak state] hostID in
+                guard let state else { return false }
+                return state.resolveHostConfig(hostID: state.canonicalHostID(for: hostID))?.local ?? false
             }
         )
         let pool = TabSurfacePool(

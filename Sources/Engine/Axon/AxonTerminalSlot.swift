@@ -202,6 +202,34 @@ private final class AxonOutboundSender: @unchecked Sendable {
 @MainActor
 private final class AxonInteractiveTerminalView: TerminalView {
     var onMouseDown: (() -> Void)?
+    /// Returns true when it took files or an image from the pasteboard.
+    var onPasteboard: ((NSPasteboard, _ isDrop: Bool) -> Bool)?
+    /// Agents bind Ctrl+V to "paste image", which reads the clipboard of the remote host.
+    var controlVPastesImage: (() -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, window?.firstResponder === self,
+           event.charactersIgnoringModifiers?.lowercased() == "v"
+        {
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if modifiers == .command || (modifiers == .control && controlVPastesImage?() == true),
+               onPasteboard?(.general, false) == true
+            {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func paste(_ sender: Any?) {
+        if onPasteboard?(.general, false) == true { return }
+        super.paste(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if onPasteboard?(sender.draggingPasteboard, true) == true { return true }
+        return super.performDragOperation(sender)
+    }
 
     override func mouseDown(with event: NSEvent) {
         onMouseDown?()
@@ -286,7 +314,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public private(set) var serverViewportSize: (columns: Int, rows: Int)?
     private var lastRequestedServerSize: (columns: Int, rows: Int)?
     private var pendingReclaim: (server: (columns: Int, rows: Int), target: (columns: Int, rows: Int))?
-    private var lastCellMetrics: (cellWidthPt: CGFloat, cellHeightPt: CGFloat, paddingXPt: CGFloat, paddingYPt: CGFloat)?
+    /// Grid Ghostty last reported for `terminalView`. It must match the server grid, or output is garbled.
+    private(set) var reportedGrid: (columns: Int, rows: Int)?
+    private static let paddingXPt = CGFloat(ThemePresets.terminalPaddingX * 2)
+    private static let paddingYPt = CGFloat(ThemePresets.terminalPaddingY * 2)
+    private var lastCellMetrics: (cellWidthPt: CGFloat, cellHeightPt: CGFloat)?
     private var outputSequence: UInt64 = 0
     private var lastOutputAt: ContinuousClock.Instant?
     private var isSyncingSplitViewport = false
@@ -294,6 +326,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     public private(set) var endpoint: AxonEndpoint
     private let transportFactory: @Sendable (AxonEndpoint) -> any AxonTermTransport
+    private let isLocalHost: @MainActor (String) -> Bool
+    private let uploader: AxonAttachmentUploader
+    var onUploadError: ((String) -> Void)?
     private let isOwner: Bool
     private var subscribedAsOwner: Bool = false
     private var transport: (any AxonTermTransport)?
@@ -303,6 +338,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var connectTask: Task<Void, Never>?
     private var connectionEpoch: UInt64 = 0
     private var resizeDebounceTask: Task<Void, Never>?
+    private var gridCheckTask: Task<Void, Never>?
     /// Focus arrived before the server size was known. The next snapshot settles it once.
     private var reclaimOnNextSnapshot = false
     private var switchEpoch: UInt64 = 0
@@ -319,8 +355,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         endpoint: AxonEndpoint,
         isOwner: Bool = true,
         initialViewport: (columns: Int, rows: Int)? = nil,
+        isLocalHost: @escaping @MainActor (String) -> Bool = { _ in false },
+        uploader: @escaping AxonAttachmentUploader = { endpoint, paneKey, files in
+            try await AxonControlClient(endpoint: endpoint).uploadAttachments(paneKey: paneKey, files: files)
+        },
         transportFactory: @escaping @Sendable (AxonEndpoint) -> any AxonTermTransport = makeAxonTermTransport
     ) {
+        self.isLocalHost = isLocalHost
+        self.uploader = uploader
         self.id = id
         self.deckID = deckID
         self.target = target
@@ -350,6 +392,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
         interactiveTerminalView.onMouseDown = { [weak self] in
             self?.reclaimViewportSizeIfNeeded()
+        }
+        interactiveTerminalView.onPasteboard = { [weak self] pasteboard, isDrop in
+            self?.uploadFiles(from: pasteboard, isDrop: isDrop) ?? false
+        }
+        interactiveTerminalView.controlVPastesImage = { [weak self] in
+            self?.target.provider.isAgent ?? false
         }
         viewportContainerView.onMouseDown = { [weak self] in
             guard let self else { return }
@@ -569,6 +617,56 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)))
     }
 
+    /// Uploads pasted files to the pane's host and pastes the remote paths.
+    /// Returns false to leave the pasteboard to the terminal's normal text paste.
+    func uploadFiles(from pasteboard: NSPasteboard, isDrop: Bool) -> Bool {
+        let paneKey = target.key
+        let files: [AxonAttachmentFile]
+        do {
+            guard let found = try AxonAttachmentFile.read(
+                from: pasteboard,
+                preferImage: isDrop,
+                includeFileURLs: !isLocalHost(target.pane.hostID)
+            ) else { return false }
+            files = found
+        } catch {
+            reportUploadError(error)
+            return true
+        }
+        let endpoint = endpoint
+        let uploader = uploader
+        Task { @MainActor [weak self] in
+            do {
+                let paths = try await uploader(endpoint, paneKey, files)
+                // The tab may show another pane by now.
+                guard let self, !self.didTerminate, self.target.key == paneKey else { return }
+                self.pasteUploadedPaths(paths)
+            } catch {
+                self?.reportUploadError(error)
+            }
+        }
+        return true
+    }
+
+    private func pasteUploadedPaths(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        terminalView.pasteWithProtection(text: paths.map(AxonAttachmentFile.shellEscaped).joined(separator: " "))
+    }
+
+    private func reportUploadError(_ error: Error) {
+        let message = AxonAttachmentFile.message(for: error)
+        if let onUploadError {
+            onUploadError(message)
+            return
+        }
+        guard let window = terminalView.window else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.s("没能把文件传到目标机器", "Could not send the file to the remote host")
+        alert.informativeText = message
+        alert.beginSheetModal(for: window)
+    }
+
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
@@ -641,7 +739,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 Task { @MainActor [weak self] in
                     guard let self, !self.didTerminate else { return }
                     self.updateCellMetrics(from: viewport)
-                    if self.isConstrainedToServerViewport() {
+                    // This callback can arrive after the view has changed size again. Never trust its grid
+                    // when the container tells us the current one.
+                    if self.containerCanvasSize() != nil {
                         self.syncContainerCanvasIfChanged()
                         return
                     }
@@ -910,21 +1010,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let cellW = CGFloat(cellWidthPixels) / scale
         let cellH = CGFloat(cellHeightPixels) / scale
         guard cellW > 0, cellH > 0 else { return }
-        let padX: CGFloat
-        let padY: CGFloat
-        if !isConstrainedToServerViewport(), terminalView.bounds.width > 0, terminalView.bounds.height > 0, columns > 0, rows > 0 {
-            let remX = terminalView.bounds.width - CGFloat(columns) * cellW
-            let remY = terminalView.bounds.height - CGFloat(rows) * cellH
-            padX = remX >= cellW ? (remX - cellW * 0.25) : 0
-            padY = remY >= cellH ? (remY - cellH * 0.25) : 0
-        } else if let prev = lastCellMetrics {
-            padX = prev.paddingXPt
-            padY = prev.paddingYPt
-        } else {
-            padX = 0
-            padY = 0
-        }
-        lastCellMetrics = (cellWidthPt: cellW, cellHeightPt: cellH, paddingXPt: max(0, padX), paddingYPt: max(0, padY))
+        lastCellMetrics = (cellWidthPt: cellW, cellHeightPt: cellH)
     }
 
     private func computeCanvasSize(for bounds: CGRect) -> (columns: Int, rows: Int)? {
@@ -933,20 +1019,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
               m.cellWidthPt > 0,
               m.cellHeightPt > 0
         else { return nil }
-        let cols = Int(floor((bounds.width - m.paddingXPt) / m.cellWidthPt))
-        let rows = Int(floor((bounds.height - m.paddingYPt) / m.cellHeightPt))
+        // Same formula as Ghostty. The slack absorbs floating point error in whole-pixel cells.
+        let cols = Int(floor((bounds.width - Self.paddingXPt) / m.cellWidthPt + 1e-6))
+        let rows = Int(floor((bounds.height - Self.paddingYPt) / m.cellHeightPt + 1e-6))
         guard cols >= 2, rows >= 2 else { return nil }
         return (min(cols, Int(AxonTermFrame.maxCols)), min(rows, Int(AxonTermFrame.maxRows)))
     }
 
-    private func isConstrainedToServerViewport() -> Bool {
-        guard terminalView.superview === viewportContainerView,
-              viewportContainerView.bounds.width > 0,
-              viewportContainerView.bounds.height > 0,
-              let server = serverViewportSize,
-              let containerCanvas = computeCanvasSize(for: viewportContainerView.bounds)
-        else { return false }
-        return containerCanvas != server
+    private func containerCanvasSize() -> (columns: Int, rows: Int)? {
+        guard terminalView.superview === viewportContainerView else { return nil }
+        return computeCanvasSize(for: viewportContainerView.bounds)
     }
 
     private func handleContainerBoundsChanged() {
@@ -966,11 +1048,27 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Records the size that fits the container and sends it to the server.
     /// The canvas depends only on our own bounds and cell size, so this never echoes a server size.
     private func syncContainerCanvasIfChanged() {
-        guard let canvas = computeCanvasSize(for: viewportContainerView.bounds), canvas != lastViewportSize else { return }
+        guard let canvas = containerCanvasSize(), canvas != lastViewportSize else { return }
         lastViewportSize = canvas
         pendingReclaim = nil
         onViewportSizeChange?(target.pane.paneID, canvas.columns, canvas.rows)
         syncViewportToServerIfNeeded(immediate: false)
+    }
+
+    /// Logs the settled sizes, so a garbled screen can be traced to a grid mismatch.
+    private func checkGridAfterSnapshot() {
+        gridCheckTask?.cancel()
+        gridCheckTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, !self.didTerminate, self.isVisibleNow,
+                  let server = self.serverViewportSize, let grid = self.reportedGrid
+            else { return }
+            let bounds = self.viewportContainerView.bounds.size
+            NSLog("Nekox axon grid %@ (%@): grid %dx%d server %dx%d canvas %dx%d bounds %.1fx%.1f",
+                  grid == server ? "ok" : "MISMATCH", self.target.key,
+                  grid.columns, grid.rows, server.columns, server.rows,
+                  self.lastViewportSize.columns, self.lastViewportSize.rows, bounds.width, bounds.height)
+        }
     }
 
     private func applyTerminalViewportLayout() {
@@ -983,8 +1081,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
            m.cellWidthPt > 0,
            m.cellHeightPt > 0
         {
-            let targetW = min(bounds.width, ceil(CGFloat(server.columns) * m.cellWidthPt + m.paddingXPt) + 1)
-            let targetH = min(bounds.height, ceil(CGFloat(server.rows) * m.cellHeightPt + m.paddingYPt) + 1)
+            let targetW = min(bounds.width, ceil(CGFloat(server.columns) * m.cellWidthPt + Self.paddingXPt) + 1)
+            let targetH = min(bounds.height, ceil(CGFloat(server.rows) * m.cellHeightPt + Self.paddingYPt) + 1)
             let targetFrame = NSRect(
                 x: 0,
                 y: max(0, bounds.height - targetH),
@@ -1123,6 +1221,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             serverViewportSize = (Int(cols), Int(rows))
             pendingReclaim = nil
             applyTerminalViewportLayout()
+            checkGridAfterSnapshot()
             if reclaimOnNextSnapshot, leaseMachine.canSendInteractive {
                 reclaimOnNextSnapshot = false
                 reclaimViewportSizeIfNeeded()
@@ -1193,13 +1292,14 @@ extension AxonTerminalSlot:
     TerminalSurfaceGridResizeDelegate
 {
     public func terminalDidResize(_ size: TerminalGridMetrics) {
+        reportedGrid = (Int(size.columns), Int(size.rows))
         updateCellMetrics(
             columns: Int(size.columns),
             rows: Int(size.rows),
             cellWidthPixels: size.cellWidthPixels,
             cellHeightPixels: size.cellHeightPixels
         )
-        if isConstrainedToServerViewport() {
+        if containerCanvasSize() != nil {
             syncContainerCanvasIfChanged()
         } else if size.columns >= 2, size.rows >= 2 {
             let clamped = (
