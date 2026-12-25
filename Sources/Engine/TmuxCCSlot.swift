@@ -261,6 +261,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
     public var onHoverLinkChange: ((String?) -> Void)?
+    private var scrollbar: TerminalScrollbar?
     public var onConnectionStateChange: ((CCConnectionState) -> Void)?
     public var onViewportSizeChange: ((_ paneID: String, _ columns: Int, _ rows: Int) -> Void)?
     public var onConnected: ((_ connection: TmuxCCConnection, _ windowID: String?, _ paneID: String) -> Void)?
@@ -608,6 +609,15 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         }
     }
 
+    public func scrollPage(up: Bool) {
+        TerminalPaging.scroll(
+            terminalView,
+            up: up,
+            scrollbar: scrollbar,
+            foreground: target.provider.isAgent ? target.provider.rawValue : target.pane.fgCommand
+        )
+    }
+
     public func sendInput(_ data: Data) {
         if let fallbackSlot {
             fallbackSlot.sendInput(data)
@@ -942,6 +952,7 @@ extension TmuxCCSlot:
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
     TerminalSurfaceHoverLinkDelegate,
+    TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
@@ -969,6 +980,10 @@ extension TmuxCCSlot:
 
     public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
         NekoxURLOpener.openIfSupported(url)
+    }
+
+    public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
+        self.scrollbar = scrollbar
     }
 
     public func terminalDidUpdateHoverLink(_ url: String?) {

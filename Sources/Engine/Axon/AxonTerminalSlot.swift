@@ -308,6 +308,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
     public var onHoverLinkChange: ((String?) -> Void)?
+    private var scrollbar: TerminalScrollbar?
     public var onConnectionStateChange: ((CCConnectionState) -> Void)?
     public var onViewportSizeChange: ((String, Int, Int) -> Void)?
 
@@ -658,6 +659,19 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 await self?.resumeStream()
             }
         }
+    }
+
+    public func scrollPage(up: Bool) {
+        if let copyModeView {
+            copyModeView.perform(up ? .pageUp : .pageDown)
+            return
+        }
+        TerminalPaging.scroll(
+            terminalView,
+            up: up,
+            scrollbar: scrollbar,
+            foreground: target.provider.isAgent ? target.provider.rawValue : target.pane.fgCommand
+        )
     }
 
     public func sendInput(_ data: Data) {
@@ -1407,6 +1421,7 @@ extension AxonTerminalSlot:
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
     TerminalSurfaceHoverLinkDelegate,
+    TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate,
     TerminalSurfaceGridResizeDelegate
 {
@@ -1463,6 +1478,10 @@ extension AxonTerminalSlot:
 
     public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
         NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: target.pane.backendKind == .local)
+    }
+
+    public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
+        self.scrollbar = scrollbar
     }
 
     public func terminalDidUpdateHoverLink(_ url: String?) {

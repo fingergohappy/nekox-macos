@@ -30,7 +30,12 @@ public protocol SurfaceSlotHandle: AnyObject {
     func fitToSize()
     func focus(in window: NSWindow?)
     func sendInput(_ data: Data)
+    func scrollPage(up: Bool)
     func terminate()
+}
+
+public extension SurfaceSlotHandle {
+    func scrollPage(up _: Bool) {}
 }
 
 @MainActor

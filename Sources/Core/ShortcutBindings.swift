@@ -53,6 +53,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case toggleSplitZoom = "toggle_split_zoom"
     case pullPane = "pull_pane"
     case undockSplitPane = "undock_split_pane"
+    case pageUp = "page_up"
+    case pageDown = "page_down"
     case copyMode = "copy_mode"
     case copyPaneID = "copy_pane_id"
     case togglePersist = "toggle_persist"
@@ -87,6 +89,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .toggleSplitZoom: "缩放 / 还原分屏"
         case .pullPane: "拉入 Pane 并排"
         case .undockSplitPane: "移出分屏 Pane"
+        case .pageUp: "终端向上翻页"
+        case .pageDown: "终端向下翻页"
         case .copyMode: "复制模式"
         case .copyPaneID: "复制当前 Pane ID"
         case .togglePersist: "切换 Agent 持久化"
@@ -122,6 +126,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .toggleSplitZoom: L10n.s("缩放 / 还原分屏", "Zoom / Unzoom Split Pane")
         case .pullPane: L10n.s("拉入 Pane 并排", "Pull Pane into Split")
         case .undockSplitPane: L10n.s("移出分屏 Pane", "Move Pane Out of Split")
+        case .pageUp: L10n.s("终端向上翻页", "Page Up in Terminal")
+        case .pageDown: L10n.s("终端向下翻页", "Page Down in Terminal")
         case .copyMode: L10n.s("复制模式", "Copy Mode")
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
         case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
@@ -137,7 +143,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
              .splitHorizontal, .splitVertical,
              .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
-             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .copyMode, .copyPaneID, .togglePersist:
+             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .pageUp, .pageDown, .copyMode, .copyPaneID, .togglePersist:
             .tabsSplits
         case .openSettings:
             .app
@@ -196,6 +202,10 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_P), option: true, control: true)
         case .undockSplitPane:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_B), option: true, control: true)
+        case .pageUp:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_U), command: true)
+        case .pageDown:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_P), command: true)
         case .copyMode:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Y), command: true, option: true)
         case .copyPaneID:
@@ -234,6 +244,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .toggleSplitZoom: .toggleSplitZoom
         case .pullPane: .pullPane
         case .undockSplitPane: .undockSplitPane
+        case .pageUp: .pageUp
+        case .pageDown: .pageDown
         case .copyMode: .enterCopyMode
         case .copyPaneID: .copyActivePaneID
         case .togglePersist: .toggleActivePersist

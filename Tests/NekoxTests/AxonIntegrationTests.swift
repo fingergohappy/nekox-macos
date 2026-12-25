@@ -4835,6 +4835,9 @@ final class AxonIntegrationTests: XCTestCase {
             }
             pending?.resume(returning: frame)
         }
+        func inputs() -> [Data] {
+            lock.withLock { frames.compactMap { if case let .input(data) = $0.payload { return data }; return nil } }
+        }
         func subscribedStreamID() -> UInt32? {
             lock.withLock {
                 frames.first { if case .subscribe = $0.payload { return true }; return false }?.streamID
@@ -4940,6 +4943,69 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertFalse(slot.isHoldingOutputForTesting)
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertEqual(slot.visibleTextForTesting?.contains("OLDPANE"), false)
+    }
+
+    func testAxonUnnamedWindowShowsTheTypedCommand() throws {
+        func name(_ fields: String) throws -> String {
+            let json = #"{"key":"m:p-1","paneId":"p-1","session":"s","windowId":"w","provider":"claude","# + fields + "}"
+            return try JSONDecoder().decode(AxonPaneSummary.self, from: Data(json.utf8)).toAgentItem(hostLabel: "m").displayName
+        }
+        XCTAssertEqual(try name(#""windowName":"shell","launchCommand":"clt""#), "clt")
+        XCTAssertEqual(try name(#""windowName":"shell""#), "claude")
+        XCTAssertEqual(try name(#""windowName":"api","launchCommand":"clt""#), "api")
+        XCTAssertEqual(try name(#""windowName":"shell","launchCommand":"clt","displayName":"mine""#), "mine")
+    }
+
+    func testPagingTarget() {
+        XCTAssertEqual(TerminalPaging.target(hasHistory: true, foreground: "zsh"), .history)
+        XCTAssertEqual(TerminalPaging.target(hasHistory: false, foreground: "claude"), .program)
+        XCTAssertEqual(TerminalPaging.target(hasHistory: false, foreground: "-zsh"), .nothing)
+    }
+
+    // Page keys scroll the terminal's own history, and reach a program that fills the whole screen.
+    @MainActor
+    func testAxonPageKeysScrollHistoryOrReachTheProgram() async throws {
+        let (slot, transport, streamID) = try await makeSizingSlot(paneID: "p-page")
+        let container = try XCTUnwrap(slot.nsView)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        window.orderFrontRegardless()
+        defer {
+            slot.terminate()
+            window.contentView = nil
+            window.close()
+        }
+        slot.setVisible(true)
+        transport.deliver(sizingLease(), streamID: streamID)
+        try await Task.sleep(for: .milliseconds(400))
+        let size = slot.lastViewportSize
+        let lines = (1 ... 200).map { "line\($0)." }.joined(separator: "\r\n")
+        transport.deliver(.hydrateSnapshot(cursorX: 0, cursorY: 0, cols: UInt16(size.columns), rows: UInt16(size.rows), rawBytes: Data(lines.utf8)), streamID: streamID)
+        func wait(_ what: String, _ done: () -> Bool) async throws {
+            for _ in 0 ..< 200 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), "\(what): \(slot.visibleTextForTesting ?? "nil")")
+        }
+        func shows(_ line: Int) -> Bool { slot.visibleTextForTesting?.contains("line\(line).") == true }
+        try await wait("output") { shows(200) }
+        try await Task.sleep(for: .milliseconds(200))
+        slot.scrollPage(up: true)
+        try await wait("page up") { !shows(200) && shows(200 - size.rows) }
+        slot.scrollPage(up: false)
+        try await wait("page down") { shows(200) }
+
+        var sent: [Data] { transport.inputs() }
+        XCTAssertEqual(sent, [])
+        var item = makeTestAxonItem(hostID: "alpha", paneID: "p-page", windowID: "w-p-page")
+        item.provider = .claude
+        slot.updateMetadata(from: item)
+        transport.deliver(.output(Data("\u{1B}[?1049h\u{1B}[H\u{1B}[2Jfull".utf8)), streamID: streamID)
+        try await wait("full screen") { slot.visibleTextForTesting?.contains("full") == true }
+        try await Task.sleep(for: .milliseconds(200))
+        slot.scrollPage(up: true)
+        slot.scrollPage(up: false)
+        try await wait("keys") { sent.count == 2 }
+        XCTAssertEqual(sent, [Data("\u{1B}[5~".utf8), Data("\u{1B}[6~".utf8)])
     }
 
     @MainActor

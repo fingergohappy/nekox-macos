@@ -110,7 +110,7 @@ control_mode = true
 
 | Shortcut | Action |
 | --- | --- |
-| `⌘K` / `⌘P` | Quick jump fuzzy palette |
+| `⌘K` | Quick jump fuzzy palette |
 | `⇧⌘F` | Axon cross-node global search |
 | `⇧⌘H` | Session history search & resume |
 | `⌘G` | Agent Dispatch Graph overlay |
@@ -124,6 +124,7 @@ control_mode = true
 | `⌃⌥H/J/K/L` | Move focus across splits |
 | `⌃⌥P` / `⌃⌥B` | Pull pane into split / move a split to a new or existing window (docked panes just undock) |
 | `⌃⌥Z` | Zoom / unzoom focused split pane |
+| `⌘U` / `⌘P` | Page up / down in the terminal (full-screen programs such as Claude Code and Codex get PageUp / PageDown) |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
 | `⌘Y` | Copy current pane ID |
 | `⇧⌘P` | Toggle agent persistence |
@@ -134,6 +135,7 @@ control_mode = true
 | Key | Action |
 | --- | --- |
 | `j` / `k` · `↑` / `↓` | Move cursor & debounced preview |
+| `⌥`, then two letters | Show a label on every row and jump to the one you type (`Esc` or `⌥` hides them) |
 | `↵` / `l` / `→` | Open tab & focus terminal |
 | `t` | Open in background tab |
 | `Space` | Mark agent read (or toggle collapse on host/session row) |

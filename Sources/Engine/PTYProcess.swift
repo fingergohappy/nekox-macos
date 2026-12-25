@@ -89,6 +89,15 @@ public final class PTYProcess: @unchecked Sendable {
         terminate(gracePeriod: 0.15)
     }
 
+    /// Name of the program that owns the terminal now.
+    var foregroundCommand: String? {
+        let group = lock.withLock { masterFD >= 0 ? tcgetpgrp(masterFD) : -1 }
+        guard group > 0 else { return nil }
+        var name = [CChar](repeating: 0, count: 256)
+        guard proc_name(group, &name, UInt32(name.count)) > 0 else { return nil }
+        return String(cString: name)
+    }
+
     public static func defaultShell(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if let shell = environment["SHELL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !shell.isEmpty,

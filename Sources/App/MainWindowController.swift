@@ -261,6 +261,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeRouter.terminalKeyInterceptor = { [weak self] snapshot in
             self?.handleTerminalKeyIntercept(snapshot) ?? false
         }
+        activeRouter.sidebarKeyInterceptor = { [weak self] snapshot in
+            guard let self, let command = self.sidebarNav.handleJumpKey(snapshot) else { return false }
+            self.handleSidebarCommand(command)
+            return true
+        }
+        activeRouter.onSidebarOptionPress = { [weak self] in
+            self?.sidebarNav.toggleJumpHints()
+        }
         // Rebind focus router reference via a helper wrapper.
         wireRouter(activeRouter)
 
@@ -699,6 +707,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             NotificationEvent(itemKey: "", title: title, body: body, reason: .unreadDone, paneID: ""),
             durationMs: 3500
         )
+    }
+
+    private func scrollActivePane(up: Bool) {
+        if case .overlay = focusZone { return }
+        guard let tab = tabPool.activeTab else { return }
+        tabPool.activeSlot(for: tab)?.scrollPage(up: up)
     }
 
     private func enterCopyMode() {
@@ -3120,6 +3134,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyActiveOrSelectedPaneID()
         case .enterCopyMode:
             enterCopyMode()
+        case .pageUp:
+            scrollActivePane(up: true)
+        case .pageDown:
+            scrollActivePane(up: false)
         case .sidebarCopyPaneID:
             copySelectedSidebarID()
         case .sidebarOpenDispatchGraph:
@@ -3478,6 +3496,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if focusZone == .terminal, let key = activeTabSelectionKey {
             sidebarNav.selectItem(key: key)
         }
+        if focusZone != .sidebar { sidebarNav.cancelJumpHints() }
         let nextPalette = themeRegistry.activePalette
         if sidebarChromeState.palette != nextPalette {
             sidebarChromeState.palette = nextPalette

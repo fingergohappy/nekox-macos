@@ -895,6 +895,7 @@ public struct SidebarView: View {
                                 isSelected: isSelected,
                                 isSidebarFocused: isSidebarFocused,
                                 sidebarWidth: sidebarWidth,
+                                jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
                                 includeHost: true,
                                 indented: false,
                                 showSubtitle: true,
@@ -947,6 +948,7 @@ public struct SidebarView: View {
                                 isSelected: isSelected,
                                 isSidebarFocused: isSidebarFocused,
                                 sidebarWidth: sidebarWidth,
+                                jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: rowID) : nil,
                                 includeHost: true,
                                 indented: false,
                                 showSubtitle: true,
@@ -1043,6 +1045,7 @@ public struct SidebarView: View {
                                                             isSelected: itemRowID == navModel.selectedRowID,
                                                             isSidebarFocused: isSidebarFocused,
                                                             sidebarWidth: sidebarWidth,
+                                                            jumpLabel: isSidebarFocused ? navModel.jumpHints?.label(for: itemRowID) : nil,
                                                             // A child can run on another host than its parent.
                                                             includeHost: projected.depth > 0,
                                                             indented: true,

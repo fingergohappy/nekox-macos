@@ -95,12 +95,9 @@ final class ShortcutBindingsTests: XCTestCase {
             FocusRouter.route(snap(kVK_ANSI_K, mods: [.command, .shift], charsIgnoringMods: "K"), zone: .terminal, shortcuts: registry),
             .openSearchPalette
         )
-        // Old default bindings ⌘K and ⌘P are suppressed once overridden.
+        // The old default binding ⌘K is suppressed once overridden.
         XCTAssertNil(
             FocusRouter.route(snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), zone: .terminal, shortcuts: registry)
-        )
-        XCTAssertNil(
-            FocusRouter.route(snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), zone: .terminal, shortcuts: registry)
         )
         // Untouched defaults keep working normally.
         XCTAssertEqual(

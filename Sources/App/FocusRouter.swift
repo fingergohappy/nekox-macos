@@ -64,6 +64,8 @@ public enum FocusAction: Equatable, Sendable {
     case undockSplitPane
     case copyActivePaneID
     case enterCopyMode
+    case pageUp
+    case pageDown
     case toggleActivePersist
     case openSearchPalette
     case openGlobalSearch
@@ -184,6 +186,11 @@ public final class FocusRouter {
     public var shortcutRegistry: ShortcutRegistry
     public weak var targetWindow: NSWindow?
     public var terminalKeyInterceptor: (@MainActor (KeyEventSnapshot) -> Bool)?
+    /// Sees sidebar keys before anything else. Returns true to swallow the key.
+    public var sidebarKeyInterceptor: (@MainActor (KeyEventSnapshot) -> Bool)?
+    /// Called in the sidebar when Option goes down with no other modifier held.
+    public var onSidebarOptionPress: (@MainActor () -> Void)?
+    private var heldModifiers: NSEvent.ModifierFlags = []
 
     private nonisolated(unsafe) var eventMonitor: Any?
     private let onAction: ActionHandler
@@ -208,12 +215,19 @@ public final class FocusRouter {
 
     public func start() {
         guard eventMonitor == nil else { return }
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             if let targetWindow = self.targetWindow, event.window !== targetWindow {
                 return event
             }
+            if event.type == .flagsChanged {
+                self.handleModifiers(event.modifierFlags)
+                return event
+            }
             let snapshot = KeyEventSnapshot(event: event)
+            if self.zone == .sidebar, self.sidebarKeyInterceptor?(snapshot) == true {
+                return nil
+            }
             if let action = Self.route(snapshot, zone: self.zone, shortcuts: self.shortcutRegistry) {
                 self.onAction(action)
                 return nil
@@ -238,6 +252,14 @@ public final class FocusRouter {
             }
             // In `.terminal` and text-input overlays, return event 100% untouched.
             return event
+        }
+    }
+
+    func handleModifiers(_ flags: NSEvent.ModifierFlags) {
+        let now = flags.intersection([.command, .shift, .option, .control])
+        defer { heldModifiers = now }
+        if zone == .sidebar, heldModifiers.isEmpty, now == .option {
+            onSidebarOptionPress?()
         }
     }
 
@@ -393,7 +415,8 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_W || lowerChar == "w" { return .closeCurrentPaneOrTab }
             if keyCode == kVK_ANSI_D || lowerChar == "d" { return .splitHorizontal }
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .openSearchPalette }
-            if keyCode == kVK_ANSI_P || lowerChar == "p" { return .openSearchPalette }
+            if keyCode == kVK_ANSI_U || lowerChar == "u" { return .pageUp }
+            if keyCode == kVK_ANSI_P || lowerChar == "p" { return .pageDown }
             if keyCode == kVK_ANSI_J || lowerChar == "j" { return .openAttentionQueue }
             if keyCode == kVK_ANSI_G || lowerChar == "g" { return .openDispatchGraph }
             if keyCode == kVK_ANSI_Y || lowerChar == "y" { return .copyActivePaneID }

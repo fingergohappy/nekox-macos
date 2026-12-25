@@ -19,6 +19,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
     public var onHoverLinkChange: ((String?) -> Void)?
+    private var scrollbar: TerminalScrollbar?
 
     private let controller: TerminalController
     private let launchConfig: PTYProcess.LaunchConfig
@@ -196,6 +197,15 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         }
     }
 
+    public func scrollPage(up: Bool) {
+        TerminalPaging.scroll(
+            terminalView,
+            up: up,
+            scrollbar: scrollbar,
+            foreground: ptyProcess?.foregroundCommand ?? ""
+        )
+    }
+
     public func sendInput(_ data: Data) {
         ptyProcess?.write(data)
     }
@@ -218,6 +228,7 @@ extension LocalTerminalSlot:
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
     TerminalSurfaceHoverLinkDelegate,
+    TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
@@ -244,6 +255,10 @@ extension LocalTerminalSlot:
 
     public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
         NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: true)
+    }
+
+    public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
+        self.scrollbar = scrollbar
     }
 
     public func terminalDidUpdateHoverLink(_ url: String?) {

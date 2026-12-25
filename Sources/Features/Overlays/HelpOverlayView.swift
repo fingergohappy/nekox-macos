@@ -41,7 +41,7 @@ public struct HelpOverlayView: View {
         HStack(alignment: .top, spacing: 22) {
             VStack(alignment: .leading, spacing: 14) {
                 section("全局热键（任意焦点生效）", rows: [
-                    ("⌘K / ⌘P", "快速模糊跳转面板"),
+                    ("⌘K", "快速模糊跳转面板"),
                     ("⇧⌘F", "Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）"),
                     ("⇧⌘H", "Axon 历史会话搜索与一键续聊"),
                     ("⌘G", "Agent 派单关系画板"),
@@ -57,6 +57,7 @@ public struct HelpOverlayView: View {
                     ("⌃⌥P / ⌃⌥B", "拉入 Pane 并排 / 移出到新窗口或其他窗口"),
                     ("⌃⌥H/J/K/L", "分屏焦点左 / 下 / 上 / 右移"),
                     ("⌃⌥Q / ⌃⌥Z", "关闭/移出当前分屏 · 缩放还原"),
+                    ("⌘U / ⌘P", "终端向上 / 向下翻页"),
                     ("⌥⌘Y", "复制模式：hjkl 移动 · v/V/⌃V 选择 · / 搜索 · y 复制 · q 退出"),
                     ("⌘Y", "复制当前 Pane ID"),
                     ("⇧⌘P", "切换当前 Agent 持久化"),
@@ -78,6 +79,7 @@ public struct HelpOverlayView: View {
             VStack(alignment: .leading, spacing: 14) {
                 section("侧栏 Vim 导航（IME 免疫）", rows: [
                     ("j / k · ↑ / ↓", "移动光标并防抖预览"),
+                    ("⌥ + 两个字母", "浮现标签并直达对应 Agent"),
                     ("g / G", "跳到顶部 / 底部"),
                     ("↵ / l / →", "固化独立 Tab 并聚焦终端"),
                     ("t", "后台打开独立 Tab"),
