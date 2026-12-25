@@ -656,4 +656,217 @@ final class TmuxCCIntegrationTests: XCTestCase {
         XCTAssertEqual(agentPaste2, "\u{1B}[200~a\nb\u{1B}[201~")
         await conn.unsubscribe(tok3)
     }
+
+    // Item 9: disconnect during post-handshake tail must schedule reconnect instead of stalling.
+    func testReconnectLoopResumesWhenDisconnectOccursDuringPostHandshakeTail() async {
+        let host = HostConfig(id: "local", label: "cc-tail", local: true, tmuxBin: "/usr/bin/false")
+        let conn = TmuxCCConnection(host: host, session: "tail", reconnectBackoffSchedule: [5.0])
+        _ = await conn.testRegisterHydratingSubscriber(paneID: "%1", generation: 1, onOutput: { _ in })
+        let scheduled = await conn.testSimulateDisconnectAndVerifyReconnectScheduled()
+        XCTAssertTrue(scheduled, "disconnect during post-handshake tail must re-arm reconnectTask")
+        let state = await conn.state
+        XCTAssertEqual(state, .reconnecting)
+        await conn.disconnect()
+    }
+
+    // Item 10: unsubscribing the last subscriber of a paused pane sends refresh-client -A '<pane>:continue'.
+    func testUnsubscribePausedLastSubscriberSendsContinue() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-unsub", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: [
+            "new-session", "-d", "-s", "unsub", "-n", "main", "/bin/cat"
+        ])
+        let paneID = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "unsub:main", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let conn = TmuxCCConnection(host: host, session: "unsub", controlDir: tempDir.path)
+        try await conn.connect()
+        defer { Task { await conn.disconnect() } }
+
+        let tok1 = try await conn.subscribe(paneID: paneID, hydrate: false, onOutput: { _ in })
+        let tok2 = try await conn.subscribe(paneID: paneID, hydrate: false, onOutput: { _ in })
+        await conn.testRegisterPausedPaneForTest(paneID)
+
+        // First unsubscribe keeps paneID subscribed -> must NOT send continue yet.
+        _ = await conn.unsubscribe(tok1)
+        let pausedAfterFirst = await conn.isPanePaused(paneID)
+        XCTAssertTrue(pausedAfterFirst)
+        let cmdsAfterFirst = await conn.testContinueCommands()
+        XCTAssertFalse(cmdsAfterFirst.contains("refresh-client -A '\(paneID):continue'"))
+
+        // Last unsubscribe removes paneID from pausedPanes and sends continue.
+        _ = await conn.unsubscribe(tok2)
+        let pausedAfterLast = await conn.isPanePaused(paneID)
+        XCTAssertFalse(pausedAfterLast)
+        let cmdsAfterLast = await conn.testContinueCommands()
+        XCTAssertTrue(cmdsAfterLast.contains("refresh-client -A '\(paneID):continue'"), "expected continue command, got: \(cmdsAfterLast)")
+    }
+
+    // Item 11: visible TmuxCCSlot rehydrates on reconnect/%continue; hidden slot defers until setVisible(true).
+    @MainActor
+    func testCCSlotRehydratesWhenVisibleAndDefersWhenHidden() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-rehy", local: true, tmuxBin: wrapperPath)
+        _ = try runTmux(wrapperPath: wrapperPath, args: [
+            "new-session", "-d", "-s", "rehy", "-n", "main",
+            "/bin/sh -c \"printf 'REHY_MARKER_1\\n'; exec /bin/cat\""
+        ])
+        let paneID = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "rehy:main", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let item = AgentItem(
+            key: "local:\(paneID)",
+            pane: PaneInfo(
+                hostID: "local",
+                hostLabel: "cc-rehy",
+                local: true,
+                tmuxBin: wrapperPath,
+                paneID: paneID,
+                session: "rehy",
+                windowIndex: 0,
+                windowName: "main",
+                paneIndex: 0,
+                cwd: "/tmp"
+            ),
+            provider: .shell,
+            state: .idle,
+            displayName: "main"
+        )
+
+        let slot = TmuxCCSlot(
+            target: item,
+            controller: controller,
+            sessionManager: manager,
+            hostConfig: host,
+            controlDir: tempDir.path
+        )
+        try slot.start()
+        defer { slot.terminate() }
+
+        for _ in 0 ..< 100 {
+            if slot.activeCCConnection != nil && !slot.isLoading { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let conn = try XCTUnwrap(slot.activeCCConnection)
+
+        // Hidden slot receiving %continue must NOT immediately rehydrate; becoming visible triggers it.
+        slot.setVisible(false)
+        let beforeHidden = await conn.testHydrationCounter()
+        await conn.testFeedEvent(.continue(paneID: paneID))
+        try? await Task.sleep(for: .milliseconds(150))
+        let afterHidden = await conn.testHydrationCounter()
+        XCTAssertEqual(afterHidden, beforeHidden, "hidden slot must defer rehydrate until visible")
+
+        slot.setVisible(true)
+        for _ in 0 ..< 60 {
+            let count = await conn.testHydrationCounter()
+            if count > beforeHidden { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let afterVisible = await conn.testHydrationCounter()
+        XCTAssertGreaterThan(afterVisible, beforeHidden, "becoming visible must flush deferred rehydrate")
+
+        // Visible slot receiving %continue must rehydrate immediately.
+        let beforeVisibleContinue = afterVisible
+        await conn.testFeedEvent(.continue(paneID: paneID))
+        for _ in 0 ..< 60 {
+            let count = await conn.testHydrationCounter()
+            if count > beforeVisibleContinue { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        let afterVisibleContinue = await conn.testHydrationCounter()
+        XCTAssertGreaterThan(afterVisibleContinue, beforeVisibleContinue, "visible slot must rehydrate on %continue")
+    }
+
+    // Item 12: stale PTYProcess exit after reattach must not invoke onExit.
+    @MainActor
+    func testTmuxTerminalSlotIgnoresStalePTYExitAfterReattach() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nekox-stale-pty-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let counterPath = tempDir.appendingPathComponent("count").path
+        let wrapperURL = tempDir.appendingPathComponent("fake-tmux.sh")
+        let script = """
+        #!/bin/sh
+        c=0
+        if [ -f "\(counterPath)" ]; then c=$(cat "\(counterPath)"); fi
+        c=$((c + 1))
+        echo "$c" > "\(counterPath)"
+        if [ "$c" -eq 1 ]; then
+          echo "FIRST_RUN"
+          sleep 0.35
+          exit 7
+        else
+          echo "SECOND_RUN"
+          sleep 5
+          exit 0
+        fi
+        """
+        try Data(script.utf8).write(to: wrapperURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapperURL.path)
+
+        struct FailingRunner: ScriptRunning {
+            func runScript(host _: HostConfig, controlDir _: String, script _: String, timeout _: TimeInterval) async throws -> ShellRunResult {
+                throw NSError(domain: "test", code: 1)
+            }
+        }
+
+        let pane1 = AgentItem(
+            key: "local:%1",
+            pane: PaneInfo(hostID: "local", hostLabel: "local", local: true, tmuxBin: wrapperURL.path, paneID: "%1", session: "s1", windowIndex: 0, windowName: "w1", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "w1"
+        )
+        let pane2 = AgentItem(
+            key: "local:%2",
+            pane: PaneInfo(hostID: "local", hostLabel: "local", local: true, tmuxBin: wrapperURL.path, paneID: "%2", session: "s2", windowIndex: 0, windowName: "w2", paneIndex: 0, cwd: "/tmp"),
+            provider: .shell,
+            state: .idle,
+            displayName: "w2"
+        )
+
+        final class ExitCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            func inc() { lock.withLock { count += 1 } }
+            func get() -> Int { lock.withLock { count } }
+        }
+        let exits = ExitCounter()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let slot = TmuxTerminalSlot(
+            target: pane1,
+            controller: controller,
+            controlDir: tempDir.path,
+            scriptRunner: FailingRunner(),
+            loadingFallbackSeconds: 0.2
+        )
+        slot.onExit = { _ in exits.inc() }
+        try slot.start()
+        defer { slot.terminate() }
+
+        // Wait until fake tmux invocation #1 has started.
+        for _ in 0 ..< 50 {
+            if let text = try? String(contentsOfFile: counterPath, encoding: .utf8),
+               text.trimmingCharacters(in: .whitespacesAndNewlines) == "1" { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Trigger reattach before run #1 exits.
+        await slot.switchTarget(to: pane2)
+
+        // Wait past run #1's 0.35s exit deadline.
+        try? await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(exits.get(), 0, "stale PTYProcess exit from before reattach must not fire onExit")
+    }
 }

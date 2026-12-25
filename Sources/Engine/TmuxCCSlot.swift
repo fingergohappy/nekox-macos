@@ -301,6 +301,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     private var didStart = false
     private var didTerminate = false
     private var isVisibleNow = false
+    private var needsRehydrateWhenVisible = false
+    private var hasCompletedInitialSubscribe = false
+    private var lastObservedConnectionState: CCConnectionState = .disconnected
 
     public var isRunning: Bool {
         if let fallbackSlot {
@@ -481,8 +484,16 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         terminalView.setSurfaceVisible(visible)
         if visible {
             terminalView.fitToSize()
+            let shouldRehydrate = needsRehydrateWhenVisible && activeToken != nil
+            if shouldRehydrate {
+                needsRehydrateWhenVisible = false
+            }
             Task { @MainActor [weak self] in
-                await self?.resumeIfPaused()
+                guard let self else { return }
+                await self.resumeIfPaused()
+                if shouldRehydrate {
+                    await self.rehydrate()
+                }
             }
         }
     }
@@ -578,8 +589,16 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             window.makeFirstResponder(terminalView)
         }
         if fallbackSlot == nil, activeConnection != nil {
+            let shouldRehydrate = needsRehydrateWhenVisible && activeToken != nil
+            if shouldRehydrate {
+                needsRehydrateWhenVisible = false
+            }
             Task { @MainActor [weak self] in
-                await self?.resumeIfPaused()
+                guard let self else { return }
+                await self.resumeIfPaused()
+                if shouldRehydrate {
+                    await self.rehydrate()
+                }
             }
         }
     }
@@ -714,6 +733,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let paneID = item.pane.paneID
         let bridgeEpoch = ioBridge.bumpEpoch()
         ioBridge.update(connection: conn, paneID: paneID, epoch: bridgeEpoch)
+        needsRehydrateWhenVisible = false
+        hasCompletedInitialSubscribe = false
+        lastObservedConnectionState = .disconnected
 
         let snap = ioBridge.snapshot()
         let initialViewport: (columns: Int, rows: Int)? = (managesWindowSize && snap.columns > 1 && snap.rows > 1)
@@ -732,17 +754,43 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                     session?.receive(data)
                 },
                 onPauseChange: { [weak self, bridge] paused in
-                    guard paused, bridge.isCurrentEpoch(bridgeEpoch) else { return }
+                    guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
                     Task { @MainActor [weak self] in
-                        guard let self, self.isVisibleNow, !self.didTerminate, self.switchEpoch == expectedEpoch else { return }
-                        await self.resumeIfPaused()
+                        guard let self, !self.didTerminate, self.fallbackSlot == nil, self.switchEpoch == expectedEpoch else { return }
+                        if paused {
+                            if self.isVisibleNow {
+                                await self.resumeIfPaused()
+                            } else {
+                                self.needsRehydrateWhenVisible = true
+                            }
+                        } else {
+                            if self.isVisibleNow {
+                                self.needsRehydrateWhenVisible = false
+                                await self.rehydrate()
+                            } else {
+                                self.needsRehydrateWhenVisible = true
+                            }
+                        }
                     }
                 },
                 onConnectionStateChange: { [weak self, bridge] newState in
                     guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
                     Task { @MainActor [weak self] in
                         guard let self, !self.didTerminate, self.fallbackSlot == nil, self.switchEpoch == expectedEpoch else { return }
+                        let previousState = self.lastObservedConnectionState
+                        self.lastObservedConnectionState = newState
                         self.setConnectionState(newState)
+                        if newState == .connected,
+                           (previousState == .reconnecting || previousState == .disconnected),
+                           self.hasCompletedInitialSubscribe
+                        {
+                            if self.isVisibleNow {
+                                self.needsRehydrateWhenVisible = false
+                                await self.rehydrate()
+                            } else {
+                                self.needsRehydrateWhenVisible = true
+                            }
+                        }
                     }
                 }
             )
@@ -755,6 +803,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             guard !didTerminate, switchEpoch == expectedEpoch else { return }
             let connState = await conn.state
             guard !didTerminate, switchEpoch == expectedEpoch else { return }
+            hasCompletedInitialSubscribe = true
+            lastObservedConnectionState = connState
             setConnectionState(connState)
             setLoading(false)
 

@@ -192,10 +192,23 @@ private final class NWConnectionStreamReader: @unchecked Sendable {
 
 // MARK: - Direct QUIC Terminal Transport (NWMultiplexGroup + NWConnectionGroup)
 
+private final class QuicResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    func claim() -> Bool {
+        lock.withLock {
+            if resumed { return false }
+            resumed = true
+            return true
+        }
+    }
+}
+
 public final class AxonQuicTermTransport: AxonTermTransport, @unchecked Sendable {
     private let baseURL: URL
     private let quicAddr: String
     private let token: String
+    private let authTimeoutSeconds: TimeInterval
     private let queue = DispatchQueue(label: "com.nekox.axon.quic-term", qos: .userInteractive)
 
     private let stateLock = NSLock()
@@ -205,10 +218,16 @@ public final class AxonQuicTermTransport: AxonTermTransport, @unchecked Sendable
     private var negotiatedZstd = false
     private var closed = false
 
-    public init(baseURL: URL, quicAddr: String, token: String) {
+    public init(
+        baseURL: URL,
+        quicAddr: String,
+        token: String,
+        authTimeoutSeconds: TimeInterval = AxonQuicControlFraming.authTimeoutSeconds
+    ) {
         self.baseURL = baseURL
         self.quicAddr = quicAddr
         self.token = token
+        self.authTimeoutSeconds = max(0.1, authTimeoutSeconds)
     }
 
     public func connect() async throws {
@@ -243,18 +262,11 @@ public final class AxonQuicTermTransport: AxonTermTransport, @unchecked Sendable
 
         try await waitGroupReady(connGroup)
 
-        // Stream 0: client auth handshake within 5 seconds (zstd=false until streaming decoder is added).
+        // Stream 0: client auth handshake within `authTimeoutSeconds` (zstd=false until streaming decoder is added).
         guard let controlConn = NWConnection(from: connGroup) else {
             throw AxonQuicError.streamClosed
         }
-        try await waitConnectionReady(controlConn)
-        let authBytes = try AxonQuicControlFraming.encode(AxonQuicAuthRequest(token: token, zstd: false))
-        try await sendRaw(authBytes, on: controlConn, isComplete: true)
-        let controlReader = NWConnectionStreamReader(connection: controlConn, queue: queue)
-        let replyLenBytes = try await controlReader.readExact(4)
-        let replyLen = try AxonQuicControlFraming.decodeLengthPrefix(replyLenBytes)
-        let replyBody = try await controlReader.readExact(replyLen)
-        let reply = try AxonQuicControlFraming.parseAuthReply(replyBody)
+        let reply = try await performAuthHandshake(on: controlConn, timeoutSeconds: authTimeoutSeconds)
         controlConn.cancel()
 
         // Dedicated bidirectional stream for this tab.
@@ -310,53 +322,98 @@ public final class AxonQuicTermTransport: AxonTermTransport, @unchecked Sendable
 
     // MARK: - NW Helpers
 
-    private final class ResumeOnce: @unchecked Sendable {
-        private let lock = NSLock()
-        private var resumed = false
-        func claim() -> Bool {
-            lock.withLock {
-                if resumed { return false }
-                resumed = true
-                return true
+    private func performAuthHandshake(on controlConn: NWConnection, timeoutSeconds: TimeInterval) async throws -> AxonQuicAuthReply {
+        let timeoutNs = UInt64(max(100, Int(timeoutSeconds * 1000))) * 1_000_000
+        let tokenValue = self.token
+        let queueRef = self.queue
+        let once = QuicResumeOnce()
+        var authTask: Task<Void, Never>?
+        var timerTask: Task<Void, Never>?
+        defer {
+            authTask?.cancel()
+            timerTask?.cancel()
+        }
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<AxonQuicAuthReply, Error>) in
+            authTask = Task.detached(priority: .userInitiated) { [weak self] in
+                guard let self else {
+                    if once.claim() { cont.resume(throwing: AxonQuicError.streamClosed) }
+                    return
+                }
+                do {
+                    try await self.waitConnectionReady(controlConn)
+                    let authBytes = try AxonQuicControlFraming.encode(AxonQuicAuthRequest(token: tokenValue, zstd: false))
+                    try await self.sendRaw(authBytes, on: controlConn, isComplete: true)
+                    let controlReader = NWConnectionStreamReader(connection: controlConn, queue: queueRef)
+                    let replyLenBytes = try await controlReader.readExact(4)
+                    let replyLen = try AxonQuicControlFraming.decodeLengthPrefix(replyLenBytes)
+                    let replyBody = try await controlReader.readExact(replyLen)
+                    let reply = try AxonQuicControlFraming.parseAuthReply(replyBody)
+                    if once.claim() {
+                        cont.resume(returning: reply)
+                    }
+                } catch {
+                    if once.claim() {
+                        cont.resume(throwing: error)
+                    }
+                }
+            }
+            timerTask = Task.detached(priority: .userInitiated) {
+                do {
+                    try await Task.sleep(nanoseconds: timeoutNs)
+                } catch {
+                    return
+                }
+                if once.claim() {
+                    controlConn.cancel()
+                    cont.resume(throwing: AxonQuicError.connectTimeout)
+                }
             }
         }
     }
 
     private func waitGroupReady(_ connGroup: NWConnectionGroup) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let once = ResumeOnce()
-            connGroup.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if once.claim() { cont.resume() }
-                case let .failed(err):
-                    if once.claim() { cont.resume(throwing: err) }
-                case .cancelled:
-                    if once.claim() { cont.resume(throwing: AxonQuicError.streamClosed) }
-                default:
-                    break
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let once = QuicResumeOnce()
+                connGroup.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        if once.claim() { cont.resume() }
+                    case let .failed(err):
+                        if once.claim() { cont.resume(throwing: err) }
+                    case .cancelled:
+                        if once.claim() { cont.resume(throwing: AxonQuicError.streamClosed) }
+                    default:
+                        break
+                    }
                 }
+                connGroup.start(queue: queue)
             }
-            connGroup.start(queue: queue)
+        } onCancel: {
+            connGroup.cancel()
         }
     }
 
     private func waitConnectionReady(_ conn: NWConnection) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let once = ResumeOnce()
-            conn.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if once.claim() { cont.resume() }
-                case let .failed(err):
-                    if once.claim() { cont.resume(throwing: err) }
-                case .cancelled:
-                    if once.claim() { cont.resume(throwing: AxonQuicError.streamClosed) }
-                default:
-                    break
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let once = QuicResumeOnce()
+                conn.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        if once.claim() { cont.resume() }
+                    case let .failed(err):
+                        if once.claim() { cont.resume(throwing: err) }
+                    case .cancelled:
+                        if once.claim() { cont.resume(throwing: AxonQuicError.streamClosed) }
+                    default:
+                        break
+                    }
                 }
+                conn.start(queue: queue)
             }
-            conn.start(queue: queue)
+        } onCancel: {
+            conn.cancel()
         }
     }
 
@@ -414,21 +471,44 @@ public final class AxonPreferQuicTermTransport: AxonTermTransport, @unchecked Se
     public func connect() async throws {
         let quic = quicFactory()
         let timeoutMs = dialTimeoutMs
+        let once = QuicResumeOnce()
+        var dialTask: Task<Void, Never>?
+        var timerTask: Task<Void, Never>?
         let quicSucceeded: Bool
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    try await quic.connect()
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                dialTask = Task.detached(priority: .userInitiated) {
+                    do {
+                        try await quic.connect()
+                        if once.claim() {
+                            cont.resume()
+                        } else {
+                            quic.close()
+                        }
+                    } catch {
+                        if once.claim() {
+                            cont.resume(throwing: error)
+                        }
+                    }
                 }
-                group.addTask {
-                    try await Task.sleep(for: .milliseconds(timeoutMs))
-                    throw AxonQuicError.connectTimeout
+                timerTask = Task.detached(priority: .userInitiated) {
+                    do {
+                        try await Task.sleep(for: .milliseconds(timeoutMs))
+                    } catch {
+                        return
+                    }
+                    if once.claim() {
+                        quic.close()
+                        cont.resume(throwing: AxonQuicError.connectTimeout)
+                    }
                 }
-                _ = try await group.next()
-                group.cancelAll()
             }
+            dialTask?.cancel()
+            timerTask?.cancel()
             quicSucceeded = true
         } catch {
+            dialTask?.cancel()
+            timerTask?.cancel()
             quic.close()
             quicSucceeded = false
         }

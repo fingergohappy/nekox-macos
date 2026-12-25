@@ -3723,6 +3723,271 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(slot.target.key, paneY.key)
     }
 
+    @MainActor
+    func testAxonSlotReconnectsOnStreamReconnectingAndTransientErrorAndExitsOnPaneNotFound() async throws {
+        final class ScriptedTransport: AxonTermTransport, @unchecked Sendable {
+            let id: Int
+            private let lock = NSLock()
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+            private var sentFrames: [AxonTermFrame] = []
+            private var closed = false
+            private let onSubscribe: @Sendable (Int, AxonTermFrame, ScriptedTransport) -> Void
+
+            init(id: Int, onSubscribe: @escaping @Sendable (Int, AxonTermFrame, ScriptedTransport) -> Void) {
+                self.id = id
+                self.onSubscribe = onSubscribe
+            }
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if closed { return nil }
+                    if let w = waiter { waiter = nil; return w }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func isClosed() -> Bool { lock.withLock { closed } }
+            func sent() -> [AxonTermFrame] { lock.withLock { sentFrames } }
+            func connect() async throws {}
+
+            func send(_ frame: AxonTermFrame) async throws {
+                let isClosed = lock.withLock { () -> Bool in
+                    if closed { return true }
+                    sentFrames.append(frame)
+                    return false
+                }
+                if isClosed { throw AxonQuicError.streamClosed }
+                if case .subscribe = frame.payload {
+                    onSubscribe(id, frame, self)
+                }
+            }
+
+            func receive() async throws -> AxonTermFrame {
+                enum Next { case frame(AxonTermFrame), closed, wait }
+                let next = lock.withLock { () -> Next in
+                    if !incomingQueue.isEmpty { return .frame(incomingQueue.removeFirst()) }
+                    return closed ? .closed : .wait
+                }
+                switch next {
+                case let .frame(f): return f
+                case .closed: throw AxonQuicError.streamClosed
+                case .wait:
+                    return try await withCheckedThrowingContinuation { cont in
+                        let imm = lock.withLock { () -> Bool in
+                            if closed { return true }
+                            waiter = cont
+                            return false
+                        }
+                        if imm { cont.resume(throwing: AxonQuicError.streamClosed) }
+                    }
+                }
+            }
+
+            func close() {
+                let w = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    closed = true
+                    let ww = waiter
+                    waiter = nil
+                    return ww
+                }
+                w?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            var exitCount = 0
+            var lastExitCode: Int32?
+            func nextID() -> Int { lock.withLock { count += 1; return count } }
+            func currentCount() -> Int { lock.withLock { count } }
+            func recordExit(_ code: Int32) { lock.withLock { exitCount += 1; lastExitCode = code } }
+            func exits() -> (Int, Int32?) { lock.withLock { (exitCount, lastExitCode) } }
+        }
+
+        let box = Box()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let pane = makeTestAxonItem(hostID: "alpha", paneID: "p-rec", windowID: "w-rec")
+        let slot = AxonTerminalSlot(
+            target: pane,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in
+                let id = box.nextID()
+                return ScriptedTransport(id: id) { connID, frame, tr in
+                    tr.enqueue(AxonTermFrame(
+                        streamID: frame.streamID,
+                        payload: .streamState(AxonStreamState(state: .connected, paneKey: pane.key, leaseGranted: true, leaseGen: UInt64(connID)))
+                    ))
+                    switch connID {
+                    case 1:
+                        // Case 1: open stream receives .streamState(.reconnecting) -> must reconnect to conn 2.
+                        tr.enqueue(AxonTermFrame(
+                            streamID: frame.streamID,
+                            payload: .streamState(AxonStreamState(state: .reconnecting, paneKey: pane.key, leaseGranted: false, leaseGen: nil))
+                        ))
+                    case 2:
+                        // Case 2: transient .error(stream_unavailable) -> must reconnect to conn 3.
+                        tr.enqueue(AxonTermFrame(
+                            streamID: frame.streamID,
+                            payload: .error(AxonStreamError(code: "stream_unavailable", message: "temp"))
+                        ))
+                    case 3:
+                        // Case 3: fatal .error(pane_not_found) -> must fire onExit without reconnecting.
+                        tr.enqueue(AxonTermFrame(
+                            streamID: frame.streamID,
+                            payload: .error(AxonStreamError(code: "pane_not_found", message: "gone"))
+                        ))
+                    default:
+                        break
+                    }
+                }
+            }
+        )
+        slot.onExit = { code in box.recordExit(code) }
+        try slot.start()
+        defer { slot.terminate() }
+
+        for _ in 0 ..< 200 {
+            if box.exits().0 >= 1 && box.currentCount() >= 3 { break }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(box.currentCount(), 3, "expected exactly 3 connections (reconnecting -> transient error -> pane_not_found)")
+        XCTAssertEqual(box.exits().0, 1, "expected pane_not_found to invoke onExit once")
+        XCTAssertEqual(box.exits().1, 0)
+        XCTAssertEqual(slot.leaseMachine.streamStatus, .exited)
+    }
+
+    func testPreferQuicFallsBackPromptlyWhenQuicConnectIgnoresCancellation() async throws {
+        final class HangingQuicTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var closedFlag = false
+            private var leakedCont: CheckedContinuation<Void, Error>?
+            var isClosed: Bool { lock.withLock { closedFlag } }
+
+            func connect() async throws {
+                // Intentionally ignores task cancellation and never resumes until test cleanup.
+                try await withCheckedThrowingContinuation { cont in
+                    let alreadyClosed = lock.withLock { () -> Bool in
+                        if closedFlag { return true }
+                        leakedCont = cont
+                        return false
+                    }
+                    if alreadyClosed { cont.resume(throwing: AxonQuicError.streamClosed) }
+                }
+            }
+            func send(_: AxonTermFrame) async throws {}
+            func receive() async throws -> AxonTermFrame { throw AxonQuicError.streamClosed }
+            func close() {
+                let c = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                    closedFlag = true
+                    let prev = leakedCont
+                    leakedCont = nil
+                    return prev
+                }
+                c?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        final class FastWSTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var didConnect = false
+            var connected: Bool { lock.withLock { didConnect } }
+            func connect() async throws { lock.withLock { didConnect = true } }
+            func send(_: AxonTermFrame) async throws {}
+            func receive() async throws -> AxonTermFrame { throw AxonQuicError.streamClosed }
+            func close() {}
+        }
+
+        let hangingQuic = HangingQuicTransport()
+        let fastWS = FastWSTransport()
+        let racing = AxonPreferQuicTermTransport(
+            dialTimeoutMs: 80,
+            quicFactory: { hangingQuic },
+            fallbackFactory: { fastWS }
+        )
+
+        let start = ContinuousClock.now
+        try await racing.connect()
+        let elapsed = start.duration(to: .now)
+        defer { racing.close() }
+
+        XCTAssertFalse(racing.isUsingQuic)
+        XCTAssertTrue(hangingQuic.isClosed, "timed-out QUIC transport must be closed immediately")
+        XCTAssertTrue(fastWS.connected, "fallback WSS transport must connect on timeout")
+        XCTAssertLessThan(elapsed, .milliseconds(500), "fallback must not wait for uncancellable QUIC connect, took \(elapsed)")
+    }
+
+    @MainActor
+    func testAxonSlotUpdateEndpointReconnectsOnNewEndpoint() async throws {
+        final class EndpointRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var endpoints: [AxonEndpoint] = []
+            func record(_ ep: AxonEndpoint) { lock.withLock { endpoints.append(ep) } }
+            func all() -> [AxonEndpoint] { lock.withLock { endpoints } }
+        }
+        final class IdleTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var closed = false
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+            func connect() async throws {}
+            func send(_: AxonTermFrame) async throws {}
+            func receive() async throws -> AxonTermFrame {
+                try await withCheckedThrowingContinuation { cont in
+                    let imm = lock.withLock { () -> Bool in
+                        if closed { return true }
+                        waiter = cont
+                        return false
+                    }
+                    if imm { cont.resume(throwing: AxonQuicError.streamClosed) }
+                }
+            }
+            func close() {
+                let w = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    closed = true
+                    let prev = waiter; waiter = nil; return prev
+                }
+                w?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        let recorder = EndpointRecorder()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let ep1 = AxonEndpoint.unixSocket(path: "/tmp/axon-ep-1.sock")
+        let ep2 = AxonEndpoint.unixSocket(path: "/tmp/axon-ep-2.sock")
+        let pane = makeTestAxonItem(hostID: "alpha", paneID: "p-ep", windowID: "w-ep")
+        let slot = AxonTerminalSlot(
+            target: pane,
+            controller: controller,
+            endpoint: ep1,
+            transportFactory: { ep in
+                recorder.record(ep)
+                return IdleTransport()
+            }
+        )
+        try slot.start()
+        defer { slot.terminate() }
+
+        for _ in 0 ..< 50 {
+            if recorder.all().contains(ep1) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(recorder.all().first, ep1)
+        XCTAssertEqual(slot.endpoint, ep1)
+
+        slot.updateEndpoint(ep2)
+        for _ in 0 ..< 50 {
+            if recorder.all().contains(ep2) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(slot.endpoint, ep2)
+        XCTAssertEqual(recorder.all().last, ep2)
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",

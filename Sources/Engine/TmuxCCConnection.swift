@@ -483,6 +483,8 @@ public actor TmuxCCConnection {
     private var pendingResizeTasks: [String: Task<Void, Never>] = [:]
     private var isManualDisconnect = false
     private var generation: UInt64 = 0
+    private var testHydrationCount: Int = 0
+    private var testContinueCommandsSent: [String] = []
 
     public init(
         host: HostConfig,
@@ -751,6 +753,7 @@ public actor TmuxCCConnection {
 
     public func rehydrate(token: PaneSubscriptionToken) async {
         guard state == .connected, var sub = subscribers[token.id] else { return }
+        testHydrationCount &+= 1
         sub.hydrationGeneration &+= 1
         let gen = sub.hydrationGeneration
         sub.isHydrating = true
@@ -1039,7 +1042,12 @@ public actor TmuxCCConnection {
     public func unsubscribe(_ token: PaneSubscriptionToken) -> Int {
         subscribers.removeValue(forKey: token.id)
         if !subscribers.values.contains(where: { $0.token.paneID == token.paneID }) {
-            pausedPanes.remove(token.paneID)
+            if pausedPanes.remove(token.paneID) != nil,
+               transport != nil,
+               DiscoveryScripts.isValidPaneID(token.paneID)
+            {
+                enqueueFireAndForget("refresh-client -A '\(token.paneID):continue'")
+            }
         }
         return subscribers.count
     }
@@ -1052,7 +1060,6 @@ public actor TmuxCCConnection {
         guard DiscoveryScripts.isValidPaneID(paneID), transport != nil else { return }
         pausedPanes.remove(paneID)
         enqueueFireAndForget("refresh-client -A '\(paneID):continue'")
-        notifyPauseChange(paneID: paneID, paused: false)
     }
 
     public func windowID(forPane paneID: String) -> String? {
@@ -1296,6 +1303,9 @@ public actor TmuxCCConnection {
         await refreshPaneWindowMap()
         await loadKeymap()
         replayLastWindowSizes()
+        guard generation == activeGen, transport != nil, state == .connected else {
+            throw TmuxCCError.disconnected
+        }
     }
 
     private func loadKeymap() async {
@@ -1352,6 +1362,9 @@ public actor TmuxCCConnection {
     }
 
     private func enqueueFireAndForget(_ command: String) {
+        if command.hasPrefix("refresh-client -A ") {
+            testContinueCommandsSent.append(command)
+        }
         guard let currentTransport = transport else { return }
         pendingCommands.append(PendingCommand(command: command, onComplete: nil))
         currentTransport.write(Data((command + "\n").utf8))
@@ -1651,6 +1664,33 @@ public actor TmuxCCConnection {
         lastSplitSpecs[windowID] != nil || lastSentSplitSpecs[windowID] != nil
     }
 
+    func testRegisterPausedPaneForTest(_ paneID: String) {
+        pausedPanes.insert(paneID)
+    }
+
+    func testSentCommandsSnapshot() -> [String] {
+        pendingCommands.map(\.command)
+    }
+
+    func testHydrationCounter() -> Int {
+        testHydrationCount
+    }
+
+    func testContinueCommands() -> [String] {
+        testContinueCommandsSent
+    }
+
+    func testSimulateDisconnectAndVerifyReconnectScheduled() async -> Bool {
+        generation &+= 1
+        setState(.reconnecting)
+        let activeGen = generation
+        let tailOK = (generation == activeGen && transport != nil && state == .connected)
+        if !tailOK {
+            startReconnectLoopIfNeeded()
+        }
+        return reconnectTask != nil
+    }
+
     private func handleUnexpectedDisconnect(error: Error, generation activeGen: UInt64) {
         guard generation == activeGen else { return }
         if let dead = transport {
@@ -1682,7 +1722,12 @@ public actor TmuxCCConnection {
     }
 
     private func runReconnectLoop() async {
-        defer { reconnectTask = nil }
+        defer {
+            reconnectTask = nil
+            if !Task.isCancelled && !isManualDisconnect && !subscribers.isEmpty && state != .connected {
+                startReconnectLoopIfNeeded()
+            }
+        }
         var attempt = 0
 
         while !Task.isCancelled {

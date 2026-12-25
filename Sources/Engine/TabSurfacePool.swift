@@ -1288,6 +1288,29 @@ public final class TabSurfacePool {
         onChange?()
     }
 
+    public func updateAxonEndpoint(_ endpoint: AxonEndpoint) {
+        for slot in previewSlotsByHost.values {
+            if let axon = slot as? AxonTerminalSlot {
+                axon.updateEndpoint(endpoint)
+            }
+        }
+        for tab in tabs {
+            if let axon = tab.tmuxSlot as? AxonTerminalSlot {
+                axon.updateEndpoint(endpoint)
+            }
+            for slot in tab.tmuxPaneSlots.values {
+                if let axon = slot as? AxonTerminalSlot {
+                    axon.updateEndpoint(endpoint)
+                }
+            }
+            for slot in tab.dockedSlots.values {
+                if let axon = slot as? AxonTerminalSlot {
+                    axon.updateEndpoint(endpoint)
+                }
+            }
+        }
+    }
+
     public func terminateAll() {
         for task in previewSwitchTasks.values {
             task.cancel()

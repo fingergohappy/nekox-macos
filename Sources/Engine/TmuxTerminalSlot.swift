@@ -26,8 +26,44 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
     private let scriptRunner: any ScriptRunning
     private let loadingFallbackSeconds: TimeInterval
 
+    private final class AttachBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var process: PTYProcess?
+        private var deliveredOutput = false
+        private var active = true
+
+        func set(_ process: PTYProcess?) {
+            lock.withLock { self.process = process }
+        }
+
+        func get() -> PTYProcess? {
+            lock.withLock { active ? process : nil }
+        }
+
+        func invalidate() {
+            lock.withLock {
+                active = false
+                process = nil
+            }
+        }
+
+        var isActive: Bool {
+            lock.withLock { active }
+        }
+
+        func markFirstOutput() -> Bool {
+            lock.withLock {
+                guard active, !deliveredOutput else { return false }
+                deliveredOutput = true
+                return true
+            }
+        }
+    }
+
     private var ptyProcess: PTYProcess?
     private var session: InMemoryTerminalSession?
+    private var activeAttachBox: AttachBox?
+    private var attachmentGeneration: UInt64 = 0
     private var loadingFallbackTask: Task<Void, Never>?
     private var didStart = false
     private var didTerminate = false
@@ -169,6 +205,9 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
+        attachmentGeneration &+= 1
+        activeAttachBox?.invalidate()
+        activeAttachBox = nil
         loadingFallbackTask?.cancel()
         loadingFallbackTask = nil
         terminalView.setSurfaceVisible(false)
@@ -201,32 +240,14 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
     // MARK: - Private Helpers
 
     private func startAttachment(for item: AgentItem) throws {
+        attachmentGeneration &+= 1
+        let gen = attachmentGeneration
+        activeAttachBox?.invalidate()
         setLoading(true)
         loadingFallbackTask?.cancel()
 
-        final class AttachBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private weak var process: PTYProcess?
-            private var deliveredOutput = false
-
-            func set(_ process: PTYProcess?) {
-                lock.withLock { self.process = process }
-            }
-
-            func get() -> PTYProcess? {
-                lock.withLock { process }
-            }
-
-            func markFirstOutput() -> Bool {
-                lock.withLock {
-                    guard !deliveredOutput else { return false }
-                    deliveredOutput = true
-                    return true
-                }
-            }
-        }
-
         let box = AttachBox()
+        activeAttachBox = box
         let remoteCommand = DiscoveryScripts.buildAttachCommand(deckID: deckID, target: item.pane)
         let invocation = ShellRunner.buildAttachInvocation(
             host: hostConfig,
@@ -259,18 +280,21 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
         let process = PTYProcess(
             config: launchConfig,
             onOutput: { [weak self] data in
+                guard box.isActive else { return }
                 memorySession.receive(data)
                 if !data.isEmpty, box.markFirstOutput() {
                     Task { @MainActor [weak self] in
-                        self?.markLoaded()
+                        guard let self, !self.didTerminate, self.attachmentGeneration == gen else { return }
+                        self.markLoaded()
                     }
                 }
             },
             onExit: { [weak self] exitCode, runtimeMs in
+                guard box.isActive else { return }
                 let safeExit = exitCode >= 0 ? UInt32(exitCode) : 1
                 memorySession.finish(exitCode: safeExit, runtimeMilliseconds: runtimeMs)
                 Task { @MainActor [weak self] in
-                    guard let self, !self.didTerminate else { return }
+                    guard let self, !self.didTerminate, self.attachmentGeneration == gen else { return }
                     self.markLoaded()
                     self.onExit?(exitCode)
                 }
@@ -305,6 +329,9 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
 
     private func reattachToCurrentTarget() async {
         guard !didTerminate else { return }
+        attachmentGeneration &+= 1
+        activeAttachBox?.invalidate()
+        activeAttachBox = nil
         let previousSessionName = lastRenderedSession
         let previousPane = target.pane
 

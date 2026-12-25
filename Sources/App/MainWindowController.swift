@@ -1407,6 +1407,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     let nextAxonEndpoint = AxonEndpoint.fromConfig(self.appState.config)
                     if prevAxonEndpoint != nextAxonEndpoint {
                         self.appState.reconfigureAxon()
+                        if let nextAxonEndpoint {
+                            self.tabPool.updateAxonEndpoint(nextAxonEndpoint)
+                        }
                     }
                     L10n.shared.language = AppLanguage(rawValue: self.appState.config.language) ?? .system
                     if prevLanguage != self.appState.config.language {
