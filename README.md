@@ -110,11 +110,12 @@ control_mode = true
 
 | Shortcut | Action |
 | --- | --- |
-| `⌘K` | Quick jump fuzzy palette |
+| `⌘J` / `⌘K` | Next / previous window in the sidebar, from the terminal too |
+| `⌘F` | Quick jump fuzzy palette |
 | `⇧⌘F` | Axon cross-node global search |
 | `⇧⌘H` | Session history search & resume |
 | `⌘G` | Agent Dispatch Graph overlay |
-| `⌘J` | Unread & waiting agent queue |
+| `⇧⌘J` | Unread & waiting agent queue |
 | `⌘T` | New terminal tab (creates/reuses local Axon `default` session, falls back to local shell) |
 | `⌘W` | Close viewer tab on remote tabs (single or multi-split, keeps remote panes & processes alive); close focused pane/shell on local tabs; undock focused pane on mixed composite tabs |
 | `⌘E` / `⌥H` | Focus sidebar |

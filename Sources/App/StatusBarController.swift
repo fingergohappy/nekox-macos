@@ -500,7 +500,7 @@ private struct StatusBarPopoverView: View {
                 headerIconButton(
                     systemName: "magnifyingglass",
                     active: false,
-                    help: L10n.s("快速跳转 (⌘K)", "Quick Jump (⌘K)"),
+                    help: L10n.s("快速跳转 (⌘F)", "Quick Jump (⌘F)"),
                     action: onOpenSearch
                 )
                 headerIconButton(

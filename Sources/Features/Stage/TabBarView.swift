@@ -244,7 +244,7 @@ public struct TabBarView: View {
                             HeaderIconButton(
                                 systemName: "magnifyingglass",
                                 palette: palette,
-                                helpText: "Quick Jump (⌘K)",
+                                helpText: "Quick Jump (⌘F)",
                                 size: 28,
                                 action: onOpenSearch
                             )
@@ -252,7 +252,7 @@ public struct TabBarView: View {
                             HeaderIconButton(
                                 systemName: "magnifyingglass",
                                 palette: palette,
-                                helpText: "Quick Jump (⌘K)",
+                                helpText: "Quick Jump (⌘F)",
                                 size: 28,
                                 action: onOpenSearch
                             )

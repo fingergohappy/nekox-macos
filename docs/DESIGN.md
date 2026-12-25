@@ -141,7 +141,7 @@ enum FocusZone: Equatable {
 | `⌘D` / `⌘⇧D` | 原生水平 / 垂直分屏 | 针对当前 `⌘T` 本机原生终端 Tab 执行原生分屏 |
 | `⌘B` / `⌥\` | 收起 / 展开侧边栏 | 收起时进入 Zen 禅模式：极简多 Tab 原生 Ghostty 终端占满 100% 宽度 |
 | `⌥[` / `⌥]` / `⌥=` | 缩小 / 加宽 / 重置侧栏宽度 | 步进 20pt，范围 `[220, 480]` pt，默认 `318pt`（持久化） |
-| `⌘K` | 打开全局快速跳转面板 | 任意位置瞬间呼出 `/` 模糊搜索（同时搜 Agent 与普通终端） |
+| `⌘F` | 打开全局快速跳转面板 | 任意位置瞬间呼出 `/` 模糊搜索（同时搜 Agent 与普通终端） |
 | `⌘Q` | 干净退出 Nekox | 关闭本地 PTY、并行 detach 远端 `_nx_`（Mosh 立即退场），保存 `hidden.json` |
 
 > **避让用户 tmux 键位**：绝不注册 `⌃⌥H/J/K/L`、`⌃⌥V/S`、`F8`、`⌃⌥,` 等用户 tmux 常用绑定。
@@ -225,7 +225,7 @@ enum FocusZone: Equatable {
 
 ### 5.3 内置 12 套热门精选主题预设（`T` 实时切换 + 自定义）
 
-按 `T`（或在 `⌘K` 中搜索 `Theme`）打开毛玻璃主题选择器，UI 壳子与所有 `libghostty` 终端画布同步热切换，同时支持在 `/` 中检索 `GhosttyTheme` 附带的 **485 套社区终端配色**并自动映射生成匹配的侧栏/顶栏色板：
+按 `T`（或在 `⌘F` 中搜索 `Theme`）打开毛玻璃主题选择器，UI 壳子与所有 `libghostty` 终端画布同步热切换，同时支持在 `/` 中检索 `GhosttyTheme` 附带的 **485 套社区终端配色**并自动映射生成匹配的侧栏/顶栏色板：
 
 | 预设 ID | 名称 | 类型 | 终端底色 | 侧栏底色 | 主文字 | 强调蓝/紫 | 成功绿 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -321,7 +321,7 @@ enum FocusZone: Equatable {
 │   │   │   ├── StageViewController.swift # 混合顶栏 + 多 Surface / 分屏容器 + 冷连 spinner
 │   │   │   └── TabBarView.swift        # 固化/预览/原生本地 Tab 条 + + ⌘T + 焦点徽标
 │   │   ├── Overlays/
-│   │   │   ├── SearchPaletteView.swift # / / ⌘K 毛玻璃模糊搜索（Agent + 普通终端）
+│   │   │   ├── SearchPaletteView.swift # / / ⌘F 毛玻璃模糊搜索（Agent + 普通终端）
 │   │   │   ├── KillConfirmView.swift   # K 进程树清理确认浮层
 │   │   │   ├── RenameInlineField.swift # r / R 行内重命名输入（支持中文 IME）
 │   │   │   ├── HiddenManagerView.swift # v 隐藏规则管理
@@ -346,7 +346,7 @@ enum FocusZone: Equatable {
 | **M2 · 发现引擎 & 配置兼容** *(进行中)* | `ConfigStore`、`HiddenStore`、`DiscoveryEngine`（双通道 SSH ControlMaster）、Agent + 普通终端发现、Hook 状态与 unread 状态机 | 直接读取 `~/.config/nekox/` 配置，准确发现所有主机上的 Agent 与普通 tmux 终端，全套单测与隔离 tmux 集成测试全绿 |
 | **M3 · 原生侧栏、混合 Tab 池 & 全键盘路由** | `FocusRouter`（IME 安全）、`SidebarView`（Agent + 普通终端分层展示）、`TabSurfacePool`（预览复用 + `Enter`/`l`/`t` 固化 0ms 瞬切） | 拔掉鼠标可完整完成：扫盘预览、固化多个同机/跨机 Tab 0ms 瞬切、`⌘T` 开本地 Tab、`⌥H/⌥L` 互切、`⌘B` Zen 模式 |
 | **M4 · `tmux -CC` 极速流式引擎** | `TmuxCCParser`、`TmuxCCBackend`（`nekox-cc-%C`、`pause-after` 流控、`capture-pane` 仅首屏回填、按 pane 独立视图、`send-keys -H`、事件推送、tmux < 3.1 / Mosh 自动回退） | 隔离 tmux `-CC` 测试覆盖 `%output` 八进制解转义、`%pause` 流控与断线重连；任意远端窗口切换 **0ms 零闪烁** |
-| **M5 · 高级键盘浮层 & 运维能力** | `/` / `⌘K` 模糊搜索、`p` 置顶、`r`/`R` 重命名、`h/u/H/v` 隐藏与偷看、`n/N` 新建 tmux、`K` 杀进程树弹窗、macOS 通知直达、`⌘Q` 退出 | 隔离 tmux 集成测试验证 `K` 完整回收进程树；`H` 自动展开隐藏组；退出零残留 PTY / `_nx_` session |
+| **M5 · 高级键盘浮层 & 运维能力** | `/` / `⌘F` 模糊搜索、`p` 置顶、`r`/`R` 重命名、`h/u/H/v` 隐藏与偷看、`n/N` 新建 tmux、`K` 杀进程树弹窗、macOS 通知直达、`⌘Q` 退出 | 隔离 tmux 集成测试验证 `K` 完整回收进程树；`H` 自动展开隐藏组；退出零残留 PTY / `_nx_` session |
 | **M6 · 精修与安装** | 动画打磨、宽窄自适应、`T` 主题选择器（12 预设 + 485 `GhosttyTheme`）、App 图标与打包 `/Applications/Nekox.app`、可选 SiliGo 同步 | 连续切换 3 台主机 + 本地 Tab 20 次无闪烁/泄漏（空闲 <2% CPU），多主题视觉对齐 `docs/mockups/*.png` |
 
 ---

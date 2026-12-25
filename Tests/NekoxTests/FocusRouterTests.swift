@@ -54,12 +54,14 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_Y, mods: [.control, .option], charsIgnoringMods: "y"), .enterCopyMode),
             (snap(kVK_ANSI_LeftBracket, mods: [.control, .option], charsIgnoringMods: "["), .enterCopyMode),
             (snap(kVK_ANSI_Y, mods: [.command], charsIgnoringMods: "y"), .copyActivePaneID),
-            (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .openSearchPalette),
+            (snap(kVK_ANSI_F, mods: [.command], charsIgnoringMods: "f"), .openSearchPalette),
+            (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .previousAgent),
             (snap(kVK_ANSI_U, mods: [.command], charsIgnoringMods: "u"), .pageUp),
             (snap(kVK_ANSI_P, mods: [.command], charsIgnoringMods: "p"), .pageDown),
             (snap(kVK_ANSI_F, mods: [.command, .shift], charsIgnoringMods: "F"), .openGlobalSearch),
             (snap(kVK_ANSI_H, mods: [.command, .shift], charsIgnoringMods: "H"), .openSessionHistory),
-            (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .openAttentionQueue),
+            (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .nextAgent),
+            (snap(kVK_ANSI_J, mods: [.command, .shift], charsIgnoringMods: "J"), .openAttentionQueue),
             (snap(kVK_ANSI_Comma, mods: [.command], charsIgnoringMods: ","), .openSettings),
             (snap(kVK_ANSI_Q, mods: [.command], charsIgnoringMods: "q"), .quitApp),
         ]
@@ -76,13 +78,13 @@ final class FocusRouterTests: XCTestCase {
         )
         XCTAssertNil(FocusRouter.route(snap(kVK_Return), zone: .overlay(.settings)))
 
-        // Cmd+K also works inside any overlay.
+        // Cmd+F also works inside any overlay.
         XCTAssertEqual(
-            FocusRouter.route(snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), zone: .overlay(.help)),
+            FocusRouter.route(snap(kVK_ANSI_F, mods: [.command], charsIgnoringMods: "f"), zone: .overlay(.help)),
             .openSearchPalette
         )
         XCTAssertEqual(
-            FocusRouter.route(snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), zone: .overlay(.killConfirm)),
+            FocusRouter.route(snap(kVK_ANSI_F, mods: [.command], charsIgnoringMods: "f"), zone: .overlay(.killConfirm)),
             .openSearchPalette
         )
 

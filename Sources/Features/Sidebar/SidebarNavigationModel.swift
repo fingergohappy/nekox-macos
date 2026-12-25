@@ -232,6 +232,15 @@ public final class SidebarNavigationModel {
         return moveToIndex(prevIdx)
     }
 
+    /// Goes to the next or previous window, past hosts, sessions and closed windows.
+    @discardableResult
+    public func moveToAgent(forward: Bool) -> SidebarNavigationCommand {
+        let current = selectedIndex ?? (forward ? -1 : rows.count)
+        let candidates = rows.indices.filter { rows[$0].agentItem != nil && (forward ? $0 > current : $0 < current) }
+        guard let index = forward ? candidates.first : candidates.last else { return .none }
+        return moveToIndex(index)
+    }
+
     @discardableResult
     public func jumpTop() -> SidebarNavigationCommand {
         guard let first = selectableIndices.first else { return .none }

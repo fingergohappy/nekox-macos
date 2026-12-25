@@ -43,6 +43,8 @@ public enum FocusAction: Equatable, Sendable {
     case focusSidebar
     case toggleSidebarTerminalFocus
     case focusTerminal
+    case nextAgent
+    case previousAgent
     case toggleZenMode
     case shrinkSidebar
     case widenSidebar
@@ -395,6 +397,9 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_H || lowerChar == "h" {
                 return .openSessionHistory
             }
+            if keyCode == kVK_ANSI_J || lowerChar == "j" {
+                return .openAttentionQueue
+            }
             if keyCode == kVK_ANSI_P || lowerChar == "p" {
                 return .toggleActivePersist
             }
@@ -414,10 +419,11 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .newLocalTab }
             if keyCode == kVK_ANSI_W || lowerChar == "w" { return .closeCurrentPaneOrTab }
             if keyCode == kVK_ANSI_D || lowerChar == "d" { return .splitHorizontal }
-            if keyCode == kVK_ANSI_K || lowerChar == "k" { return .openSearchPalette }
+            if keyCode == kVK_ANSI_F || lowerChar == "f" { return .openSearchPalette }
+            if keyCode == kVK_ANSI_K || lowerChar == "k" { return .previousAgent }
             if keyCode == kVK_ANSI_U || lowerChar == "u" { return .pageUp }
             if keyCode == kVK_ANSI_P || lowerChar == "p" { return .pageDown }
-            if keyCode == kVK_ANSI_J || lowerChar == "j" { return .openAttentionQueue }
+            if keyCode == kVK_ANSI_J || lowerChar == "j" { return .nextAgent }
             if keyCode == kVK_ANSI_G || lowerChar == "g" { return .openDispatchGraph }
             if keyCode == kVK_ANSI_Y || lowerChar == "y" { return .copyActivePaneID }
             if keyCode == kVK_ANSI_Comma || lowerChar == "," { return .openSettings }

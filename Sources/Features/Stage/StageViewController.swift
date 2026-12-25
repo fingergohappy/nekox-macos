@@ -1051,8 +1051,8 @@ private final class EmptyStagePlaceholderView: NSView {
     func refreshCopy() {
         titleLabel.stringValue = L10n.s("未打开任何终端", "No Open Terminal")
         hintLabel.stringValue = L10n.s(
-            "在左侧选择会话  ·  ⌘K 快速跳转  ·  ⌘T 新建本机终端",
-            "Select a session in sidebar  ·  ⌘K Quick Jump  ·  ⌘T New Local Tab"
+            "在左侧选择会话  ·  ⌘F 快速跳转  ·  ⌘T 新建本机终端",
+            "Select a session in sidebar  ·  ⌘F Quick Jump  ·  ⌘T New Local Tab"
         )
     }
 

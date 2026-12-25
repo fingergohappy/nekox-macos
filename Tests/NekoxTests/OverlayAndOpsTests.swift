@@ -1172,6 +1172,39 @@ final class OverlayAndOpsTests: XCTestCase {
     }
 
     @MainActor
+    func testNextAndPreviousAgentWorkFromTheTerminal() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        let items = [axonItem("p1", session: "a"), axonItem("p2", session: "a"), axonItem("p3", session: "b")]
+        wc.appState.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: items)], windows: [:]
+        )
+        wc.tabPool.commit(item: items[0], activate: true)
+        wc.focusTerminal()
+        func shown() -> [String?] { [wc.tabPool.activeTab?.itemKey, wc.sidebarNav.selectedItem?.key] }
+        XCTAssertEqual(shown(), ["h1:p1", "h1:p1"])
+
+        // Past the header of the next session, in one preview tab, and never out of the terminal.
+        for key in ["h1:p2", "h1:p3", "h1:p3"] {
+            wc.moveToAgent(forward: true)
+            XCTAssertEqual(shown(), [key, key])
+            XCTAssertEqual(wc.focusZone, .terminal)
+            XCTAssertEqual(wc.tabPool.tabs.count, 2)
+        }
+        for key in ["h1:p2", "h1:p1", "h1:p1"] {
+            wc.moveToAgent(forward: false)
+            XCTAssertEqual(shown(), [key, key])
+        }
+
+        // In the sidebar the focus stays there.
+        wc.focusSidebar()
+        wc.moveToAgent(forward: true)
+        XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p2")
+        XCTAssertEqual(wc.focusZone, .sidebar)
+    }
+
+    @MainActor
     func testCreatedItemIsUnhiddenButProviderRulesStay() throws {
         var store = HiddenStore(fileURL: nil)
         store.addRule(.session, value: "h1:ibnk")

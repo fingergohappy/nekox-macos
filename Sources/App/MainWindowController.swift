@@ -3070,6 +3070,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             openPullPaneOverlay()
         case .undockSplitPane:
             moveActivePaneOut()
+        case .nextAgent:
+            moveToAgent(forward: true)
+        case .previousAgent:
+            moveToAgent(forward: false)
         case .openSearchPalette:
             openSearchPalette()
         case .openGlobalSearch:
@@ -3427,6 +3431,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 refreshAllChrome()
             }
         }
+    }
+
+    /// Works from everywhere: the terminal keeps the focus and shows the next window, an open list moves on.
+    func moveToAgent(forward: Bool) {
+        if case .overlay = focusZone {
+            handleFocusAction(forward ? .overlayMoveDown : .overlayMoveUp)
+            return
+        }
+        let command = sidebarNav.moveToAgent(forward: forward)
+        guard focusZone == .terminal, case let .preview(item) = command else {
+            handleSidebarCommand(command)
+            return
+        }
+        // At once: until the window is shown, the sidebar would go back to the one that is.
+        appState.cancelPendingPreview()
+        appState.selectedKey = item.key
+        stageViewController.previewTmuxItem(item)
+        if syncAxonLayoutsIfNeeded() {
+            stageViewController.refreshUI()
+        }
+        focusTerminal()
+        refreshAllChrome()
     }
 
     private func handleSidebarCommand(_ command: SidebarNavigationCommand) {

@@ -139,7 +139,7 @@ public struct AttentionQueueView: View {
 
             Spacer(minLength: 8)
 
-            Text("⌘J / Esc")
+            Text("⇧⌘J / Esc")
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(palette.textMuted.swiftUIColor)
         }

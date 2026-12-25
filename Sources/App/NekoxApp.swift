@@ -360,7 +360,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         let quickJump = viewMenu.addItem(
             withTitle: L10n.s("快速跳转", "Quick Jump"),
             action: #selector(openSearchPaletteAction(_:)),
-            keyEquivalent: "k"
+            keyEquivalent: "f"
         )
         quickJump.keyEquivalentModifierMask = [.command]
         quickJump.target = self
@@ -386,7 +386,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(openAttentionQueueAction(_:)),
             keyEquivalent: "j"
         )
-        pendingQueue.keyEquivalentModifierMask = [.command]
+        pendingQueue.keyEquivalentModifierMask = [.command, .shift]
         pendingQueue.target = self
         shortcutMenuItems[.openAttentionQueue] = pendingQueue
 

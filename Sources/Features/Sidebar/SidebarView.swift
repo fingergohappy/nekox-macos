@@ -1369,7 +1369,7 @@ private struct SidebarSearchTrigger: View {
 
                 Spacer(minLength: 4)
 
-                Text("⌘K")
+                Text("⌘F")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.80))
                     .padding(.horizontal, 5)
@@ -1396,7 +1396,7 @@ private struct SidebarSearchTrigger: View {
                 isHovered = hovering
             }
         }
-        .help(L10n.s("快速跳转 (⌘K)", "Quick Jump (⌘K)"))
+        .help(L10n.s("快速跳转 (⌘F)", "Quick Jump (⌘F)"))
     }
 }
 

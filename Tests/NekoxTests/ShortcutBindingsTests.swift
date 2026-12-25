@@ -84,8 +84,15 @@ final class ShortcutBindingsTests: XCTestCase {
 
         let cmdShiftK = try XCTUnwrap(KeyShortcut(parsing: "cmd+shift+k"))
         let cmdT = try XCTUnwrap(KeyShortcut(parsing: "cmd+t"))
-        let cmdJ = try XCTUnwrap(KeyShortcut(parsing: "cmd+j"))
-        XCTAssertEqual(ShortcutActionID.openAttentionQueue.defaultBinding, cmdJ)
+        XCTAssertEqual(ShortcutActionID.nextAgent.defaultBinding, KeyShortcut(parsing: "cmd+j"))
+        XCTAssertEqual(ShortcutActionID.openAttentionQueue.defaultBinding, KeyShortcut(parsing: "cmd+shift+j"))
+        // Every default works without being set by the user, and no two are the same.
+        XCTAssertEqual(Set(ShortcutActionID.allCases.map(\.defaultBinding)).count, ShortcutActionID.allCases.count)
+        for action in ShortcutActionID.allCases {
+            let key = action.defaultBinding
+            let press = KeyEventSnapshot(keyCode: key.keyCode, modifierFlags: key.modifierFlags)
+            XCTAssertEqual(FocusRouter.route(press, zone: .terminal), action.focusAction, action.rawValue)
+        }
         XCTAssertNil(registry.conflictingAction(for: cmdShiftK, excluding: .openSearchPalette))
         XCTAssertEqual(registry.conflictingAction(for: cmdShiftK, excluding: .newLocalTab), .openSearchPalette)
         XCTAssertEqual(registry.conflictingAction(for: cmdT, excluding: .openSearchPalette), .newLocalTab)
@@ -95,9 +102,9 @@ final class ShortcutBindingsTests: XCTestCase {
             FocusRouter.route(snap(kVK_ANSI_K, mods: [.command, .shift], charsIgnoringMods: "K"), zone: .terminal, shortcuts: registry),
             .openSearchPalette
         )
-        // The old default binding ⌘K is suppressed once overridden.
+        // The old default binding ⌘F is suppressed once overridden.
         XCTAssertNil(
-            FocusRouter.route(snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), zone: .terminal, shortcuts: registry)
+            FocusRouter.route(snap(kVK_ANSI_F, mods: [.command], charsIgnoringMods: "f"), zone: .terminal, shortcuts: registry)
         )
         // Untouched defaults keep working normally.
         XCTAssertEqual(

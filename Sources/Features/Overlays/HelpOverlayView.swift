@@ -41,7 +41,9 @@ public struct HelpOverlayView: View {
         HStack(alignment: .top, spacing: 22) {
             VStack(alignment: .leading, spacing: 14) {
                 section("全局热键（任意焦点生效）", rows: [
-                    ("⌘K", "快速模糊跳转面板"),
+                    ("⌘J / ⌘K", "侧边栏下一个 / 上一个（焦点留在终端）"),
+                    ("⌘F", "快速模糊跳转面板"),
+                    ("⇧⌘J", "未读与待确认 Agent 队列"),
                     ("⇧⌘F", "Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）"),
                     ("⇧⌘H", "Axon 历史会话搜索与一键续聊"),
                     ("⌘G", "Agent 派单关系画板"),
