@@ -3142,6 +3142,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             moveToAgent(forward: true)
         case .previousAgent:
             moveToAgent(forward: false)
+        case .lastAgent:
+            openLastAgent()
         case .openSearchPalette:
             openSearchPalette()
         case .openGlobalSearch:
@@ -3533,6 +3535,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         refreshAllChrome()
     }
 
+    /// Opens the agent that was open before the one on screen, so that the next time leads back.
+    func openLastAgent() {
+        for key in tabPool.openedItemKeys where key != activeTabSelectionKey {
+            guard var item = appState.snapshots.lazy.filter(\.online).flatMap(\.items).first(where: { $0.key == key }),
+                  !appState.hiddenState(of: item).hidden
+            else { continue }
+            item.displayName = appState.resolvedDisplayName(for: item)
+            clearOverlayState()
+            handleSidebarCommand(.commitAndFocus(item))
+            refreshAllChrome()
+            return
+        }
+    }
+
     private func handleSidebarCommand(_ command: SidebarNavigationCommand) {
         switch command {
         case .none:
@@ -3601,6 +3617,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         // So follow the focused pane on every refresh, not only when the user switches panes.
         if focusZone == .terminal, let key = activeTabSelectionKey {
             sidebarNav.selectItem(key: key)
+            tabPool.noteOpened(key: key)
         }
         if focusZone != .sidebar { sidebarNav.cancelJumpHints() }
         let nextPalette = themeRegistry.activePalette

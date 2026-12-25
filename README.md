@@ -114,6 +114,7 @@ control_mode = true
 | Shortcut | Action |
 | --- | --- |
 | `⌘J` / `⌘K` | Next / previous window in the sidebar, from the terminal too |
+| `⌃Tab` | Back to the agent you had open before this one; press again to return |
 | `⌘F` | Quick jump fuzzy palette |
 | `⇧⌘F` | Axon cross-node global search |
 | `⇧⌘H` | Session history search & resume |

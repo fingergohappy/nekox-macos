@@ -542,6 +542,36 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(pool.dockedItemKeys(in: tab), [items[1].key, items[2].key])
     }
 
+    func testClosingATabTakesItsPanesOutOfTheOpenedOnes() throws {
+        let pool = TabSurfacePool(slotFactory: MockTabSurfaceSlotFactory())
+        let items = (1 ... 5).map { makeItem(hostID: "h", paneID: "%\($0)") }
+        func opened() -> [String] { pool.openedItemKeys.map { String($0.dropFirst(3)) } }
+        for item in items[...2] + [items[0], items[0]] {
+            pool.commit(item: item)
+            pool.noteOpened(key: item.key)
+        }
+        XCTAssertEqual(opened(), ["1", "3", "2"])
+
+        // The next preview takes over the tab of the one before, but nobody closed that one.
+        for item in items[3...] {
+            pool.preview(item: item)
+            pool.noteOpened(key: item.key)
+        }
+        XCTAssertEqual(opened(), ["5", "4", "1", "3", "2"])
+        pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+        XCTAssertEqual(opened(), ["4", "1", "3", "2"])
+
+        let tab = pool.commit(item: items[0])
+        let docked = try XCTUnwrap(pool.dockPane(item: items[4], position: .right, in: tab.id))
+        pool.noteOpened(key: items[4].key)
+        XCTAssertTrue(pool.undockPane(paneID: docked.id, in: tab.id))
+        XCTAssertEqual(opened(), ["4", "1", "3", "2"])
+        pool.dockPane(item: items[4], position: .right, in: tab.id)
+        pool.noteOpened(key: items[4].key)
+        pool.closeTab(id: tab.id)
+        XCTAssertEqual(opened(), ["4", "3", "2"])
+    }
+
     func testWhatIsInViewFollowsThePreviewAtOnce() {
         let pool = TabSurfacePool(slotFactory: MockTabSurfaceSlotFactory())
         for pane in ["%1", "%2", "%1"] {

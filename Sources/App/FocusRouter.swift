@@ -46,6 +46,7 @@ public enum FocusAction: Equatable, Sendable {
     case focusTerminal
     case nextAgent
     case previousAgent
+    case lastAgent
     case toggleZenMode
     case shrinkSidebar
     case widenSidebar
@@ -377,6 +378,10 @@ public final class FocusRouter {
             // The keys many tmux setups use for copy mode.
             if keyCode == kVK_ANSI_Y || keyCode == kVK_ANSI_LeftBracket { return .enterCopyMode }
             return nil
+        }
+
+        if mods == [.control] {
+            return keyCode == kVK_Tab ? .lastAgent : nil
         }
 
         // Ctrl+Shift+<key> (no Cmd, Option)

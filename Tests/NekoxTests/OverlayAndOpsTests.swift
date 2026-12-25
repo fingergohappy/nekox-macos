@@ -1082,10 +1082,12 @@ final class OverlayAndOpsTests: XCTestCase {
         return MainWindowController(config: config, hiddenStore: hiddenStore)
     }
 
-    private func axonItem(_ paneID: String, session: String = "main", provider: AgentProvider = .claude) -> AgentItem {
+    private func axonItem(
+        _ paneID: String, session: String = "main", provider: AgentProvider = .claude, host: String = "h1", window: String = "w1"
+    ) -> AgentItem {
         AgentItem(
-            key: "h1:\(paneID)",
-            pane: PaneInfo(hostID: "h1", hostLabel: "h1", paneID: paneID, session: session, windowName: "win", cwd: "/tmp", backendKind: .native, windowID: "w1"),
+            key: "\(host):\(paneID)",
+            pane: PaneInfo(hostID: host, hostLabel: host, paneID: paneID, session: session, windowName: "win", cwd: "/tmp", backendKind: .native, windowID: window),
             provider: provider,
             state: .idle,
             displayName: paneID
@@ -1213,6 +1215,149 @@ final class OverlayAndOpsTests: XCTestCase {
         wc.moveToAgent(forward: true)
         XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p2")
         XCTAssertEqual(wc.focusZone, .sidebar)
+    }
+
+    @MainActor
+    private func openFromSidebar(_ key: String, in wc: MainWindowController) {
+        wc.focusSidebar()
+        _ = wc.sidebarNav.selectItem(key: key)
+        wc.handleFocusAction(.sidebarCommitAndFocus)
+    }
+
+    @MainActor
+    func testLastAgentGoesBackAndForth() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        let items = [axonItem("p1"), axonItem("p2"), axonItem("p3", provider: .shell)]
+        wc.appState.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: items)], windows: [:]
+        )
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        func shown() -> [String?] { [wc.tabPool.activeTab?.itemKey, wc.sidebarNav.selectedItem?.key] }
+        func goBack(to key: String, line: UInt = #line) {
+            wc.handleFocusAction(.lastAgent)
+            XCTAssertEqual(shown(), [key, key], line: line)
+            XCTAssertEqual(wc.focusZone, .terminal, line: line)
+        }
+
+        wc.handleFocusAction(.lastAgent)
+        XCTAssertNil(wc.tabPool.activeTab)
+        XCTAssertEqual(wc.focusZone, .sidebar, "nothing was open yet")
+        openFromSidebar("h1:p1", in: wc)
+        goBack(to: "h1:p1")
+        wc.openSearchPalette()
+        wc.handleFocusAction(.lastAgent)
+        XCTAssertEqual(wc.focusZone, .overlay(.search), "nowhere to go, so the list stays")
+        wc.dismissOverlay()
+
+        openFromSidebar("h1:p2", in: wc)
+        for key in ["h1:p1", "h1:p2", "h1:p1"] { goBack(to: key) }
+        wc.focusSidebar()
+        goBack(to: "h1:p2")
+        wc.openSearchPalette()
+        goBack(to: "h1:p1")
+
+        // Passing one in the sidebar shows it, but does not open it.
+        wc.focusSidebar()
+        wc.appState.onPreviewDebounced?(items[2])
+        XCTAssertEqual(wc.tabPool.activeTab?.itemKey, "h1:p3")
+        for key in ["h1:p1", "h1:p2", "h1:p1"] { goBack(to: key) }
+
+        // With the focus in its terminal it is open, also as a preview. Shells are in the sidebar like the agents.
+        wc.focusSidebar()
+        wc.appState.onPreviewDebounced?(items[2])
+        wc.focusTerminal()
+        for key in ["h1:p1", "h1:p3", "h1:p1"] { goBack(to: key) }
+        wc.moveToAgent(forward: true)
+        for key in ["h1:p1", "h1:p2"] { goBack(to: key) }
+
+        // A local terminal has no row to go back to.
+        wc.tabPool.newLocalTab()
+        wc.focusTerminal()
+        goBack(to: "h1:p2")
+    }
+
+    @MainActor
+    func testLastAgentPassesOverWhatCannotBeOpened() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        func update(_ panes: [String], otherOnline: Bool = true) {
+            let snapshots = [
+                HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: panes.map { axonItem($0) }),
+                HostSnapshot(host: HostConfig(id: "h2", label: "h2"), online: otherOnline, items: [axonItem("p2", host: "h2")]),
+            ]
+            wc.appState.applyAxonUpdate(snapshots: snapshots, windows: [:])
+            wc.appState.onSnapshotsUpdated?(wc.appState.snapshots)
+        }
+        update(["p1", "p3", "p4", "p5"])
+        for key in ["h1:p1", "h2:p2", "h1:p3", "h1:p4", "h1:p5"] { openFromSidebar(key, in: wc) }
+        func goBack() -> String? {
+            wc.handleFocusAction(.lastAgent)
+            return wc.tabPool.focusedItemKey
+        }
+
+        wc.appState.hiddenStore.addRule(.pane, value: "h1:p4")
+        XCTAssertEqual(goBack(), "h1:p3")
+        XCTAssertEqual(goBack(), "h1:p5")
+        update(["p1", "p4", "p5"])
+        XCTAssertEqual(goBack(), "h2:p2", "p3 is gone")
+        XCTAssertEqual(goBack(), "h1:p5")
+        update(["p1", "p4", "p5"], otherOnline: false)
+        XCTAssertEqual(goBack(), "h1:p1")
+        XCTAssertEqual(goBack(), "h1:p5")
+        wc.stageViewController.closeTabs(matchingItemKey: "h1:p1")
+        XCTAssertEqual(goBack(), "h1:p5", "none is left")
+        update(["p1", "p4", "p5"])
+        XCTAssertEqual(goBack(), "h2:p2")
+        wc.appState.hiddenStore.removeRule(.pane, value: "h1:p4")
+        openFromSidebar("h1:p5", in: wc)
+        wc.stageViewController.closeTabs(matchingItemKey: "h2:p2")
+        XCTAssertEqual(goBack(), "h1:p4")
+    }
+
+    @MainActor
+    func testLastAgentKnowsThePaneOfASplitThatHadTheFocus() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        let window = AxonWindowSummary(
+            hostId: "h1", sessionId: "s1", windowId: "w1", windowIndex: 0, windowName: "win",
+            splitTree: AxonSplitTree(
+                root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p1"), second: .leaf(paneId: "p2")),
+                focusedPaneId: "p1"
+            ),
+            activePaneId: "p1"
+        )
+        let items = [
+            axonItem("p0", session: "a", window: "w0"), axonItem("p1", session: "b"), axonItem("p2", session: "b"),
+            axonItem("p3", session: "c", window: "w3"),
+        ]
+        wc.appState.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: items)], windows: ["h1:w1": window]
+        )
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        openFromSidebar("h1:p1", in: wc)
+        XCTAssertEqual(wc.tabPool.activeTab?.tmuxSplitTree?.paneCount, 2)
+        wc.focusSplit(direction: .right)
+        for pane in ["h1:p1", "h1:p2"] {
+            wc.handleFocusAction(.lastAgent)
+            XCTAssertEqual(wc.tabPool.focusedItemKey, pane)
+            XCTAssertEqual(wc.sidebarNav.selectedItem?.key, pane)
+        }
+
+        // Its tab comes back with the focus on the other half, which was not open in between.
+        openFromSidebar("h1:p0", in: wc)
+        wc.moveToAgent(forward: true)
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p1")
+        XCTAssertEqual(wc.tabPool.openedItemKeys, ["h1:p1", "h1:p0", "h1:p2"])
+        openFromSidebar("h1:p3", in: wc)
+        wc.moveToAgent(forward: false)
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p2")
+        XCTAssertEqual(wc.tabPool.openedItemKeys, ["h1:p2", "h1:p3", "h1:p1", "h1:p0"])
+        wc.handleFocusAction(.lastAgent)
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p3")
     }
 
     @MainActor

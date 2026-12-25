@@ -32,6 +32,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case focusTerminal = "focus_terminal"
     case nextAgent = "next_agent"
     case previousAgent = "previous_agent"
+    case lastAgent = "last_agent"
     case toggleZenMode = "toggle_zen"
     case openSearchPalette = "quick_jump"
     case openGlobalSearch = "global_search"
@@ -71,6 +72,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: "聚焦终端"
         case .nextAgent: "侧边栏下一个"
         case .previousAgent: "侧边栏上一个"
+        case .lastAgent: "上一个打开的 Agent"
         case .toggleZenMode: "切换侧边栏（禅模式）"
         case .openSearchPalette: "快速跳转"
         case .openGlobalSearch: "跨节点全局搜索"
@@ -111,6 +113,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: L10n.s("聚焦终端", "Focus Terminal")
         case .nextAgent: L10n.s("侧边栏下一个", "Next in Sidebar")
         case .previousAgent: L10n.s("侧边栏上一个", "Previous in Sidebar")
+        case .lastAgent: L10n.s("上一个打开的 Agent", "Last Opened Agent")
         case .toggleZenMode: L10n.s("切换侧边栏（禅模式）", "Toggle Sidebar (Zen Mode)")
         case .openSearchPalette: L10n.s("快速跳转", "Quick Jump")
         case .openGlobalSearch: L10n.s("跨节点全局搜索", "Cluster Global Search")
@@ -146,7 +149,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
 
     public var category: ShortcutCategory {
         switch self {
-        case .focusSidebar, .focusTerminal, .nextAgent, .previousAgent, .toggleZenMode, .openSearchPalette, .openGlobalSearch, .openSessionHistory, .openAttentionQueue, .openDispatchGraph,
+        case .focusSidebar, .focusTerminal, .nextAgent, .previousAgent, .lastAgent, .toggleZenMode, .openSearchPalette, .openGlobalSearch, .openSessionHistory, .openAttentionQueue, .openDispatchGraph,
              .shrinkSidebar, .widenSidebar, .resetSidebarWidth:
             .windowFocus
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
@@ -169,6 +172,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_J), command: true)
         case .previousAgent:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_K), command: true)
+        case .lastAgent:
+            KeyShortcut(keyCode: UInt16(kVK_Tab), control: true)
         case .toggleZenMode:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_B), command: true)
         case .openSearchPalette:
@@ -238,6 +243,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .focusTerminal: .focusTerminal
         case .nextAgent: .nextAgent
         case .previousAgent: .previousAgent
+        case .lastAgent: .lastAgent
         case .toggleZenMode: .toggleZenMode
         case .openSearchPalette: .openSearchPalette
         case .openGlobalSearch: .openGlobalSearch

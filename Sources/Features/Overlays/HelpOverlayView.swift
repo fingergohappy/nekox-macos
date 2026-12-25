@@ -42,6 +42,7 @@ public struct HelpOverlayView: View {
             VStack(alignment: .leading, spacing: 14) {
                 section("全局热键（任意焦点生效）", rows: [
                     ("⌘J / ⌘K", "侧边栏下一个 / 上一个（焦点留在终端）"),
+                    ("⌃Tab", "切回上一个打开的 Agent"),
                     ("⌘F", "快速模糊跳转面板"),
                     ("⇧⌘J", "未读与待确认 Agent 队列"),
                     ("⇧⌘F", "Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）"),
@@ -49,8 +50,7 @@ public struct HelpOverlayView: View {
                     ("⌘G", "Agent 派单关系画板"),
                     ("⌥Space", "临时终端，从屏幕顶部滑下（任何应用中可用）"),
                     ("⌘,", "打开设置（主题 / 通用 / 主机）"),
-                    ("⌘E", "聚焦左侧边栏"),
-                    ("⌥H / ⌃⇧H", "聚焦左侧边栏"),
+                    ("⌘E / ⌥H / ⌃⇧H", "聚焦左侧边栏"),
                     ("⌥L / ⌃⇧L", "聚焦右侧终端"),
                     ("⌘T", "新建终端 Tab（优先 Axon default）"),
                     ("⌘W", "关闭标签页或本地分屏（远端不杀进程）"),

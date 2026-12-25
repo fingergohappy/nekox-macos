@@ -59,6 +59,7 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_F, mods: [.command, .shift], charsIgnoringMods: "F"), .openGlobalSearch),
             (snap(kVK_ANSI_H, mods: [.command, .shift], charsIgnoringMods: "H"), .openSessionHistory),
             (snap(kVK_ANSI_J, mods: [.command], charsIgnoringMods: "j"), .nextAgent),
+            (snap(kVK_Tab, mods: [.control], charsIgnoringMods: "\t"), .lastAgent),
             (snap(kVK_ANSI_J, mods: [.command, .shift], charsIgnoringMods: "J"), .openAttentionQueue),
             (snap(kVK_ANSI_Comma, mods: [.command], charsIgnoringMods: ","), .openSettings),
             (snap(kVK_ANSI_Q, mods: [.command], charsIgnoringMods: "q"), .quitApp),
@@ -85,6 +86,16 @@ final class FocusRouterTests: XCTestCase {
             FocusRouter.route(snap(kVK_ANSI_F, mods: [.command], charsIgnoringMods: "f"), zone: .overlay(.killConfirm)),
             .openSearchPalette
         )
+
+        // So does Ctrl+Tab, while Tab and Ctrl+Shift+Tab stay what they were.
+        for kind in [OverlayKind.search, .renameAgent, .help] {
+            XCTAssertEqual(FocusRouter.route(snap(kVK_Tab, mods: [.control], charsIgnoringMods: "\t"), zone: .overlay(kind)), .lastAgent)
+        }
+        XCTAssertNil(FocusRouter.route(snap(kVK_Tab, charsIgnoringMods: "\t"), zone: .terminal))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab, charsIgnoringMods: "\t"), zone: .sidebar), .sidebarNextAttention)
+        for zone in [FocusZone.terminal, .sidebar] {
+            XCTAssertNil(FocusRouter.route(snap(kVK_Tab, mods: [.control, .shift], charsIgnoringMods: "\u{19}"), zone: zone))
+        }
 
         let numberKeys: [(Int, String, Int)] = [
             (kVK_ANSI_1, "1", 0),

@@ -265,6 +265,9 @@ public final class TabSurfacePool {
     public private(set) var tabs: [ManagedTab] = []
     public private(set) var activeTabID: UUID?
     public private(set) var previewSlotsByHost: [String: any TmuxSlotHandle] = [:]
+    /// The agents and shells that had the focus in the terminal, the last one first. Closing its tab takes one out.
+    @ObservationIgnored
+    public private(set) var openedItemKeys: [String] = []
 
     @ObservationIgnored
     public var onChange: (() -> Void)?
@@ -371,8 +374,9 @@ public final class TabSurfacePool {
             existingCommitted.item = item
             existingCommitted.title = Self.displayTitle(for: item)
             existingCommitted.tmuxSlot?.updateMetadata(from: item)
-            activateTab(id: existingCommitted.id)
+            // The focus first: the pane that had it before must not count as opened.
             focusTmuxPane(paneID: item.pane.paneID, in: existingCommitted.id)
+            activateTab(id: existingCommitted.id)
             return existingCommitted
         }
         if let existingSplitCommitted = tabs.first(where: {
@@ -380,8 +384,8 @@ public final class TabSurfacePool {
                 && $0.item?.pane.hostID == item.pane.hostID
                 && ($0.tmuxSplitTree?.root.contains(item.pane.paneID) ?? false)
         }) {
-            activateTab(id: existingSplitCommitted.id)
             focusTmuxPane(paneID: item.pane.paneID, in: existingSplitCommitted.id)
+            activateTab(id: existingSplitCommitted.id)
             return existingSplitCommitted
         }
 
@@ -906,6 +910,9 @@ public final class TabSurfacePool {
         else { return false }
 
         let removedSlot = tab.dockedSlots.removeValue(forKey: paneID)
+        if let removed = removedSlot as? any TmuxSlotHandle {
+            openedItemKeys.removeAll { $0 == removed.target.key }
+        }
         tab.localSlots.removeValue(forKey: paneID)
         if let tmuxKey = tab.tmuxPaneSlots.first(where: { $0.value.id == paneID })?.key {
             tab.tmuxPaneSlots.removeValue(forKey: tmuxKey)
@@ -1064,6 +1071,8 @@ public final class TabSurfacePool {
     public func closeTab(id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         let tab = tabs.remove(at: idx)
+        let closedKeys = dockedItemKeys(in: tab)
+        openedItemKeys.removeAll { closedKeys.contains($0) }
         var terminatedIDs = Set<UUID>()
 
         func terminateOnce(_ slot: any SurfaceSlotHandle) {
@@ -1173,6 +1182,12 @@ public final class TabSurfacePool {
             return "\(hostID):\(focusedPaneID)"
         }
         return tab.itemKey
+    }
+
+    public func noteOpened(key: String) {
+        guard openedItemKeys.first != key else { return }
+        openedItemKeys.removeAll { $0 == key }
+        openedItemKeys.insert(key, at: 0)
     }
 
     /// The agents and shells on screen: every pane of the active tab, or only the zoomed one.
