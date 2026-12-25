@@ -9,12 +9,22 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceMenuItems: [ThemeAppearanceMode: NSMenuItem] = [:]
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
 
+    static func activationPolicy(for environment: [String: String]) -> NSApplication.ActivationPolicy {
+        environment["XCTestConfigurationFilePath"] != nil ? .prohibited : .regular
+    }
+
     static func main() {
         let app = NSApplication.shared
         let delegate = NekoxAppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(activationPolicy(for: ProcessInfo.processInfo.environment))
         app.run()
+    }
+
+    func applicationWillFinishLaunching(_: Notification) {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            NSApp.setActivationPolicy(.prohibited)
+        }
     }
 
     func applicationDidFinishLaunching(_: Notification) {

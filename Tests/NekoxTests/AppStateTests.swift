@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import Nekox
 import XCTest
@@ -642,5 +643,14 @@ final class AppStateTests: XCTestCase {
         _ = await (first, second)
 
         XCTAssertGreaterThanOrEqual(runner.count(), 2, "concurrent refreshNow caller must receive a fresh poll started after its arrival")
+    }
+
+    func testTestHostUsesProhibitedActivationPolicyUnderXCTest() {
+        XCTAssertEqual(
+            NekoxAppDelegate.activationPolicy(for: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"]),
+            .prohibited
+        )
+        XCTAssertEqual(NekoxAppDelegate.activationPolicy(for: [:]), .regular)
+        XCTAssertEqual(NSApp.activationPolicy(), .prohibited)
     }
 }
