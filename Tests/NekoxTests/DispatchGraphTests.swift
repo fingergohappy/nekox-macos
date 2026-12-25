@@ -258,6 +258,24 @@ final class DispatchGraphTests: XCTestCase {
         state.groupingMode = .byHost
         state.showChildAgents = false
 
+        // A pinned parent and its pinned child must not both list the grandchild.
+        func togglePins() {
+            for key in ["linux:p-1", "mac:p-2"] {
+                for s in state.snapshots.indices {
+                    for i in state.snapshots[s].items.indices where state.snapshots[s].items[i].key == key {
+                        if state.snapshots[s].items[i].isAxonBacked {
+                            state.snapshots[s].items[i].pinned.toggle()
+                        } else {
+                            state.hiddenStore.togglePinned(key)
+                        }
+                    }
+                }
+            }
+        }
+        togglePins()
+        XCTAssertEqual(state.projection.pinnedItems.map(\.id).sorted(), ["linux:p-1", "mac:p-2", "mac:p-3"])
+        togglePins()
+
         // Folding from a child selects its parent.
         nav.selectItem(key: "mac:p-3")
         XCTAssertEqual(nav.handleToggleChildren(appState: state), .stateChanged)

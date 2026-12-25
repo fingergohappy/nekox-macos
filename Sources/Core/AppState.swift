@@ -780,8 +780,8 @@ public final class AppState {
         let listedKeys = Set(decorated.map(\.item.key))
         hiddenChildCount = max(0, hiddenChildCount - nestedKeys.subtracting(listedKeys).count)
         decorated.removeAll { nestedKeys.contains($0.item.key) }
-        func withChildren(_ parent: ProjectedItem) -> [ProjectedItem] {
-            [parent] + (nested[parent.item.key] ?? []).flatMap { child in
+        func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
+            [parent] + (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in
                 let reason = hiddenStore.isItemHidden(child).reason
                 return withChildren(ProjectedItem(
                     item: child,
@@ -789,11 +789,11 @@ public final class AppState {
                     isPinned: isPinned(child),
                     isUnread: isUnreadEntry((child, reason)),
                     depth: parent.depth + 1
-                ))
+                ), leavingOut: skipped)
             }
         }
-        // A pinned child already has its own row in that section.
-        pinnedItems = pinnedItems.flatMap { withChildren($0) }.filter { $0.depth == 0 || !pinnedKeys.contains($0.id) }
+        // A pinned child already has its own row in that section, with its own children below it.
+        pinnedItems = pinnedItems.flatMap { withChildren($0, leavingOut: pinnedKeys) }
 
         if groupingMode == .byStatus {
             var groups: [StatusGroup] = []
