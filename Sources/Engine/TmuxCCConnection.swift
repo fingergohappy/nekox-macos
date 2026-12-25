@@ -759,7 +759,13 @@ public actor TmuxCCConnection {
         await hydrateSubscriber(tokenID: token.id, paneID: token.paneID, initialViewport: nil, generation: gen)
     }
 
-    private struct PaneHydrationMeta {
+    enum PaneKeyMode: Sendable, Equatable {
+        case none
+        case ext1
+        case ext2
+    }
+
+    struct PaneHydrationMeta {
         var windowID: String?
         var cursorX: Int
         var cursorY: Int
@@ -770,19 +776,56 @@ public actor TmuxCCConnection {
         var windowPanes: Int
         var cursorVisible: Bool
         var alternateOn: Bool
+        var bracketPaste: Bool = false
+        var keypadCursor: Bool = false
+        var keypadApplication: Bool = false
+        var mouseStandard: Bool = false
+        var mouseButton: Bool = false
+        var mouseAll: Bool = false
+        var mouseSGR: Bool = false
+        var keyMode: PaneKeyMode = .none
+
+        func modeRestorationBytes() -> Data {
+            var seq = "\u{1B}[?9;1000;1002;1003;1005;1006l"
+            if mouseStandard { seq += "\u{1B}[?1000h" }
+            if mouseButton { seq += "\u{1B}[?1002h" }
+            if mouseAll { seq += "\u{1B}[?1003h" }
+            if mouseSGR { seq += "\u{1B}[?1006h" }
+            seq += bracketPaste ? "\u{1B}[?2004h" : "\u{1B}[?2004l"
+            seq += keypadCursor ? "\u{1B}[?1h" : "\u{1B}[?1l"
+            seq += keypadApplication ? "\u{1B}=" : "\u{1B}>"
+            seq += "\u{1B}[<99u\u{1B}[=0;1u"
+            switch keyMode {
+            case .none:
+                seq += "\u{1B}[>4;0m"
+            case .ext1:
+                seq += "\u{1B}[>4;1m"
+            case .ext2:
+                seq += "\u{1B}[>4;2m"
+            }
+            return Data(seq.utf8)
+        }
     }
 
-    private static func hydrationMetaCommand(for paneID: String) -> String {
-        "display-message -p -t \(paneID) \"#{window_id} #{cursor_x} #{cursor_y} #{pane_height} #{cursor_flag} #{alternate_on} #{pane_width} #{window_width} #{window_height} #{window_panes}\""
+    static func hydrationMetaCommand(for paneID: String) -> String {
+        "display-message -p -t \(paneID) \"#{window_id}|#{cursor_x}|#{cursor_y}|#{pane_height}|#{cursor_flag}|#{alternate_on}|#{pane_width}|#{window_width}|#{window_height}|#{window_panes}|#{bracket_paste_flag}|#{keypad_cursor_flag}|#{keypad_flag}|#{mouse_standard_flag}|#{mouse_button_flag}|#{mouse_all_flag}|#{mouse_sgr_flag}|#{pane_key_mode}\""
     }
 
-    private static func parseHydrationMeta(_ metaRaw: String) -> PaneHydrationMeta? {
-        let parts = metaRaw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0 == " " || $0 == "\t" })
-        guard let first = parts.first else { return nil }
-        let winID = String(first)
-        let validWinID = DiscoveryScripts.isValidWindowID(winID) ? winID : nil
+    static func parseHydrationMeta(_ metaRaw: String) -> PaneHydrationMeta? {
+        let trimmed = metaRaw.trimmingCharacters(in: .newlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts: [String]
+        if trimmed.contains("|") {
+            parts = trimmed
+                .split(separator: "|", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+        } else {
+            parts = trimmed
+                .split(whereSeparator: { $0 == " " || $0 == "\t" })
+                .map { String($0) }
+        }
+        guard let first = parts.first, !first.isEmpty else { return nil }
+        let validWinID = DiscoveryScripts.isValidWindowID(first) ? first : nil
         guard parts.count >= 5,
               let cx = Int(parts[1]),
               let cy = Int(parts[2]),
@@ -796,6 +839,21 @@ public actor TmuxCCConnection {
         let ww = parts.count >= 8 ? (Int(parts[7]) ?? pw) : pw
         let wh = parts.count >= 9 ? (Int(parts[8]) ?? ph) : ph
         let wp = parts.count >= 10 ? (Int(parts[9]) ?? 1) : 1
+        let bracketPaste = parts.count >= 11 ? (parts[10] == "1") : false
+        let keypadCursor = parts.count >= 12 ? (parts[11] == "1") : false
+        let keypadApplication = parts.count >= 13 ? (parts[12] == "1") : false
+        let mouseStandard = parts.count >= 14 ? (parts[13] == "1") : false
+        let mouseButton = parts.count >= 15 ? (parts[14] == "1") : false
+        let mouseAll = parts.count >= 16 ? (parts[15] == "1") : false
+        let mouseSGR = parts.count >= 17 ? (parts[16] == "1") : false
+        let keyMode: PaneKeyMode = {
+            guard parts.count >= 18 else { return .none }
+            switch parts[17].lowercased() {
+            case "ext 1": return .ext1
+            case "ext 2": return .ext2
+            default: return .none
+            }
+        }()
         return PaneHydrationMeta(
             windowID: validWinID,
             cursorX: cx,
@@ -806,7 +864,15 @@ public actor TmuxCCConnection {
             windowHeight: wh,
             windowPanes: wp,
             cursorVisible: cf != 0,
-            alternateOn: altOn
+            alternateOn: altOn,
+            bracketPaste: bracketPaste,
+            keypadCursor: keypadCursor,
+            keypadApplication: keypadApplication,
+            mouseStandard: mouseStandard,
+            mouseButton: mouseButton,
+            mouseAll: mouseAll,
+            mouseSGR: mouseSGR,
+            keyMode: keyMode
         )
     }
 
@@ -836,19 +902,21 @@ public actor TmuxCCConnection {
         return wrapped
     }
 
-    private static func formatSnapshotPayload(
+    static func formatSnapshotPayload(
         rawSnapshot: String,
         meta: PaneHydrationMeta?,
         alternateOn: Bool
     ) -> Data {
         if alternateOn, let meta {
-            return TmuxCCParser.formatAlternateScreenHydrationOutput(
+            var buffer = TmuxCCParser.formatAlternateScreenHydrationOutput(
                 rawSnapshot,
                 cursorX: meta.cursorX,
                 cursorY: meta.cursorY,
                 paneHeight: meta.paneHeight,
                 cursorVisible: meta.cursorVisible
             )
+            buffer.append(meta.modeRestorationBytes())
+            return buffer
         }
         var buffer = Data("\u{1B}[?1049l\u{1B}[0m\u{1B}[3J\u{1B}[2J\u{1B}[H".utf8)
         if let meta {
@@ -859,6 +927,7 @@ public actor TmuxCCConnection {
                 paneHeight: meta.paneHeight,
                 cursorVisible: meta.cursorVisible
             ))
+            buffer.append(meta.modeRestorationBytes())
         } else {
             buffer.append(TmuxCCParser.formatHydrationOutput(rawSnapshot))
         }

@@ -1,5 +1,7 @@
+import AppKit
 import Darwin
 import Foundation
+import GhosttyTerminal
 @testable import Nekox
 import XCTest
 
@@ -11,6 +13,16 @@ private final class LockedDataBuffer: @unchecked Sendable {
         lock.withLock {
             data.append(chunk)
         }
+    }
+
+    func clear() {
+        lock.withLock {
+            data.removeAll(keepingCapacity: true)
+        }
+    }
+
+    func rawData() -> Data {
+        lock.withLock { data }
     }
 
     func string() -> String {
@@ -338,5 +350,310 @@ final class TmuxCCIntegrationTests: XCTestCase {
         await conn.setPaneViewportSizeAndWait(paneID: "%999", columns: 130, rows: 39)
         let hasClientAfterWait = await conn.testHasSplitSpec(windowID: "__client__")
         XCTAssertFalse(hasClientAfterWait)
+    }
+
+    @MainActor
+    func testTmuxSwitchRestoresPasteProtectionAndClearsMouseBleed() async throws {
+        let written = LockedDataBuffer()
+        let session = InMemoryTerminalSession(
+            write: { data in
+                written.append(data)
+            },
+            resize: { _ in }
+        )
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+        view.controller = controller
+        view.configuration = TerminalSurfaceOptions(
+            backend: .inMemory(session),
+            workingDirectory: nil,
+            context: .split
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        window.makeFirstResponder(view)
+        view.setSurfaceVisible(true)
+        view.fitToSize()
+        defer {
+            view.setSurfaceVisible(false)
+            window.contentView = nil
+        }
+
+        func syncDA() async throws {
+            let before = written.rawData().count
+            session.receive(Data("\u{1B}[c".utf8))
+            for _ in 0 ..< 150 {
+                let bytes = written.rawData()
+                if bytes.count > before,
+                   bytes.subdata(in: before ..< bytes.count).range(of: Data("\u{1B}[?".utf8)) != nil
+                {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("timed out waiting for Ghostty DA probe response")
+        }
+
+        func waitForOutput(containing expected: String, timeoutMs: Int = 500) async -> String {
+            let steps = max(1, timeoutMs / 10)
+            for _ in 0 ..< steps {
+                let str = written.string()
+                if str.contains(expected) {
+                    return str
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return written.string()
+        }
+
+        func sendLeftClick() {
+            let event = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 20, y: 20),
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            )!
+            view.mouseDown(with: event)
+        }
+
+        // Step A: Pane A (agent with bracketed paste + SGR mouse + app cursor + ext2).
+        session.receive(Data("\u{1B}[?2004h\u{1B}[?1000;1006h\u{1B}[?1h\u{1B}[>4;2m".utf8))
+        try await syncDA()
+        written.clear()
+        XCTAssertTrue(view.pasteWithProtection(text: "line1\nline2"))
+        let paneAPaste = await waitForOutput(containing: "\u{1B}[200~line1\nline2\u{1B}[201~")
+        XCTAssertEqual(paneAPaste, "\u{1B}[200~line1\nline2\u{1B}[201~")
+
+        written.clear()
+        sendLeftClick()
+        let paneAMouse = await waitForOutput(containing: "\u{1B}[<0;")
+        XCTAssertTrue(paneAMouse.contains("\u{1B}[<0;"), "expected SGR mouse report on pane A, got: \(paneAMouse.debugDescription)")
+
+        // Step B: Switch Pane A -> Pane C (bare shell, all modes off).
+        session.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+        let metaC = TmuxCCConnection.parseHydrationMeta("@2|4|0|24|1|0|80|80|24|1|0|0|0|0|0|0|0|VT10x")
+        let snapC = TmuxCCConnection.formatSnapshotPayload(rawSnapshot: "zsh%", meta: metaC, alternateOn: false)
+        session.receive(snapC)
+        try await syncDA()
+        written.clear()
+        sendLeftClick()
+        let paneCMouse = await waitForOutput(containing: "\u{1B}[<", timeoutMs: 120)
+        XCTAssertFalse(paneCMouse.contains("\u{1B}[<"), "mouse tracking bled from agent pane into bare shell: \(paneCMouse.debugDescription)")
+
+        // Step C: Switch Pane C -> Pane B (agent with bracketed paste + app cursor + ext2, no mouse).
+        session.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+        let metaB = TmuxCCConnection.parseHydrationMeta("@3|7|0|24|1|0|80|80|24|1|1|1|0|0|0|0|0|Ext 2")
+        let snapB = TmuxCCConnection.formatSnapshotPayload(rawSnapshot: "claude>", meta: metaB, alternateOn: false)
+        session.receive(snapB)
+        try await syncDA()
+        written.clear()
+        XCTAssertTrue(view.pasteWithProtection(text: "line1\nline2"))
+        let paneBPaste = await waitForOutput(containing: "\u{1B}[200~line1\nline2\u{1B}[201~")
+        XCTAssertEqual(paneBPaste, "\u{1B}[200~line1\nline2\u{1B}[201~", "bracketed paste mode was not restored after switching to agent pane")
+    }
+
+    func testParseHydrationMetaHandlesPipeDelimiterSpacesAndLegacyMissingVars() throws {
+        let metaExt1 = try XCTUnwrap(TmuxCCConnection.parseHydrationMeta("@1|4|12|24|1|0|80|80|24|1|1|1|1|1|0|0|1|Ext 1"))
+        XCTAssertEqual(metaExt1.windowID, "@1")
+        XCTAssertEqual(metaExt1.cursorX, 4)
+        XCTAssertEqual(metaExt1.cursorY, 12)
+        XCTAssertEqual(metaExt1.paneHeight, 24)
+        XCTAssertTrue(metaExt1.cursorVisible)
+        XCTAssertFalse(metaExt1.alternateOn)
+        let snapExt1 = String(decoding: TmuxCCConnection.formatSnapshotPayload(rawSnapshot: "hi", meta: metaExt1, alternateOn: false), as: UTF8.self)
+        for seq in ["\u{1B}[?2004h", "\u{1B}[?1h", "\u{1B}=", "\u{1B}[?1000h", "\u{1B}[?1006h", "\u{1B}[>4;1m"] {
+            XCTAssertTrue(snapExt1.contains(seq), "expected \(seq.debugDescription) in snapExt1")
+        }
+
+        let metaExt2 = try XCTUnwrap(TmuxCCConnection.parseHydrationMeta("@1|4|12|24|1|1|80|80|24|1|1|0|0|0|1|0|1|Ext 2"))
+        XCTAssertTrue(metaExt2.alternateOn)
+        let snapExt2 = String(decoding: TmuxCCConnection.formatSnapshotPayload(rawSnapshot: "tui", meta: metaExt2, alternateOn: true), as: UTF8.self)
+        for seq in ["\u{1B}[?2004h", "\u{1B}[?1002h", "\u{1B}[?1006h", "\u{1B}[>4;2m"] {
+            XCTAssertTrue(snapExt2.contains(seq), "expected \(seq.debugDescription) in alternate snapExt2")
+        }
+
+        // Legacy tmux missing variables (empty fields after |) must still parse cleanly with modes turned off.
+        let legacyPipe = try XCTUnwrap(TmuxCCConnection.parseHydrationMeta("@1|4|12|24|1|0|80|80|24|1||||||||"))
+        let snapLegacyPipe = String(decoding: TmuxCCConnection.formatSnapshotPayload(rawSnapshot: "old", meta: legacyPipe, alternateOn: false), as: UTF8.self)
+        for seq in ["\u{1B}[?2004l", "\u{1B}[?1l", "\u{1B}>", "\u{1B}[?9;1000;1002;1003;1005;1006l", "\u{1B}[>4;0m"] {
+            XCTAssertTrue(snapLegacyPipe.contains(seq), "expected \(seq.debugDescription) in legacyPipe")
+        }
+
+        // Old 10-field space-delimited format must also remain parseable with defaults off.
+        let legacySpace = try XCTUnwrap(TmuxCCConnection.parseHydrationMeta("@1 4 12 24 1 0 80 80 24 1"))
+        let snapLegacySpace = String(decoding: TmuxCCConnection.formatSnapshotPayload(rawSnapshot: "old", meta: legacySpace, alternateOn: false), as: UTF8.self)
+        for seq in ["\u{1B}[?2004l", "\u{1B}[?1l", "\u{1B}>", "\u{1B}[?9;1000;1002;1003;1005;1006l", "\u{1B}[>4;0m"] {
+            XCTAssertTrue(snapLegacySpace.contains(seq), "expected \(seq.debugDescription) in legacySpace")
+        }
+    }
+
+    @MainActor
+    func testLiveTmuxSwitchHydratesModesBetweenAgentAndShell() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-modes", local: true, tmuxBin: wrapperPath)
+
+        _ = try runTmux(wrapperPath: wrapperPath, args: [
+            "new-session", "-d", "-s", "modes", "-n", "agent",
+            "/bin/sh -c \"printf '\\033[?2004h\\033[?1h\\033=\\033[?1000h\\033[?1006h\\033[>4;2mAGENT_READY\\n'; exec /bin/cat\""
+        ])
+        _ = try? runTmux(wrapperPath: wrapperPath, args: ["set", "-g", "extended-keys", "on"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: [
+            "new-window", "-t", "modes", "-n", "plain",
+            "/bin/sh -c \"printf 'PLAIN_READY\\n'; exec /bin/cat\""
+        ])
+
+        let agentPaneID = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "modes:agent", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let plainPaneID = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-t", "modes:plain", "-F", "#{pane_id}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(agentPaneID.hasPrefix("%"))
+        XCTAssertTrue(plainPaneID.hasPrefix("%"))
+
+        for _ in 0 ..< 50 {
+            let capA = (try? runTmux(wrapperPath: wrapperPath, args: ["capture-pane", "-p", "-t", agentPaneID])) ?? ""
+            let capP = (try? runTmux(wrapperPath: wrapperPath, args: ["capture-pane", "-p", "-t", plainPaneID])) ?? ""
+            if capA.contains("AGENT_READY") && capP.contains("PLAIN_READY") { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let conn = TmuxCCConnection(host: host, session: "modes", controlDir: tempDir.path)
+        try await conn.connect()
+        defer { Task { await conn.disconnect() } }
+
+        let received = LockedDataBuffer()
+        let written = LockedDataBuffer()
+        let session = InMemoryTerminalSession(
+            write: { data in written.append(data) },
+            resize: { _ in }
+        )
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+        view.controller = controller
+        view.configuration = TerminalSurfaceOptions(
+            backend: .inMemory(session),
+            workingDirectory: nil,
+            context: .split
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        window.makeFirstResponder(view)
+        view.setSurfaceVisible(true)
+        view.fitToSize()
+        defer {
+            view.setSurfaceVisible(false)
+            window.contentView = nil
+        }
+
+        func waitForMarker(_ marker: String) async {
+            for _ in 0 ..< 100 {
+                if received.string().contains(marker) { return }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("timed out waiting for marker \(marker), got: \(received.string())")
+        }
+
+        func syncDA() async throws {
+            let before = written.rawData().count
+            session.receive(Data("\u{1B}[c".utf8))
+            for _ in 0 ..< 150 {
+                let bytes = written.rawData()
+                if bytes.count > before,
+                   bytes.subdata(in: before ..< bytes.count).range(of: Data("\u{1B}[?".utf8)) != nil
+                {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("timed out waiting for Ghostty DA probe response")
+        }
+
+        func waitForOutput(containing expected: String, timeoutMs: Int = 500) async -> String {
+            let steps = max(1, timeoutMs / 10)
+            for _ in 0 ..< steps {
+                let str = written.string()
+                if str.contains(expected) { return str }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return written.string()
+        }
+
+        func sendLeftClick() {
+            let event = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 20, y: 20),
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            )!
+            view.mouseDown(with: event)
+        }
+
+        // 1. Subscribe to agent window.
+        let tok1 = try await conn.subscribe(paneID: agentPaneID, hydrate: true, onOutput: { data in
+            received.append(data)
+            session.receive(data)
+        })
+        await waitForMarker("AGENT_READY")
+        try await syncDA()
+        written.clear()
+        XCTAssertTrue(view.pasteWithProtection(text: "a\nb"))
+        let agentPaste1 = await waitForOutput(containing: "\u{1B}[200~a\nb\u{1B}[201~")
+        XCTAssertEqual(agentPaste1, "\u{1B}[200~a\nb\u{1B}[201~")
+
+        // 2. Switch to plain window.
+        await conn.unsubscribe(tok1)
+        received.clear()
+        session.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+        let tok2 = try await conn.subscribe(paneID: plainPaneID, hydrate: true, onOutput: { data in
+            received.append(data)
+            session.receive(data)
+        })
+        await waitForMarker("PLAIN_READY")
+        try await syncDA()
+        written.clear()
+        sendLeftClick()
+        let plainMouse = await waitForOutput(containing: "\u{1B}[<", timeoutMs: 120)
+        XCTAssertFalse(plainMouse.contains("\u{1B}[<"), "mouse bled into plain tmux window: \(plainMouse.debugDescription)")
+
+        written.clear()
+        XCTAssertTrue(view.pasteWithProtection(text: "a\nb"))
+        let plainPaste = await waitForOutput(containing: "\u{1B}[200~", timeoutMs: 120)
+        XCTAssertFalse(plainPaste.contains("\u{1B}[200~"), "plain tmux window must not get bracketed paste markers")
+
+        // 3. Switch back to agent window -> bracketed paste must be restored again.
+        await conn.unsubscribe(tok2)
+        received.clear()
+        session.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+        let tok3 = try await conn.subscribe(paneID: agentPaneID, hydrate: true, onOutput: { data in
+            received.append(data)
+            session.receive(data)
+        })
+        await waitForMarker("AGENT_READY")
+        try await syncDA()
+        written.clear()
+        XCTAssertTrue(view.pasteWithProtection(text: "a\nb"))
+        let agentPaste2 = await waitForOutput(containing: "\u{1B}[200~a\nb\u{1B}[201~")
+        XCTAssertEqual(agentPaste2, "\u{1B}[200~a\nb\u{1B}[201~")
+        await conn.unsubscribe(tok3)
     }
 }

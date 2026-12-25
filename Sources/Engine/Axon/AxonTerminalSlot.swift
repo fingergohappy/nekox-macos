@@ -207,7 +207,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// pane so leaked Kitty keyboard stacks, xterm `modifyOtherKeys`, focus reporting, bracketed
     /// paste, and DECCKM from the previous pane cannot bleed into the next pane.
     public static let paneSwitchModeResetBytes = Data(
-        "\u{1B}[?2026h\u{1B}[?1049h\u{1B}[<99u\u{1B}[=0;1u\u{1B}[>4;0m\u{1B}[?1049l\u{1B}[<99u\u{1B}[=0;1u\u{1B}[>4;0m\u{1B}[?1004l\u{1B}[?2004l\u{1B}[?1l\u{1B}[?2026l".utf8
+        "\u{1B}[?2026h\u{1B}[?1049h\u{1B}[<99u\u{1B}[=0;1u\u{1B}[>4;0m\u{1B}[?1049l\u{1B}[<99u\u{1B}[=0;1u\u{1B}[>4;0m\u{1B}[?9;1000;1002;1003;1005;1006l\u{1B}[?1004l\u{1B}[?2004l\u{1B}[?1l\u{1B}>\u{1B}[?2026l".utf8
     )
 
     /// Emitted in-place when an agent exits back to a bare shell on the same pane without popping
@@ -865,7 +865,8 @@ extension AxonTerminalSlot:
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate
+    TerminalSurfaceHoverLinkDelegate,
+    TerminalSurfaceClipboardConfirmationDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -895,5 +896,9 @@ extension AxonTerminalSlot:
 
     public func terminalDidUpdateHoverLink(_ url: String?) {
         onHoverLinkChange?(url)
+    }
+
+    public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
+        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
     }
 }

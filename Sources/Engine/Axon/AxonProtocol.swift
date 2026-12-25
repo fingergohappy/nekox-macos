@@ -1578,6 +1578,8 @@ public struct AxonTopologyProjector: Sendable {
         var insertedAt: Date
     }
 
+    public static let recentlyExitedRetentionInterval: TimeInterval = 15.0
+
     public private(set) var latestSeq: Int64 = 0
     public private(set) var hostsByID: [String: AxonHostSummary] = [:]
     public private(set) var hostOrder: [String] = []
@@ -1587,6 +1589,19 @@ public struct AxonTopologyProjector: Sendable {
     public private(set) var dispatchesByID: [String: AxonDispatchEdge] = [:]
     private var paneStateUpdatedAt: [String: Date] = [:]
     private var pendingSpawnsByPaneKey: [String: PendingOptimisticSpawn] = [:]
+    private var recentlyExitedPaneKeys: [String: Date] = [:]
+
+    private mutating func pruneRecentlyExited(now: Date) {
+        guard !recentlyExitedPaneKeys.isEmpty else { return }
+        recentlyExitedPaneKeys = recentlyExitedPaneKeys.filter { _, exitedAt in
+            now.timeIntervalSince(exitedAt) < Self.recentlyExitedRetentionInterval
+        }
+    }
+
+    private func isRecentlyExited(_ paneKey: String, now: Date) -> Bool {
+        guard let exitedAt = recentlyExitedPaneKeys[paneKey] else { return false }
+        return now.timeIntervalSince(exitedAt) < Self.recentlyExitedRetentionInterval
+    }
 
     private static func splitPaneKey(_ paneKey: String, fallbackHostID: String) -> (hostID: String, paneID: String) {
         if let idx = paneKey.firstIndex(of: ":") {
@@ -1675,8 +1690,10 @@ public struct AxonTopologyProjector: Sendable {
         }
         panesByKey.removeAll(keepingCapacity: true)
         paneStateUpdatedAt.removeAll(keepingCapacity: true)
+        pruneRecentlyExited(now: now)
         for pane in topology.panes {
             panesByKey[pane.key] = pane
+            recentlyExitedPaneKeys.removeValue(forKey: pane.key)
         }
 
         guard !pendingSpawnsByPaneKey.isEmpty else { return }
@@ -1725,7 +1742,7 @@ public struct AxonTopologyProjector: Sendable {
 
     /// Applies an ordered event envelope. Returns `true` if a full topology resync is required.
     @discardableResult
-    public mutating func apply(_ event: AxonEventEnvelope) -> Bool {
+    public mutating func apply(_ event: AxonEventEnvelope, now: Date = Date()) -> Bool {
         if event.seq > latestSeq {
             latestSeq = event.seq
         }
@@ -1757,9 +1774,11 @@ public struct AxonTopologyProjector: Sendable {
             }
         case "topology.delta":
             guard let payload = try? event.payload.decode(AxonTopologyDeltaEvent.self) else { return false }
+            pruneRecentlyExited(now: now)
             for pane in payload.upsertedPanes {
                 panesByKey[pane.key] = pane
                 pendingSpawnsByPaneKey.removeValue(forKey: pane.key)
+                recentlyExitedPaneKeys.removeValue(forKey: pane.key)
             }
             for removedKey in payload.removedPaneKeys {
                 let hostID = removedKey.firstIndex(of: ":").map { String(removedKey[..<$0]) } ?? removedKey
@@ -1768,6 +1787,7 @@ public struct AxonTopologyProjector: Sendable {
                     panesByKey.removeValue(forKey: removedKey)
                     paneStateUpdatedAt.removeValue(forKey: removedKey)
                     pendingSpawnsByPaneKey.removeValue(forKey: removedKey)
+                    recentlyExitedPaneKeys[removedKey] = now
                 }
             }
         case "pane.state":
@@ -1811,9 +1831,11 @@ public struct AxonTopologyProjector: Sendable {
             }
         case "pane.exited":
             guard let payload = try? event.payload.decode(AxonPaneExitedEvent.self) else { return false }
+            pruneRecentlyExited(now: now)
             panesByKey.removeValue(forKey: payload.paneKey)
             paneStateUpdatedAt.removeValue(forKey: payload.paneKey)
             pendingSpawnsByPaneKey.removeValue(forKey: payload.paneKey)
+            recentlyExitedPaneKeys[payload.paneKey] = now
         case "pane.read":
             guard let payload = try? event.payload.decode(AxonPaneReadEvent.self),
                   var pane = panesByKey[payload.paneKey]
@@ -1953,7 +1975,11 @@ public struct AxonTopologyProjector: Sendable {
         cwd: String? = nil,
         spawned: AxonSpawnedPaneResponse,
         now: Date = Date()
-    ) -> AxonPaneSummary {
+    ) -> AxonPaneSummary? {
+        pruneRecentlyExited(now: now)
+        if isRecentlyExited(spawned.paneKey, now: now) {
+            return nil
+        }
         let (resolvedHostID, resolvedPaneID) = Self.splitPaneKey(spawned.paneKey, fallbackHostID: hostID)
         if hostsByID[resolvedHostID] == nil {
             hostOrder.append(resolvedHostID)
@@ -2077,6 +2103,10 @@ public struct AxonTopologyProjector: Sendable {
         spawned: AxonSpawnedPaneResponse,
         now: Date = Date()
     ) -> AxonPaneSummary? {
+        pruneRecentlyExited(now: now)
+        if isRecentlyExited(spawned.paneKey, now: now) {
+            return nil
+        }
         if let existing = panesByKey[spawned.paneKey] {
             return existing
         }

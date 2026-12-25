@@ -217,7 +217,8 @@ extension LocalTerminalSlot:
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate
+    TerminalSurfaceHoverLinkDelegate,
+    TerminalSurfaceClipboardConfirmationDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -247,6 +248,97 @@ extension LocalTerminalSlot:
 
     public func terminalDidUpdateHoverLink(_ url: String?) {
         onHoverLinkChange?(url)
+    }
+
+    public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
+        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
+    }
+}
+
+@MainActor
+public enum NekoxClipboardConfirmation {
+    public struct PastePrompt: Sendable, Equatable {
+        public let title: String
+        public let message: String
+        public let preview: String
+        public let pasteButtonTitle: String
+        public let cancelButtonTitle: String
+    }
+
+    public static let maxPreviewChars = 2000
+
+    static var pastePresenterForTesting: ((_ contents: String, _ window: NSWindow?, _ completion: @escaping @MainActor (Bool) -> Void) -> Void)?
+
+    public static func formattedPreview(_ contents: String, maxChars: Int = maxPreviewChars) -> String {
+        guard maxChars > 0, contents.count > maxChars else { return contents }
+        let omitted = contents.count - maxChars
+        let prefix = String(contents.prefix(maxChars))
+        let suffix = L10n.s("\n…（已省略 \(omitted) 个字符）", "\n… (\(omitted) characters omitted)")
+        return prefix + suffix
+    }
+
+    public static func localizedPastePrompt(for contents: String) -> PastePrompt {
+        let preview = formattedPreview(contents)
+        return PastePrompt(
+            title: L10n.s("确认多行粘贴", "Confirm Multi-Line Paste"),
+            message: L10n.s(
+                "当前终端程序未启用粘贴保护（Bracketed Paste），粘贴以下内容可能会直接执行其中的换行命令。是否继续粘贴？",
+                "The active terminal program does not have bracketed paste enabled. Pasting the text below may immediately execute lines as commands. Paste anyway?"
+            ),
+            preview: preview,
+            pasteButtonTitle: L10n.s("粘贴", "Paste"),
+            cancelButtonTitle: L10n.s("取消", "Cancel")
+        )
+    }
+
+    public static func handle(_ request: TerminalClipboardConfirmationRequest, in window: NSWindow?) {
+        // Strictly keep OSC 52 clipboard read/write confirmation requests denied.
+        guard request.kind == .paste else {
+            request.respond(allow: false)
+            return
+        }
+
+        if let presenter = pastePresenterForTesting {
+            presenter(request.contents, window) { allow in
+                request.respond(allow: allow)
+            }
+            return
+        }
+
+        let prompt = localizedPastePrompt(for: request.contents)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = prompt.title
+        alert.informativeText = prompt.message
+        alert.addButton(withTitle: prompt.pasteButtonTitle)
+        alert.addButton(withTitle: prompt.cancelButtonTitle)
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 140))
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.borderType = .bezelBorder
+
+        let textView = NSTextView(frame: scrollView.bounds)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        textView.textContainerInset = NSSize(width: 6, height: 6)
+        textView.string = prompt.preview
+        textView.autoresizingMask = [.width]
+        scrollView.documentView = textView
+        alert.accessoryView = scrollView
+
+        if let window {
+            alert.beginSheetModal(for: window) { response in
+                MainActor.assumeIsolated {
+                    request.respond(allow: response == .alertFirstButtonReturn)
+                }
+            }
+        } else {
+            let response = alert.runModal()
+            request.respond(allow: response == .alertFirstButtonReturn)
+        }
     }
 }
 

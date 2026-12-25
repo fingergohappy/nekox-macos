@@ -728,7 +728,8 @@ extension TmuxCCSlot:
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate
+    TerminalSurfaceHoverLinkDelegate,
+    TerminalSurfaceClipboardConfirmationDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
         guard title.isEmpty else { return }
@@ -759,5 +760,9 @@ extension TmuxCCSlot:
 
     public func terminalDidUpdateHoverLink(_ url: String?) {
         onHoverLinkChange?(url)
+    }
+
+    public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
+        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
     }
 }

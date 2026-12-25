@@ -355,7 +355,8 @@ extension TmuxTerminalSlot:
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate
+    TerminalSurfaceHoverLinkDelegate,
+    TerminalSurfaceClipboardConfirmationDelegate
 {
     public func terminalDidChangeTitle(_ newTitle: String) {
         // Keep tmux/custom sidebar name authoritative when non-empty; only backfill empty titles.
@@ -387,5 +388,9 @@ extension TmuxTerminalSlot:
 
     public func terminalDidUpdateHoverLink(_ url: String?) {
         onHoverLinkChange?(url)
+    }
+
+    public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
+        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
     }
 }

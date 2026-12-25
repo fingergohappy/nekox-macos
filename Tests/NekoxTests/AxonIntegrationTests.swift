@@ -1826,7 +1826,7 @@ final class AxonIntegrationTests: XCTestCase {
             windowId: "w-1",
             childPid: 1001
         )
-        let firstPane = projector.insertSpawnedWindowLocal(
+        let firstPane = try XCTUnwrap(projector.insertSpawnedWindowLocal(
             hostID: "mac",
             sessionID: "s-1",
             sessionName: "default",
@@ -1834,7 +1834,7 @@ final class AxonIntegrationTests: XCTestCase {
             cwd: "/tmp/project",
             spawned: firstSpawn,
             now: t0
-        )
+        ))
         XCTAssertEqual(firstPane.key, "mac:p-1")
         XCTAssertEqual(firstPane.session, "default")
         XCTAssertEqual(firstPane.windowIndex, 0)
@@ -1854,7 +1854,7 @@ final class AxonIntegrationTests: XCTestCase {
             windowId: "w-2",
             childPid: 1002
         )
-        let secondPane = projector.insertSpawnedWindowLocal(
+        let secondPane = try XCTUnwrap(projector.insertSpawnedWindowLocal(
             hostID: "mac",
             sessionID: "s-1",
             sessionName: nil,
@@ -1862,7 +1862,7 @@ final class AxonIntegrationTests: XCTestCase {
             cwd: "/tmp/logs",
             spawned: secondSpawn,
             now: t0
-        )
+        ))
         XCTAssertEqual(secondPane.session, "default")
         XCTAssertEqual(secondPane.windowIndex, 1)
         XCTAssertEqual(projector.sessionsByKey["mac:default"]?.windowCount, 2)
@@ -1889,7 +1889,7 @@ final class AxonIntegrationTests: XCTestCase {
             windows: [],
             panes: [authoritative]
         ), now: t0)
-        let returned = projector.insertSpawnedWindowLocal(
+        let returned = try XCTUnwrap(projector.insertSpawnedWindowLocal(
             hostID: "mac",
             sessionID: "s-1",
             sessionName: "default",
@@ -1897,7 +1897,7 @@ final class AxonIntegrationTests: XCTestCase {
             cwd: "/tmp/other",
             spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-3", sessionId: "s-1", windowId: "w-3"),
             now: t0
-        )
+        ))
         XCTAssertEqual(returned.displayName, "ws-lead")
         XCTAssertEqual(returned.provider, .claude)
         XCTAssertEqual(returned.fgCommand, "claude")
@@ -3261,6 +3261,280 @@ final class AxonIntegrationTests: XCTestCase {
             XCTAssertLessThan(u, b, "unsubscribe must precede subscribe on pane switch")
         }
         XCTAssertEqual(conn1.maxConcurrentSends(), 1)
+    }
+
+    @MainActor
+    func testClipboardConfirmationAllowsOrCancelsMultiLinePasteAndDeniesOSC52() async throws {
+        // 1. All 4 terminal slot types must conform to TerminalSurfaceClipboardConfirmationDelegate.
+        func requireConformance<T: TerminalSurfaceClipboardConfirmationDelegate>(_: T.Type) {}
+        requireConformance(AxonTerminalSlot.self)
+        requireConformance(TmuxCCSlot.self)
+        requireConformance(TmuxTerminalSlot.self)
+        requireConformance(LocalTerminalSlot.self)
+
+        // 2. Bilingual prompt and preview truncation.
+        let prevLang = L10n.shared.language
+        defer {
+            L10n.shared.language = prevLang
+            NekoxClipboardConfirmation.pastePresenterForTesting = nil
+        }
+        L10n.shared.language = .zhHans
+        let zhPrompt = NekoxClipboardConfirmation.localizedPastePrompt(for: "line1\nline2")
+        XCTAssertTrue(zhPrompt.title.contains("粘贴"))
+        XCTAssertEqual(zhPrompt.pasteButtonTitle, "粘贴")
+        XCTAssertEqual(zhPrompt.cancelButtonTitle, "取消")
+        XCTAssertEqual(zhPrompt.preview, "line1\nline2")
+        let zhTruncated = NekoxClipboardConfirmation.formattedPreview(String(repeating: "a", count: 25), maxChars: 10)
+        XCTAssertTrue(zhTruncated.hasPrefix("aaaaaaaaaa"))
+        XCTAssertTrue(zhTruncated.contains("15"))
+        XCTAssertTrue(zhTruncated.contains("省略"))
+
+        L10n.shared.language = .en
+        let enPrompt = NekoxClipboardConfirmation.localizedPastePrompt(for: "line1\nline2")
+        XCTAssertTrue(enPrompt.title.contains("Paste"))
+        XCTAssertEqual(enPrompt.pasteButtonTitle, "Paste")
+        XCTAssertEqual(enPrompt.cancelButtonTitle, "Cancel")
+        let enTruncated = NekoxClipboardConfirmation.formattedPreview(String(repeating: "b", count: 25), maxChars: 10)
+        XCTAssertTrue(enTruncated.hasPrefix("bbbbbbbbbb"))
+        XCTAssertTrue(enTruncated.contains("15"))
+        XCTAssertTrue(enTruncated.contains("omitted"))
+
+        // 3. Drive real AxonTerminalSlot paste confirmation without touching system clipboard.
+        final class RecordingTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var sentFrames: [AxonTermFrame] = []
+            private var incomingQueue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+
+            func enqueue(_ frame: AxonTermFrame) {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if let w = waiter {
+                        waiter = nil
+                        return w
+                    }
+                    incomingQueue.append(frame)
+                    return nil
+                }
+                pending?.resume(returning: frame)
+            }
+
+            func inputBytes() -> Data {
+                lock.withLock {
+                    var out = Data()
+                    for f in sentFrames {
+                        if case let .input(d) = f.payload { out.append(d) }
+                    }
+                    return out
+                }
+            }
+
+            func clearSent() {
+                lock.withLock { sentFrames.removeAll() }
+            }
+
+            func sent() -> [AxonTermFrame] {
+                lock.withLock { sentFrames }
+            }
+
+            func connect() async throws {}
+            func send(_ frame: AxonTermFrame) async throws {
+                lock.withLock { sentFrames.append(frame) }
+            }
+            func receive() async throws -> AxonTermFrame {
+                if let next = lock.withLock({ incomingQueue.isEmpty ? nil : incomingQueue.removeFirst() }) {
+                    return next
+                }
+                return try await withCheckedThrowingContinuation { cont in
+                    lock.withLock { waiter = cont }
+                }
+            }
+            func close() {
+                let pending = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    let w = waiter
+                    waiter = nil
+                    return w
+                }
+                pending?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        let recording = RecordingTransport()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let item = makeTestAxonItem(hostID: "alpha", paneID: "p-1", windowID: "w-1")
+        let slot = AxonTerminalSlot(
+            target: item,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
+            transportFactory: { _ in recording }
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = slot.terminalView
+        window.makeFirstResponder(slot.terminalView)
+        slot.setVisible(true)
+        defer {
+            slot.setVisible(false)
+            window.contentView = nil
+            slot.terminate()
+        }
+
+        try slot.start()
+        var streamID: UInt32 = 0
+        for _ in 0 ..< 100 {
+            if let sub = recording.sent().first(where: {
+                if case .subscribe = $0.payload { return true }
+                return false
+            }) {
+                streamID = sub.streamID
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(streamID, 0)
+        recording.enqueue(AxonTermFrame(
+            streamID: streamID,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, leaseGranted: true, leaseGen: 1))
+        ))
+        for _ in 0 ..< 50 {
+            if slot.leaseMachine.canSendInteractive { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Wait for Ghostty VT ready using DA probe.
+        func syncDA() async throws {
+            let before = recording.inputBytes().count
+            recording.enqueue(AxonTermFrame(streamID: streamID, payload: .output(Data("\u{1B}[c".utf8))))
+            for _ in 0 ..< 150 {
+                let bytes = recording.inputBytes()
+                if bytes.count > before, bytes.subdata(in: before ..< bytes.count).range(of: Data("\u{1B}[?".utf8)) != nil {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("timed out waiting for Ghostty DA reply")
+        }
+
+        try await syncDA()
+        var promptedContents: [String] = []
+        var nextAllow = true
+        NekoxClipboardConfirmation.pastePresenterForTesting = { contents, _, completion in
+            promptedContents.append(contents)
+            completion(nextAllow)
+        }
+
+        // Multi-line paste allowed -> sends CR-converted text.
+        recording.clearSent()
+        nextAllow = true
+        XCTAssertTrue(slot.terminalView.pasteWithProtection(text: "echo 1\necho 2\n"))
+        for _ in 0 ..< 100 {
+            if recording.inputBytes() == Data("echo 1\recho 2\r".utf8) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(promptedContents, ["echo 1\necho 2\n"])
+        XCTAssertEqual(recording.inputBytes(), Data("echo 1\recho 2\r".utf8))
+
+        // Multi-line paste denied -> sends 0 bytes.
+        recording.clearSent()
+        promptedContents.removeAll()
+        nextAllow = false
+        XCTAssertTrue(slot.terminalView.pasteWithProtection(text: "echo 1\necho 2\n"))
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(promptedContents, ["echo 1\necho 2\n"])
+        XCTAssertEqual(recording.inputBytes(), Data())
+
+        // Safe single-line paste bypasses confirmation.
+        recording.clearSent()
+        promptedContents.removeAll()
+        XCTAssertTrue(slot.terminalView.pasteWithProtection(text: "echo ok"))
+        for _ in 0 ..< 100 {
+            if recording.inputBytes() == Data("echo ok".utf8) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(promptedContents.isEmpty)
+        XCTAssertEqual(recording.inputBytes(), Data("echo ok".utf8))
+
+        // OSC 52 read & write must NEVER invoke paste presenter and read must return no clipboard payload.
+        recording.clearSent()
+        promptedContents.removeAll()
+        recording.enqueue(AxonTermFrame(streamID: streamID, payload: .output(Data("\u{1B}]52;c;?\u{07}\u{1B}]52;c;aGVsbG8=\u{07}".utf8))))
+        let beforeOSC = recording.inputBytes().count
+        try await syncDA()
+        XCTAssertTrue(promptedContents.isEmpty, "OSC 52 must never trigger paste confirmation dialog")
+        let oscSlice = recording.inputBytes().subdata(in: beforeOSC ..< recording.inputBytes().count)
+        let osc52PayloadCount: Int = {
+            let marker = Data("\u{1B}]52;c;".utf8)
+            guard let start = oscSlice.range(of: marker)?.upperBound else { return -1 }
+            let rest = oscSlice.subdata(in: start ..< oscSlice.count)
+            if let bel = rest.firstIndex(of: 0x07) { return bel }
+            if let st = rest.range(of: Data([0x1B, 0x5C]))?.lowerBound { return st }
+            return rest.count
+        }()
+        XCTAssertTrue(osc52PayloadCount <= 0, "OSC 52 read must remain denied (got payload length \(osc52PayloadCount))")
+    }
+
+    func testOptimisticSpawnSkipsInsertWhenPaneExitedArrivedFirst() throws {
+        var projector = AxonTopologyProjector()
+        let t0 = Date(timeIntervalSince1970: 5_000)
+        projector.replace(with: AxonTopologyResponse(
+            latestSeq: 1,
+            hosts: [AxonHostSummary(id: "mac", label: "mac", online: true, snapshotComplete: true)],
+            sessions: [AxonSessionSummary(hostId: "mac", sessionId: "s-1", name: "default", windowCount: 1)],
+            windows: [AxonWindowSummary(
+                hostId: "mac",
+                sessionId: "s-1",
+                windowId: "w-1",
+                windowIndex: 0,
+                windowName: "win1",
+                splitTree: AxonSplitTree(root: .leaf(paneId: "p-1"), focusedPaneId: "p-1"),
+                paneRects: [],
+                activePaneId: "p-1"
+            )],
+            panes: [AxonPaneSummary(
+                key: "mac:p-1",
+                paneId: "p-1",
+                session: "default",
+                windowId: "w-1",
+                windowIndex: 0,
+                windowName: "win1"
+            )]
+        ), now: t0)
+
+        let winEventJSON = """
+        {"seq":2,"type":"pane.exited","ts":"2026-12-24T00:00:00Z","payload":{"paneKey":"mac:p-fast","exitCode":0,"reason":"eof"}}
+        """
+        projector.apply(try JSONDecoder().decode(AxonEventEnvelope.self, from: Data(winEventJSON.utf8)), now: t0)
+        let insertedWin = projector.insertSpawnedWindowLocal(
+            hostID: "mac",
+            sessionID: "s-1",
+            sessionName: "default",
+            windowName: "fast",
+            cwd: "/tmp",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-fast", instanceId: "inst-fast", sessionId: "s-1", windowId: "w-fast"),
+            now: t0
+        )
+        XCTAssertNil(insertedWin)
+        XCTAssertNil(projector.panesByKey["mac:p-fast"], "already-exited window must not be reinserted")
+        XCTAssertNil(projector.windowsByKey["mac:w-fast"], "window summary for already-exited window must not be created")
+        XCTAssertEqual(projector.sessionsByKey["mac:default"]?.windowCount, 1)
+
+        let splitEventJSON = """
+        {"seq":3,"type":"pane.exited","ts":"2026-12-24T00:00:01Z","payload":{"paneKey":"mac:p-split-fast","exitCode":0,"reason":"eof"}}
+        """
+        projector.apply(try JSONDecoder().decode(AxonEventEnvelope.self, from: Data(splitEventJSON.utf8)), now: t0)
+        let insertedSplit = projector.insertSpawnedSplitLocal(
+            sourcePaneKey: "mac:p-1",
+            axis: .horizontal,
+            cwd: "/tmp",
+            spawned: AxonSpawnedPaneResponse(paneKey: "mac:p-split-fast", instanceId: "inst-sf", sessionId: "s-1", windowId: "w-1"),
+            now: t0
+        )
+        XCTAssertNil(insertedSplit)
+        XCTAssertNil(projector.panesByKey["mac:p-split-fast"], "already-exited split pane must not be reinserted")
+        XCTAssertEqual(projector.windowsByKey["mac:w-1"]?.splitTree.paneIDs, ["p-1"])
     }
 
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
