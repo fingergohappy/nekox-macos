@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import GhosttyTerminal
+import os
 
 /// Single off-MainActor FIFO outbound frame sender bound to one `AxonTermTransport`.
 /// Guarantees strict frame ordering across input, resize, pause, resume, subscribe, and unsubscribe
@@ -319,6 +320,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private static let paddingXPt = CGFloat(ThemePresets.terminalPaddingX * 2)
     private static let paddingYPt = CGFloat(ThemePresets.terminalPaddingY * 2)
     private var lastCellMetrics: (cellWidthPt: CGFloat, cellHeightPt: CGFloat)?
+    /// Grid Ghostty's parser really uses. It follows `reportedGrid` a few dozen milliseconds later.
+    private var appliedGrid: (columns: Int, rows: Int)?
+    /// Output held back until the parser has the grid it was made for. Nil when nothing is held.
+    private var heldOutput: [Data]?
+    private var heldOutputTimeout: Task<Void, Never>?
+    private static let heldOutputLimit: Duration = .milliseconds(400)
     private var outputSequence: UInt64 = 0
     private var lastOutputAt: ContinuousClock.Instant?
     private var isSyncingSplitViewport = false
@@ -339,6 +346,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var connectionEpoch: UInt64 = 0
     private var resizeDebounceTask: Task<Void, Never>?
     private var gridCheckTask: Task<Void, Never>?
+    private static let gridLog = Logger(subsystem: "Nekox", category: "grid")
     /// Focus arrived before the server size was known. The next snapshot settles it once.
     private var reclaimOnNextSnapshot = false
     private var switchEpoch: UInt64 = 0
@@ -738,6 +746,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 let rows = min(rawRows, Int(AxonTermFrame.maxRows))
                 Task { @MainActor [weak self] in
                     guard let self, !self.didTerminate else { return }
+                    self.appliedGrid = (rawCols, rawRows)
+                    self.flushHeldOutputIfReady()
                     self.updateCellMetrics(from: viewport)
                     // This callback can arrive after the view has changed size again. Never trust its grid
                     // when the container tells us the current one.
@@ -1055,6 +1065,24 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         syncViewportToServerIfNeeded(immediate: false)
     }
 
+    private func flushHeldOutputIfReady() {
+        // Without a window there is no surface that could apply a grid.
+        if terminalView.window != nil, let reportedGrid {
+            guard let appliedGrid, appliedGrid == reportedGrid else { return }
+        }
+        flushHeldOutput()
+    }
+
+    private func flushHeldOutput() {
+        heldOutputTimeout?.cancel()
+        heldOutputTimeout = nil
+        guard let held = heldOutput else { return }
+        heldOutput = nil
+        for bytes in held {
+            memorySession?.receive(bytes)
+        }
+    }
+
     /// Logs the settled sizes, so a garbled screen can be traced to a grid mismatch.
     private func checkGridAfterSnapshot() {
         gridCheckTask?.cancel()
@@ -1064,10 +1092,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                   let server = self.serverViewportSize, let grid = self.reportedGrid
             else { return }
             let bounds = self.viewportContainerView.bounds.size
-            NSLog("Nekox axon grid %@ (%@): grid %dx%d server %dx%d canvas %dx%d bounds %.1fx%.1f",
-                  grid == server ? "ok" : "MISMATCH", self.target.key,
-                  grid.columns, grid.rows, server.columns, server.rows,
-                  self.lastViewportSize.columns, self.lastViewportSize.rows, bounds.width, bounds.height)
+            let applied = self.appliedGrid ?? (0, 0)
+            let state = grid == server && applied == server ? "ok" : "MISMATCH"
+            // NSLog text is redacted in the system log, so mark this as public.
+            Self.gridLog.notice("""
+            axon grid \(state, privacy: .public) \(self.target.key, privacy: .public): \
+            server \(server.columns)x\(server.rows) grid \(grid.columns)x\(grid.rows) \
+            applied \(applied.columns)x\(applied.rows) \
+            canvas \(self.lastViewportSize.columns)x\(self.lastViewportSize.rows) \
+            bounds \(Double(bounds.width))x\(Double(bounds.height))
+            """)
         }
     }
 
@@ -1174,6 +1208,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
+    var visibleTextForTesting: String? {
+        memorySession?.readViewportText()
+    }
+
     func updateViewportSizeForTesting(columns: Int, rows: Int) {
         lastViewportSize = (columns, rows)
     }
@@ -1226,13 +1264,27 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 reclaimOnNextSnapshot = false
                 reclaimViewportSizeIfNeeded()
             }
-            memorySession?.receive(rawBytes)
+            // A snapshot repaints everything, so it replaces whatever is still held.
+            heldOutput = [rawBytes]
+            flushHeldOutputIfReady()
+            if heldOutput != nil {
+                heldOutputTimeout?.cancel()
+                heldOutputTimeout = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: Self.heldOutputLimit)
+                    guard !Task.isCancelled else { return }
+                    self?.flushHeldOutput()
+                }
+            }
             setLoading(false)
             return (.continue, true)
         case let .output(bytes):
             outputSequence &+= 1
             lastOutputAt = .now
-            memorySession?.receive(bytes)
+            if heldOutput != nil {
+                heldOutput?.append(bytes)
+            } else {
+                memorySession?.receive(bytes)
+            }
             if isLoading {
                 setLoading(false)
             }

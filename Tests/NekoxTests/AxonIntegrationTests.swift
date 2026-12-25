@@ -4986,6 +4986,78 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertLessThan(seen, 24 * 2 + 4, "sizes must settle, not ping-pong")
     }
 
+    // Ghostty applies a new grid size a little later than it reports it. A snapshot written before that
+    // lands in the old grid and garbles the screen, for example after zooming the window.
+    @MainActor
+    func testAxonScreenTextIsIntactAfterWindowZoom() async throws {
+        let transport = SizingTransport()
+        let slot = AxonTerminalSlot(
+            target: makeTestAxonItem(hostID: "alpha", paneID: "p-zoom", windowID: "w-zoom"),
+            controller: TerminalController(configuration: ThemePresets.baseGhosttyConfiguration),
+            endpoint: .unixSocket(path: "/tmp/unused-zoom.sock"),
+            transportFactory: { _ in transport }
+        )
+        let container = try XCTUnwrap(slot.nsView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer {
+            slot.terminate()
+            window.contentView = nil
+            window.close()
+        }
+        try slot.start()
+        slot.setVisible(true)
+        var streamID: UInt32?
+        for _ in 0 ..< 100 where streamID == nil {
+            streamID = transport.subscribedStreamID()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let id = try XCTUnwrap(streamID)
+        transport.deliver(sizingLease(), streamID: id)
+
+        func rows(_ size: [UInt16]) -> [String] {
+            (0 ..< Int(size[1])).map { row in
+                let label = "r\(row)-"
+                return label + String(repeating: "x", count: Int(size[0]) - label.count - 1) + "|"
+            }
+        }
+        // Full screen content, as axon sends it, then a program that redraws one line in place.
+        func paint(_ size: [UInt16]) {
+            let raw = "\u{1B}[m\u{1B}[H\u{1B}[J" + rows(size).joined(separator: "\r\n")
+            transport.deliver(.hydrateSnapshot(cursorX: 0, cursorY: 0, cols: size[0], rows: size[1], rawBytes: Data(raw.utf8)), streamID: id)
+            transport.deliver(.output(Data("\u{1B}[\(size[1]);1Hlast".utf8)), streamID: id)
+        }
+        paint([80, 24])
+        var server: [UInt16] = [80, 24]
+        var seen = 0
+        for (step, size) in [(700, 500), (1500, 900), (640, 420), (1320, 860), (900, 900), (1500, 500)].enumerated() {
+            window.setContentSize(NSSize(width: size.0, height: size.1))
+            container.layoutSubtreeIfNeeded()
+            if step == 0 { slot.focus(in: window) }
+            var quiet = 0
+            while quiet < 25 {
+                try await Task.sleep(for: .milliseconds(10))
+                let all = transport.resizes()
+                quiet += 1
+                if all.count > seen {
+                    seen = all.count
+                    quiet = 0
+                    if let last = all.last, last != server {
+                        server = last
+                        paint(server)
+                    }
+                }
+            }
+            var expected = rows(server)
+            expected[expected.count - 1] = "last" + expected[expected.count - 1].dropFirst(4)
+            let actual = try XCTUnwrap(slot.visibleTextForTesting).components(separatedBy: "\n")
+            let wrong = zip(expected, actual).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
+            XCTAssertEqual(actual.count, expected.count, "step \(step) server \(server)")
+            XCTAssertTrue(wrong.isEmpty, "step \(step) server \(server): \(wrong.count) wrong rows, first \(wrong.first ?? -1): \(actual[wrong.first ?? 0].prefix(60))")
+        }
+    }
+
     @MainActor
     func testAxonAttachmentsReadImagesAndFilesFromPasteboard() throws {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("nekox-test-\(UUID().uuidString)"))
