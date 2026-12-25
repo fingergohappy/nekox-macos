@@ -33,12 +33,6 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let iconImage = NSImage(contentsOf: iconURL)
-        {
-            NSApp.applicationIconImage = iconImage
-        }
-
         let config: NekoxConfig
         let configLoadError: String?
         do {
