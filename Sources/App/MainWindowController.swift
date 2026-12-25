@@ -402,6 +402,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         appState.onDispatchesUpdated = { [weak self] _ in
             guard let self else { return }
+            self.sidebarNav.sync(with: self.appState.projection)
             self.syncActiveOverlayData()
             self.refreshSidebar()
         }
@@ -2491,6 +2492,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
              let .unreadItem(p),
              let .treeItem(p, _, _),
              let .statusItem(p):
+            guard !p.isClosed else { return }
             presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: p.item))))
         case let .session(session):
             guard let host = appState.resolveHostConfig(hostID: session.hostID) else { return }
@@ -2550,7 +2552,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 kind: .newWindow(
                     host: host,
                     sessionName: p.item.pane.session,
-                    cwd: p.item.pane.cwd,
+                    cwd: p.item.pane.cwd.isEmpty ? "~" : p.item.pane.cwd,
                     isAxon: p.item.isAxonBacked
                 )
             )))
@@ -3111,7 +3113,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                      let .unreadItem(p),
                      let .treeItem(p, _, _),
                      let .statusItem(p):
-                    markItemReadFromSidebar(p.item)
+                    if !p.isClosed { markItemReadFromSidebar(p.item) }
                 }
             }
         case .sidebarLeft:

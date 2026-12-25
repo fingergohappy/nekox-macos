@@ -116,7 +116,8 @@ public struct ChildHistory: Sendable, Equatable {
                 sender: pair[0],
                 child: pair[1],
                 latest: group.max { $0.createdAt < $1.createdAt } ?? group[0],
-                updated: group.compactMap { Self.date($0.updatedAt) }.max() ?? now,
+                // Without a readable time it counts as long over, rather than as new on every update.
+                updated: group.compactMap { Self.date($0.updatedAt) ?? Self.date($0.createdAt) }.max() ?? .distantPast,
                 isActive: group.contains(where: \.isActive)
             )
         }
@@ -124,10 +125,14 @@ public struct ChildHistory: Sendable, Equatable {
             let (sender, child) = (group.sender, group.child)
             let sentAt = Self.date(group.latest.createdAt) ?? group.updated
             let finished = group.isActive ? nil : group.updated
+            if next[child]?.parent != sender || next[child]?.dispatchedAt == nil {
+                if let finished, now.timeIntervalSince(finished) > Self.lifetime { continue }
+            }
             if next[child]?.parent != sender {
                 // Reporting back to an agent you work for doesn't make it work for you.
                 guard sender != child, live[sender] != nil, !isBelow(sender, child) else { continue }
-                if let known = next[child]?.dispatchedAt, known >= sentAt, live[next[child]?.parent ?? ""] != nil { continue }
+                if let current = next[child], let known = current.dispatchedAt, known >= sentAt,
+                   live[current.parent] != nil || !isOnline(current.parent) { continue }
                 if let target = live[child], !target.provider.isAgent { continue }
                 let isGone = live[child] == nil && isOnline(child)
                 let ended = finished ?? (isGone ? group.updated : nil)
@@ -152,8 +157,8 @@ public struct ChildHistory: Sendable, Equatable {
             next[child] = record
             guard let ended = record.endedAt, now.timeIntervalSince(ended) > Self.lifetime else { continue }
             if let item, let opener = openers[child] {
-                // Whoever opened it keeps it.
-                if opener != record.parent { next[child] = Self.record(parent: opener, child: child, item: item) }
+                // Whoever opened it keeps it, without the old task.
+                next[child] = Self.record(parent: opener, child: child, item: item)
             } else {
                 next[child] = nil
             }

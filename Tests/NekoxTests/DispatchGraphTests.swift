@@ -338,6 +338,7 @@ final class DispatchGraphTests: XCTestCase {
         // Whoever dispatched has it, in one place, and folds it. Focusing it then selects the lead.
         nav.selectItem(key: "mac:peer")
         XCTAssertEqual(rows(), ["mac:lead"])
+        XCTAssertEqual(nav.selectedItem?.key, "mac:lead", "the selection goes with the folded row")
         nav.selectItem(key: "mac:peer")
         XCTAssertEqual(nav.selectedItem?.key, "mac:lead")
         nav.handleToggleChildren(appState: state)
@@ -389,6 +390,8 @@ final class DispatchGraphTests: XCTestCase {
         // There is no window behind it to open or change.
         XCTAssertEqual(nav.selectRow(id: "item:closed:linux:review"), .stateChanged)
         XCTAssertNil(nav.selectedItem)
+        XCTAssertEqual(nav.handleHideOrUnhide(appState: state, persist: false), .none)
+        XCTAssertEqual(state.hiddenStore.count, 0)
         XCTAssertEqual(nav.handleEnter(appState: state), .none)
         XCTAssertEqual(nav.handleRightArrow(appState: state), .none)
 
@@ -419,6 +422,109 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertFalse(history.update(
             items: [lead, shell, peer], openers: ["mac:peer": "mac:build"], edges: [], isOnline: { _ in true }, now: tomorrow
         ), "a title alone is not worth a write")
+    }
+
+    func testAFoldedWindowIsNeverOutOfReach() throws {
+        let local = HostConfig(id: "local", label: "mini", local: true)
+        let linux = HostConfig(id: "linux", label: "linux")
+        let state = AppState(config: NekoxConfig(hosts: [local, linux], showBareShells: true), hiddenStore: HiddenStore())
+        let nav = SidebarNavigationModel()
+        let lead = makePane(key: "mini:lead", hostID: "mini", paneID: "lead", name: "lead", state: .running)
+        var peer = makePane(key: "linux:peer", hostID: "linux", paneID: "peer", name: "peer", state: .running)
+        var opened = makePane(key: "linux:opened", hostID: "linux", paneID: "opened", name: "opened", state: .running, parentPaneKey: "mini:lead")
+        let shell = makePane(key: "linux:build", hostID: "linux", paneID: "build", name: "build", provider: .shell, parentPaneKey: "mini:lead")
+        func show(_ leads: [AgentItem]) {
+            state.applyAxonUpdate(snapshots: [
+                HostSnapshot(host: HostConfig(id: "mini", label: "mini"), online: true, items: leads),
+                HostSnapshot(host: linux, online: true, items: [peer, opened, shell]),
+            ], windows: [:])
+        }
+        func rows() -> Set<String> {
+            nav.sync(with: state.projection)
+            return Set(nav.rows.compactMap(\.agentItem?.key))
+        }
+        // The rows built while the snapshots change already know who works for whom.
+        state.onSnapshotsUpdated = { _ in nav.sync(with: state.projection) }
+        state.applyAxonDispatches([AxonDispatchEdge(
+            dispatchId: "1", senderPaneKey: lead.key, targetPaneKey: peer.key, status: "delivered", createdAt: Date().ISO8601Format()
+        )])
+        show([lead])
+        XCTAssertEqual(nav.rows.compactMap(\.agentItem?.key), [lead.key])
+
+        // Tab goes to a folded window that waits, and unfolds it, also from a collapsed session.
+        peer.state = .waiting
+        show([lead])
+        state.hiddenStore.setSessionCollapsed("local:axon:work", collapsed: true)
+        XCTAssertEqual(rows(), [])
+        guard case let .preview(item) = nav.handleJumpNextAttention(appState: state, persist: false) else { return XCTFail("nothing to jump to") }
+        XCTAssertEqual(item.key, peer.key)
+        XCTAssertEqual(nav.selectedItem?.key, peer.key)
+        nav.handleToggleChildren(appState: state, key: lead.key)
+
+        // A waiting child an agent opened is in both lists of what needs attention.
+        opened.state = .waiting
+        show([lead])
+        for filter in [SidebarFilter.waiting, .attention] {
+            state.filter = filter
+            XCTAssertEqual(rows(), [peer.key, opened.key], "\(filter)")
+        }
+        state.filter = .all
+        XCTAssertEqual(rows(), [lead.key])
+
+        // Without the lead's row there is nothing to unfold them from. The shell it opened stays out.
+        state.hiddenStore.addRule(.host, value: "local")
+        XCTAssertEqual(rows(), [peer.key, opened.key])
+        state.hiddenStore.removeRule(.host, value: "local")
+        show([])
+        XCTAssertEqual(rows(), [peer.key, opened.key])
+    }
+
+    func testChildHistoryKeepsParentsAndDropsOldTasks() {
+        let a = makePane(key: "mac:a", paneID: "a", name: "a", state: .running)
+        let b = makePane(key: "linux:b", hostID: "linux", paneID: "b", name: "b", state: .running)
+        let worker = makePane(key: "mac:w", paneID: "w", name: "w", state: .idle)
+        let start = Date(timeIntervalSince1970: 1_798_000_000)
+        func edge(_ from: String, _ minutes: Double, done: Bool = false) -> AxonDispatchEdge {
+            let time = start.addingTimeInterval(minutes * 60).ISO8601Format()
+            return AxonDispatchEdge(
+                dispatchId: from, senderPaneKey: from, targetPaneKey: "mac:w", headline: "task", status: "delivered",
+                watchClosed: done, createdAt: time, updatedAt: time
+            )
+        }
+        var history = ChildHistory()
+        func update(_ items: [AgentItem], _ edges: [AxonDispatchEdge], opener: String? = nil, offline: String = "-", hours: Double = 1) -> Bool {
+            history.update(
+                items: items, openers: opener.map { ["mac:w": $0] } ?? [:], edges: edges,
+                isOnline: { !$0.hasPrefix(offline) }, now: start.addingTimeInterval(hours * 3600)
+            )
+        }
+
+        // An older sender doesn't get the window back just because the current one's host is offline.
+        let edges = [edge("mac:a", 1), edge("linux:b", 2)]
+        XCTAssertTrue(update([a, b, worker], edges))
+        XCTAssertEqual(history.records["mac:w"]?.parent, "linux:b")
+        XCTAssertFalse(update([a, worker], edges, offline: "linux"))
+        XCTAssertEqual(history.records["mac:w"]?.parent, "linux:b")
+        XCTAssertTrue(update([a, worker], edges))
+        XCTAssertEqual(history.records["mac:w"]?.parent, "mac:a", "really closed")
+
+        // Axon keeps a finished dispatch while the window is open. After a day the mark goes, and stays away.
+        history = ChildHistory()
+        let done = [edge("mac:a", 1, done: true)]
+        XCTAssertTrue(update([a, worker], done, opener: "mac:a"))
+        XCTAssertNotNil(history.records["mac:w"]?.finishedAt)
+        XCTAssertTrue(update([a, worker], done, opener: "mac:a", hours: 25))
+        XCTAssertEqual(history.records["mac:w"]?.parent, "mac:a")
+        XCTAssertNil(history.records["mac:w"]?.finishedAt)
+        XCTAssertFalse(update([a, worker], done, opener: "mac:a", hours: 26))
+
+        // A time that can't be read must not count as new each time.
+        var broken = done[0]
+        broken.createdAt = ""
+        broken.updatedAt = ""
+        history = ChildHistory()
+        XCTAssertFalse(update([a, worker], [broken]))
+        XCTAssertTrue(history.records.isEmpty)
     }
 
     func testExpandedParentsInACycleStayListed() {

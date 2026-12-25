@@ -82,6 +82,7 @@ public final class SidebarNavigationModel {
 
     public func sync(with projection: SidebarProjection) {
         let previousIndex = selectedIndex
+        let previousKey = selectedItem?.key
         let nextRows = Self.flatten(projection: projection)
         rows = nextRows
         parentKeys = projection.parentKeys
@@ -93,6 +94,11 @@ public final class SidebarNavigationModel {
         }
         guard !nextRows.isEmpty else {
             selectedRowID = nil
+            return
+        }
+        // Folded or moved to another section: stay with it.
+        if let previousKey, let row = firstRow(forKey: previousKey) {
+            selectedRowID = row.id
             return
         }
         if let prev = previousIndex {
@@ -457,6 +463,12 @@ public final class SidebarNavigationModel {
             }
         }
 
+        // Folded below the agent they work for.
+        let foldedKeys = Set(projection.unreadItems.map(\.item.key)).subtracting(seenKeys)
+        for p in projection.unreadItems where foldedKeys.contains(p.item.key) {
+            candidates.append(("item:\(p.id)", p.item, nil, nil))
+        }
+
         guard !candidates.isEmpty else { return .none }
 
         let targetIdx: Int
@@ -473,6 +485,10 @@ public final class SidebarNavigationModel {
         }
 
         let target = candidates[targetIdx]
+        if foldedKeys.contains(target.item.key) {
+            selectItem(key: target.item.key, appState: appState, persist: persist)
+            return .preview(target.item)
+        }
         var expanded = false
         if let hostID = target.expandHostID {
             appState.hiddenStore.setHostCollapsed(hostID, collapsed: false)
@@ -523,7 +539,7 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func handleHideOrUnhide(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
-        guard let row = selectedRow else { return .none }
+        guard let row = selectedRow, row.projectedItem?.isClosed != true else { return .none }
         if appState.peekHidden {
             switch row {
             case let .pinnedItem(p),
@@ -617,16 +633,28 @@ public final class SidebarNavigationModel {
         return .stateChanged
     }
 
-    /// Selects an item by key (auto-expanding any collapsed host/session parent if needed).
+    /// Selects an item by key (auto-expanding any collapsed host/session and the agents it works for if needed).
     @discardableResult
     public func selectItem(key: String, appState: AppState, persist: Bool = false) -> AgentItem? {
         guard let found = appState.projection.allItems.first(where: { $0.key == key }) else {
             return nil
         }
-        let hostID = appState.canonicalHostID(for: found.pane.hostID)
-        let sessionID = found.isAxonBacked
-            ? "\(hostID):axon:\(found.pane.session)"
-            : "\(hostID):\(found.pane.session)"
+        sync(with: appState.projection)
+        // Its row is in the session of the top agent it works for.
+        var home = found
+        if !rows.contains(where: { $0.agentItem?.key == key }), appState.expandParents(of: key, persist: persist) {
+            sync(with: appState.projection)
+        }
+        var seen: Set<String> = [key]
+        while let up = parentKeys[home.key], seen.insert(up).inserted,
+              let parent = appState.projection.allItems.first(where: { $0.key == up })
+        {
+            home = parent
+        }
+        let hostID = appState.canonicalHostID(for: home.pane.hostID)
+        let sessionID = home.isAxonBacked
+            ? "\(hostID):axon:\(home.pane.session)"
+            : "\(hostID):\(home.pane.session)"
         var expanded = false
         if appState.hiddenStore.isHostCollapsed(hostID) {
             appState.hiddenStore.setHostCollapsed(hostID, collapsed: false)

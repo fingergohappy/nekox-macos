@@ -28,7 +28,7 @@ public struct HiddenQuickAddContext: Sendable, Equatable {
              let .treeItem(p, _, _),
              let .statusItem(p):
             return HiddenQuickAddContext(
-                paneKey: p.item.key,
+                paneKey: p.isClosed ? nil : p.item.key,
                 hostSession: "\(p.item.pane.hostID):\(p.item.pane.session)",
                 hostID: p.item.pane.hostID,
                 provider: p.item.provider

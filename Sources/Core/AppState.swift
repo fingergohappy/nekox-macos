@@ -295,8 +295,9 @@ public final class AppState {
         }
         axonSnapshots = nextAxon
         axonWindowsByKey = windows
-        rebuildMergedSnapshots()
+        // First, because the sidebar is rebuilt from both as soon as the snapshots change.
         updateChildHistory()
+        rebuildMergedSnapshots()
     }
 
     private func updateChildHistory() {
@@ -329,6 +330,23 @@ public final class AppState {
             childHistory.expanded.insert(key)
         }
         childHistory.save()
+        return true
+    }
+
+    /// Lists `key` below the agents it works for, so that it has a row. Returns true if any was folded.
+    @discardableResult
+    public func expandParents(of key: String, persist: Bool = true) -> Bool {
+        let parents = projection.parentKeys
+        var expanded = childHistory.expanded
+        var seen: Set<String> = [key]
+        var current = key
+        while let up = parents[current], seen.insert(up).inserted {
+            expanded.insert(up)
+            current = up
+        }
+        guard expanded != childHistory.expanded else { return false }
+        childHistory.expanded = expanded
+        if persist { childHistory.save() }
         return true
     }
 
@@ -730,6 +748,26 @@ public final class AppState {
         let closedChildren = closedChildren()
         let childSummaries = Self.buildChildSummaries(from: allItems, parents: parentKeys, closed: closedChildren)
 
+        // Whether an item can have a row at all, whatever its state. Its children are only folded if so.
+        func canHaveRow(_ item: AgentItem) -> Bool {
+            let hostID = canonicalHostID(for: item.pane.hostID)
+            return (item.provider.isAgent || showBareShells || filter == .shells)
+                && backendFilter.matches(item)
+                && (hostFilter.isEmpty || hostID == hostFilter)
+                && (peekHidden || !(hiddenStore.isItemHidden(item).hidden || hiddenStore.isHostHidden(hostID)))
+        }
+        let parentsWithRow = Set(allItems.filter(canHaveRow).map(\.key))
+        func isOrphan(_ item: AgentItem) -> Bool {
+            guard item.provider.isAgent else { return false }
+            var seen: Set<String> = [item.key]
+            var current = item.key
+            while let up = parentKeys[current], seen.insert(up).inserted {
+                if parentsWithRow.contains(up) { return false }
+                current = up
+            }
+            return true
+        }
+
         var decorated: [(item: AgentItem, hiddenReason: HiddenRuleKind?)] = []
         decorated.reserveCapacity(allItems.count)
         var hiddenItemCount = 0
@@ -752,13 +790,15 @@ public final class AppState {
             if isHidden && !peekHidden {
                 continue
             }
-            let isFoldedChild = item.isSpawnedChildAgent && !showChildAgents && !peekHidden
+            // Nothing to unfold it from, so it stays. The attention lists have their own rule below.
+            let keepsRow = ![.waiting, .unread, .attention].contains(filter) && isOrphan(item)
+            let isFoldedChild = item.isSpawnedChildAgent && !showChildAgents && !peekHidden && !keepsRow
             if isFoldedChild && !isHidden {
                 hiddenChildCount += 1
             }
             if isFoldedChild {
                 // Always surface spawned children waiting for user confirmation in the Confirm tab.
-                let surfaceForConfirmation = (filter == .waiting && item.isWaitingForConfirmation)
+                let surfaceForConfirmation = [.waiting, .attention].contains(filter) && item.isWaitingForConfirmation
                 if !surfaceForConfirmation {
                     continue
                 }
@@ -848,7 +888,7 @@ public final class AppState {
 
         // From here on, a child listed under its parent no longer has a row of its own.
         let nested: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
-            of: decorated.map(\.item),
+            of: decorated.map(\.item).filter { parentsWithRow.contains($0.key) },
             candidates: allItems.filter { peekHidden || !hiddenStore.isItemHidden($0).hidden },
             parents: parentKeys,
             expanded: expandedParentKeys
@@ -863,7 +903,7 @@ public final class AppState {
                 var seen: Set<String> = [key]
                 var current = key
                 while let up = parentKeys[current], seen.insert(up).inserted {
-                    if listedKeys.contains(up) {
+                    if listedKeys.contains(up), parentsWithRow.contains(up) {
                         foldedKeys.insert(key)
                         break
                     }
