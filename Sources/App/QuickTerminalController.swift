@@ -107,7 +107,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         let height = (screen.height * heightRatio).rounded()
         let width = min(area?.frame.width ?? screen.width, screen.width)
         var x = (screen.midX - width / 2).rounded()
-        if let area, area.isVisible, screen.intersects(area.frame) {
+        if let area, area.isVisible, (screen.minX ..< screen.maxX).contains(area.frame.midX) {
             x = min(max(area.frame.minX, screen.minX), screen.maxX - width)
         }
         return NSRect(x: x, y: screen.maxY - height, width: width, height: height)

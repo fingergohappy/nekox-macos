@@ -169,6 +169,7 @@ final class QuickTerminalTests: XCTestCase {
         XCTAssertEqual(frame(right), NSRect(x: 260, y: 557, width: 1660, height: 493), "leaves the sidebar free")
         XCTAssertEqual(frame(right, visible: false).minX, 130, "centred over another app")
         XCTAssertEqual(frame(right.offsetBy(dx: 1920, dy: 0)).minX, 130, "the main window is on another screen")
+        XCTAssertEqual(frame(right.offsetBy(dx: 1650, dy: 0)).minX, 130, "only its edge is on this screen")
         XCTAssertEqual(frame(NSRect(x: 1500, y: 100, width: 800, height: 600)).maxX, 1920, "stays on the screen")
         XCTAssertEqual(frame(NSRect(x: -100, y: 0, width: 2500, height: 1000)).width, 1920)
         XCTAssertEqual(frame(nil).width, 1920)
