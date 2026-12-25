@@ -272,10 +272,10 @@ public struct SidebarView: View {
                 && (!appState.hiddenState(of: $0).hidden || appState.peekHidden)
         }
         let visibleScoped = baseScoped.filter {
-            !$0.isSpawnedChildAgent || appState.showChildAgents || appState.peekHidden
+            !$0.isChild(in: projection.parentKeys) || appState.showChildAgents || appState.peekHidden
         }
         let countedAgents = baseScoped.filter {
-            !$0.isSpawnedChildAgent || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
+            !$0.isChild(in: projection.parentKeys) || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
         }
         let totalTabCount = countedAgents.count
         // Always include waiting spawned children so approvals are never missed.
@@ -285,7 +285,7 @@ public struct SidebarView: View {
         let workingTabCount = countedAgents.filter { $0.state == .running }.count
         let idleTabCount = countedAgents.filter { SidebarFilter.idle.matches($0) }.count
         let hasWaitingFoldedChild = baseScoped.contains {
-            $0.isSpawnedChildAgent && !appState.showChildAgents && $0.isWaitingForConfirmation
+            $0.isChild(in: projection.parentKeys) && !appState.showChildAgents && $0.isWaitingForConfirmation
         }
         let backendScopedItems = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
@@ -300,7 +300,7 @@ public struct SidebarView: View {
         let queueCount = projection.allItems.filter {
             $0.needsAttention
                 && !appState.hiddenState(of: $0).hidden
-                && (!$0.isSpawnedChildAgent || appState.showChildAgents || $0.isWaitingForConfirmation)
+                && (!$0.isChild(in: projection.parentKeys) || appState.showChildAgents || $0.isWaitingForConfirmation)
         }.count
 
         VStack(spacing: 0) {

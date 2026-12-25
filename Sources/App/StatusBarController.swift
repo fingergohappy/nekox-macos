@@ -257,7 +257,7 @@ public final class StatusBarController: NSObject {
             // Always surface waiting confirmations even for folded spawned child agents.
             if item.isWaitingForConfirmation {
                 waiting.append(entry)
-            } else if hideChildAgents && item.isSpawnedChildAgent {
+            } else if hideChildAgents && item.isChild(in: projection.parentKeys) {
                 continue
             } else if item.state == .running {
                 working.append(entry)

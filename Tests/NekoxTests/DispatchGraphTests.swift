@@ -666,6 +666,17 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertTrue(state.projection.unreadItems.isEmpty)
         state.peekHidden = true
         XCTAssertEqual(tree(state), ["linux:lead", ">mini:worker", "mini:own"])
+
+        // The same for one that closed.
+        let (later, _) = sidebar([agent("linux:lead"), agent("mini:worker", parent: "linux:lead"), agent("mini:own")], hosts: hosts)
+        later.applyAxonUpdate(snapshots: [
+            HostSnapshot(host: hosts[0], online: true, items: [agent("linux:lead")]),
+            HostSnapshot(host: HostConfig(id: "mini", label: "mini"), online: true, items: [agent("mini:own")]),
+        ], windows: [:])
+        XCTAssertEqual(tree(later), ["linux:lead", ">closed:mini:worker", "mini:own"])
+        later.hostFilter = "linux"
+        XCTAssertEqual(tree(later), ["linux:lead"])
+        XCTAssertTrue(later.projection.childSummaries.isEmpty)
     }
 
     func testAShellIsNoParent() {
@@ -675,6 +686,16 @@ final class DispatchGraphTests: XCTestCase {
         ])
         XCTAssertEqual(state.projection.parentKeys, ["mac:u": "mac:a", "mac:v": "mac:gone"])
         XCTAssertEqual(tree(state), ["mac:a", ">mac:u", "mac:s", "mac:v"])
+
+        // So the user hears of it when it is done, unlike of a child.
+        let (done, _) = sidebar([
+            agent("mac:s", .idle, provider: .shell), agent("mac:a", .done, parent: "mac:s"), agent("mac:b", .done, parent: "mac:a"),
+        ])
+        XCTAssertEqual(done.projection.unreadItems.map(\.id), ["mac:a"])
+        let summary = StatusBarController.makeSummary(from: done.projection, hiddenStore: HiddenStore(), isMuted: false)
+        XCTAssertEqual(summary.unreadItems.map(\.key), ["mac:a"])
+        done.filter = .unread
+        XCTAssertEqual(tree(done), ["mac:a"])
     }
 
     func testAPinnedChildIsInThePinnedSectionToo() {

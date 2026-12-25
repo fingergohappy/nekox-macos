@@ -658,7 +658,13 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         return parent
     }
 
-    /// True when this pane was spawned as a child of another Agent pane (`parentPaneKey != nil`).
+    /// Whether it works for another agent, with `parents` from `AppState.openers`. An agent the user opened
+    /// from a shell of their own does not, and a shell counts when anything opened it.
+    public func isChild(in parents: [String: String]) -> Bool {
+        provider.isAgent ? parents[key] != nil : isSpawnedChildAgent
+    }
+
+    /// True when another pane opened this one, a shell included (`parentPaneKey != nil`).
     public var isSpawnedChildAgent: Bool {
         guard let parentPaneKey else { return false }
         return !parentPaneKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

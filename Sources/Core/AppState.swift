@@ -741,6 +741,8 @@ public final class AppState {
             let item = record.closedItem
             let (isHidden, reason) = hiddenState(of: item)
             if isHidden && !peekHidden { continue }
+            if !backendFilter.matches(item) { continue }
+            if !hostFilter.isEmpty && canonicalHostID(for: item.pane.hostID) != hostFilter { continue }
             rows.append((end, ProjectedItem(item: item, hiddenReason: reason, depth: 1, listedUnder: record.parent, record: record)))
         }
         rows.sort { $0.end == $1.end ? $0.row.id < $1.row.id : $0.end > $1.end }
@@ -793,7 +795,7 @@ public final class AppState {
                 continue
             }
             // Agents fold further down, where it is known which rows there are to unfold them from.
-            let isFoldedChild = item.isSpawnedChildAgent && !showChildAgents && !peekHidden
+            let isFoldedChild = item.isChild(in: parentKeys) && !showChildAgents && !peekHidden
                 && (isAttentionFilter || !item.provider.isAgent)
             if isFoldedChild {
                 // Always surface spawned children waiting for user confirmation in the Confirm tab.
@@ -820,7 +822,7 @@ public final class AppState {
             : []
         // The ones their parent opened itself have no row of their own, unless the user pinned them.
         let isBelowParent: (AgentItem) -> Bool = { [self] in
-            $0.isSpawnedChildAgent && foldedKeys.contains($0.key) && !isPinned($0)
+            foldedKeys.contains($0.key) && !isPinned($0)
         }
         let foldedWaiting = decorated.filter { isBelowParent($0.item) && $0.item.isWaitingForConfirmation }
         decorated.removeAll { isBelowParent($0.item) }
@@ -851,7 +853,7 @@ public final class AppState {
         let showChildren = self.showChildAgents
         let isUnreadEntry: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> Bool = { entry in
             guard entry.hiddenReason == nil, entry.item.needsAttention else { return false }
-            if entry.item.isSpawnedChildAgent && !showChildren && !entry.item.isWaitingForConfirmation {
+            if entry.item.isChild(in: parentKeys) && !showChildren && !entry.item.isWaitingForConfirmation {
                 return false
             }
             return true

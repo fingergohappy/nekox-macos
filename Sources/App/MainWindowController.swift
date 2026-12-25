@@ -1551,13 +1551,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func makeAttentionCandidates() -> [ProjectedItem] {
         var out: [ProjectedItem] = []
+        let parents = AppState.openers(of: appState.snapshots.flatMap(\.items))
         for snap in appState.snapshots {
             for var item in snap.items {
                 guard item.needsAttention else { continue }
                 item.displayName = appState.resolvedDisplayName(for: item)
                 let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
                 if isHidden { continue }
-                if item.isSpawnedChildAgent && !appState.showChildAgents && !item.isWaitingForConfirmation {
+                if item.isChild(in: parents) && !appState.showChildAgents && !item.isWaitingForConfirmation {
                     continue
                 }
                 out.append(ProjectedItem(
@@ -2977,7 +2978,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if appState.filter != .all {
                     appState.filter = .all
                 }
-                if found.isSpawnedChildAgent && !found.isWaitingForConfirmation {
+                if found.isChild(in: appState.projection.parentKeys) && !found.isWaitingForConfirmation {
                     appState.showChildAgents = true
                 }
                 _ = sidebarNav.selectItem(key: found.key, appState: appState, persist: true)

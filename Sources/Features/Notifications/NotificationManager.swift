@@ -395,6 +395,7 @@ public final class NotificationManager {
         var offlineHostIDs = Set<String>()
         var hiddenKeys = Set<String>()
         var suppressedUnreadKeys = Set<String>()
+        let parents = AppState.openers(of: snapshots.flatMap(\.items))
         for snap in snapshots {
             var hostItems: [AgentItem] = []
             hostItems.reserveCapacity(snap.items.count)
@@ -407,7 +408,7 @@ public final class NotificationManager {
                 if hiddenStore.isItemHidden(item).hidden {
                     hiddenKeys.insert(item.key)
                 }
-                if hideChildUnread && item.isSpawnedChildAgent {
+                if hideChildUnread && item.isChild(in: parents) {
                     suppressedUnreadKeys.insert(item.key)
                 }
             }
