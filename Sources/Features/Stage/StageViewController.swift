@@ -1340,16 +1340,36 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
               let activeSlot = pool.activeSlot(for: tab)
         else {
             for slot in slots {
-                _ = slot.nsView?.resignFirstResponder()
+                if let fr = view.window?.firstResponder as? NSView,
+                   let slotView = slot.nsView,
+                   fr === slotView || fr.isDescendant(of: slotView)
+                {
+                    _ = fr.resignFirstResponder()
+                } else {
+                    _ = slot.nsView?.resignFirstResponder()
+                }
             }
             return
         }
         for slot in slots where slot.id != activeSlot.id {
-            _ = slot.nsView?.resignFirstResponder()
+            if let fr = view.window?.firstResponder as? NSView,
+               let slotView = slot.nsView,
+               fr === slotView || fr.isDescendant(of: slotView)
+            {
+                _ = fr.resignFirstResponder()
+            } else {
+                _ = slot.nsView?.resignFirstResponder()
+            }
         }
         if let activeView = activeSlot.nsView, let window = view.window, activeView.window === window {
-            if window.firstResponder !== activeView {
+            let isAlreadyFocused: Bool = {
+                guard let fr = window.firstResponder as? NSView else { return false }
+                return fr === activeView || fr.isDescendant(of: activeView)
+            }()
+            if !isAlreadyFocused {
                 activeSlot.focus(in: window)
+            } else if let fr = window.firstResponder as? NSView {
+                _ = fr.becomeFirstResponder()
             } else {
                 _ = activeView.becomeFirstResponder()
             }

@@ -199,6 +199,49 @@ private final class AxonOutboundSender: @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class AxonInteractiveTerminalView: TerminalView {
+    var onMouseDown: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
+        super.mouseDown(with: event)
+    }
+}
+
+@MainActor
+private final class AxonViewportContainerView: NSView {
+    var onBoundsChange: (() -> Void)?
+    var onMouseDown: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        onBoundsChange?()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        onBoundsChange?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
+        super.mouseDown(with: event)
+    }
+}
+
 /// Single-pane terminal slot backed by `axon`'s binary `/v1/ws/term` data plane
 /// (Unix domain socket `Upgrade: axon-term` locally, WSS remotely).
 @MainActor
@@ -224,8 +267,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public private(set) var workingDirectory: String?
     public private(set) var isLoading: Bool = true
     public private(set) var connectionState: CCConnectionState = .disconnected
-    public let terminalView: TerminalView
-    public var nsView: NSView? { terminalView }
+    private let viewportContainerView: AxonViewportContainerView
+    private let interactiveTerminalView: AxonInteractiveTerminalView
+    public var terminalView: TerminalView { interactiveTerminalView }
+    public var nsView: NSView? { viewportContainerView }
     public var isRunning: Bool { !didTerminate }
 
     public var onTitleChange: ((String) -> Void)?
@@ -238,7 +283,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public var onViewportSizeChange: ((String, Int, Int) -> Void)?
 
     public private(set) var lastViewportSize: (columns: Int, rows: Int) = (80, 24)
-    private var serverConfirmedSize: (columns: Int, rows: Int)?
+    public private(set) var serverViewportSize: (columns: Int, rows: Int)?
+    private var lastRequestedServerSize: (columns: Int, rows: Int)?
+    private var pendingReclaim: (server: (columns: Int, rows: Int), target: (columns: Int, rows: Int))?
+    private var lastCellMetrics: (cellWidthPt: CGFloat, cellHeightPt: CGFloat, paddingXPt: CGFloat, paddingYPt: CGFloat)?
     private var outputSequence: UInt64 = 0
     private var lastOutputAt: ContinuousClock.Instant?
     private var isSyncingSplitViewport = false
@@ -286,13 +334,29 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 min(vp.rows, Int(AxonTermFrame.maxRows))
             )
         }
-        self.terminalView = TerminalView(frame: .zero)
+        self.viewportContainerView = AxonViewportContainerView(frame: .zero)
+        self.interactiveTerminalView = AxonInteractiveTerminalView(frame: .zero)
         super.init()
 
-        terminalView.delegate = self
-        terminalView.controller = controller
-        terminalView.setAccessibilityIdentifier("nekox.axon.\(id.uuidString)")
-        terminalView.setAccessibilityLabel("Axon Terminal \(self.title)")
+        interactiveTerminalView.delegate = self
+        interactiveTerminalView.controller = controller
+        interactiveTerminalView.translatesAutoresizingMaskIntoConstraints = true
+        interactiveTerminalView.setAccessibilityIdentifier("nekox.axon.\(id.uuidString)")
+        interactiveTerminalView.setAccessibilityLabel("Axon Terminal \(self.title)")
+        viewportContainerView.setAccessibilityIdentifier("nekox.axon.container.\(id.uuidString)")
+        viewportContainerView.addSubview(interactiveTerminalView)
+
+        interactiveTerminalView.onMouseDown = { [weak self] in
+            self?.reclaimViewportSizeIfNeeded()
+        }
+        viewportContainerView.onMouseDown = { [weak self] in
+            guard let self else { return }
+            self.focus(in: self.viewportContainerView.window)
+            self.reclaimViewportSizeIfNeeded()
+        }
+        viewportContainerView.onBoundsChange = { [weak self] in
+            self?.handleContainerBoundsChanged()
+        }
     }
 
     // MARK: - Lifecycle
@@ -437,8 +501,18 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                self.lastViewportSize.rows >= 2
             {
                 let targetSize = self.lastViewportSize
-                self.serverConfirmedSize = targetSize
                 let streamID = self.leaseMachine.activeStreamID
+                if let server = self.serverViewportSize,
+                   server != targetSize,
+                   let requested = self.lastRequestedServerSize,
+                   requested == targetSize
+                {
+                    _ = await sender.sendAndWait(AxonTermFrame(
+                        streamID: streamID,
+                        payload: .resize(cols: UInt16(server.columns), rows: UInt16(server.rows))
+                    ))
+                }
+                self.lastRequestedServerSize = targetSize
                 _ = await sender.sendAndWait(AxonTermFrame(
                     streamID: streamID,
                     payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
@@ -473,6 +547,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if !terminalView.acquireProgrammaticFocus() {
             window.makeFirstResponder(terminalView)
         }
+        reclaimViewportSizeIfNeeded()
         if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
                 await self?.resumeStream()
@@ -484,6 +559,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard !didTerminate, !data.isEmpty else { return }
         // Never queue or replay input without an active server-granted lease.
         guard leaseMachine.canSendInteractive, let sender = outboundSender else { return }
+        if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty {
+            reclaimViewportSizeIfNeeded()
+        }
         let streamID = leaseMachine.activeStreamID
         sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)))
     }
@@ -509,7 +587,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let streamID = leaseMachine.activeStreamID
         transport = nil
         memorySession = nil
-        serverConfirmedSize = nil
+        serverViewportSize = nil
+        lastRequestedServerSize = nil
+        pendingReclaim = nil
         leaseMachine.markDisconnected()
         setConnectionState(.disconnected)
 
@@ -557,7 +637,19 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 let rows = min(rawRows, Int(AxonTermFrame.maxRows))
                 Task { @MainActor [weak self] in
                     guard let self, !self.didTerminate else { return }
+                    self.updateCellMetrics(from: viewport)
+                    if self.isConstrainedToServerViewport() {
+                        if let containerCanvas = self.computeCanvasSize(for: self.viewportContainerView.bounds),
+                           containerCanvas != self.lastViewportSize
+                        {
+                            self.lastViewportSize = containerCanvas
+                            self.pendingReclaim = nil
+                            self.onViewportSizeChange?(self.target.pane.paneID, containerCanvas.columns, containerCanvas.rows)
+                        }
+                        return
+                    }
                     self.lastViewportSize = (cols, rows)
+                    self.pendingReclaim = nil
                     self.onViewportSizeChange?(self.target.pane.paneID, cols, rows)
                     self.syncViewportToServerIfNeeded(immediate: false)
                 }
@@ -586,7 +678,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let previous = transport
         let oldStreamID = leaseMachine.activeStreamID
         transport = nil
-        serverConfirmedSize = nil
+        serverViewportSize = nil
+        lastRequestedServerSize = nil
+        pendingReclaim = nil
         subscribedAsOwner = false
         leaseMachine.markDisconnected()
         setConnectionState(.reconnecting)
@@ -668,7 +762,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             outboundSender?.stopAndDiscard()
             outboundSender = nil
             transport = nil
-            serverConfirmedSize = nil
+            serverViewportSize = nil
+            lastRequestedServerSize = nil
+            pendingReclaim = nil
             subscribedAsOwner = false
             leaseMachine.markDisconnected()
             setConnectionState(.reconnecting)
@@ -699,7 +795,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let rows = UInt16(min(max(lastViewportSize.rows, 1), Int(AxonTermFrame.maxRows)))
         let wantOwner = forceObserver ? false : isOwner
         subscribedAsOwner = wantOwner
-        serverConfirmedSize = nil
+        serverViewportSize = nil
+        pendingReclaim = nil
+        lastRequestedServerSize = (Int(cols), Int(rows))
         leaseMachine.beginSubscription(streamID: streamID)
         let sub = AxonSubscribePayload(
             paneKey: item.key,
@@ -731,7 +829,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     func pauseStream() async {
         guard let sender = outboundSender, leaseMachine.activeStreamID != 0, !leaseMachine.isPaused else { return }
         let streamID = leaseMachine.activeStreamID
-        serverConfirmedSize = nil
+        serverViewportSize = nil
+        pendingReclaim = nil
         leaseMachine.markPaused()
         _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: .pause))
     }
@@ -794,6 +893,146 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         return (.reconnect, established)
     }
 
+    private func updateCellMetrics(from viewport: InMemoryTerminalViewport) {
+        updateCellMetrics(
+            columns: Int(viewport.columns),
+            rows: Int(viewport.rows),
+            cellWidthPixels: viewport.cellWidthPixels,
+            cellHeightPixels: viewport.cellHeightPixels
+        )
+    }
+
+    private func updateCellMetrics(
+        columns: Int,
+        rows: Int,
+        cellWidthPixels: UInt32,
+        cellHeightPixels: UInt32
+    ) {
+        guard cellWidthPixels > 0, cellHeightPixels > 0 else { return }
+        let scale = max(1.0, terminalView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let cellW = CGFloat(cellWidthPixels) / scale
+        let cellH = CGFloat(cellHeightPixels) / scale
+        guard cellW > 0, cellH > 0 else { return }
+        let padX: CGFloat
+        let padY: CGFloat
+        if !isConstrainedToServerViewport(), terminalView.bounds.width > 0, terminalView.bounds.height > 0, columns > 0, rows > 0 {
+            let remX = terminalView.bounds.width - CGFloat(columns) * cellW
+            let remY = terminalView.bounds.height - CGFloat(rows) * cellH
+            padX = remX >= cellW ? (remX - cellW * 0.25) : 0
+            padY = remY >= cellH ? (remY - cellH * 0.25) : 0
+        } else if let prev = lastCellMetrics {
+            padX = prev.paddingXPt
+            padY = prev.paddingYPt
+        } else {
+            padX = 0
+            padY = 0
+        }
+        lastCellMetrics = (cellWidthPt: cellW, cellHeightPt: cellH, paddingXPt: max(0, padX), paddingYPt: max(0, padY))
+    }
+
+    private func computeCanvasSize(for bounds: CGRect) -> (columns: Int, rows: Int)? {
+        guard bounds.width > 0, bounds.height > 0,
+              let m = lastCellMetrics,
+              m.cellWidthPt > 0,
+              m.cellHeightPt > 0
+        else { return nil }
+        let cols = Int(floor((bounds.width - m.paddingXPt) / m.cellWidthPt))
+        let rows = Int(floor((bounds.height - m.paddingYPt) / m.cellHeightPt))
+        guard cols >= 2, rows >= 2 else { return nil }
+        return (min(cols, Int(AxonTermFrame.maxCols)), min(rows, Int(AxonTermFrame.maxRows)))
+    }
+
+    private func isConstrainedToServerViewport() -> Bool {
+        guard terminalView.superview === viewportContainerView,
+              viewportContainerView.bounds.width > 0,
+              viewportContainerView.bounds.height > 0,
+              let server = serverViewportSize,
+              let containerCanvas = computeCanvasSize(for: viewportContainerView.bounds)
+        else { return false }
+        return containerCanvas != server
+    }
+
+    private func handleContainerBoundsChanged() {
+        let bounds = viewportContainerView.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if terminalView.superview === viewportContainerView, lastCellMetrics == nil {
+            if terminalView.frame != bounds {
+                terminalView.frame = bounds
+            }
+            terminalView.fitToSize()
+            return
+        }
+        if let canvas = computeCanvasSize(for: bounds), canvas != lastViewportSize {
+            lastViewportSize = canvas
+            pendingReclaim = nil
+            onViewportSizeChange?(target.pane.paneID, canvas.columns, canvas.rows)
+            syncViewportToServerIfNeeded(immediate: false)
+        }
+        applyTerminalViewportLayout()
+    }
+
+    private func applyTerminalViewportLayout() {
+        guard terminalView.superview === viewportContainerView else { return }
+        let bounds = viewportContainerView.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if let server = serverViewportSize,
+           server != lastViewportSize,
+           let m = lastCellMetrics,
+           m.cellWidthPt > 0,
+           m.cellHeightPt > 0
+        {
+            let targetW = min(bounds.width, ceil(CGFloat(server.columns) * m.cellWidthPt + m.paddingXPt) + 1)
+            let targetH = min(bounds.height, ceil(CGFloat(server.rows) * m.cellHeightPt + m.paddingYPt) + 1)
+            let targetFrame = NSRect(
+                x: 0,
+                y: max(0, bounds.height - targetH),
+                width: targetW,
+                height: targetH
+            )
+            if terminalView.frame != targetFrame {
+                terminalView.frame = targetFrame
+                terminalView.fitToSize()
+            }
+        } else if terminalView.frame != bounds {
+            terminalView.frame = bounds
+            terminalView.fitToSize()
+        }
+    }
+
+    /// Reclaims the canvas viewport size from another active client (e.g. tmux) on user interaction.
+    /// If `axon` would ignore the unchanged canvas size per `should_apply_resize`, primes `last_size`
+    /// with the current server size first (no PTY resize / SIGWINCH), then requests the canvas size once.
+    public func reclaimViewportSizeIfNeeded() {
+        guard !didTerminate,
+              leaseMachine.canSendInteractive,
+              let sender = outboundSender,
+              let server = serverViewportSize,
+              lastViewportSize.columns >= 2,
+              lastViewportSize.rows >= 2,
+              server != lastViewportSize
+        else { return }
+
+        if let pending = pendingReclaim,
+           pending.server == server,
+           pending.target == lastViewportSize
+        {
+            return
+        }
+        pendingReclaim = (server: server, target: lastViewportSize)
+        let streamID = leaseMachine.activeStreamID
+        if let requested = lastRequestedServerSize, requested == lastViewportSize {
+            sender.enqueue(AxonTermFrame(
+                streamID: streamID,
+                payload: .resize(cols: UInt16(server.columns), rows: UInt16(server.rows))
+            ))
+        }
+        sender.enqueue(AxonTermFrame(
+            streamID: streamID,
+            payload: .resize(cols: UInt16(lastViewportSize.columns), rows: UInt16(lastViewportSize.rows))
+        ))
+        lastRequestedServerSize = lastViewportSize
+    }
+
     func syncViewportToServerIfNeeded(immediate: Bool = true) {
         guard !didTerminate,
               leaseMachine.canSendInteractive,
@@ -801,19 +1040,19 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
               lastViewportSize.columns >= 2,
               lastViewportSize.rows >= 2
         else { return }
-        if let confirmed = serverConfirmedSize,
-           confirmed.columns == lastViewportSize.columns,
-           confirmed.rows == lastViewportSize.rows
+        if let requested = lastRequestedServerSize,
+           requested.columns == lastViewportSize.columns,
+           requested.rows == lastViewportSize.rows
         {
             resizeDebounceTask?.cancel()
             resizeDebounceTask = nil
             return
         }
-        if immediate || serverConfirmedSize == nil {
+        if immediate || lastRequestedServerSize == nil {
             resizeDebounceTask?.cancel()
             resizeDebounceTask = nil
             let targetSize = lastViewportSize
-            serverConfirmedSize = targetSize
+            lastRequestedServerSize = targetSize
             let streamID = leaseMachine.activeStreamID
             sender.enqueue(AxonTermFrame(
                 streamID: streamID,
@@ -846,18 +1085,26 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             case .connected:
                 setConnectionState(.connected)
                 if leaseMachine.canSendInteractive {
-                    terminalView.fitToSize()
-                    syncViewportToServerIfNeeded()
+                    let matchesRequested = lastRequestedServerSize.map {
+                        $0.columns == lastViewportSize.columns && $0.rows == lastViewportSize.rows
+                    } ?? false
+                    if !matchesRequested {
+                        syncViewportToServerIfNeeded(immediate: true)
+                    }
                 }
                 return (.continue, true)
             case .reconnecting:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
-                serverConfirmedSize = nil
+                serverViewportSize = nil
+                lastRequestedServerSize = nil
+                pendingReclaim = nil
                 setConnectionState(.reconnecting)
                 return (.reconnect, false)
             case .exited:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
-                serverConfirmedSize = nil
+                serverViewportSize = nil
+                lastRequestedServerSize = nil
+                pendingReclaim = nil
                 setLoading(false)
                 setConnectionState(.disconnected)
                 leaseMachine.markExited()
@@ -865,14 +1112,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 return (.exited, false)
             }
         case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
-            // Feed the entire DEC 2026 synchronized snapshot atomically; never replay stale buffers.
+            // Render strictly at server dimensions (leaving blank margin on mismatch) and NEVER echo Resize.
             outputSequence &+= 1
             lastOutputAt = .now
+            serverViewportSize = (Int(cols), Int(rows))
+            pendingReclaim = nil
+            applyTerminalViewportLayout()
             memorySession?.receive(rawBytes)
-            serverConfirmedSize = (Int(cols), Int(rows))
             setLoading(false)
-            terminalView.fitToSize()
-            syncViewportToServerIfNeeded()
             return (.continue, true)
         case let .output(bytes):
             outputSequence &+= 1
@@ -891,14 +1138,18 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 return (.continue, false)
             case "pane_not_found", "pane_exited":
                 outboundSender?.discardPending(forStreamID: frame.streamID)
-                serverConfirmedSize = nil
+                serverViewportSize = nil
+                lastRequestedServerSize = nil
+                pendingReclaim = nil
                 setConnectionState(.disconnected)
                 leaseMachine.markExited()
                 onExit?(0)
                 return (.exited, false)
             default:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
-                serverConfirmedSize = nil
+                serverViewportSize = nil
+                lastRequestedServerSize = nil
+                pendingReclaim = nil
                 setConnectionState(.reconnecting)
                 return (.reconnect, false)
             }
@@ -929,8 +1180,32 @@ extension AxonTerminalSlot:
     TerminalSurfaceCloseDelegate,
     TerminalSurfaceOpenURLDelegate,
     TerminalSurfaceHoverLinkDelegate,
-    TerminalSurfaceClipboardConfirmationDelegate
+    TerminalSurfaceClipboardConfirmationDelegate,
+    TerminalSurfaceGridResizeDelegate
 {
+    public func terminalDidResize(_ size: TerminalGridMetrics) {
+        updateCellMetrics(
+            columns: Int(size.columns),
+            rows: Int(size.rows),
+            cellWidthPixels: size.cellWidthPixels,
+            cellHeightPixels: size.cellHeightPixels
+        )
+        if !isConstrainedToServerViewport(), size.columns >= 2, size.rows >= 2 {
+            let clamped = (
+                columns: min(Int(size.columns), Int(AxonTermFrame.maxCols)),
+                rows: min(Int(size.rows), Int(AxonTermFrame.maxRows))
+            )
+            if clamped != lastViewportSize {
+                lastViewportSize = clamped
+                pendingReclaim = nil
+                onViewportSizeChange?(target.pane.paneID, clamped.columns, clamped.rows)
+                syncViewportToServerIfNeeded(immediate: false)
+            }
+        }
+        if serverViewportSize != nil {
+            applyTerminalViewportLayout()
+        }
+    }
     public func terminalDidChangeTitle(_ newTitle: String) {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != title else { return }
@@ -945,6 +1220,9 @@ extension AxonTerminalSlot:
     }
 
     public func terminalDidChangeFocus(_ focused: Bool) {
+        if focused {
+            reclaimViewportSizeIfNeeded()
+        }
         onFocusChange?(focused)
     }
 

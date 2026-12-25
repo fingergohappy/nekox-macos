@@ -469,6 +469,17 @@ final class AxonIntegrationTests: XCTestCase {
             payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, instanceId: "i-1", leaseGranted: true, leaseGen: 1))
         ))
 
+        try await Task.sleep(for: .milliseconds(120))
+        let echoedResizes = recording.sent().filter {
+            if case .resize = $0.payload { return true }
+            return false
+        }
+        XCTAssertTrue(echoedResizes.isEmpty, "must NOT automatically echo Resize(140, 42) on HydrateSnapshot(80, 24)")
+        XCTAssertEqual(slot.serverViewportSize?.columns, 80)
+        XCTAssertEqual(slot.serverViewportSize?.rows, 24)
+
+        // User interaction reclaims canvas size (140, 42).
+        slot.sendInput(Data("x".utf8))
         var gotResize = false
         for _ in 0 ..< 50 {
             if recording.sent().contains(where: {
@@ -482,7 +493,7 @@ final class AxonIntegrationTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertTrue(gotResize, "expected automatic Resize(140, 42) after lease grant")
+        XCTAssertTrue(gotResize, "expected Resize(140, 42) when user interacts with mismatched pane")
     }
 
     @MainActor
@@ -4239,6 +4250,267 @@ final class AxonIntegrationTests: XCTestCase {
             let gapAfterConnected = timesFinal[3].duration(to: timesFinal[4])
             XCTAssertLessThan(gapAfterConnected, .milliseconds(450), "backoff must reset to 250ms after .connected, got \(gapAfterConnected)")
         }
+    }
+
+    // R16: Mismatched HydrateSnapshot must NOT echo Resize; terminal renders at server size inside nsView
+    // and reclaims canvas size only on user click, focus, or non-query typing (passing axon's should_apply_resize).
+    @MainActor
+    func testAxonMismatchedSnapshotRendersAtServerSizeWithoutEchoAndReclaimsOnInteraction() async throws {
+        final class ControlledTransport: AxonTermTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var inbox: [AxonTermFrame] = []
+            private var waiters: [CheckedContinuation<AxonTermFrame, Error>] = []
+            private var sentFrames: [AxonTermFrame] = []
+            private var closed = false
+
+            func connect() async throws {}
+            func send(_ frame: AxonTermFrame) async throws {
+                lock.withLock { sentFrames.append(frame) }
+            }
+            func receive() async throws -> AxonTermFrame {
+                try await withCheckedThrowingContinuation { cont in
+                    let immediate: Result<AxonTermFrame, Error>? = lock.withLock {
+                        if !inbox.isEmpty {
+                            return .success(inbox.removeFirst())
+                        }
+                        if closed {
+                            return .failure(AxonTransportError.socketClosed)
+                        }
+                        waiters.append(cont)
+                        return nil
+                    }
+                    if let immediate {
+                        cont.resume(with: immediate)
+                    }
+                }
+            }
+            func close() {
+                let toResume: [CheckedContinuation<AxonTermFrame, Error>] = lock.withLock {
+                    closed = true
+                    let w = waiters
+                    waiters.removeAll()
+                    return w
+                }
+                for w in toResume {
+                    w.resume(throwing: AxonTransportError.socketClosed)
+                }
+            }
+            func enqueue(_ frame: AxonTermFrame) {
+                let waiter: CheckedContinuation<AxonTermFrame, Error>? = lock.withLock {
+                    if !waiters.isEmpty {
+                        return waiters.removeFirst()
+                    }
+                    inbox.append(frame)
+                    return nil
+                }
+                waiter?.resume(returning: frame)
+            }
+            func sent() -> [AxonTermFrame] {
+                lock.withLock { sentFrames }
+            }
+            func clearSent() {
+                lock.withLock { sentFrames.removeAll() }
+            }
+        }
+
+        // Exact mirror of axon-mux/src/shim/streams.rs Clients::should_apply_resize.
+        final class SimulatedAxonServer {
+            var resizeOwner: String = "nekox"
+            var nekoxLastSize: (cols: UInt16, rows: UInt16)
+            var ptySize: (cols: UInt16, rows: UInt16)
+            var ptyResizeCount = 0
+
+            init(initial: (UInt16, UInt16)) {
+                self.nekoxLastSize = initial
+                self.ptySize = initial
+            }
+
+            func tmuxTakesOver(cols: UInt16, rows: UInt16) {
+                resizeOwner = "tmux"
+                ptySize = (cols, rows)
+                ptyResizeCount += 1
+            }
+
+            func applyNekoxResize(cols: UInt16, rows: UInt16) -> Bool {
+                if resizeOwner != "nekox" && nekoxLastSize == (cols, rows) {
+                    return false
+                }
+                resizeOwner = "nekox"
+                nekoxLastSize = (cols, rows)
+                if ptySize != (cols, rows) {
+                    ptySize = (cols, rows)
+                    ptyResizeCount += 1
+                }
+                return true
+            }
+        }
+
+        let transport = ControlledTransport()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let item = makeTestAxonItem(hostID: "alpha", paneID: "p-r16", windowID: "w-r16")
+        let slot = AxonTerminalSlot(
+            target: item,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-r16.sock"),
+            transportFactory: { _ in transport }
+        )
+        let containerView = try XCTUnwrap(slot.nsView)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 700),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = containerView
+        containerView.frame = NSRect(x: 0, y: 0, width: 1200, height: 700)
+        containerView.layoutSubtreeIfNeeded()
+        defer {
+            slot.terminate()
+            window.contentView = nil
+            window.close()
+        }
+
+        try slot.start()
+        slot.setVisible(true)
+
+        // Wait for real Ghostty canvas size (>80x24) AND Subscribe streamID.
+        var streamID: UInt32 = 0
+        var canvasCols: UInt16 = 0
+        var canvasRows: UInt16 = 0
+        for _ in 0 ..< 100 {
+            if let sub = transport.sent().first(where: {
+                if case .subscribe = $0.payload { return true }
+                return false
+            }) {
+                streamID = sub.streamID
+            }
+            if streamID > 0 && slot.lastViewportSize.columns > 80 && slot.lastViewportSize.rows > 24 {
+                canvasCols = UInt16(slot.lastViewportSize.columns)
+                canvasRows = UInt16(slot.lastViewportSize.rows)
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertGreaterThan(streamID, 0)
+        XCTAssertGreaterThan(canvasCols, 80, "expected real canvas wider than 80 cols")
+        XCTAssertGreaterThan(canvasRows, 24, "expected real canvas taller than 24 rows")
+
+        let server = SimulatedAxonServer(initial: (canvasCols, canvasRows))
+        let snapData = Data("\u{1B}[?2026h\u{1B}[2J\u{1B}[Hhello\u{1B}[?2026l".utf8)
+        transport.enqueue(AxonTermFrame(
+            streamID: streamID,
+            payload: .streamState(AxonStreamState(state: .connected, paneKey: item.key, instanceId: "i-16", leaseGranted: true, leaseGen: 1))
+        ))
+        // Allow post-connect sync (if canvas grew after Subscribe) to settle, then mirror into server.
+        try await Task.sleep(for: .milliseconds(60))
+        for frame in transport.sent() {
+            if case let .resize(c, r) = frame.payload {
+                _ = server.applyNekoxResize(cols: c, rows: r)
+            }
+        }
+        transport.enqueue(AxonTermFrame(
+            flags: AxonTermFrame.flagSyncFrame,
+            streamID: streamID,
+            payload: .hydrateSnapshot(cursorX: 5, cursorY: 0, cols: canvasCols, rows: canvasRows, rawBytes: snapData)
+        ))
+        try await Task.sleep(for: .milliseconds(150))
+        transport.clearSent()
+
+        // tmux takes over at 80x24 -> server sends HydrateSnapshot(80, 24).
+        server.tmuxTakesOver(cols: 80, rows: 24)
+        let beforePassiveCount = server.ptyResizeCount
+        transport.enqueue(AxonTermFrame(
+            flags: AxonTermFrame.flagSyncFrame,
+            streamID: streamID,
+            payload: .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 80, rows: 24, rawBytes: snapData)
+        ))
+        try await Task.sleep(for: .milliseconds(250))
+
+        // 1. Zero echo Resize frames on mismatched HydrateSnapshot (no ping-pong!).
+        let echoedResizes = transport.sent().filter {
+            if case .resize = $0.payload { return true }
+            return false
+        }
+        XCTAssertTrue(echoedResizes.isEmpty, "must NOT echo Resize on mismatched HydrateSnapshot, got \(echoedResizes)")
+        XCTAssertEqual(server.ptyResizeCount, beforePassiveCount)
+
+        // 2. terminalView shrinks strictly inside containerView to match server 80x24 while preserving canvas size.
+        XCTAssertLessThan(slot.terminalView.frame.width, containerView.bounds.width - 10, "terminalView width must shrink to leave blank margin for 80x24")
+        XCTAssertLessThan(slot.terminalView.frame.height, containerView.bounds.height - 10, "terminalView height must shrink to leave blank margin for 80x24")
+        XCTAssertEqual(slot.lastViewportSize.columns, Int(canvasCols))
+        XCTAssertEqual(slot.lastViewportSize.rows, Int(canvasRows))
+
+        // 3. Automatic terminal query replies must NOT trigger reclaim.
+        slot.sendInput(Data("\u{1B}[1;2R\u{1B}[?62;22c".utf8))
+        try await Task.sleep(for: .milliseconds(120))
+        let afterQueryResizes = transport.sent().filter {
+            if case .resize = $0.payload { return true }
+            return false
+        }
+        XCTAssertTrue(afterQueryResizes.isEmpty, "terminal query replies must NOT trigger size reclaim")
+
+        // 4. User interaction (real typing) triggers reclaim through axon's should_apply_resize ONCE.
+        let beforeReclaimCount = server.ptyResizeCount
+        slot.sendInput(Data("a".utf8))
+        var reclaimFrames: [(UInt16, UInt16)] = []
+        for _ in 0 ..< 50 {
+            reclaimFrames = transport.sent().compactMap {
+                if case let .resize(c, r) = $0.payload { return (c, r) }
+                return nil
+            }
+            if reclaimFrames.count >= 2 { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(reclaimFrames.count, 2, "user typing must prime server size then request canvas size, got \(reclaimFrames)")
+        for (c, r) in reclaimFrames {
+            _ = server.applyNekoxResize(cols: c, rows: r)
+        }
+        XCTAssertEqual(server.resizeOwner, "nekox", "reclaim must win resize_owner even when axon ignores unchanged size")
+        XCTAssertEqual(server.ptySize.cols, canvasCols)
+        XCTAssertEqual(server.ptySize.rows, canvasRows)
+        XCTAssertEqual(server.ptyResizeCount - beforeReclaimCount, 1, "reclaim must trigger exactly ONE PTY resize (no spurious SIGWINCH)")
+
+        // 5. Server replies with HydrateSnapshot(canvas) -> terminalView expands back to fill containerView.
+        transport.enqueue(AxonTermFrame(
+            flags: AxonTermFrame.flagSyncFrame,
+            streamID: streamID,
+            payload: .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: canvasCols, rows: canvasRows, rawBytes: snapData)
+        ))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(slot.terminalView.frame.width, containerView.bounds.width, accuracy: 2.0)
+        XCTAssertEqual(slot.terminalView.frame.height, containerView.bounds.height, accuracy: 2.0)
+
+        // 6. Second takeover by tmux at 80x24 -> click/focus reclaims size cleanly with 1 PTY resize.
+        transport.clearSent()
+        server.tmuxTakesOver(cols: 80, rows: 24)
+        let beforeFocusReclaim = server.ptyResizeCount
+        transport.enqueue(AxonTermFrame(
+            flags: AxonTermFrame.flagSyncFrame,
+            streamID: streamID,
+            payload: .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 80, rows: 24, rawBytes: snapData)
+        ))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(transport.sent().filter { if case .resize = $0.payload { return true }; return false }.isEmpty)
+
+        slot.focus(in: window)
+        var focusReclaimFrames: [(UInt16, UInt16)] = []
+        for _ in 0 ..< 50 {
+            focusReclaimFrames = transport.sent().compactMap {
+                if case let .resize(c, r) = $0.payload { return (c, r) }
+                return nil
+            }
+            if focusReclaimFrames.count >= 2 { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(focusReclaimFrames.count, 2, "must prime with server size (80x24) then send canvas size when last_size == canvas")
+        for (c, r) in focusReclaimFrames {
+            _ = server.applyNekoxResize(cols: c, rows: r)
+        }
+        XCTAssertEqual(server.resizeOwner, "nekox")
+        XCTAssertEqual(server.ptySize.cols, canvasCols)
+        XCTAssertEqual(server.ptySize.rows, canvasRows)
+        XCTAssertEqual(server.ptyResizeCount - beforeFocusReclaim, 1)
     }
 
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
