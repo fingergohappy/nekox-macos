@@ -141,6 +141,7 @@ control_mode = true
 | `Tab` | 跳到下一个待确认/未读 Agent |
 | `d` | 打开当前 Agent 相关的派单关系画板 |
 | `p` / `P` | 置顶 / 切换持久化 |
+| `c` | 展开 / 收起选中 Agent 的子 Agent |
 | `y` | 复制 Pane ID |
 | `r` / `R` | 重命名显示名 / 窗口名 |
 | `n` / `N` | 新建 window / session |

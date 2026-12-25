@@ -141,6 +141,7 @@ control_mode = true
 | `Tab` | Jump to next waiting/unread agent |
 | `d` | Open Dispatch Graph scoped to selected agent |
 | `p` / `P` | Pin / toggle persistence |
+| `c` | Show / hide the child agents below the selected agent |
 | `y` | Copy pane ID |
 | `r` / `R` | Rename display name / window name |
 | `n` / `N` | New window / new session |

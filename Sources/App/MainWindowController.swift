@@ -3076,6 +3076,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.handleLeftArrow(appState: appState))
         case .sidebarToggleCollapseAll:
             handleSidebarCommand(sidebarNav.handleToggleCollapseAll(appState: appState))
+        case .sidebarToggleChildren:
+            handleSidebarCommand(sidebarNav.handleToggleChildren(appState: appState))
         case .sidebarTogglePin:
             handleSidebarCommand(sidebarNav.handleTogglePin(appState: appState))
         case .sidebarTogglePersist:
@@ -3563,6 +3565,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.appState.showChildAgents.toggle()
                 self.sidebarNav.sync(with: self.appState.projection)
                 self.refreshAllChrome()
+            },
+            onToggleChildren: { [weak self] key in
+                guard let self else { return }
+                self.handleSidebarCommand(self.sidebarNav.handleToggleChildren(appState: self.appState, key: key))
             },
             onOpenDispatchGraph: { [weak self] rootKey in
                 self?.openDispatchGraph(rootKey: rootKey)

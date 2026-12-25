@@ -132,6 +132,7 @@ public struct SidebarView: View {
     public let onNewWindowForSession: (SessionGroup) -> Void
     public let onOpenAttentionQueue: () -> Void
     public let onToggleShowChildAgents: () -> Void
+    public let onToggleChildren: (String) -> Void
     public let onOpenDispatchGraph: (String?) -> Void
     public let contextActions: SidebarContextActions
 
@@ -176,6 +177,7 @@ public struct SidebarView: View {
         onNewWindowForSession: @escaping (SessionGroup) -> Void = { _ in },
         onOpenAttentionQueue: @escaping () -> Void = {},
         onToggleShowChildAgents: @escaping () -> Void = {},
+        onToggleChildren: @escaping (String) -> Void = { _ in },
         onOpenDispatchGraph: @escaping (String?) -> Void = { _ in },
         contextActions: SidebarContextActions = SidebarContextActions()
     ) {
@@ -199,6 +201,7 @@ public struct SidebarView: View {
         self.onNewWindowForSession = onNewWindowForSession
         self.onOpenAttentionQueue = onOpenAttentionQueue
         self.onToggleShowChildAgents = onToggleShowChildAgents
+        self.onToggleChildren = onToggleChildren
         self.onOpenDispatchGraph = onOpenDispatchGraph
         self.contextActions = contextActions
     }
@@ -876,7 +879,7 @@ public struct SidebarView: View {
                     sectionHeader(
                         title: L10n.s("置顶", "PINNED"),
                         icon: "pin.fill",
-                        meta: "\(projection.pinnedItems.count)",
+                        meta: "\(projection.pinnedItems.count(where: { $0.depth == 0 }))",
                         color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
                         topPadding: 6
                     )
@@ -896,7 +899,8 @@ public struct SidebarView: View {
                                 indented: false,
                                 showSubtitle: true,
                                 childSummary: projection.childSummaries[projected.item.key],
-                                onOpenDispatchGraph: { onOpenDispatchGraph(projected.item.key) },
+                                isExpanded: appState.expandedParentKeys.contains(projected.item.key),
+                                onToggleChildren: { onToggleChildren(projected.item.key) },
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
@@ -947,7 +951,8 @@ public struct SidebarView: View {
                                 indented: false,
                                 showSubtitle: true,
                                 childSummary: projection.childSummaries[projected.item.key],
-                                onOpenDispatchGraph: { onOpenDispatchGraph(projected.item.key) },
+                                isExpanded: appState.expandedParentKeys.contains(projected.item.key),
+                                onToggleChildren: { onToggleChildren(projected.item.key) },
                                 onSelect: { onSelectRow(rowID) },
                                 onCommit: { onCommitItem(projected.item) }
                             )
@@ -1038,11 +1043,13 @@ public struct SidebarView: View {
                                                             isSelected: itemRowID == navModel.selectedRowID,
                                                             isSidebarFocused: isSidebarFocused,
                                                             sidebarWidth: sidebarWidth,
-                                                            includeHost: false,
+                                                            // A child can run on another host than its parent.
+                                                            includeHost: projected.depth > 0,
                                                             indented: true,
                                                             showSubtitle: false,
                                                             childSummary: projection.childSummaries[projected.item.key],
-                                                            onOpenDispatchGraph: { onOpenDispatchGraph(projected.item.key) },
+                                                            isExpanded: appState.expandedParentKeys.contains(projected.item.key),
+                                                            onToggleChildren: { onToggleChildren(projected.item.key) },
                                                             onSelect: { onSelectRow(itemRowID) },
                                                             onCommit: { onCommitItem(projected.item) }
                                                         )

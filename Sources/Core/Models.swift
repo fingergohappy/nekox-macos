@@ -652,6 +652,12 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         isAxonBacked && provider.isAgent
     }
 
+    /// `parentPaneKey` without blanks. Nil when it is empty or names the item itself.
+    public var parentKey: String? {
+        guard let parent = parentPaneKey?.trimmingCharacters(in: .whitespacesAndNewlines), !parent.isEmpty, parent != key else { return nil }
+        return parent
+    }
+
     /// True when this pane was spawned as a child of another Agent pane (`parentPaneKey != nil`).
     public var isSpawnedChildAgent: Bool {
         guard let parentPaneKey else { return false }

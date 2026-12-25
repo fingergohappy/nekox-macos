@@ -7,6 +7,8 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
     public let hiddenReason: HiddenRuleKind?
     public let isPinned: Bool
     public let isUnread: Bool
+    /// Above 0 for a child agent that is listed under its parent.
+    public let depth: Int
 
     public var isHidden: Bool {
         hiddenReason != nil
@@ -20,8 +22,10 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
         item: AgentItem,
         hiddenReason: HiddenRuleKind? = nil,
         isPinned: Bool = false,
-        isUnread: Bool = false
+        isUnread: Bool = false,
+        depth: Int = 0
     ) {
+        self.depth = depth
         self.item = item
         self.hiddenReason = hiddenReason
         self.isPinned = isPinned
@@ -178,6 +182,8 @@ public final class AppState {
     public var searchQuery: String = ""
     public var peekHidden: Bool = false
     public var showChildAgents: Bool = false
+    /// Agents whose children are listed right below them.
+    public private(set) var expandedParentKeys: Set<String> = []
     public var notificationsMuted: Bool
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
@@ -275,6 +281,40 @@ public final class AppState {
     public func applyAxonDispatches(_ edges: [AxonDispatchEdge]) {
         dispatchEdges = edges
         onDispatchesUpdated?(edges)
+    }
+
+    /// Lists the children of `key` below it, or folds them again. Returns false when it has none.
+    @discardableResult
+    public func toggleChildren(of key: String) -> Bool {
+        if expandedParentKeys.remove(key) != nil { return true }
+        guard snapshots.contains(where: { $0.items.contains { $0.parentKey == key } }) else { return false }
+        expandedParentKeys.insert(key)
+        return true
+    }
+
+    /// Children to list below each expanded parent that is in `listed`. A child has one place only,
+    /// also when parents form a cycle.
+    static func nestedChildren(of listed: [AgentItem], candidates: [AgentItem], expanded: Set<String>) -> [String: [AgentItem]] {
+        guard !expanded.isEmpty else { return [:] }
+        let byParent = Dictionary(grouping: candidates.filter { $0.parentKey != nil }, by: { $0.parentKey ?? "" })
+        let listedKeys = Set(listed.map(\.key))
+        var placed = Set<String>()
+        var result: [String: [AgentItem]] = [:]
+        func place(_ key: String) {
+            guard placed.insert(key).inserted, expanded.contains(key) else { return }
+            for child in byParent[key] ?? [] where !placed.contains(child.key) {
+                result[key, default: []].append(child)
+                place(child.key)
+            }
+        }
+        // Items that may end up below a listed parent wait until that parent had its turn.
+        let waits: (AgentItem) -> Bool = { item in
+            guard let parent = item.parentKey else { return false }
+            return expanded.contains(parent) && listedKeys.contains(parent)
+        }
+        for item in listed where !waits(item) { place(item.key) }
+        for item in listed where waits(item) { place(item.key) }
+        return result
     }
 
     public static func buildChildSummaries(from items: [AgentItem]) -> [String: ChildAgentSummary] {
@@ -728,6 +768,33 @@ public final class AppState {
             )
         }
 
+        // From here on, a child listed under its parent no longer has a row of its own.
+        let nested: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
+            of: decorated.map(\.item),
+            candidates: allItems.filter { item in
+                (item.provider.isAgent || showBareShells) && (peekHidden || !hiddenStore.isItemHidden(item).hidden)
+            },
+            expanded: expandedParentKeys
+        )
+        let nestedKeys = Set(nested.values.joined().map(\.key))
+        let listedKeys = Set(decorated.map(\.item.key))
+        hiddenChildCount = max(0, hiddenChildCount - nestedKeys.subtracting(listedKeys).count)
+        decorated.removeAll { nestedKeys.contains($0.item.key) }
+        func withChildren(_ parent: ProjectedItem) -> [ProjectedItem] {
+            [parent] + (nested[parent.item.key] ?? []).flatMap { child in
+                let reason = hiddenStore.isItemHidden(child).reason
+                return withChildren(ProjectedItem(
+                    item: child,
+                    hiddenReason: reason,
+                    isPinned: isPinned(child),
+                    isUnread: isUnreadEntry((child, reason)),
+                    depth: parent.depth + 1
+                ))
+            }
+        }
+        // A pinned child already has its own row in that section.
+        pinnedItems = pinnedItems.flatMap { withChildren($0) }.filter { $0.depth == 0 || !pinnedKeys.contains($0.id) }
+
         if groupingMode == .byStatus {
             var groups: [StatusGroup] = []
             var visible: [ProjectedItem] = pinnedItems
@@ -748,8 +815,9 @@ public final class AppState {
                     isPinned: pinnedKeys.contains(entry.item.key),
                     isUnread: isUnreadEntry(entry)
                 )
-                currentItems.append(projected)
-                visible.append(projected)
+                let rows = withChildren(projected)
+                currentItems.append(contentsOf: rows)
+                visible.append(contentsOf: rows)
             }
             if let state = currentState, !currentItems.isEmpty {
                 groups.append(StatusGroup(state: state, items: currentItems))
@@ -865,13 +933,13 @@ public final class AppState {
                     && !(peekHidden && (sessHidden || sessHasHidden))
                     && hiddenStore.isSessionCollapsed(sessionID)
 
-                let projectedItems = bucket.entries.map {
-                    ProjectedItem(
+                let projectedItems = bucket.entries.flatMap {
+                    withChildren(ProjectedItem(
                         item: $0.item,
                         hiddenReason: $0.hiddenReason,
                         isPinned: pinnedKeys.contains($0.item.key),
                         isUnread: isUnreadEntry($0)
-                    )
+                    ))
                 }
                 let group = SessionGroup(
                     hostID: host.id,

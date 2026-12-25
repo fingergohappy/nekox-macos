@@ -214,6 +214,72 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(events.first?.reason, .waiting)
     }
 
+    func testExpandedParentListsChildrenBelowIt() throws {
+        let mac = HostConfig(id: "mac", label: "mac", local: true)
+        let linux = HostConfig(id: "linux", label: "linux")
+        let state = AppState(config: NekoxConfig(hosts: [linux, mac], showBareShells: true), hiddenStore: HiddenStore())
+        let nav = SidebarNavigationModel()
+        state.snapshots = [
+            HostSnapshot(host: linux, online: true, items: [
+                makePane(key: "linux:p-1", hostID: "linux", paneID: "p-1", name: "lead", state: .running),
+                makePane(key: "linux:p-9", hostID: "linux", paneID: "p-9", name: "other", state: .idle),
+            ]),
+            HostSnapshot(host: mac, online: true, items: [
+                makePane(key: "mac:p-2", paneID: "p-2", name: "review", state: .running, parentPaneKey: "linux:p-1"),
+                makePane(key: "mac:p-3", paneID: "p-3", name: "nested", state: .waiting, parentPaneKey: "mac:p-2"),
+            ]),
+        ]
+        func rows() -> [String] {
+            nav.sync(with: state.projection)
+            return nav.rows.compactMap(\.agentItem?.key)
+        }
+        func depths() -> [Int] { state.projection.hostGroups.flatMap(\.sessions).flatMap(\.items).map(\.depth) }
+        XCTAssertEqual(rows(), ["linux:p-1", "linux:p-9"])
+        nav.selectItem(key: "linux:p-9")
+        XCTAssertEqual(nav.handleToggleChildren(appState: state), .none, "no children, nothing to do")
+
+        // The badge works without selecting the row first, and the child may run on another host.
+        XCTAssertEqual(nav.handleToggleChildren(appState: state, key: "linux:p-1"), .stateChanged)
+        XCTAssertEqual(rows(), ["linux:p-1", "mac:p-2", "linux:p-9"])
+        XCTAssertEqual(depths(), [0, 1, 0])
+        XCTAssertEqual(state.projection.hiddenChildCount, 1)
+        XCTAssertEqual(nav.selectedItem?.key, "linux:p-9")
+        nav.selectItem(key: "mac:p-2")
+        XCTAssertEqual(nav.handleToggleChildren(appState: state), .stateChanged)
+        XCTAssertEqual(rows(), ["linux:p-1", "mac:p-2", "mac:p-3", "linux:p-9"])
+        XCTAssertEqual(depths(), [0, 1, 2, 0])
+
+        // Showing all children must not list any of them twice, in either grouping.
+        state.showChildAgents = true
+        XCTAssertEqual(rows(), ["linux:p-1", "mac:p-2", "mac:p-3", "linux:p-9"])
+        XCTAssertEqual(state.projection.unreadItems.map(\.id), ["mac:p-3"], "a listed child still counts as waiting")
+        state.groupingMode = .byStatus
+        XCTAssertEqual(rows().sorted(), ["linux:p-1", "linux:p-9", "mac:p-2", "mac:p-3"])
+        state.groupingMode = .byHost
+        state.showChildAgents = false
+
+        // Folding from a child selects its parent.
+        nav.selectItem(key: "mac:p-3")
+        XCTAssertEqual(nav.handleToggleChildren(appState: state), .stateChanged)
+        XCTAssertEqual(nav.selectedItem?.key, "mac:p-2")
+        nav.handleToggleChildren(appState: state, key: "linux:p-1")
+        XCTAssertEqual(nav.selectedItem?.key, "linux:p-1")
+        XCTAssertEqual(rows(), ["linux:p-1", "linux:p-9"])
+    }
+
+    func testExpandedParentsInACycleStayListed() {
+        let host = HostConfig(id: "mac", label: "mac", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())
+        state.snapshots = [HostSnapshot(host: host, online: true, items: [
+            makePane(key: "mac:a", paneID: "a", name: "a", state: .running, parentPaneKey: "mac:b"),
+            makePane(key: "mac:b", paneID: "b", name: "b", state: .running, parentPaneKey: "mac:a"),
+        ])]
+        state.showChildAgents = true
+        state.toggleChildren(of: "mac:a")
+        state.toggleChildren(of: "mac:b")
+        XCTAssertEqual(state.projection.hostGroups.flatMap(\.sessions).flatMap(\.items).map(\.id), ["mac:a", "mac:b"])
+    }
+
     func testChildSummaryCycleSafety() {
         let a = makePane(key: "mac:a", paneID: "a", name: "a", state: .running, parentPaneKey: "mac:b")
         let b = makePane(key: "mac:b", paneID: "b", name: "b", state: .waiting, parentPaneKey: "mac:a")

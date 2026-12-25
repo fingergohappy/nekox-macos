@@ -132,6 +132,7 @@ final class FocusRouterTests: XCTestCase {
             (kVK_LeftArrow, [], .sidebarLeft),
             (kVK_ANSI_Z, [.shift], .sidebarToggleCollapseAll),
             (kVK_ANSI_P, [], .sidebarTogglePin),
+            (kVK_ANSI_C, [], .sidebarToggleChildren),
             (kVK_ANSI_R, [.control], .sidebarForceRefresh),
             (kVK_Tab, [], .sidebarNextAttention),
             (kVK_ANSI_A, [], .sidebarFilterAll),

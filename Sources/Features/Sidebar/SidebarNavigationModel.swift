@@ -273,6 +273,27 @@ public final class SidebarNavigationModel {
         }
     }
 
+    /// `c`: lists the selected agent's children below it, or folds them. On a child it folds its parent.
+    @discardableResult
+    public func handleToggleChildren(appState: AppState, key: String? = nil) -> SidebarNavigationCommand {
+        guard let key = key ?? selectedItem?.key else { return .none }
+        var target = key
+        if !appState.toggleChildren(of: key) {
+            guard let parent = appState.projection.allItems.first(where: { $0.key == key })?.parentKey,
+                  appState.expandedParentKeys.contains(parent)
+            else { return .none }
+            appState.toggleChildren(of: parent)
+            target = parent
+        }
+        let selected = selectedItem
+        sync(with: appState.projection)
+        // The selected child is gone, so go to the row it was under.
+        if let selected, !rows.contains(where: { $0.agentItem?.key == selected.key }) {
+            selectItem(key: target)
+        }
+        return .stateChanged
+    }
+
     /// `Space` / `z`: folds parent session when on a tree item; toggles host/session directly.
     @discardableResult
     public func handleToggleCollapse(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
