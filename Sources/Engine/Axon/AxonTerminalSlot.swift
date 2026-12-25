@@ -642,9 +642,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     restartConnectionLoop(isReconnect: false)
                     return
                 }
-                backoffMs = 250
                 isReconnect = true
-                let outcome = await runReceiveLoop(on: conn, epoch: epoch)
+                let (outcome, established) = await runReceiveLoop(on: conn, epoch: epoch)
+                if established {
+                    backoffMs = 250
+                }
                 sender.stopAndDiscard()
                 currentSender = nil
                 guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
@@ -754,12 +756,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         case exited
     }
 
-    private func runReceiveLoop(on conn: any AxonTermTransport, epoch: UInt64) async -> FrameHandlingOutcome {
+    private func runReceiveLoop(on conn: any AxonTermTransport, epoch: UInt64) async -> (outcome: FrameHandlingOutcome, established: Bool) {
+        var established = false
         while !didTerminate && !Task.isCancelled && connectionEpoch == epoch {
             do {
                 let frame = try await conn.receive()
-                guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else { return .exited }
-                let outcome = handleIncomingFrame(frame)
+                guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else { return (.exited, established) }
+                let (outcome, frameEstablished) = handleIncomingFrame(frame)
+                if frameEstablished {
+                    established = true
+                }
                 switch outcome {
                 case .continue:
                     continue
@@ -768,13 +774,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     if connectionEpoch == epoch {
                         transport = nil
                     }
-                    return .reconnect
+                    return (.reconnect, established)
                 case .exited:
                     conn.close()
                     if connectionEpoch == epoch {
                         transport = nil
                     }
-                    return .exited
+                    return (.exited, established)
                 }
             } catch {
                 conn.close()
@@ -782,10 +788,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     leaseMachine.markDisconnected()
                     setConnectionState(.reconnecting)
                 }
-                return .reconnect
+                return (.reconnect, established)
             }
         }
-        return .reconnect
+        return (.reconnect, established)
     }
 
     func syncViewportToServerIfNeeded(immediate: Bool = true) {
@@ -831,8 +837,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         lastViewportSize = (columns, rows)
     }
 
-    private func handleIncomingFrame(_ frame: AxonTermFrame) -> FrameHandlingOutcome {
-        guard frame.streamID == leaseMachine.activeStreamID else { return .continue }
+    private func handleIncomingFrame(_ frame: AxonTermFrame) -> (outcome: FrameHandlingOutcome, established: Bool) {
+        guard frame.streamID == leaseMachine.activeStreamID else { return (.continue, false) }
         switch frame.payload {
         case let .streamState(state):
             leaseMachine.apply(state: state, streamID: frame.streamID)
@@ -843,12 +849,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     terminalView.fitToSize()
                     syncViewportToServerIfNeeded()
                 }
-                return .continue
+                return (.continue, true)
             case .reconnecting:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverConfirmedSize = nil
                 setConnectionState(.reconnecting)
-                return .reconnect
+                return (.reconnect, false)
             case .exited:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverConfirmedSize = nil
@@ -856,7 +862,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 setConnectionState(.disconnected)
                 leaseMachine.markExited()
                 onExit?(0)
-                return .exited
+                return (.exited, false)
             }
         case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
             // Feed the entire DEC 2026 synchronized snapshot atomically; never replay stale buffers.
@@ -867,7 +873,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             setLoading(false)
             terminalView.fitToSize()
             syncViewportToServerIfNeeded()
-            return .continue
+            return (.continue, true)
         case let .output(bytes):
             outputSequence &+= 1
             lastOutputAt = .now
@@ -875,29 +881,29 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             if isLoading {
                 setLoading(false)
             }
-            return .continue
+            return (.continue, false)
         case let .error(err):
             leaseMachine.applyError(err, streamID: frame.streamID)
             setLoading(false)
             NSLog("Nekox axon stream error (%@): %@ - %@", target.key, err.code, err.message)
             switch err.code {
             case "lease_required":
-                return .continue
+                return (.continue, false)
             case "pane_not_found", "pane_exited":
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverConfirmedSize = nil
                 setConnectionState(.disconnected)
                 leaseMachine.markExited()
                 onExit?(0)
-                return .exited
+                return (.exited, false)
             default:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverConfirmedSize = nil
                 setConnectionState(.reconnecting)
-                return .reconnect
+                return (.reconnect, false)
             }
         default:
-            return .continue
+            return (.continue, false)
         }
     }
 

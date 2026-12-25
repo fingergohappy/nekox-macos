@@ -82,10 +82,14 @@ public actor AxonControlClient {
 
     // MARK: - HTTP Transport Dispatch
 
+    public static let pollingTimeoutSeconds: TimeInterval = 5.0
+    public static let defaultRequestTimeoutSeconds: TimeInterval = 25.0
+
     private func request(
         method: String,
         pathAndQuery: String,
-        body: Data? = nil
+        body: Data? = nil,
+        timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds
     ) async throws -> Data {
         let (status, respBody): (Int, Data)
         switch endpoint {
@@ -95,6 +99,7 @@ public actor AxonControlClient {
                 headers["Authorization"] = "Bearer \(token)"
             }
             let reqHeaders = headers
+            let reqTimeout = timeoutSeconds
             (status, respBody) = try await withCheckedThrowingContinuation { cont in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
@@ -103,7 +108,8 @@ public actor AxonControlClient {
                             method: method,
                             pathAndQuery: pathAndQuery,
                             body: body,
-                            headers: reqHeaders
+                            headers: reqHeaders,
+                            timeoutSeconds: reqTimeout
                         )
                         cont.resume(returning: result)
                     } catch {
@@ -118,6 +124,7 @@ public actor AxonControlClient {
             }
             var req = URLRequest(url: url)
             req.httpMethod = method
+            req.timeoutInterval = timeoutSeconds
             if !token.isEmpty {
                 req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
@@ -143,28 +150,33 @@ public actor AxonControlClient {
         return respBody
     }
 
-    private func getJSON<T: Decodable>(_ type: T.Type, pathAndQuery: String) async throws -> T {
-        let data = try await request(method: "GET", pathAndQuery: pathAndQuery)
+    private func getJSON<T: Decodable>(
+        _ type: T.Type,
+        pathAndQuery: String,
+        timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds
+    ) async throws -> T {
+        let data = try await request(method: "GET", pathAndQuery: pathAndQuery, timeoutSeconds: timeoutSeconds)
         return try JSONDecoder().decode(type, from: data)
     }
 
     private func sendJSON<Req: Encodable>(
         method: String,
         pathAndQuery: String,
-        body: Req
+        body: Req,
+        timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds
     ) async throws -> Data {
         let encoded = try JSONEncoder().encode(body)
-        return try await request(method: method, pathAndQuery: pathAndQuery, body: encoded)
+        return try await request(method: method, pathAndQuery: pathAndQuery, body: encoded, timeoutSeconds: timeoutSeconds)
     }
 
     // MARK: - Control Plane REST RPCs
 
     public func health() async throws -> AxonHealthResponse {
-        try await getJSON(AxonHealthResponse.self, pathAndQuery: "/v1/health")
+        try await getJSON(AxonHealthResponse.self, pathAndQuery: "/v1/health", timeoutSeconds: Self.pollingTimeoutSeconds)
     }
 
     public func fetchTopology() async throws -> AxonTopologyResponse {
-        let topology = try await getJSON(AxonTopologyResponse.self, pathAndQuery: "/v1/topology")
+        let topology = try await getJSON(AxonTopologyResponse.self, pathAndQuery: "/v1/topology", timeoutSeconds: Self.pollingTimeoutSeconds)
         projector.replace(with: topology)
         emitProjection()
         return topology

@@ -334,7 +334,7 @@ final class AxonRawFD: @unchecked Sendable {
         pathAndQuery: String,
         body: Data? = nil,
         headers: [String: String] = [:],
-        timeoutSeconds: TimeInterval = 5.0
+        timeoutSeconds: TimeInterval = 25.0
     ) throws -> (statusCode: Int, body: Data) {
         let conn = try connectUnix(path: socketPath)
         defer { conn.close() }

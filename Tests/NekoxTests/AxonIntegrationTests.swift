@@ -4042,6 +4042,205 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertLessThan(elapsed, .seconds(2))
     }
 
+    // R5: non-polling Unix HTTP calls (like /v1/search) must allow >5s while polling (/v1/topology) times out at ~5s.
+    func testUnixControlClientAllowsSlowSearchBeyondFiveSecondsWhilePollingTimesOut() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nx-r5-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sockPath = dir.appendingPathComponent("s").path
+        let listenFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(listenFD, 0)
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(sockPath.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for i in 0 ..< bytes.count { raw[i] = bytes[i] }
+            raw[bytes.count] = 0
+        }
+        let bindRC = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bindRC, 0)
+        XCTAssertEqual(Darwin.listen(listenFD, 4), 0)
+
+        final class ServerFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            var stopped = false
+            func stop() { lock.withLock { stopped = true } }
+            func isStopped() -> Bool { lock.withLock { stopped } }
+        }
+        let flag = ServerFlag()
+        let serverThread = DispatchQueue(label: "test.r5.uds", attributes: .concurrent)
+        serverThread.async {
+            while !flag.isStopped() {
+                let cfd = Darwin.accept(listenFD, nil, nil)
+                if cfd < 0 { break }
+                serverThread.async {
+                    defer { Darwin.close(cfd) }
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    let n = Darwin.recv(cfd, &buf, buf.count, 0)
+                    guard n > 0 else { return }
+                    let req = String(decoding: buf[0 ..< n], as: UTF8.self)
+                    if req.contains("GET /v1/search") {
+                        Thread.sleep(forTimeInterval: 5.25)
+                        let body = "{\"query\":\"hi\",\"hits\":[],\"truncated\":false,\"hosts\":[]}"
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                        resp.withCString { ptr in
+                            _ = Darwin.send(cfd, ptr, strlen(ptr), 0)
+                        }
+                    } else if req.contains("GET /v1/topology") {
+                        Thread.sleep(forTimeInterval: 8.0)
+                    }
+                }
+            }
+        }
+        defer {
+            flag.stop()
+            Darwin.shutdown(listenFD, SHUT_RDWR)
+            Darwin.close(listenFD)
+        }
+
+        let client = AxonControlClient(endpoint: .unixSocket(path: sockPath))
+        let searchResp = try await client.search(AxonSearchQuery(q: "hi"))
+        XCTAssertEqual(searchResp.query, "hi")
+
+        let pollStart = ContinuousClock.now
+        do {
+            _ = try await client.fetchTopology()
+            XCTFail("expected fetchTopology to time out around 5s")
+        } catch let err as AxonTransportError {
+            guard case .timeout = err else {
+                XCTFail("expected AxonTransportError.timeout, got \(err)")
+                return
+            }
+        }
+        XCTAssertLessThan(pollStart.duration(to: .now), .seconds(7))
+    }
+
+    // R6: backoff must NOT reset to 250ms until .connected or .hydrateSnapshot is received.
+    @MainActor
+    func testAxonSlotBacksOffWhenServerRepliesReconnectingAndResetsAfterConnected() async throws {
+        final class TimingBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var connectTimes: [ContinuousClock.Instant] = []
+            var count = 0
+            func recordConnect() -> Int {
+                lock.withLock {
+                    connectTimes.append(.now)
+                    count += 1
+                    return count
+                }
+            }
+            func times() -> [ContinuousClock.Instant] {
+                lock.withLock { connectTimes }
+            }
+        }
+
+        final class ReconnectingStub: AxonTermTransport, @unchecked Sendable {
+            let attempt: Int
+            private let lock = NSLock()
+            private var queue: [AxonTermFrame] = []
+            private var waiter: CheckedContinuation<AxonTermFrame, Error>?
+            private var closed = false
+            private let paneKey: String
+            init(attempt: Int, paneKey: String) {
+                self.attempt = attempt
+                self.paneKey = paneKey
+            }
+            func enqueue(_ f: AxonTermFrame) {
+                let w = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    if closed { return nil }
+                    if let pending = waiter { waiter = nil; return pending }
+                    queue.append(f)
+                    return nil
+                }
+                w?.resume(returning: f)
+            }
+            func connect() async throws {}
+            func send(_ frame: AxonTermFrame) async throws {
+                guard case .subscribe = frame.payload else { return }
+                if attempt == 4 {
+                    enqueue(AxonTermFrame(streamID: frame.streamID, payload: .streamState(AxonStreamState(state: .connected, paneKey: paneKey, leaseGranted: true, leaseGen: 1))))
+                }
+                enqueue(AxonTermFrame(streamID: frame.streamID, payload: .streamState(AxonStreamState(state: .reconnecting, paneKey: paneKey, leaseGranted: false, leaseGen: nil))))
+            }
+            func receive() async throws -> AxonTermFrame {
+                enum Next { case f(AxonTermFrame), closed, wait }
+                let next = lock.withLock { () -> Next in
+                    if !queue.isEmpty { return .f(queue.removeFirst()) }
+                    return closed ? .closed : .wait
+                }
+                switch next {
+                case let .f(f): return f
+                case .closed: throw AxonQuicError.streamClosed
+                case .wait:
+                    return try await withCheckedThrowingContinuation { cont in
+                        let imm = lock.withLock { () -> Bool in
+                            if closed { return true }
+                            waiter = cont
+                            return false
+                        }
+                        if imm { cont.resume(throwing: AxonQuicError.streamClosed) }
+                    }
+                }
+            }
+            func close() {
+                let w = lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
+                    closed = true
+                    let prev = waiter; waiter = nil; return prev
+                }
+                w?.resume(throwing: AxonQuicError.streamClosed)
+            }
+        }
+
+        let box = TimingBox()
+        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        let pane = makeTestAxonItem(hostID: "alpha", paneID: "p-r6", windowID: "w-r6")
+        let slot = AxonTerminalSlot(
+            target: pane,
+            controller: controller,
+            endpoint: .unixSocket(path: "/tmp/unused-r6.sock"),
+            transportFactory: { _ in
+                let attempt = box.recordConnect()
+                return ReconnectingStub(attempt: attempt, paneKey: pane.key)
+            }
+        )
+        try slot.start()
+        defer { slot.terminate() }
+
+        // Wait until 3rd attempt has fired (~250ms + ~500ms = ~750ms). Wait up to 1.05s; with broken 250ms reset there would be >= 4-5 attempts.
+        try? await Task.sleep(for: .milliseconds(1050))
+        let timesAt1s = box.times()
+        XCTAssertEqual(timesAt1s.count, 3, "expected exponential backoff (250ms, 500ms, next at ~1000ms) = 3 attempts in 1.05s, got \(timesAt1s.count)")
+        if timesAt1s.count >= 3 {
+            let gap1 = timesAt1s[0].duration(to: timesAt1s[1])
+            let gap2 = timesAt1s[1].duration(to: timesAt1s[2])
+            XCTAssertGreaterThanOrEqual(gap2, .milliseconds(400), "second backoff gap must be >= 400ms, got \(gap2)")
+            XCTAssertGreaterThan(gap2, gap1 * 1.4, "backoff must grow exponentially (gap1=\(gap1), gap2=\(gap2))")
+        }
+
+        // Wait for attempt 4 (sends .connected then .reconnecting), then verify attempt 5 arrives within <450ms (backoff reset!).
+        for _ in 0 ..< 100 {
+            if box.times().count >= 4 { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        for _ in 0 ..< 60 {
+            if box.times().count >= 5 { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let timesFinal = box.times()
+        XCTAssertGreaterThanOrEqual(timesFinal.count, 5)
+        if timesFinal.count >= 5 {
+            let gapAfterConnected = timesFinal[3].duration(to: timesFinal[4])
+            XCTAssertLessThan(gapAfterConnected, .milliseconds(450), "backoff must reset to 250ms after .connected, got \(gapAfterConnected)")
+        }
+    }
+
     private func makeTestAxonItem(hostID: String, paneID: String, windowID: String) -> AgentItem {
         AgentItem(
             key: "\(hostID):\(paneID)",
