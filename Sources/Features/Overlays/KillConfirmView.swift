@@ -150,14 +150,19 @@ public final class KillConfirmModel {
         self.host = host
     }
 
+    private var location: String {
+        if item.isWorker { return item.pane.paneID }
+        return "\(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID)"
+    }
+
     public var targetSubtitle: String {
         let hostLabel = item.pane.hostLabel.isEmpty ? host.effectiveLabel : item.pane.hostLabel
-        return "\(hostLabel) · \(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID) (\(item.provider.rawValue))"
+        return "\(hostLabel) · \(location) (\(item.provider.rawValue))"
     }
 
     public var targetLocation: String {
         let hostLabel = item.pane.hostLabel.isEmpty ? host.effectiveLabel : item.pane.hostLabel
-        return "\(hostLabel) · \(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID)"
+        return "\(hostLabel) · \(location)"
     }
 
     public var confirmButtonTitle: String {

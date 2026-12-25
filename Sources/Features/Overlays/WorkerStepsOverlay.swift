@@ -10,6 +10,10 @@ final class WorkerStepsModel {
     private(set) var isLoading = true
     /// The step at the bottom of the list. It is the last one until the user scrolls up with the keys.
     private(set) var position = 0
+    /// The mouse can leave it without the keys.
+    @ObservationIgnored var showsEnd = true
+    /// As many lines as are asked for. With so many the first ones are missing.
+    nonisolated static let limit = 1000
 
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -42,7 +46,7 @@ final class WorkerStepsModel {
 
     func show(_ text: String) {
         let next = Self.steps(in: text)
-        let isAtEnd = position >= steps.count - 1
+        let isAtEnd = showsEnd && position >= steps.count - 1
         isLoading = false
         if errorMessage != nil { errorMessage = nil }
         guard next != steps else { return }
@@ -58,7 +62,7 @@ final class WorkerStepsModel {
     /// Without the lines about the agent itself, which end with an empty one: the title has that.
     nonisolated static func steps(in text: String) -> [String] {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let head = lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let head = lines.count >= limit ? nil : lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).isEmpty }
         let body = head.map { Array(lines[($0 + 1)...]) } ?? lines
         return Array(body.reversed().drop { $0.trimmingCharacters(in: .whitespaces).isEmpty }.reversed())
     }
@@ -93,7 +97,7 @@ struct WorkerStepsOverlay: View {
                 .lineLimit(1)
             Text("\(model.item.pane.hostLabel) · \(model.item.dirName)")
                 .font(.system(size: 11.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.75))
                 .lineLimit(1)
             Spacer()
             AgentStatusGlyph(state: model.item.state, palette: palette, size: 13)
@@ -115,6 +119,9 @@ struct WorkerStepsOverlay: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .id(index)
                     }
+                    Color.clear.frame(height: 1)
+                        .onAppear { model.showsEnd = true }
+                        .onDisappear { model.showsEnd = false }
                     if !model.item.summary.isEmpty {
                         message(model.item.summary)
                     }

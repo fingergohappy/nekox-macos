@@ -91,8 +91,11 @@ public final class SidebarNavigationModel {
             }
             if let selectedRowID { selections[selectedRowID]?.isSelected = true }
             settleTask?.cancel()
+            settleTask = nil
+            guard let id = selectedRowID else { return }
             settleTask = Task { [weak self] in
-                guard (try? await Task.sleep(for: Self.settleDelay)) != nil, let self, let id = self.selectedRowID else { return }
+                try? await Task.sleep(for: Self.settleDelay)
+                guard !Task.isCancelled, let self else { return }
                 self.selections[id]?.isSettled = true
                 self.settleTask = nil
             }
@@ -116,7 +119,8 @@ public final class SidebarNavigationModel {
     public func selection(of rowID: String) -> RowSelection {
         if let known = selections[rowID] { return known }
         let new = RowSelection()
-        new.isSelected = rowID == selectedRowID
+        // Without the macro's accessor: the view that asks would be drawn again on every move.
+        new.isSelected = rowID == _selectedRowID
         new.isSettled = new.isSelected && settleTask == nil
         selections[rowID] = new
         return new

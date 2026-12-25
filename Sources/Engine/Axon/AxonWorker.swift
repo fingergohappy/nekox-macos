@@ -31,7 +31,7 @@ public struct AxonWorker: Decodable, Sendable, Equatable {
     /// A stopped one is like a closed window.
     public var isListed: Bool { !["stopped", "promoted"].contains(state) }
 
-    @MainActor public func toAgentItem() -> AgentItem {
+    public func toAgentItem() -> AgentItem {
         let directory = DiscoveryEngine.dirBasename(cwd)
         return AgentItem(
             key: workerKey,
@@ -39,7 +39,7 @@ public struct AxonWorker: Decodable, Sendable, Equatable {
                 hostID: hostID,
                 hostLabel: hostID,
                 paneID: String(workerKey.dropFirst(hostID.count + 1)),
-                session: L10n.s("无头", "Headless"),
+                session: "",
                 windowIndex: 0,
                 windowName: name,
                 paneIndex: 0,

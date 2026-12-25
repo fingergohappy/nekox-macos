@@ -62,6 +62,15 @@ final class WorkerTests: XCTestCase {
         nav.handleToggleCollapse(appState: state, persist: false)
         XCTAssertEqual(keys(), ["mini:p-1", "ffl:w-1", "mini:p-2", "mini:p-3"])
 
+        // It is where its opener is, also when that one has no row.
+        XCTAssertEqual(state.projection.allItems.first(where: \.isWorker)?.pane.session, "work")
+        state.filter = .running
+        nav.sync(with: state.projection)
+        XCTAssertEqual(keys(), ["ffl:w-1"])
+        XCTAssertEqual(Set(nav.rows.compactMap { if case let .session(s) = $0 { s.name } else { nil } }), ["work"])
+        state.filter = .all
+        nav.sync(with: state.projection)
+
         // The next agent is one with a terminal.
         XCTAssertEqual(nav.moveToAgent(forward: true), .preview(state.projection.allItems.first { $0.key == "mini:p-2" }!))
         state.applyAxonWorkers([])
@@ -82,6 +91,18 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(model.position, 0)
     }
 
+    func testDoesNotFollowWhileTheMouseIsElsewhere() {
+        let model = WorkerStepsModel(item: agent("ffl:w-1")) { throw CancellationError() }
+        model.stop()
+        model.show("h\n\na\nb")
+        model.showsEnd = false
+        model.show("h\n\na\nb\nc")
+        XCTAssertEqual(model.position, 1)
+        // The lines about the agent are not among the last thousand.
+        let long = (Array(repeating: "x", count: 500) + [""] + Array(repeating: "y", count: 500)).joined(separator: "\n")
+        XCTAssertEqual(WorkerStepsModel.steps(in: long).count, 1001)
+    }
+
     func testOnlyTheTwoRowsOfAMoveChange() async throws {
         let state = makeState([agent("mini:p-1"), agent("mini:p-2"), agent("mini:p-3")], workers: [])
         let nav = SidebarNavigationModel()
@@ -92,6 +113,8 @@ final class WorkerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(marks.map(\.isSelected), [true, false, false])
         XCTAssertEqual(marks.map(\.isSettled), [true, false, false])
+        nonisolated(unsafe) var isDrawnAgain = false
+        withObservationTracking { _ = nav.selection(of: "a new row") } onChange: { isDrawnAgain = true }
         nonisolated(unsafe) var isThirdTouched = false
         withObservationTracking { _ = (marks[2].isSelected, marks[2].isSettled) } onChange: { isThirdTouched = true }
         nav.moveDown()
@@ -100,6 +123,7 @@ final class WorkerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(marks.map(\.isSettled), [false, true, false])
         XCTAssertFalse(isThirdTouched)
+        XCTAssertFalse(isDrawnAgain)
     }
 
     func testKeysOfTheSteps() {

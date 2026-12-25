@@ -733,7 +733,7 @@ public struct DispatchGraphOverlayView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if node.isLive {
+            if node.isLive, node.item?.isWorker != true {
                 Button {
                     onPullSplit(node.id)
                 } label: {

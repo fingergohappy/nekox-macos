@@ -246,6 +246,7 @@ public final class AppState {
     public var notificationsMuted: Bool
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var axonWorkers: [AxonWorker] = []
+    private var knowsWorkers = false
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
 
     public var activeKey: String = ""
@@ -327,12 +328,17 @@ public final class AppState {
                         self?.applyAxonDispatches(edges)
                     }
                 }
-                await client.setOnWorkersUpdate { [weak self] workers in
-                    Task { @MainActor [weak self] in
-                        self?.applyAxonWorkers(workers)
-                    }
-                }
+                await self?.connectWorkers(client)
                 await self?.connectImages(client)
+            }
+        }
+    }
+
+    private func connectWorkers(_ client: AxonControlClient) async {
+        await client.setOnWorkersUpdate { [weak self, weak client] workers in
+            Task { @MainActor [weak self, weak client] in
+                guard let self, let client, self.axonClient === client else { return }
+                self.applyAxonWorkers(workers)
             }
         }
     }
@@ -382,7 +388,11 @@ public final class AppState {
             items: items,
             openers: Self.openers(of: items),
             edges: dispatchEdges,
-            isOnline: { onlineHosts.contains(self.canonicalHostID(for: String($0.prefix { $0 != ":" }))) }
+            isOnline: { key in
+                // Not asked yet is not the same as gone.
+                if !self.knowsWorkers, key.contains(":w-") { return false }
+                return onlineHosts.contains(self.canonicalHostID(for: String(key.prefix { $0 != ":" })))
+            }
         )
         guard isChanged else { return }
         childHistory = next
@@ -396,7 +406,8 @@ public final class AppState {
     }
 
     public func applyAxonWorkers(_ workers: [AxonWorker]) {
-        guard workers != axonWorkers else { return }
+        guard workers != axonWorkers || !knowsWorkers else { return }
+        knowsWorkers = true
         axonWorkers = workers
         updateChildHistory()
         onDispatchesUpdated?(dispatchEdges)
@@ -406,10 +417,20 @@ public final class AppState {
     /// everything there has a terminal to open, and its owner is told already when they finish.
     private func withWorkers(_ items: [AgentItem]) -> [AgentItem] {
         guard !axonWorkers.isEmpty else { return items }
-        let all = items + axonWorkers.map { $0.toAgentItem() }
-        let openers = Self.openers(of: all)
-        let known = Set(items.map(\.key))
-        return all.filter { item in !item.isWorker || openers[item.key].map(known.contains) == true }
+        let workers = axonWorkers.map { $0.toAgentItem() }
+        let openers = Self.openers(of: items + workers)
+        let known = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return items + workers.compactMap { worker in
+            guard let opener = openers[worker.key].flatMap({ known[$0] }) else { return nil }
+            // It has no session of its own. Where the opener has no row, it takes that place.
+            var worker = worker
+            worker.pane.hostID = opener.pane.hostID
+            worker.pane.session = opener.pane.session
+            worker.pane.windowIndex = opener.pane.windowIndex
+            worker.pane.paneIndex = opener.pane.paneIndex
+            worker.pane.cwd = opener.pane.cwd
+            return worker
+        }
     }
 
     /// Folds the children of `key`, or lists them below it again. Returns false when it has none.
@@ -581,10 +602,11 @@ public final class AppState {
                 await oldClient.stopEventStream()
             }
         }
+        axonWorkers = []
+        knowsWorkers = false
         guard let endpoint = AxonEndpoint.fromConfig(config) else {
             axonClient = nil
             paneImages.connect(to: nil)
-            axonWorkers = []
             if !axonSnapshots.isEmpty || !axonWindowsByKey.isEmpty {
                 axonSnapshots = []
                 axonWindowsByKey = [:]
@@ -605,11 +627,7 @@ public final class AppState {
                     self?.applyAxonDispatches(edges)
                 }
             }
-            await client.setOnWorkersUpdate { [weak self] workers in
-                Task { @MainActor [weak self] in
-                    self?.applyAxonWorkers(workers)
-                }
-            }
+            await self?.connectWorkers(client)
             await self?.connectImages(client)
             await client.startEventStream()
         }

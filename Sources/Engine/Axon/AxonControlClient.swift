@@ -107,6 +107,7 @@ public actor AxonControlClient {
     private var onDispatchesUpdate: (@Sendable ([AxonDispatchEdge]) -> Void)?
     private var onWorkersUpdate: (@Sendable ([AxonWorker]) -> Void)?
     private var workers: [AxonWorker] = []
+    private var hasAskedForWorkers = false
     private var workerRefreshTask: Task<Void, Never>?
     private var onImages: (@Sendable (AxonImageEvent) -> Void)?
     private var paneKeysByAgentSession: [String: String] = [:]
@@ -634,6 +635,7 @@ public actor AxonControlClient {
 
     public func setOnWorkersUpdate(_ handler: (@Sendable ([AxonWorker]) -> Void)?) {
         onWorkersUpdate = handler
+        if hasAskedForWorkers { handler?(workers) }
     }
 
     /// Reads the workers of all hosts after `delay`. A later call replaces one that still waits.
@@ -649,19 +651,20 @@ public actor AxonControlClient {
         // An older axon has no workers and answers with an error.
         let reply = try? await getJSON(AxonWorkersResponse.self, pathAndQuery: "/v1/workers", timeoutSeconds: Self.pollingTimeoutSeconds)
         guard !Task.isCancelled else { return }
+        var next = workers
         if let reply {
             let silent = Set(reply.missing ?? [])
-            let next = (reply.workers + workers.filter { silent.contains($0.hostID) }).filter(\.isListed)
+            next = (reply.workers + workers.filter { silent.contains($0.hostID) }).filter(\.isListed)
                 .sorted { $0.workerKey < $1.workerKey }
-            if next != workers {
-                workers = next
-                onWorkersUpdate?(next)
-            }
         }
-        // Dispatches and reports have events. The rest, such as a worker that someone stopped, has none.
-        if !workers.isEmpty {
-            refreshWorkers(after: workers.contains(where: \.isWorking) ? .seconds(5) : .seconds(30))
+        if next != workers || !hasAskedForWorkers {
+            hasAskedForWorkers = true
+            workers = next
+            onWorkersUpdate?(next)
         }
+        // Dispatches and reports have events. The rest has none, such as a worker that someone stopped or a host
+        // that is back.
+        refreshWorkers(after: workers.contains(where: \.isWorking) ? .seconds(5) : .seconds(30))
     }
 
     private func emitProjection() {
@@ -875,6 +878,7 @@ public actor AxonControlClient {
         if needsResync {
             _ = try? await fetchTopology()
             _ = try? await fetchDispatches(activeOnly: false, limit: 100)
+            refreshWorkers(after: .zero)
         } else if envelope.type == "dispatch.status" {
             emitDispatches()
         } else {

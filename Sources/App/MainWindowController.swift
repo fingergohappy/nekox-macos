@@ -1433,6 +1433,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusRouter.stop()
         killPreviewTask?.cancel()
         killPreviewTask = nil
+        if case let .workerSteps(model) = activeOverlay { model.stop() }
         siligoSyncTask?.cancel()
         siligoSyncTask = nil
         appearanceObservation?.invalidate()
@@ -1807,7 +1808,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 onSendTestNotification: { [weak self] in
                     guard let self else { return (false, .unavailable) }
                     let currentKey = self.tabPool.activeTab?.itemKey ?? self.appState.activeKey
-                    let candidates = self.appState.projection.allItems.filter { $0.provider.isAgent }
+                    let candidates = self.appState.projection.allItems.filter { $0.provider.isAgent && !$0.isWorker }
                     let target = candidates.first(where: { $0.key != currentKey }) ?? candidates.first
                     let result = await self.notificationManager.sendTestNotification(
                         targetItemKey: target?.key ?? "",
@@ -2052,6 +2053,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case let .workerSteps(model):
             if let item = appState.projection.allItems.first(where: { $0.key == model.item.key }) {
                 model.item = item
+            } else if model.item.state == .running {
+                model.item.state = .idle
             }
         case .agentLauncher, .killConfirm, .textPrompt, .themePicker, .help, .imageViewer:
             break
@@ -2298,7 +2301,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.selectedKey = item.key
         let key = item.key
         presentOverlay(.workerSteps(WorkerStepsModel(item: item) {
-            try await client.peekPane(paneKey: key, lines: 1000)
+            try await client.peekPane(paneKey: key, lines: WorkerStepsModel.limit)
         }))
     }
 
