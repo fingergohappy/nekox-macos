@@ -330,9 +330,9 @@ public final class AppState {
             paneKey: { try await client.paneKey(ofAgentSession: $0) },
             data: { try await client.imageData($0) }
         ))
-        await client.setOnImages { [weak self] event in
-            Task { @MainActor [weak self] in
-                guard let self, self.axonClient === client else { return }
+        await client.setOnImages { [weak self, weak client] event in
+            Task { @MainActor [weak self, weak client] in
+                guard let self, let client, self.axonClient === client else { return }
                 self.paneImages.handle(event)
             }
         }
