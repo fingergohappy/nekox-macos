@@ -358,7 +358,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.sidebarNav.sync(with: self.appState.projection)
             self.syncActiveOverlayData()
             // The user sees all of the window they work in, not only the pane with the focus.
-            let visibleKeys = self.focusZone == .terminal && self.canUserSeeMainWindow ? self.tabPool.visibleItemKeys : []
+            let visibleKeys = self.itemKeysInView(canSeeWindow: self.canUserSeeMainWindow)
             let events = self.notificationManager.processSnapshots(
                 snapshots,
                 hiddenStore: self.appState.hiddenStore,
@@ -1129,6 +1129,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             stageViewController.refreshUI()
             stageViewController.focusActiveTerminal()
         }
+    }
+
+    func itemKeysInView(canSeeWindow: Bool) -> Set<String> {
+        focusZone == .terminal && canSeeWindow ? tabPool.visibleItemKeys : []
     }
 
     public enum CloseTabOrPaneBehavior: Equatable, Sendable {

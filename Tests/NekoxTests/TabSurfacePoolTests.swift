@@ -516,6 +516,41 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertNil(pool.previewSlotsByHost["mac"])
     }
 
+    func testOpeningAPaneOfAMergedTab() throws {
+        let pool = TabSurfacePool(slotFactory: MockTabSurfaceSlotFactory())
+        let items = [("a", "%1"), ("b", "%2"), ("c", "%3")].map { makeItem(hostID: $0.0, paneID: $0.1, title: $0.0) }
+        let tab = pool.commit(item: items[0])
+        let second = try XCTUnwrap(pool.dockPane(item: items[1], position: .right, in: tab.id))
+        func focused() -> String? { (tab.focusedDockedSlot as? MockSurfaceSlot)?.target.key }
+
+        tab.zoomedDockedPaneID = second.id
+        XCTAssertEqual(pool.visibleItemKeys, [items[1].key])
+        pool.commit(item: items[0], activate: false)
+        XCTAssertEqual(focused(), items[1].key)
+        XCTAssertEqual(tab.zoomedDockedPaneID, second.id)
+        XCTAssertEqual(pool.commit(item: items[0]).id, tab.id)
+        XCTAssertEqual(focused(), items[0].key)
+        XCTAssertNil(tab.zoomedDockedPaneID)
+        XCTAssertEqual(pool.visibleItemKeys, [items[0].key, items[1].key])
+
+        // Once taken out, the first pane is not in the tab any more.
+        let first = try XCTUnwrap(tab.tmuxSlot)
+        _ = try XCTUnwrap(pool.dockPane(item: items[2], position: .right, in: tab.id))
+        XCTAssertTrue(pool.undockPane(paneID: first.id, in: tab.id))
+        XCTAssertNotEqual(pool.preview(item: items[0]).id, tab.id)
+        XCTAssertNotEqual(pool.commit(item: items[0]).id, tab.id)
+        XCTAssertEqual(pool.dockedItemKeys(in: tab), [items[1].key, items[2].key])
+    }
+
+    func testWhatIsInViewFollowsThePreviewAtOnce() {
+        let pool = TabSurfacePool(slotFactory: MockTabSurfaceSlotFactory())
+        for pane in ["%1", "%2", "%1"] {
+            let item = makeItem(hostID: "a", paneID: pane, title: pane)
+            pool.preview(item: item)
+            XCTAssertEqual(pool.visibleItemKeys, [item.key])
+        }
+    }
+
     func testDockAndUndockCrossHostPanesWithoutKillingPrimary() throws {
         let factory = MockTabSurfaceSlotFactory()
         let pool = TabSurfacePool(slotFactory: factory)

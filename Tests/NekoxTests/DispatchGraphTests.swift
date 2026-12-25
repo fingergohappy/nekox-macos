@@ -697,6 +697,22 @@ final class DispatchGraphTests: XCTestCase {
         // A child in the window of its parent is a pane of it. One in a window of its own is not.
         XCTAssertEqual(blocks([pane("mac:a", "1"), pane("mac:b", "1", parent: "mac:a")]), [["a", "b"]])
         XCTAssertEqual(blocks([pane("mac:a", "1"), pane("mac:b", "2", parent: "mac:a"), pane("mac:c", "2", parent: "mac:a")]), [["a"], ["b", "c"]])
+        // What the last pane opened is in the box as well, and a split among it has a box of its own.
+        let nested = [
+            pane("mac:a", "1"), pane("mac:b", "1"), pane("mini:x", "9", parent: "mac:b"), pane("mini:y", "9", parent: "mac:b"),
+            pane("mini:z", "8", parent: "mac:b"),
+        ]
+        XCTAssertEqual(blocks(nested), [["a", "b", "x", "y", "z"]])
+        let (state, _) = sidebar(nested, hosts: [HostConfig(id: "mac", label: "mac"), HostConfig(id: "mini", label: "mini")])
+        let parts = state.projection.hostGroups.flatMap(\.sessions).flatMap { SidebarRowBlock.blocks(of: $0.items) }.flatMap(\.parts)
+        XCTAssertEqual(parts.map { $0.rows.map { String($0.id.suffix(1)) } }, [["a"], ["b"], ["x", "y"], ["z"]])
+        XCTAssertEqual(parts.map(\.isSplit), [false, false, true, false])
+        // Only one pane is listed, so there is nothing to put into a box.
+        var tmux = agent("mac:a")
+        tmux.pane.windowPaneCount = 2
+        tmux.pane.backendKind = .tmux
+        XCTAssertNotNil(tmux.pane.windowKey)
+        XCTAssertEqual(blocks([tmux]), [["a"]])
         // The same window ID on another host, or none at all, is no split.
         XCTAssertEqual(blocks([pane("mac:a", "1"), pane("mini:b", "1")]), [["a"], ["b"]])
         XCTAssertEqual(blocks([pane("mac:a", ""), pane("mac:b", "")]), [["a"], ["b"]])

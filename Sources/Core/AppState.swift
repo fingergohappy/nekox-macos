@@ -2,6 +2,8 @@ import Foundation
 import Observation
 
 public struct ProjectedItem: Sendable, Equatable, Identifiable {
+    /// Deeper levels are not indented any further.
+    public var indentLevel: Int { min(depth, 4) }
     /// When an agent quits, its window can live on as a shell with a row of its own.
     public var id: String { isClosed ? "closed:\(item.key)" : item.key }
     public let item: AgentItem
@@ -45,11 +47,13 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Rows that are drawn together: a single one, or the panes of a split window with what is listed between them.
+/// Rows that are drawn together: a single one, or the panes of a split window with what they opened.
 public struct SidebarRowBlock: Sendable, Equatable, Identifiable {
     public var id: String { rows[0].id }
     public let rows: [ProjectedItem]
-    public let isSplit: Bool
+    /// What is inside of the box of a split window: its panes, and splits among what they opened. Empty for a single row.
+    public let parts: [SidebarRowBlock]
+    public var isSplit: Bool { !parts.isEmpty }
 
     public static func blocks(of items: [ProjectedItem]) -> [SidebarRowBlock] {
         var result: [SidebarRowBlock] = []
@@ -57,14 +61,28 @@ public struct SidebarRowBlock: Sendable, Equatable, Identifiable {
         while start < items.count {
             let first = items[start]
             var end = start + 1
+            var parts: [SidebarRowBlock] = []
             if let window = first.isClosed ? nil : first.item.pane.windowKey {
                 func isPane(_ row: ProjectedItem) -> Bool { !row.isClosed && row.item.pane.windowKey == window }
                 while end < items.count, items[end].depth > first.depth || (items[end].depth == first.depth && isPane(items[end])) {
                     end += 1
                 }
-                if items[start ..< end].count(where: isPane) < 2 { end = start + 1 }
+                if items[start ..< end].count(where: isPane) < 2 {
+                    end = start + 1
+                } else {
+                    var others: [ProjectedItem] = []
+                    for row in items[start ..< end] {
+                        if isPane(row) {
+                            parts += blocks(of: others) + [SidebarRowBlock(rows: [row], parts: [])]
+                            others = []
+                        } else {
+                            others.append(row)
+                        }
+                    }
+                    parts += blocks(of: others)
+                }
             }
-            result.append(SidebarRowBlock(rows: Array(items[start ..< end]), isSplit: end > start + 1))
+            result.append(SidebarRowBlock(rows: Array(items[start ..< end]), parts: parts))
             start = end
         }
         return result

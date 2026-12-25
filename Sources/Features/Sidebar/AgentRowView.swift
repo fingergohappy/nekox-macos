@@ -511,6 +511,8 @@ public struct AgentRowView: View {
     public let jumpLabel: String?
     public let includeHost: Bool
     public let indented: Bool
+    /// Instead of the depth of the row, when what is around it is indented already.
+    public let indentLevel: Int?
     public let showSubtitle: Bool
     public let childSummary: ChildAgentSummary?
     public let isExpanded: Bool
@@ -530,6 +532,7 @@ public struct AgentRowView: View {
         jumpLabel: String? = nil,
         includeHost: Bool,
         indented: Bool = false,
+        indentLevel: Int? = nil,
         showSubtitle: Bool = true,
         childSummary: ChildAgentSummary? = nil,
         isExpanded: Bool = false,
@@ -545,6 +548,7 @@ public struct AgentRowView: View {
         self.jumpLabel = jumpLabel
         self.includeHost = includeHost
         self.indented = indented
+        self.indentLevel = indentLevel
         self.showSubtitle = showSubtitle
         self.childSummary = projected.isClosed ? nil : childSummary
         self.isExpanded = isExpanded
@@ -817,7 +821,7 @@ public struct AgentRowView: View {
         }
         .opacity(projected.isClosed ? 0.6 : projected.isHidden && !isSelected ? 0.72 : 1.0)
         .help(tooltip)
-        .padding(.leading, (indented ? 10 : 8) + CGFloat(min(projected.depth, 4)) * 16)
+        .padding(.leading, (indented ? 10 : 8) + CGFloat(indentLevel ?? projected.indentLevel) * 16)
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 6)
         .frame(minHeight: subtitle.isEmpty ? 32 : 42)

@@ -367,7 +367,7 @@ public final class TabSurfacePool {
         }
 
         // Avoid duplicating a pane (or sibling pane inside the same split window) already pinned in a committed tab.
-        if let existingCommitted = tabs.first(where: { $0.kind == .committedTmux && $0.itemKey == item.key }) {
+        if let existingCommitted = tabs.first(where: { $0.kind == .committedTmux && !$0.isDockedComposite && $0.itemKey == item.key }) {
             existingCommitted.item = item
             existingCommitted.title = Self.displayTitle(for: item)
             existingCommitted.tmuxSlot?.updateMetadata(from: item)
@@ -376,7 +376,7 @@ public final class TabSurfacePool {
             return existingCommitted
         }
         if let existingSplitCommitted = tabs.first(where: {
-            $0.kind == .committedTmux
+            $0.kind == .committedTmux && !$0.isDockedComposite
                 && $0.item?.pane.hostID == item.pane.hostID
                 && ($0.tmuxSplitTree?.root.contains(item.pane.paneID) ?? false)
         }) {
@@ -482,48 +482,6 @@ public final class TabSurfacePool {
 
     @discardableResult
     public func commit(item: AgentItem, activate: Bool = true) -> ManagedTab {
-        // Deduplicate by item.key or sibling pane inside an existing split tab.
-        if let existing = tabs.first(where: { $0.kind == .committedTmux && $0.itemKey == item.key }) {
-            existing.item = item
-            existing.title = Self.displayTitle(for: item)
-            existing.tmuxSlot?.updateMetadata(from: item)
-            if existing.tmuxSlot == nil {
-                hydrateCommittedTab(existing)
-            }
-            if activate {
-                activeTabID = existing.id
-                existing.lastAccessedTick = nextTick()
-            }
-            // The focus can be on another pane of its split.
-            focusTmuxPane(paneID: item.pane.paneID, in: existing.id)
-            // If preview was showing the same item/window, remove the duplicate preview tab.
-            removePreviewTabIfMatching(item: item)
-            evictCommittedTmuxIfNeeded()
-            syncVisibility()
-            onChange?()
-            return existing
-        }
-
-        if let existingSplit = tabs.first(where: {
-            $0.kind == .committedTmux
-                && $0.item?.pane.hostID == item.pane.hostID
-                && ($0.tmuxSplitTree?.root.contains(item.pane.paneID) ?? false)
-        }) {
-            if existingSplit.tmuxSlot == nil {
-                hydrateCommittedTab(existingSplit)
-            }
-            if activate {
-                activeTabID = existingSplit.id
-                existingSplit.lastAccessedTick = nextTick()
-            }
-            focusTmuxPane(paneID: item.pane.paneID, in: existingSplit.id)
-            removePreviewTabIfMatching(item: item)
-            evictCommittedTmuxIfNeeded()
-            syncVisibility()
-            onChange?()
-            return existingSplit
-        }
-
         // Focus existing docked composite split pane if the target item is already docked inside any tab.
         for existingDocked in tabs {
             guard let dockedTree = existingDocked.dockedSplitTree,
@@ -535,13 +493,55 @@ public final class TabSurfacePool {
             if activate {
                 activeTabID = existingDocked.id
                 existingDocked.lastAccessedTick = nextTick()
+                focusDockedPane(paneID: dockedPaneID, in: existingDocked.id)
             }
-            focusDockedPane(paneID: dockedPaneID, in: existingDocked.id)
             removePreviewTabIfMatching(item: item)
             evictCommittedTmuxIfNeeded()
             syncVisibility()
             onChange?()
             return existingDocked
+        }
+
+        // Deduplicate by item.key or sibling pane inside an existing split tab.
+        if let existing = tabs.first(where: { $0.kind == .committedTmux && !$0.isDockedComposite && $0.itemKey == item.key }) {
+            existing.item = item
+            existing.title = Self.displayTitle(for: item)
+            existing.tmuxSlot?.updateMetadata(from: item)
+            if existing.tmuxSlot == nil {
+                hydrateCommittedTab(existing)
+            }
+            if activate {
+                activeTabID = existing.id
+                existing.lastAccessedTick = nextTick()
+                // The focus can be on another pane of its split.
+                focusTmuxPane(paneID: item.pane.paneID, in: existing.id)
+            }
+            // If preview was showing the same item/window, remove the duplicate preview tab.
+            removePreviewTabIfMatching(item: item)
+            evictCommittedTmuxIfNeeded()
+            syncVisibility()
+            onChange?()
+            return existing
+        }
+
+        if let existingSplit = tabs.first(where: {
+            $0.kind == .committedTmux && !$0.isDockedComposite
+                && $0.item?.pane.hostID == item.pane.hostID
+                && ($0.tmuxSplitTree?.root.contains(item.pane.paneID) ?? false)
+        }) {
+            if existingSplit.tmuxSlot == nil {
+                hydrateCommittedTab(existingSplit)
+            }
+            if activate {
+                activeTabID = existingSplit.id
+                existingSplit.lastAccessedTick = nextTick()
+                focusTmuxPane(paneID: item.pane.paneID, in: existingSplit.id)
+            }
+            removePreviewTabIfMatching(item: item)
+            evictCommittedTmuxIfNeeded()
+            syncVisibility()
+            onChange?()
+            return existingSplit
         }
 
         // Zero-flash promotion: if the active preview tab and its warm slot are already showing
@@ -605,8 +605,8 @@ public final class TabSurfacePool {
             if activate || wasPreviewActive || activeTabID == nil {
                 activeTabID = tab.id
                 tab.lastAccessedTick = nextTick()
+                focusTmuxPane(paneID: item.pane.paneID, in: tab.id)
             }
-            focusTmuxPane(paneID: item.pane.paneID, in: tab.id)
             evictCommittedTmuxIfNeeded()
             syncVisibility()
             onChange?()
@@ -1162,7 +1162,11 @@ public final class TabSurfacePool {
 
     /// The agents and shells on screen: every pane of the active tab, or only the zoomed one.
     public var visibleItemKeys: Set<String> {
-        Set(activeSurfaceSlots().compactMap { ($0 as? any TmuxSlotHandle)?.target.key })
+        // The terminal of a preview follows a moment after the tab.
+        if let tab = activeTab, tab.kind == .preview, tab.tmuxPaneSlots.isEmpty {
+            return tab.itemKey.map { [$0] } ?? []
+        }
+        return Set(activeSurfaceSlots().compactMap { ($0 as? any TmuxSlotHandle)?.target.key })
     }
 
     public func activeSurfaceSlots() -> [any SurfaceSlotHandle] {

@@ -1150,7 +1150,21 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(wc.tabPool.visibleItemKeys, ["h1:p1", "h1:p2"])
         tab.zoomedRemotePaneID = "p2"
         XCTAssertEqual(wc.tabPool.visibleItemKeys, ["h1:p2"])
+
+        // Opening the other half in the background leaves what is on screen alone.
+        wc.tabPool.focusTmuxPane(paneID: "p2", in: tab.id)
+        tab.zoomedRemotePaneID = "p2"
+        wc.tabPool.commit(item: axonItem("p1"), activate: false)
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p2")
+        XCTAssertEqual(tab.zoomedRemotePaneID, "p2")
         tab.zoomedRemotePaneID = nil
+
+        // Only what the user really looks at counts.
+        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: true), ["h1:p1", "h1:p2"])
+        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: false), [])
+        wc.focusSidebar()
+        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: true), [])
+        wc.focusTerminal()
 
         // While the user moves through the sidebar, the selection is theirs.
         wc.focusSidebar()

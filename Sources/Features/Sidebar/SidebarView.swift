@@ -1052,17 +1052,7 @@ public struct SidebarView: View {
                                             .id(sessRowID)
 
                                             if !session.isCollapsed && !session.items.isEmpty {
-                                                VStack(alignment: .leading, spacing: 0) {
-                                                    let blocks = SidebarRowBlock.blocks(of: session.items)
-                                                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                                                        rowBlock(block, in: projection, isSidebarFocused: isSidebarFocused)
-                                                            .padding(.top, block.isSplit && index > 0 ? 3 : 0)
-                                                            .padding(.bottom, block.isSplit && index + 1 < blocks.count ? 3 : 0)
-                                                        if index + 1 < blocks.count, !block.isSplit, !blocks[index + 1].isSplit {
-                                                            rowDivider(between: block.rows[0], and: blocks[index + 1].rows[0], leading: 40)
-                                                        }
-                                                    }
-                                                }
+                                                rowBlocks(SidebarRowBlock.blocks(of: session.items), depth: 0, in: projection, isSidebarFocused: isSidebarFocused)
                                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                                             }
                                         }
@@ -1217,36 +1207,48 @@ public struct SidebarView: View {
         }
     }
 
-    /// One row, or the panes of a split window in a common box.
-    private func rowBlock(_ block: SidebarRowBlock, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        let gutter: CGFloat = block.isSplit ? 18 : 0
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(block.rows.enumerated()), id: \.element.id) { index, projected in
-                treeRow(projected, in: projection, isSidebarFocused: isSidebarFocused)
-                if index + 1 < block.rows.count {
-                    rowDivider(between: projected, and: block.rows[index + 1], leading: 40)
-                }
-            }
-        }
-        .padding(.leading, gutter)
-        .background {
-            if block.isSplit {
-                shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.035))
-                    .overlay(shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.18 : 0.13), lineWidth: 0.8))
-                    .overlay(alignment: .leading) {
-                        Image(systemName: "rectangle.split.2x1")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                            .frame(width: gutter + 6)
-                            .accessibilityLabel(L10n.s("同一窗口的分屏", "Split panes of one window"))
+    /// `depth` is the one of the box around the rows. It is already indented.
+    private func rowBlocks(_ blocks: [SidebarRowBlock], depth: Int, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                if block.isSplit {
+                    splitBox(block, depth: depth, in: projection, isSidebarFocused: isSidebarFocused)
+                        .padding(.top, index > 0 ? 3 : 0)
+                        .padding(.bottom, index + 1 < blocks.count ? 3 : 0)
+                } else {
+                    treeRow(block.rows[0], indent: block.rows[0].indentLevel - depth, in: projection, isSidebarFocused: isSidebarFocused)
+                    if index + 1 < blocks.count, !blocks[index + 1].isSplit {
+                        rowDivider(between: block.rows[0], and: blocks[index + 1].rows[0], leading: 40)
                     }
-                    .padding(.leading, CGFloat(min(block.rows[0].depth, 4)) * 16)
+                }
             }
         }
     }
 
-    private func treeRow(_ projected: ProjectedItem, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
+    /// The panes of a split window in a common box. A box can hold others, so its type has to be erased.
+    private func splitBox(_ block: SidebarRowBlock, depth: Int, in projection: SidebarProjection, isSidebarFocused: Bool) -> AnyView {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let gutter: CGFloat = 18
+        let ownDepth = block.rows[0].indentLevel
+        return AnyView(
+            rowBlocks(block.parts, depth: ownDepth, in: projection, isSidebarFocused: isSidebarFocused)
+                .padding(.leading, gutter)
+                .background {
+                    shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.035))
+                        .overlay(shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.18 : 0.13), lineWidth: 0.8))
+                        .overlay(alignment: .leading) {
+                            Image(systemName: "rectangle.split.2x1")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                                .frame(width: gutter + 6)
+                                .accessibilityLabel(L10n.s("同一窗口的分屏", "Split panes of one window"))
+                        }
+                }
+                .padding(.leading, CGFloat(ownDepth - depth) * 16)
+        )
+    }
+
+    private func treeRow(_ projected: ProjectedItem, indent: Int, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
         let rowID = "item:\(projected.id)"
         return AgentRowView(
             projected: projected,
@@ -1258,6 +1260,7 @@ public struct SidebarView: View {
             // A child can run on another host than its parent.
             includeHost: projected.depth > 0,
             indented: true,
+            indentLevel: indent,
             showSubtitle: false,
             childSummary: projection.childSummaries[projected.item.key],
             isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
