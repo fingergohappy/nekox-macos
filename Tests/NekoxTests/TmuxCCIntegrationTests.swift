@@ -264,10 +264,12 @@ final class TmuxCCIntegrationTests: XCTestCase {
         XCTAssertEqual(activeCount, 1)
         XCTAssertTrue(conn1 === conn2)
 
-        let t1 = try await conn1.subscribe(paneID: panes[0], hydrate: false, onOutput: { _ in })
-        let t2 = try await conn2.subscribe(paneID: panes[1], hydrate: false, onOutput: { _ in })
-
         let key = CCSessionKey(hostID: host.id, session: "shared")
+        let t1 = try await conn1.subscribe(paneID: panes[0], hydrate: false, onOutput: { _ in })
+        await manager.finishAcquire(for: key, connection: conn1, subscribed: true)
+        let t2 = try await conn2.subscribe(paneID: panes[1], hydrate: false, onOutput: { _ in })
+        await manager.finishAcquire(for: key, connection: conn2, subscribed: true)
+
         await manager.releaseSubscriber(for: key, token: t1)
         let countAfterOne = await manager.activeConnectionCount
         XCTAssertEqual(countAfterOne, 1)

@@ -39,6 +39,8 @@ final class DiscoveryTmuxIntegrationTests: XCTestCase {
             killProc.standardError = Pipe()
             try? killProc.run()
             killProc.waitUntilExit()
+            let socketPath = "/private/tmp/tmux-\(getuid())/\(socketName)"
+            try? FileManager.default.removeItem(atPath: socketPath)
             try? FileManager.default.removeItem(at: tempDir)
         }
 
