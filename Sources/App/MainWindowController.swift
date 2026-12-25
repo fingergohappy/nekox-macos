@@ -33,13 +33,6 @@ private final class SidebarContainerViewController: NSViewController {
 private final class NekoxSplitViewController: NSSplitViewController {
     var onDividerDidMove: ((CGFloat) -> Void)?
 
-    override func splitView(_ splitView: NSSplitView, shouldAdjustSizeOfSubview view: NSView) -> Bool {
-        if view === splitView.arrangedSubviews.first {
-            return false
-        }
-        return true
-    }
-
     override func splitViewDidResizeSubviews(_ notification: Notification) {
         super.splitViewDidResizeSubviews(notification)
         guard let firstItem = splitViewItems.first, !firstItem.isCollapsed else { return }

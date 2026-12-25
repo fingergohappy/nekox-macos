@@ -1052,4 +1052,37 @@ final class OverlayAndOpsTests: XCTestCase {
             "linux:%1"
         )
     }
+
+    @MainActor
+    func testMainWindowControllerBuildsSplitViewAndKeepsSidebarWidthOnWindowResize() throws {
+        var config = NekoxConfig.defaults()
+        config.hosts = []
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        config.axonSocketPath = ""
+        config.axonURL = ""
+
+        let wc = MainWindowController(
+            config: config,
+            hiddenStore: HiddenStore(fileURL: nil)
+        )
+        defer { wc.shutdown() }
+
+        let window = try XCTUnwrap(wc.window)
+        let splitVC = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        _ = splitVC.view
+        splitVC.view.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(splitVC.splitViewItems.count, 2)
+        XCTAssertEqual(splitVC.splitView.arrangedSubviews.count, 2)
+
+        wc.setSidebarWidth(310, persist: false)
+        window.setContentSize(NSSize(width: 1700, height: 822))
+        splitVC.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(splitVC.splitView.arrangedSubviews[0].frame.width, 310, accuracy: 2.0)
+
+        window.setContentSize(NSSize(width: 900, height: 822))
+        splitVC.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(splitVC.splitView.arrangedSubviews[0].frame.width, 310, accuracy: 2.0)
+    }
 }
