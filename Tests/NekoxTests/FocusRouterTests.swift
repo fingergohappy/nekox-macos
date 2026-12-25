@@ -322,6 +322,12 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
         XCTAssertNil(FocusRouter.route(snap(kVK_Tab, hasMarkedText: true), zone: .overlay(.themePickerSearch)))
 
+        XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.movePane)), .overlayMoveDown)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control]), zone: .overlay(.movePane)), .overlayMoveUp)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Return), zone: .overlay(.movePane)), .overlayConfirm)
+        XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(.movePane)))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.movePane)), .overlayDismiss)
+
         // pullPane overlay: Tab cycles direction, Cmd+Arrow docks immediately overriding global tab switch.
         XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.pullPane)), .overlayCycleDirection)
         XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.pullPane)), .overlayMoveUp)

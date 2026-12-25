@@ -1378,6 +1378,78 @@ final class TmuxCCIntegrationTests: XCTestCase {
         XCTAssertEqual(localTab.paneCount, 1)
     }
 
+    @MainActor
+    func testMovePaneOutOfTmuxSplitToNewAndExistingWindow() async throws {
+        guard let tmuxPath = Self.findTmuxBinary() else {
+            throw XCTSkip("tmux not installed")
+        }
+        let (wrapperPath, tempDir) = try makeIsolatedTmuxWrapper(tmuxPath: tmuxPath)
+        let host = HostConfig(id: "local", label: "cc-mv", local: true, tmuxBin: wrapperPath)
+        func panes() throws -> [String: [String]] {
+            let lines = try runTmux(wrapperPath: wrapperPath, args: ["list-panes", "-s", "-t", "mv", "-F", "#{window_index} #{pane_id}"])
+            return Dictionary(grouping: lines.split(whereSeparator: \.isNewline).map { $0.split(separator: " ").map(String.init) }) { $0[0] }
+                .mapValues { $0.map { $0[1] } }
+        }
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["new-session", "-d", "-s", "mv", "-n", "w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["split-window", "-h", "-t", "mv:w1", "/bin/cat"])
+        _ = try runTmux(wrapperPath: wrapperPath, args: ["split-window", "-v", "-t", "mv:w1", "/bin/cat"])
+        let ids = try XCTUnwrap(try panes().values.first)
+        XCTAssertEqual(ids.count, 3)
+
+        let manager = TmuxCCSessionManager(controlDir: tempDir.path)
+        defer { Task { await manager.shutdown() } }
+        let factory = LiveTabSurfaceSlotFactory(
+            controller: TerminalController(configuration: ThemePresets.baseGhosttyConfiguration),
+            controlDir: tempDir.path,
+            ccSessionManager: manager,
+            hostConfigProvider: { _ in host }
+        )
+        var config = NekoxConfig.defaults()
+        config.hosts = [host]
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        config.axonSocketPath = ""
+        config.axonURL = ""
+        let wc = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil), slotFactoryOverride: factory)
+        defer { wc.shutdown() }
+        let pool = wc.tabPool
+        func wait(_ condition: @MainActor () -> Bool) async {
+            for _ in 0 ..< 200 where !condition() {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+
+        await wc.appState.refreshNow()
+        let item = try XCTUnwrap(wc.appState.snapshots.flatMap(\.items).first { $0.pane.paneID == ids[0] })
+        let old = pool.commit(item: item, activate: true)
+        await wait { old.paneCount == 3 && old.focusedTmuxSlot.flatMap { $0 as? TmuxCCSlot }?.activeCCConnection != nil }
+        XCTAssertEqual(old.paneCount, 3)
+
+        // The pane that identifies the tab moves to a new window and opens in its own tab.
+        wc.confirmMovePane(.newWindow, source: item)
+        await wait { pool.activeTabID != old.id }
+        let moved = try XCTUnwrap(pool.activeTab)
+        XCTAssertNotEqual(moved.id, old.id)
+        XCTAssertEqual(moved.itemKey, item.key)
+        XCTAssertEqual(old.itemKey, "local:\(ids[1])")
+        XCTAssertEqual(old.tmuxSplitTree.map { Set($0.paneIDs) }, [ids[1], ids[2]])
+        XCTAssertEqual(try panes().values.map { Set($0) }.sorted { $0.count < $1.count }, [[ids[0]], [ids[1], ids[2]]])
+
+        // Back beside the others: the open tab of that window shows it, and no tab is added.
+        pool.activateTab(id: old.id)
+        pool.focusTmuxPane(paneID: ids[2], in: old.id)
+        await wait { moved.focusedTmuxSlot.flatMap { $0 as? TmuxCCSlot }?.activeCCConnection != nil }
+        let second = try XCTUnwrap(wc.appState.snapshots.flatMap(\.items).first { $0.pane.paneID == ids[2] })
+        let target = try XCTUnwrap(wc.movePaneDestinations(for: second).first { $0.item?.key == item.key })
+        wc.confirmMovePane(target, source: second)
+        await wait { pool.activeTabID == moved.id && moved.paneCount == 2 }
+        XCTAssertEqual(pool.activeTabID, moved.id)
+        XCTAssertEqual(moved.tmuxSplitTree?.focusedPaneID, ids[2])
+        XCTAssertEqual(old.paneCount, 1)
+        XCTAssertEqual(pool.tabs.count, 2)
+        XCTAssertEqual(try panes().values.map { Set($0) }.sorted { $0.count < $1.count }, [[ids[1]], [ids[0], ids[2]]])
+    }
+
     // R15: Control mode must not crush unshown or newly created tmux windows, and must hand windows back.
     func testControlModePreservesUnshownWindowSizesAndRestoresOnSwitchAndDisconnect() async throws {
         guard let tmuxPath = Self.findTmuxBinary() else {

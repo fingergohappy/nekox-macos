@@ -723,6 +723,9 @@ public struct AxonPaneStateEvent: Codable, Sendable, Equatable {
 public struct AxonPaneLayoutEvent: Codable, Sendable, Equatable {
     public var hostId: String
     public var windowId: String
+    public var sessionId: String?
+    public var windowIndex: UInt32?
+    public var windowName: String?
     public var splitTree: AxonSplitTree
     public var paneRects: [AxonPaneRect]
     public var activePaneId: String
@@ -1027,6 +1030,15 @@ public struct AxonPersistedAgentsResponse: Codable, Sendable, Equatable {
 
     public init(agents: [AxonPersistedAgent] = []) {
         self.agents = agents
+    }
+}
+
+/// Without `windowId` the pane gets a new window.
+public struct AxonMovePaneRequest: Encodable, Sendable, Equatable {
+    public var windowId: String?
+
+    public init(windowId: String? = nil) {
+        self.windowId = windowId
     }
 }
 
@@ -1609,10 +1621,13 @@ public struct AxonTopologyProjector: Sendable {
     /// closing a pane, axon answers topology requests with the older layout. Without this record the
     /// closed split would come back for one poll.
     private var closedSplitPanes: [String: [String: Date]] = [:]
+    /// Panes we moved to another window, by pane key. An older snapshot does not have them there yet.
+    private var movedPanes: [String: (pane: AxonPaneSummary, window: AxonWindowSummary, at: Date)] = [:]
 
     /// Records that a split was closed and removes it from the current layout.
     public mutating func markSplitPaneClosed(paneKey: String, now: Date = Date()) {
         pendingSpawnsByPaneKey.removeValue(forKey: paneKey)
+        movedPanes.removeValue(forKey: paneKey)
         let (hostID, paneID) = Self.splitPaneKey(paneKey, fallbackHostID: "")
         guard let winKey = windowsByKey.first(where: {
             $0.value.hostId == hostID && $0.value.splitTree.paneIDs.contains(paneID)
@@ -1621,7 +1636,61 @@ public struct AxonTopologyProjector: Sendable {
         dropClosedSplitPanes(now: now)
     }
 
+    /// Records that a pane now belongs to `window`, as the daemon returned it, and updates both layouts.
+    public mutating func markPaneMoved(paneKey: String, to window: AxonWindowSummary, now: Date = Date()) {
+        let (hostID, paneID) = Self.splitPaneKey(paneKey, fallbackHostID: window.hostId)
+        guard var pane = panesByKey[paneKey], let index = window.splitTree.paneIDs.firstIndex(of: paneID) else { return }
+        pendingSpawnsByPaneKey.removeValue(forKey: paneKey)
+        for (winKey, other) in windowsByKey
+            where other.hostId == hostID && other.windowId != window.windowId && other.splitTree.paneIDs.contains(paneID)
+        {
+            closedSplitPanes[winKey, default: [:]][paneID] = now
+        }
+        let destination = "\(hostID):\(window.windowId)"
+        closedSplitPanes[destination]?.removeValue(forKey: paneID)
+        if let session = sessionsByKey.values.first(where: { $0.hostId == hostID && $0.sessionId == window.sessionId }) {
+            pane.session = session.name
+        }
+        pane.windowId = window.windowId
+        pane.windowIndex = window.windowIndex
+        pane.windowName = window.windowName
+        pane.paneIndex = UInt32(index)
+        movedPanes[paneKey] = (pane, window, now)
+        windowsByKey[destination] = window
+        dropClosedSplitPanes(now: now)
+        placeMovedPane(paneKey)
+    }
+
+    private mutating func placeMovedPane(_ paneKey: String) {
+        guard let moved = movedPanes[paneKey] else { return }
+        panesByKey[paneKey] = moved.pane
+        let hostID = moved.window.hostId
+        let count = UInt32(windowsByKey["\(hostID):\(moved.window.windowId)"]?.splitTree.paneIDs.count ?? 1)
+        for (key, var pane) in panesByKey where pane.hostID == hostID && pane.windowId == moved.window.windowId {
+            pane.windowPaneCount = count
+            panesByKey[key] = pane
+        }
+    }
+
+    private mutating func restoreMovedPanes(now: Date) {
+        movedPanes = movedPanes.filter { key, moved in
+            now.timeIntervalSince(moved.at) < Self.recentlyExitedRetentionInterval && !isRecentlyExited(key, now: now)
+        }
+        for (key, moved) in movedPanes {
+            let hostID = moved.window.hostId
+            let (_, paneID) = Self.splitPaneKey(key, fallbackHostID: hostID)
+            let isPlaced = windowsByKey.values.contains { $0.hostId == hostID && $0.splitTree.paneIDs.contains(paneID) }
+            if !isPlaced {
+                windowsByKey["\(hostID):\(moved.window.windowId)"] = moved.window
+            } else if panesByKey[key] != nil {
+                continue
+            }
+            placeMovedPane(key)
+        }
+    }
+
     private mutating func dropClosedSplitPanes(now: Date) {
+        defer { restoreMovedPanes(now: now) }
         guard !closedSplitPanes.isEmpty else { return }
         closedSplitPanes = closedSplitPanes
             .mapValues { $0.filter { now.timeIntervalSince($0.value) < Self.recentlyExitedRetentionInterval } }
@@ -1883,13 +1952,17 @@ public struct AxonTopologyProjector: Sendable {
                 && pendingSpawnsByPaneKey["\(payload.hostId):\(paneID)"] == nil
             {
                 closedSplitPanes[winKey, default: [:]][paneID] = now
+                let key = "\(payload.hostId):\(paneID)"
+                if movedPanes[key]?.window.windowId == payload.windowId {
+                    movedPanes.removeValue(forKey: key)
+                }
             }
             windowsByKey[winKey] = AxonWindowSummary(
                 hostId: payload.hostId,
-                sessionId: existing?.sessionId ?? "",
+                sessionId: existing?.sessionId ?? payload.sessionId ?? "",
                 windowId: payload.windowId,
-                windowIndex: existing?.windowIndex ?? 0,
-                windowName: existing?.windowName ?? "",
+                windowIndex: existing?.windowIndex ?? payload.windowIndex ?? 0,
+                windowName: existing?.windowName ?? payload.windowName ?? "",
                 splitTree: payload.splitTree,
                 paneRects: payload.paneRects,
                 activePaneId: payload.activePaneId,

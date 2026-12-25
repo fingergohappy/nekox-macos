@@ -482,6 +482,21 @@ public actor AxonControlClient {
         emitProjection()
     }
 
+    /// Moves a split pane into `windowID` on the same host, or into a new window. Its process keeps running.
+    @discardableResult
+    public func movePane(paneKey: String, toWindowID windowID: String? = nil) async throws -> AxonWindowSummary {
+        let k = Self.escapePathSegment(paneKey)
+        let data = try await sendJSON(
+            method: "POST",
+            pathAndQuery: "/v1/panes/\(k)/window",
+            body: AxonMovePaneRequest(windowId: windowID)
+        )
+        let window = try JSONDecoder().decode(AxonWindowSummary.self, from: data)
+        projector.markPaneMoved(paneKey: paneKey, to: window)
+        emitProjection()
+        return window
+    }
+
     public func killPane(paneKey: String, killTree: Bool = true) async throws {
         let k = Self.escapePathSegment(paneKey)
         _ = try await sendJSON(

@@ -117,6 +117,14 @@ final class TmuxLayoutAndKeymapTests: XCTestCase {
         )
         XCTAssertEqual(TmuxKeymap.commandWithTarget("kill-pane", paneID: "%370"), "kill-pane -t %370")
         XCTAssertEqual(TmuxKeymap.commandWithTarget("resize-pane -Z", paneID: "%1"), "resize-pane -t %1 -Z")
+        // In `break-pane`, `-t` is a destination window. The pane goes in `-s`.
+        XCTAssertEqual(TmuxKeymap.commandWithTarget("break-pane", paneID: "%1"), "break-pane -s %1")
+        XCTAssertEqual(TmuxKeymap.commandWithTarget("break-pane -t :9", paneID: "%1"), "break-pane -s %1 -t :9")
+        XCTAssertEqual(TmuxKeymap.commandWithTarget("break-pane -s %2", paneID: "%1"), "break-pane -s %2")
+        XCTAssertEqual(TmuxKeymap.movePaneCommand(paneID: "%1", besidePaneID: nil), "break-pane -d -s %1")
+        XCTAssertEqual(TmuxKeymap.movePaneCommand(paneID: "%1", besidePaneID: "%4"), "join-pane -d -h -s %1 -t %4")
+        XCTAssertNil(TmuxKeymap.movePaneCommand(paneID: "%1; kill-server", besidePaneID: nil))
+        XCTAssertNil(TmuxKeymap.movePaneCommand(paneID: "%1", besidePaneID: "w1"))
     }
 
     func testSplitNodeStructureAndRatioTolerance() {

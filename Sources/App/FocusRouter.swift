@@ -7,6 +7,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case globalSearch
     case sessionHistory
     case pullPane
+    case movePane
     case attentionQueue
     case dispatchGraph
     case agentLauncher
@@ -23,7 +24,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
 
     public var isTextInput: Bool {
         switch self {
-        case .search, .globalSearch, .sessionHistory, .pullPane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             true
         case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .themePicker:
             false
@@ -416,9 +417,9 @@ public final class FocusRouter {
                     return .overlayDismiss
                 case kVK_Return, kVK_ANSI_KeypadEnter:
                     return kind == .settings ? nil : .overlayConfirm
-                case kVK_UpArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane:
+                case kVK_UpArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane:
                     return .overlayMoveUp
-                case kVK_DownArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane:
+                case kVK_DownArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane:
                     return .overlayMoveDown
                 case kVK_Tab where kind == .search:
                     return .overlaySearchNextAttention
@@ -448,7 +449,7 @@ public final class FocusRouter {
                     return nil
                 }
             }
-            if (kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .themePickerSearch) && mods == [.control] {
+            if (kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .themePickerSearch) && mods == [.control] {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
@@ -598,7 +599,7 @@ public final class FocusRouter {
                 }
             }
 
-        case .search, .globalSearch, .sessionHistory, .pullPane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
             return nil
         }
     }

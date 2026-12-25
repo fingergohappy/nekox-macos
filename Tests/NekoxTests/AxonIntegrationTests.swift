@@ -1187,6 +1187,101 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p4")
     }
 
+    func testMovedPaneStaysInItsNewWindowWhileSnapshotsAreStale() throws {
+        let t0 = Date(timeIntervalSince1970: 5_000)
+        func window(_ id: String, _ ids: [String], index: UInt32 = 0) -> AxonWindowSummary {
+            let root = ids.dropFirst().reduce(AxonSplitNode.leaf(paneId: ids[0])) {
+                .split(axis: .horizontal, ratio: 0.5, first: $0, second: .leaf(paneId: $1))
+            }
+            return AxonWindowSummary(
+                hostId: "ffl", sessionId: "s-1", windowId: id, windowIndex: index, windowName: id,
+                splitTree: AxonSplitTree(root: root, focusedPaneId: ids[0]), activePaneId: ids[0]
+            )
+        }
+        func topology(_ windows: [AxonWindowSummary]) -> AxonTopologyResponse {
+            AxonTopologyResponse(
+                latestSeq: 20,
+                hosts: [AxonHostSummary(id: "ffl", label: "ffl", online: true, snapshotComplete: true)],
+                sessions: [AxonSessionSummary(hostId: "ffl", sessionId: "s-1", name: "work", windowCount: UInt32(windows.count))],
+                windows: windows,
+                panes: windows.flatMap { w in
+                    w.splitTree.paneIDs.enumerated().map { index, id in
+                        AxonPaneSummary(key: "ffl:\(id)", paneId: id, session: "work", windowId: w.windowId, windowIndex: w.windowIndex, windowName: w.windowName, paneIndex: UInt32(index), windowPaneCount: UInt32(w.splitTree.paneIDs.count), cwd: "/tmp")
+                    }
+                }
+            )
+        }
+        func check(_ p: AxonTopologyProjector, _ expected: [String: [String]], line: UInt = #line) {
+            XCTAssertEqual(p.windowsByKey.mapValues(\.splitTree.paneIDs), expected, line: line)
+            for (key, ids) in expected {
+                for id in ids {
+                    let pane = p.panesByKey["ffl:\(id)"]
+                    XCTAssertEqual(pane.map { "ffl:\($0.windowId)" }, key, line: line)
+                    XCTAssertEqual(pane?.windowPaneCount, UInt32(ids.count), line: line)
+                }
+            }
+        }
+        let before = topology([window("w-1", ["a", "b", "c"]), window("w-2", ["d"], index: 1)])
+
+        // The daemon's reply, with fields the app does not know.
+        let reply = """
+        {"revision":2,"paneKey":"ffl:a","hostId":"ffl","sessionId":"s-1","windowId":"w-3","windowIndex":2,"windowName":"a","splitTree":{"root":{"kind":"leaf","paneId":"a"},"focusedPaneId":"a"},"paneRects":[],"activePaneId":"a","windowWidth":80,"windowHeight":24}
+        """
+        let created = try JSONDecoder().decode(AxonWindowSummary.self, from: Data(reply.utf8))
+        var projector = AxonTopologyProjector()
+        projector.replace(with: before, now: t0)
+        projector.markPaneMoved(paneKey: "ffl:a", to: created, now: t0)
+        let moved = ["ffl:w-1": ["b", "c"], "ffl:w-2": ["d"], "ffl:w-3": ["a"]]
+        check(projector, moved)
+        projector.replace(with: before, now: t0.addingTimeInterval(0.5))
+        check(projector, moved)
+        projector.replace(with: topology([window("w-1", ["b", "c"]), window("w-2", ["d"], index: 1), created]), now: t0.addingTimeInterval(1))
+        check(projector, moved)
+
+        // Into an existing window, then back within the retention time.
+        projector.markPaneMoved(paneKey: "ffl:b", to: window("w-2", ["d", "b"], index: 1), now: t0.addingTimeInterval(2))
+        check(projector, ["ffl:w-1": ["c"], "ffl:w-2": ["d", "b"], "ffl:w-3": ["a"]])
+        projector.markPaneMoved(paneKey: "ffl:b", to: window("w-1", ["c", "b"]), now: t0.addingTimeInterval(3))
+        check(projector, ["ffl:w-1": ["c", "b"], "ffl:w-2": ["d"], "ffl:w-3": ["a"]])
+
+        // Closing it wins over the move.
+        projector.markSplitPaneClosed(paneKey: "ffl:b", now: t0.addingTimeInterval(4))
+        XCTAssertNil(projector.panesByKey["ffl:b"])
+        XCTAssertEqual(projector.windowsByKey["ffl:w-1"]?.splitTree.paneIDs, ["c"])
+    }
+
+    @MainActor
+    func testMovePaneModelListsWindowsOnTheSameHost() {
+        func item(_ id: String, window: String, session: String = "main", host: String = "h1") -> AgentItem {
+            var item = makeTestAxonItem(hostID: host, paneID: id, windowID: window)
+            item.pane.session = session
+            item.pane.windowName = "name-\(window)"
+            return item
+        }
+        let source = item("p1", window: "w1")
+        let tmux = AgentItem(key: "h1:%1", pane: PaneInfo(hostID: "h1", paneID: "%1", session: "main"), provider: .shell, state: .idle, displayName: "tmux")
+        let items = [
+            source, item("p2", window: "w1"), item("p3", window: "w2", session: "other"),
+            item("p4", window: "w3"), item("p5", window: "w3"), item("p6", window: "w4", host: "h2"), tmux,
+        ]
+        let destinations = MovePaneDestination.list(for: source, among: items) { $0.displayName }
+        XCTAssertEqual(destinations.map(\.id), ["new", "w3", "w2"])
+        XCTAssertEqual(destinations[1].item?.key, "h1:p4")
+        XCTAssertEqual(destinations[1].detail, "main · p4, p5")
+
+        let model = MovePaneModel(source: source, destinations: destinations)
+        XCTAssertEqual(model.selectedDestination(), .newWindow)
+        model.updateQuery("other")
+        XCTAssertEqual(model.results.map(\.id), ["w2"])
+        model.updateQuery("新建")
+        XCTAssertEqual(model.results.map(\.id), ["new"])
+        model.updateQuery("")
+        model.moveUp()
+        XCTAssertEqual(model.selectedDestination()?.id, "w2")
+        model.updateDestinations([.newWindow, destinations[2], destinations[1]])
+        XCTAssertEqual(model.selectedDestination()?.id, "w2")
+    }
+
     func testSearchResponseDecodingIncludingOmittedOptionalFields() throws {
         let json = """
         {

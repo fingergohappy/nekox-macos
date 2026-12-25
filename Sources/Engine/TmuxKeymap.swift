@@ -303,7 +303,7 @@ public struct TmuxKeymap: Sendable, Equatable {
         )
     }
 
-    /// Injects `-t <paneID>` immediately after the tmux subcommand when no `-t` flag is present.
+    /// Injects the pane as the target, right after the tmux subcommand, unless the command already names one.
     public static func commandWithTarget(_ command: String, paneID: String) -> String {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, DiscoveryScripts.isValidPaneID(paneID) else { return trimmed }
@@ -313,14 +313,24 @@ public struct TmuxKeymap: Sendable, Equatable {
         let parts = trimmed.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
         guard let subcommand = parts.first else { return trimmed }
         let rest = parts.count > 1 ? String(parts[1]) : ""
+        // `break-pane` names the pane with `-s`; its `-t` is the destination window.
+        let flag = subcommand == "break-pane" || subcommand == "breakp" ? "-s" : "-t"
         let paddedRest = " \(rest) "
-        if paddedRest.contains(" -t ") {
+        if paddedRest.contains(" \(flag) ") {
             return trimmed
         }
         if rest.isEmpty {
-            return "\(subcommand) -t \(paneID)"
+            return "\(subcommand) \(flag) \(paneID)"
         }
-        return "\(subcommand) -t \(paneID) \(rest)"
+        return "\(subcommand) \(flag) \(paneID) \(rest)"
+    }
+
+    /// Moves a pane beside another one, or into a new window. `-d` leaves other attached clients where they are.
+    public static func movePaneCommand(paneID: String, besidePaneID destination: String?) -> String? {
+        guard DiscoveryScripts.isValidPaneID(paneID) else { return nil }
+        guard let destination else { return "break-pane -d -s \(paneID)" }
+        guard DiscoveryScripts.isValidPaneID(destination) else { return nil }
+        return "join-pane -d -h -s \(paneID) -t \(destination)"
     }
 
     // MARK: - Bind-key Parsing

@@ -79,6 +79,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case globalSearch(GlobalSearchModel)
         case sessionHistory(SessionHistoryModel)
         case pullPane(PullPaneModel)
+        case movePane(MovePaneModel)
         case attentionQueue(AttentionQueueModel)
         case dispatchGraph(DispatchGraphModel)
         case agentLauncher(AgentLauncherModel)
@@ -94,6 +95,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .globalSearch: .globalSearch
             case .sessionHistory: .sessionHistory
             case .pullPane: .pullPane
+            case .movePane: .movePane
             case .attentionQueue: .attentionQueue
             case .dispatchGraph: .dispatchGraph
             case .agentLauncher: .agentLauncher
@@ -847,6 +849,133 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             focusTerminal()
         }
         refreshAllChrome()
+    }
+
+    /// Takes the focused pane out of its split: a docked pane is undocked, a local pane gets its own tab,
+    /// and an Axon or tmux pane moves to the window the user picks.
+    public func moveActivePaneOut() {
+        guard let tab = tabPool.activeTab else { return }
+        if tab.isDockedComposite {
+            undockActiveSplitPane()
+            return
+        }
+        guard tab.paneCount > 1 else {
+            showMovePaneToast(L10n.s("当前标签页没有分屏", "This tab has no splits"))
+            return
+        }
+        if tab.kind == .localNative {
+            clearOverlayState()
+            tabPool.moveFocusedLocalPaneToNewTab()
+            stageViewController.refreshUI()
+            focusTerminal()
+            refreshAllChrome()
+            return
+        }
+        guard let slot = tab.focusedTmuxSlot else { return }
+        presentOverlay(.movePane(MovePaneModel(
+            source: slot.target,
+            destinations: movePaneDestinations(for: slot.target)
+        )))
+    }
+
+    func movePaneDestinations(for source: AgentItem) -> [MovePaneDestination] {
+        let items = appState.snapshots.flatMap(\.items).filter { !appState.hiddenStore.isItemHidden($0).0 }
+        return MovePaneDestination.list(for: source, among: items) { appState.resolvedDisplayName(for: $0) }
+    }
+
+    func confirmMovePane(_ destination: MovePaneDestination, source: AgentItem) {
+        clearOverlayState()
+        focusTerminal()
+        refreshAllChrome()
+        let target = destination.item
+        if source.isAxonBacked {
+            guard let axonClient = appState.axonClient else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    try await axonClient.movePane(paneKey: source.key, toWindowID: target?.pane.windowID)
+                } catch {
+                    self?.showMovePaneError(error)
+                    return
+                }
+                guard let self else { return }
+                await self.appState.syncAxonProjectionFromClient()
+                _ = self.syncAxonLayoutsIfNeeded()
+                self.openMovedPane(source)
+            }
+            return
+        }
+
+        let paneID = source.pane.paneID
+        guard let tab = tabPool.activeTab,
+              let slot = tab.focusedTmuxSlot as? TmuxCCSlot,
+              let conn = slot.activeCCConnection,
+              let command = TmuxKeymap.movePaneCommand(paneID: paneID, besidePaneID: target?.pane.paneID)
+        else {
+            showMovePaneToast(L10n.s("tmux 控制连接不可用", "The tmux control connection is not available"))
+            return
+        }
+        let destinationTab = target.flatMap { target in
+            tabPool.tabs.first {
+                $0.kind != .localNative && !$0.isDockedComposite && $0.item?.pane.hostID == source.pane.hostID
+                    && ($0.itemKey == target.key || $0.tmuxSplitTree?.root.contains(target.pane.paneID) == true)
+            }
+        }
+        if let destinationTab {
+            tabPool.expectUserSplit(in: destinationTab.id)
+        }
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await conn.sendCommand(command)
+            } catch {
+                self?.showMovePaneError(error)
+                return
+            }
+            // tmux reports the new layouts on its own; opening the pane earlier would find it in the old tab.
+            for _ in 0 ..< 40 {
+                let left = tab.tmuxSplitTree?.root.contains(paneID) != true && tab.itemKey != source.key
+                let arrived = destinationTab.map { $0.tmuxSplitTree?.root.contains(paneID) == true } ?? true
+                if left, arrived { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let self else { return }
+            await self.appState.refreshNow()
+            self.openMovedPane(source)
+        }
+    }
+
+    private func openMovedPane(_ source: AgentItem) {
+        guard var item = appState.snapshots.lazy.flatMap(\.items).first(where: { $0.key == source.key }) else { return }
+        item.displayName = appState.resolvedDisplayName(for: item)
+        let tab = stageViewController.commitTmuxItem(item, activate: true, focusTerminal: false)
+        if item.isAxonBacked {
+            _ = syncAxonLayoutsIfNeeded()
+        }
+        tabPool.focusTmuxPane(paneID: item.pane.paneID, in: tab.id)
+        stageViewController.refreshUI()
+        syncSidebarSelectionToActiveTab()
+        focusTerminal()
+        refreshAllChrome()
+    }
+
+    private func showMovePaneError(_ error: Error) {
+        if case AxonTransportError.httpStatus(404, "") = error {
+            showMovePaneToast(L10n.s("该主机的 Axon 版本过旧，请先升级", "Axon on this host is too old; upgrade it first"))
+        } else {
+            showMovePaneToast(AxonControlClient.extractServerErrorMessage(from: error))
+        }
+    }
+
+    private func showMovePaneToast(_ message: String) {
+        stageViewController.showNotificationToast(
+            NotificationEvent(
+                itemKey: "",
+                title: L10n.s("移出分屏 Pane", "Move Pane Out of Split"),
+                body: message,
+                reason: .waiting,
+                paneID: ""
+            ),
+            durationMs: 2400
+        )
     }
 
     public func openPullPaneOverlay() {
@@ -1748,6 +1877,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case let .pullPane(model):
             let excluded = tabPool.activeTab.map { tabPool.dockedItemKeys(in: $0) } ?? []
             model.updateCandidates(makePullPaneCandidates(excluding: excluded))
+        case let .movePane(model):
+            model.updateDestinations(movePaneDestinations(for: model.source))
         case let .attentionQueue(model):
             model.updateItems(makeAttentionCandidates())
         case let .dispatchGraph(model):
@@ -1821,6 +1952,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onConfirm: { [weak self] item, position in
                         self?.confirmPullPane(item, position: position)
+                    },
+                    onDismiss: { [weak self] in
+                        self?.dismissOverlay()
+                    }
+                )
+            ))
+        case let .movePane(model):
+            stageViewController.setOverlayView(AnyView(
+                MovePaneOverlayView(
+                    model: model,
+                    palette: palette,
+                    onConfirm: { [weak self] destination in
+                        self?.confirmMovePane(destination, source: model.source)
                     },
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
@@ -2824,7 +2968,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .pullPane:
             openPullPaneOverlay()
         case .undockSplitPane:
-            undockActiveSplitPane()
+            moveActivePaneOut()
         case .openSearchPalette:
             openSearchPalette()
         case .openGlobalSearch:
@@ -3002,6 +3146,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if let item = model.selectedItem() {
                     confirmPullPane(item, position: model.position)
                 }
+            case let .movePane(model):
+                if let destination = model.selectedDestination() {
+                    confirmMovePane(destination, source: model.source)
+                }
             case let .attentionQueue(model):
                 if let item = model.selectedItem() {
                     commitSearchItem(item)
@@ -3048,6 +3196,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .pullPane(model):
                 model.moveUp()
+            case let .movePane(model):
+                model.moveUp()
             case let .attentionQueue(model):
                 model.moveUp()
             case let .dispatchGraph(model):
@@ -3071,6 +3221,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .sessionHistory(model):
                 model.moveDown()
             case let .pullPane(model):
+                model.moveDown()
+            case let .movePane(model):
                 model.moveDown()
             case let .attentionQueue(model):
                 model.moveDown()

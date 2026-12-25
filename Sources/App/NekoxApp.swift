@@ -171,7 +171,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func undockSplitPaneAction(_: Any?) {
-        mainWindowController?.undockActiveSplitPane()
+        mainWindowController?.moveActivePaneOut()
     }
 
     @objc private func closePaneOrTabAction(_: Any?) {
@@ -314,7 +314,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         pullPane.target = self
         shortcutMenuItems[.pullPane] = pullPane
         let undockPane = shellMenu.addItem(
-            withTitle: L10n.s("移出并排 Pane", "Undock Split Pane"),
+            withTitle: L10n.s("移出分屏 Pane…", "Move Pane Out of Split…"),
             action: #selector(undockSplitPaneAction(_:)),
             keyEquivalent: "b"
         )

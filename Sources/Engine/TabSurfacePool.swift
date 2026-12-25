@@ -1757,6 +1757,10 @@ public final class TabSurfacePool {
             chosenFocus = leaves[0]
         }
 
+        if let primaryPaneID, !leafSet.contains(primaryPaneID), let next = nextSlots[chosenFocus] {
+            replacePrimarySlot(in: tab, with: next)
+            wireControlModeLayoutTracking(next, in: tab)
+        }
         tab.tmuxPaneSlots = nextSlots
         tab.tmuxSplitTree = SplitTree(root: update.layout.root, focusedPaneID: chosenFocus)
         if let zoomed = tab.zoomedRemotePaneID, !leafSet.contains(zoomed) {
@@ -1769,6 +1773,51 @@ public final class TabSurfacePool {
             syncVisibility()
             onChange?()
         }
+    }
+
+    /// The pane that identified this tab left the window (closed, or moved to another one), but other
+    /// splits remain. Without this, the tab would still claim the pane it no longer shows.
+    private func replacePrimarySlot(in tab: ManagedTab, with next: any TmuxSlotHandle) {
+        let previous: (any TmuxSlotHandle)?
+        if tab.kind == .preview, let item = tab.item {
+            previous = previewSlotsByHost.updateValue(next, forKey: Self.previewKey(for: item))
+        } else {
+            previous = tab.tmuxSlot
+            tab.tmuxSlot = next
+        }
+        tab.item = next.target
+        tab.title = Self.displayTitle(for: next.target)
+        wireTmuxSlotCallbacks(next)
+        if let previous, previous.id != next.id {
+            previous.terminate()
+        }
+    }
+
+    /// Moves the focused pane of a local split into its own tab. The shell keeps running.
+    @discardableResult
+    public func moveFocusedLocalPaneToNewTab() -> ManagedTab? {
+        guard let tab = activeTab, tab.kind == .localNative, !tab.isDockedComposite,
+              let tree = tab.splitTree, tree.paneCount > 1,
+              let slot = tab.localSlots[tree.focusedPaneID],
+              let remaining = tree.closing(slot.id)
+        else { return nil }
+        tab.localSlots.removeValue(forKey: slot.id)
+        tab.splitTree = remaining
+        tab.zoomedLocalPaneID = nil
+        tab.title = tab.focusedLocalSlot?.title ?? tab.title
+        let moved = ManagedTab(
+            kind: .localNative,
+            title: slot.title,
+            lastAccessedTick: nextTick(),
+            splitTree: SplitTree(rootPaneID: slot.id),
+            localSlots: [slot.id: slot]
+        )
+        wireLocalSlotCallbacks(slot, in: moved)
+        insertBeforePreview(moved)
+        activeTabID = moved.id
+        syncVisibility()
+        onChange?()
+        return moved
     }
 
     /// Synchronizes server-pushed `AxonWindowSummary` split trees into native Ghostty splits.
@@ -1924,6 +1973,9 @@ public final class TabSurfacePool {
                 chosenFocus = leaves[0]
             }
 
+            if !leafSet.contains(primaryPaneID), let next = nextSlots[chosenFocus] {
+                replacePrimarySlot(in: tab, with: next)
+            }
             tab.tmuxPaneSlots = nextSlots
             tab.tmuxSplitTree = SplitTree(root: targetTree.root, focusedPaneID: chosenFocus)
             if let zoomed = tab.zoomedRemotePaneID, !leafSet.contains(zoomed) {

@@ -85,7 +85,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .closeSplitPane: "关闭当前分屏"
         case .toggleSplitZoom: "缩放 / 还原分屏"
         case .pullPane: "拉入 Pane 并排"
-        case .undockSplitPane: "移出并排 Pane"
+        case .undockSplitPane: "移出分屏 Pane"
         case .copyPaneID: "复制当前 Pane ID"
         case .togglePersist: "切换 Agent 持久化"
         case .openSettings: "打开设置"
@@ -119,7 +119,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .closeSplitPane: L10n.s("关闭当前分屏", "Close Split Pane")
         case .toggleSplitZoom: L10n.s("缩放 / 还原分屏", "Zoom / Unzoom Split Pane")
         case .pullPane: L10n.s("拉入 Pane 并排", "Pull Pane into Split")
-        case .undockSplitPane: L10n.s("移出并排 Pane", "Undock Split Pane")
+        case .undockSplitPane: L10n.s("移出分屏 Pane", "Move Pane Out of Split")
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
         case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
         case .openSettings: L10n.s("打开设置", "Open Settings")

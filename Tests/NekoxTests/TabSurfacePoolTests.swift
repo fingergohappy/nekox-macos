@@ -192,6 +192,73 @@ final class TabSurfacePoolTests: XCTestCase {
         assertOnlyActiveTabVisible(in: pool, factory: factory)
     }
 
+    func testMoveFocusedLocalPaneToNewTabKeepsItsShell() throws {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+        let tab = pool.newLocalTab()
+        XCTAssertNil(pool.moveFocusedLocalPaneToNewTab(), "A single pane already has its own tab")
+        let split = try XCTUnwrap(pool.splitFocusedLocal(axis: .horizontal))
+        let moved = try XCTUnwrap(pool.moveFocusedLocalPaneToNewTab())
+        XCTAssertEqual(pool.tabs.map(\.id), [tab.id, moved.id])
+        XCTAssertEqual(pool.activeTabID, moved.id)
+        XCTAssertEqual(Array(moved.localSlots.keys), [split.id])
+        XCTAssertEqual(tab.paneCount, 1)
+        XCTAssertNil(tab.localSlots[split.id])
+        XCTAssertTrue(factory.createdLocalSlots.allSatisfy { $0.terminateCount == 0 })
+        assertOnlyActiveTabVisible(in: pool, factory: factory)
+
+        // Its shell exit now closes the new tab, not the old one.
+        split.onExit?(0)
+        XCTAssertEqual(pool.tabs.map(\.id), [tab.id])
+    }
+
+    func testMovingThePrimaryPaneLeavesItsTabToTheOtherSplits() throws {
+        func item(_ id: String, _ windowID: String) -> AgentItem {
+            AgentItem(
+                key: "h1:\(id)",
+                pane: PaneInfo(hostID: "h1", hostLabel: "h1", paneID: id, session: "main", windowName: windowID, backendKind: .native, windowID: windowID),
+                provider: .shell,
+                state: .idle,
+                displayName: id
+            )
+        }
+        func window(_ id: String, _ ids: [String]) -> AxonWindowSummary {
+            let root = ids.dropFirst().reduce(AxonSplitNode.leaf(paneId: ids[0])) {
+                .split(axis: .horizontal, ratio: 0.5, first: $0, second: .leaf(paneId: $1))
+            }
+            return AxonWindowSummary(
+                hostId: "h1", sessionId: "s", windowId: id, windowIndex: 0, windowName: id,
+                splitTree: AxonSplitTree(root: root, focusedPaneId: ids[0]), activePaneId: ids[0]
+            )
+        }
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+        for isPreview in [false, true] {
+            pool.tabs.map(\.id).forEach { pool.closeTab(id: $0) }
+            let old = isPreview ? pool.preview(item: item("a", "w1")) : pool.commit(item: item("a", "w1"))
+            var items = Dictionary(uniqueKeysWithValues: ["a", "b", "c"].map { ("h1:\($0)", item($0, "w1")) })
+            pool.syncAxonWindowLayouts(["h1:w1": window("w1", ["a", "b", "c"])], allItemsByKey: items)
+            XCTAssertEqual(old.paneCount, 3)
+            let primary = try XCTUnwrap(old.tmuxPaneSlots["a"] as? MockSurfaceSlot)
+
+            items["h1:a"] = item("a", "w2")
+            let windows = ["h1:w1": window("w1", ["b", "c"]), "h1:w2": window("w2", ["a"])]
+            pool.syncAxonWindowLayouts(windows, allItemsByKey: items)
+            XCTAssertEqual(Set(old.tmuxPaneSlots.keys), ["b", "c"])
+            XCTAssertEqual(old.itemKey, "h1:b")
+            XCTAssertEqual(primary.terminateCount, 1)
+            XCTAssertEqual((pool.activeSlot(for: old) as? MockSurfaceSlot)?.isRunning, true)
+
+            let moved = pool.commit(item: item("a", "w2"))
+            XCTAssertNotEqual(moved.id, old.id)
+            XCTAssertEqual(pool.activeTabID, moved.id)
+            pool.syncAxonWindowLayouts(windows, allItemsByKey: items)
+            XCTAssertEqual(moved.itemKey, "h1:a")
+            XCTAssertEqual(moved.paneCount, 1)
+            XCTAssertEqual(old.paneCount, 2)
+        }
+    }
+
     func testCloseFallbackFocusAndLocalSplitClosing() {
         let factory = MockTabSurfaceSlotFactory()
         let pool = TabSurfacePool(slotFactory: factory)

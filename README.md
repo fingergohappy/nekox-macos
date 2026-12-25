@@ -122,7 +122,7 @@ control_mode = true
 | `⌘B` / `⌥\` | Toggle Zen mode (collapse/expand sidebar) |
 | `⌃⌥V` / `⌃⌥S` | Split horizontally / vertically (`⌘D` / `⇧⌘D` also supported) |
 | `⌃⌥H/J/K/L` | Move focus across splits |
-| `⌃⌥P` / `⌃⌥B` | Pull pane into split / undock split pane |
+| `⌃⌥P` / `⌃⌥B` | Pull pane into split / move a split to a new or existing window (docked panes just undock) |
 | `⌃⌥Z` | Zoom / unzoom focused split pane |
 | `⌘Y` | Copy current pane ID |
 | `⇧⌘P` | Toggle agent persistence |
