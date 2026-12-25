@@ -659,6 +659,39 @@ private final class ReconnectingPillView: NSView {
     }
 }
 
+extension InlineMarkdown {
+    static func attributed(_ text: String, fontSize: CGFloat, color: NSColor, emphasis: NSColor) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        let out = NSMutableAttributedString()
+        for run in runs(text) {
+            var font = run.style.contains(.code)
+                ? NSFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular)
+                : NSFont.systemFont(ofSize: fontSize, weight: run.style.contains(.bold) ? .semibold : .regular)
+            if run.style.contains(.italic) {
+                font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            }
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                // Chinese system fonts have no italic, so color marks it too.
+                .foregroundColor: run.style.isDisjoint(with: [.bold, .italic, .code]) ? color : emphasis,
+                .paragraphStyle: paragraph,
+            ]
+            if run.style.contains(.code) {
+                attributes[.backgroundColor] = emphasis.withAlphaComponent(0.08)
+            }
+            if run.style.contains(.strikethrough) {
+                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if run.style.contains(.link) {
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+            out.append(NSAttributedString(string: run.text, attributes: attributes))
+        }
+        return out
+    }
+}
+
 private final class NotificationToastView: NSView {
     private let effectView = NSVisualEffectView()
     private let tintView = NSView()
@@ -707,7 +740,8 @@ private final class NotificationToastView: NSView {
         bodyLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
         bodyLabel.maximumNumberOfLines = 2
         bodyLabel.cell?.truncatesLastVisibleLine = true
-        bodyLabel.lineBreakMode = .byTruncatingTail
+        // With .byTruncatingTail the label ignores the two-line limit for styled text.
+        bodyLabel.lineBreakMode = .byWordWrapping
         bodyLabel.isSelectable = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -783,6 +817,14 @@ private final class NotificationToastView: NSView {
         ).cgColor
         titleLabel.textColor = palette.textPrimary.nsColor
         bodyLabel.textColor = palette.textSecondary.nsColor
+        if let markdown = currentEvent?.markdown {
+            bodyLabel.attributedStringValue = InlineMarkdown.attributed(
+                markdown,
+                fontSize: 11.5,
+                color: palette.textSecondary.nsColor,
+                emphasis: palette.textPrimary.nsColor
+            )
+        }
         closeButton.contentTintColor = palette.textSecondary.nsColor
         if let reason = currentEvent?.reason {
             let dotColor = reason == .waiting ? palette.stateDanger.nsColor : palette.stateDone.nsColor

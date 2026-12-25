@@ -168,7 +168,7 @@ public struct AttentionQueueView: View {
         let isSelected = index == model.selectedIndex
         let isWaiting = item.state == .waiting
         let accent = isWaiting ? palette.stateWaiting.swiftUIColor : palette.stateDone.swiftUIColor
-        let summary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = item.plainSummary
 
         return Button {
             model.selectedIndex = index

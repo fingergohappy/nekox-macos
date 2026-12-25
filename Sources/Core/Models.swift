@@ -689,6 +689,104 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+extension AgentItem {
+    /// `summary` without Markdown marks. A waiting agent often shows the command to approve,
+    /// so that text stays exactly as it is.
+    public var plainSummary: String {
+        let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return state == .waiting ? text : InlineMarkdown.plain(text)
+    }
+}
+
+/// Inline Markdown in the one-line reply previews that axon sends. Foundation's parser follows CommonMark,
+/// which leaves the marks in Chinese text such as `**结论：**可以`, so this one is more lenient.
+public enum InlineMarkdown {
+    public struct Style: OptionSet, Sendable, Equatable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let bold = Style(rawValue: 1)
+        public static let italic = Style(rawValue: 2)
+        public static let code = Style(rawValue: 4)
+        public static let strikethrough = Style(rawValue: 8)
+        public static let link = Style(rawValue: 16)
+    }
+
+    public struct Run: Sendable, Equatable {
+        public var text: String
+        public var style: Style
+    }
+
+    // File globs such as `**/*.swift` and `*.md` must not open an emphasis.
+    private static let token = try! NSRegularExpression(pattern: [
+        #"(`+)(.+?)\1(?!`)"#,
+        #"!?\[([^\]]*)\]\([^)\s]*(?:\s+"[^"]*")?\)"#,
+        #"\*\*\*(?=[^\s*/.])(.+?)(?<=[^\s*])\*\*\*"#,
+        #"\*\*(?=[^\s*/.])(.+?)(?<=\S)\*\*"#,
+        #"~~(?=\S)(.+?)(?<=\S)~~"#,
+        #"(?<![A-Za-z0-9*])\*(?=[^\s*/.])(.+?)(?<=[^\s*])\*(?![A-Za-z0-9*])"#,
+    ].joined(separator: "|"), options: [.dotMatchesLineSeparators])
+
+    private static let tokenStyles: [(group: Int, style: Style)] = [
+        (2, .code), (3, .link), (4, [.bold, .italic]), (5, .bold), (6, .strikethrough), (7, .italic),
+    ]
+
+    public static func plain(_ text: String) -> String {
+        guard text.contains(where: { "*`#[~>|-+".contains($0) }) else { return text }
+        let result = runs(text).map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.isEmpty ? text : result
+    }
+
+    public static func runs(_ text: String) -> [Run] {
+        parse(closingCutMarks(removingBlockMarks(text)), style: [])
+    }
+
+    private static func parse(_ text: String, style: Style) -> [Run] {
+        let source = text as NSString
+        var out: [Run] = []
+        var position = 0
+        for match in token.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            guard let (group, added) = tokenStyles.first(where: { match.range(at: $0.group).location != NSNotFound })
+            else { continue }
+            if match.range.location > position {
+                out.append(Run(text: source.substring(with: NSRange(location: position, length: match.range.location - position)), style: style))
+            }
+            let inner = source.substring(with: match.range(at: group))
+            if added == .code {
+                out.append(Run(text: inner.trimmingCharacters(in: .whitespaces), style: style.union(.code)))
+            } else {
+                out += parse(inner, style: style.union(added))
+            }
+            position = NSMaxRange(match.range)
+        }
+        if position < source.length {
+            out.append(Run(text: source.substring(from: position), style: style))
+        }
+        return out
+    }
+
+    /// Line breaks are already gone, so only marks that are clear without them are removed.
+    private static func removingBlockMarks(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: #"^\s*(?:(?:#{1,6}|>|[-*+])\s+)+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<=\s)#{2,6}\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\|(?:\s*:?-{3,}:?\s*\|)+\s*"#, with: "", options: .regularExpression)
+    }
+
+    /// Axon cuts long previews, which can leave the last mark open.
+    private static func closingCutMarks(_ text: String) -> String {
+        let ellipsis = text.hasSuffix("…")
+        guard ellipsis || text.count >= 100 else { return text }
+        var body = (ellipsis ? String(text.dropLast()) : text)
+            .replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)\s]*$"#, with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        for mark in ["`", "**"] where (body.components(separatedBy: mark).count - 1) % 2 == 1 {
+            body = body.hasSuffix(mark) ? String(body.dropLast(mark.count)) : body + mark
+            break
+        }
+        return ellipsis ? body + "…" : body
+    }
+}
+
 public struct HostSnapshot: Sendable, Equatable {
     public var host: HostConfig
     public var online: Bool

@@ -603,7 +603,7 @@ public struct AgentRowView: View {
         let item = projected.item
         let iconKind = SidebarIconKind.resolve(for: item)
         let isAgent = item.provider.isAgent
-        let subtitle = showSubtitle && isAgent ? item.summary.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let subtitle = showSubtitle && isAgent ? item.plainSummary : ""
         let tag = Self.compactPaneTag(for: item, includeHost: includeHost)
         let raised = isRaisedGlass
 

@@ -225,7 +225,7 @@ public enum DispatchGraphLayout {
                     ? (item.pane.windowName.isEmpty ? AgentRowView.displayPaneID(for: item.pane.paneID) : item.pane.windowName)
                     : item.displayName
                 let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
-                let summary = item.summary.isEmpty ? item.pane.hookMsg : item.summary
+                let summary = item.summary.isEmpty ? item.pane.hookMsg : item.plainSummary
                 return (name, host, AgentRowView.displayPaneID(for: item.pane.paneID), item.state, summary, item.isSpawnedChildAgent)
             }
             let parts = key.split(separator: ":", maxSplits: 1).map(String.init)

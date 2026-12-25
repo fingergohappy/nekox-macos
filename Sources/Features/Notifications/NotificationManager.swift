@@ -12,14 +12,18 @@ public struct NotificationEvent: Sendable, Equatable {
     public let body: String
     public let reason: NotificationTriggerReason
     public let paneID: String
+    /// Source of `body`, for views that can show styles. System banners show plain text only.
+    public let markdown: String?
 
     public init(
         itemKey: String,
         title: String,
         body: String,
         reason: NotificationTriggerReason,
-        paneID: String
+        paneID: String,
+        markdown: String? = nil
     ) {
+        self.markdown = markdown
         self.itemKey = itemKey
         self.title = title
         self.body = body
@@ -115,7 +119,7 @@ public struct NotificationEvaluator: Sendable {
             if item.state == .waiting && !wasWaiting {
                 // Always surface confirmation alerts, even for folded child agents.
                 let hostLabel = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
-                let summary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                let summary = item.plainSummary
                 events.append(NotificationEvent(
                     itemKey: item.key,
                     title: "\(item.provider.rawValue) @ \(hostLabel) / \(item.pane.session)",
@@ -125,13 +129,14 @@ public struct NotificationEvaluator: Sendable {
                 ))
             } else if shouldNotifyDone && !suppressedUnreadKeys.contains(item.key) {
                 let hostLabel = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
-                let summary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                let summary = item.plainSummary
                 events.append(NotificationEvent(
                     itemKey: item.key,
                     title: "\(item.provider.rawValue) @ \(hostLabel) / \(item.pane.session)",
                     body: summary.isEmpty ? "\(item.displayName) 已完成 (\(item.pane.paneID))" : summary,
                     reason: .unreadDone,
-                    paneID: item.pane.paneID
+                    paneID: item.pane.paneID,
+                    markdown: summary.isEmpty ? nil : item.summary
                 ))
             }
         }

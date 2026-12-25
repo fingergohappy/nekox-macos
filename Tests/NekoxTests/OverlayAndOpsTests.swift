@@ -692,6 +692,50 @@ final class OverlayAndOpsTests: XCTestCase {
     }
 
     @MainActor
+    func testInlineMarkdownBecomesReadableText() {
+        for (source, expected) in [
+            ("**修好了** `main`，见 [PR 12](https://example.com/12)", "修好了 main，见 PR 12"),
+            ("**结论：**可以。这是*重点*内容，~~旧的~~新的", "结论：可以。这是重点内容，旧的新的"),
+            ("***both*** and **bold with `code`**", "both and bold with code"),
+            ("## 结果 全部通过 ### 细节 没有报错", "结果 全部通过 细节 没有报错"),
+            ("- 第一项", "第一项"),
+            ("| 项 | 值 | |---|:---:| | a | b |", "| 项 | 值 | | a | b |"),
+            // Text that only looks like Markdown stays.
+            ("改了 **/*.swift 和 **/*.md", "改了 **/*.swift 和 **/*.md"),
+            ("*.swift,*.md and 2 * 3 * 4", "*.swift,*.md and 2 * 3 * 4"),
+            ("edit __init__.py, snake_case_name, a - b, issue #12", "edit __init__.py, snake_case_name, a - b, issue #12"),
+            ("`**kept**` in code", "**kept** in code"),
+            // Cut by axon in the middle of a mark.
+            ("已完成 **所有的测…", "已完成 所有的测…"),
+            ("run `cargo te…", "run cargo te…"),
+            ("见 [文档](https://exam…", "见 文档…"),
+            ("**", "**"),
+        ] {
+            XCTAssertEqual(InlineMarkdown.plain(source), expected, source)
+        }
+        XCTAssertEqual(InlineMarkdown.runs("**a `b`** c"), [
+            .init(text: "a ", style: .bold), .init(text: "b", style: [.bold, .code]), .init(text: " c", style: []),
+        ])
+    }
+
+    func testNotificationBodyIsPlainButCommandsToApproveStayExact() {
+        let pane = PaneInfo(hostID: "linux", paneID: "%1", session: "work")
+        func agent(_ state: AgentState, _ summary: String) -> AgentItem {
+            AgentItem(key: "linux:%1", pane: pane, provider: .claude, state: state, unreadDone: state == .done, displayName: "task", summary: summary)
+        }
+        func event(_ next: AgentItem) -> NotificationEvent? {
+            var evaluator = NotificationEvaluator()
+            evaluator.prime(items: [agent(.running, "")])
+            return evaluator.evaluate(items: [next], isMuted: false, activeKey: nil, isAppActive: false).first
+        }
+        let done = event(agent(.done, "**修好了** `main`"))
+        XCTAssertEqual(done?.body, "修好了 main")
+        XCTAssertEqual(done?.markdown, "**修好了** `main`")
+        let command = "Bash: echo `date` **x** *y*"
+        XCTAssertEqual(event(agent(.waiting, command))?.body, command)
+        XCTAssertNil(event(agent(.waiting, command))?.markdown)
+    }
+
     func testNotificationManagerBaselinesLateConnectingHostWithoutStaleAlerts() {
         let manager = NotificationManager()
         let hiddenStore = HiddenStore(fileURL: nil)

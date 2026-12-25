@@ -456,7 +456,7 @@ public struct SearchPaletteView: View {
     private func rowSubtitle(for item: AgentItem, isHidden: Bool) -> String {
         let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
         let prefix = "\(host) / \(item.pane.session)"
-        let cleanSummary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSummary = item.plainSummary
         if !cleanSummary.isEmpty {
             return "\(prefix) · \(cleanSummary)"
         }
