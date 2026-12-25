@@ -3009,7 +3009,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Action Dispatch
 
-    private func handleFocusAction(_ action: FocusAction) {
+    func handleFocusAction(_ action: FocusAction) {
         switch action {
         // Global hotkeys
         case .focusSidebar:

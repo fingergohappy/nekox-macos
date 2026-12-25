@@ -494,6 +494,8 @@ public final class TabSurfacePool {
                 activeTabID = existing.id
                 existing.lastAccessedTick = nextTick()
             }
+            // The focus can be on another pane of its split.
+            focusTmuxPane(paneID: item.pane.paneID, in: existing.id)
             // If preview was showing the same item/window, remove the duplicate preview tab.
             removePreviewTabIfMatching(item: item)
             evictCommittedTmuxIfNeeded()
@@ -604,6 +606,7 @@ public final class TabSurfacePool {
                 activeTabID = tab.id
                 tab.lastAccessedTick = nextTick()
             }
+            focusTmuxPane(paneID: item.pane.paneID, in: tab.id)
             evictCommittedTmuxIfNeeded()
             syncVisibility()
             onChange?()

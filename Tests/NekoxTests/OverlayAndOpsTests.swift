@@ -1163,6 +1163,17 @@ final class OverlayAndOpsTests: XCTestCase {
             XCTAssertEqual(wc.tabPool.tabs.count, 1)
         }
 
+        // Opening one from the sidebar goes to that half, also before its preview had the time to show.
+        for (from, to) in [("p2", "p1"), ("p1", "p2")] {
+            wc.tabPool.focusTmuxPane(paneID: from, in: tab.id)
+            wc.focusSidebar()
+            _ = wc.sidebarNav.selectItem(key: "h1:\(to)")
+            wc.handleFocusAction(.sidebarCommitAndFocus)
+            XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, to)
+            XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:\(to)")
+            XCTAssertEqual(wc.focusZone, .terminal)
+        }
+
         // While the user moves through the sidebar, the selection is theirs.
         wc.focusSidebar()
         _ = wc.sidebarNav.selectItem(key: "h1:p2")
