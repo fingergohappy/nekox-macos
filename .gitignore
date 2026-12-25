@@ -7,3 +7,4 @@ DerivedData/
 .DS_Store
 docs/tmux-channel/
 GEMINI.md
+Local.xcconfig

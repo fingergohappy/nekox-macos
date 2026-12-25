@@ -1,0 +1,8 @@
+// Default ad-hoc signing so public clones build out of the box.
+// Override locally in untracked Local.xcconfig (gitignored) for stable developer signing.
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+ENABLE_HARDENED_RUNTIME = NO
+
+#include? "Local.xcconfig"
