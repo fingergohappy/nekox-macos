@@ -1503,7 +1503,7 @@ public struct SidebarView: View {
         switch state {
         case .waiting: "WAITING"
         case .running: "RUNNING"
-        case .done: "DONE"
+        case .done: "UNREAD"
         case .idle: "IDLE"
         }
     }

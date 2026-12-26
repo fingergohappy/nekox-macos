@@ -101,7 +101,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyMode: "复制模式"
         case .copyPaneID: "复制当前 Pane ID"
         case .togglePersist: "切换 Agent 持久化"
-        case .quickTerminal: "临时终端（任何应用中可用）"
+        case .quickTerminal: "临时终端，开在当前机器上（任何应用中可用）"
         case .openSettings: "打开设置"
         }
     }
@@ -142,7 +142,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyMode: L10n.s("复制模式", "Copy Mode")
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
         case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
-        case .quickTerminal: L10n.s("临时终端（任何应用中可用）", "Quick Terminal (from any app)")
+        case .quickTerminal: L10n.s("临时终端，开在当前机器上（任何应用中可用）", "Quick Terminal on the current host (from any app)")
         case .openSettings: L10n.s("打开设置", "Open Settings")
         }
     }

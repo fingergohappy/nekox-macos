@@ -25,23 +25,49 @@ private final class QuickTerminalShade: NSView {
     override func mouseDown(with _: NSEvent) { onClick?() }
 }
 
+struct QuickTerminalHost: Equatable {
+    let id: String
+    let name: String
+    /// Nil for this Mac.
+    var remote: HostConfig?
+
+    /// A login shell there. It stays open when there is no connection: otherwise the reason would be gone at once.
+    @MainActor
+    func launchConfig(controlDir: String) -> PTYProcess.LaunchConfig {
+        guard let remote else { return .init() }
+        // Without a command it is the login shell of the user there, whichever that is.
+        let ssh = ["/usr/bin/ssh", "-t"]
+            + ShellRunner.buildSSHControlArgs(controlDir: controlDir, role: .tty, batchMode: false, connectTimeout: 5) + [remote.ssh]
+        let command = ssh.map(ShellRunner.shellQuote).joined(separator: " ")
+        let note = ShellRunner.shellQuote(L10n.s("和 \(name) 的连接断了，按回车关闭", "No connection to \(name). Press Return to close."))
+        return .init(
+            executable: "/bin/sh",
+            arguments: ["-c", "\(command); code=$?; if [ $code = 255 ]; then printf '\\n%s ' \(note); read -r _; fi; exit $code"]
+        )
+    }
+}
+
 /// A shell that drops down from the top of the screen over any app. It goes on running while it is hidden.
+/// Each host has its own, and the one of the host where the user is comes down.
 @MainActor
 final class QuickTerminalController: NSObject, NSWindowDelegate {
     static let heightRatio: CGFloat = 0.5
     static let footerHeight: CGFloat = 30
     private static let duration = 0.18
 
-    private let makeSlot: () -> any SurfaceSlotHandle
+    private let makeSlot: (QuickTerminalHost) -> any SurfaceSlotHandle
     private let theme: ThemeRegistry
     var shortcuts: ShortcutRegistry {
         didSet { applyTheme() }
     }
-    /// Not the folder: many shells never report it, and the prompt shows it anyway.
-    var hostName: () -> String = { "" }
+    /// Where the user is.
+    var currentHost: () -> QuickTerminalHost = { QuickTerminalHost(id: "", name: "") }
 
     private(set) var isShown = false
-    private(set) var slot: (any SurfaceSlotHandle)?
+    private var slots: [String: any SurfaceSlotHandle] = [:]
+    /// The one it shows, or showed last.
+    private(set) var host = QuickTerminalHost(id: "", name: "")
+    var slot: (any SurfaceSlotHandle)? { slots[host.id] }
     let panel: QuickTerminalPanel
     let shade: NSPanel
     /// Slides inside the panel, so that nothing shows on a screen above this one.
@@ -58,7 +84,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     /// The terminal area of the main window, on the screen, and whether the user sees it.
     var terminalArea: () -> (frame: NSRect, isVisible: Bool)? = { nil }
 
-    init(theme: ThemeRegistry, shortcuts: ShortcutRegistry, makeSlot: @escaping () -> any SurfaceSlotHandle) {
+    init(theme: ThemeRegistry, shortcuts: ShortcutRegistry, makeSlot: @escaping (QuickTerminalHost) -> any SurfaceSlotHandle) {
         self.theme = theme
         self.shortcuts = shortcuts
         self.makeSlot = makeSlot
@@ -149,7 +175,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         isShown = false
         shade.orderOut(nil)
         panel.orderOut(nil)
-        dropSlot()
+        for id in slots.keys { dropSlot(of: id) }
     }
 
     func applyTheme() {
@@ -175,12 +201,21 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     }
 
     private func attachSlot() {
+        let next = currentHost()
+        if next.id != host.id {
+            // It may still be on its way up.
+            slot?.setVisible(false)
+            slot?.nsView?.isHidden = true
+        }
+        host = next
+        slot?.nsView?.isHidden = false
         if slot == nil {
-            let slot = makeSlot()
-            self.slot = slot
+            let slot = makeSlot(next)
+            slots[next.id] = slot
             slot.onExit = { [weak self] _ in
-                self?.hide()
-                self?.dropSlot()
+                guard let self else { return }
+                if self.host.id == next.id { self.hide() }
+                self.dropSlot(of: next.id)
             }
             if let view = slot.nsView {
                 view.frame = NSRect(x: 0, y: Self.footerHeight, width: card.bounds.width, height: card.bounds.height - Self.footerHeight)
@@ -191,23 +226,23 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
                 try slot.start()
             } catch {
                 // The next use tries again.
-                dropSlot()
+                dropSlot(of: next.id)
             }
         }
         refreshFooter()
         applyTheme()
     }
 
-    private func dropSlot() {
+    private func dropSlot(of hostID: String) {
+        let slot = slots.removeValue(forKey: hostID)
         slot?.terminate()
         slot?.nsView?.removeFromSuperview()
-        slot = nil
     }
 
     private func refreshFooter() {
         let root = QuickTerminalFooter(
             palette: theme.activePalette,
-            host: hostName(),
+            host: host.name,
             shortcut: shortcuts.binding(for: .quickTerminal).displayString,
             onHide: { [weak self] in self?.hide() }
         )

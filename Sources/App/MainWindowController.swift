@@ -133,10 +133,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let loadedQuickTerminal { return loadedQuickTerminal }
         let controller = QuickTerminalController(
             theme: themeRegistry, shortcuts: ShortcutRegistry(configMap: appState.config.shortcuts)
-        ) { [terminalController] in
-            LocalTerminalSlot(controller: terminalController)
+        ) { [terminalController, weak self] host in
+            LocalTerminalSlot(
+                controller: terminalController,
+                launchConfig: host.launchConfig(controlDir: self?.appState.config.sshControlDir ?? NekoxConfig.defaultSSHControlDir)
+            )
         }
-        controller.hostName = { [weak self] in self?.appState.resolveLocalAxonHostID() ?? "" }
+        controller.currentHost = { [weak self] in self?.quickTerminalHost ?? QuickTerminalHost(id: "", name: "") }
         controller.terminalArea = { [weak self] in
             guard let self, let window = self.window else { return nil }
             let view = self.stageViewController.view
@@ -148,7 +151,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         loadedQuickTerminal = controller
         return controller
     }
+    /// The host of the row under the cursor while the user is in the sidebar, else that of the window in view.
+    /// It is this Mac when there is neither, or no way to log in there.
+    var quickTerminalHost: QuickTerminalHost {
+        let hostID: String? = if focusZone == .sidebar, let row = sidebarNav.selectedRow {
+            switch row {
+            case let .host(group): group.id
+            case let .session(session): session.hostID
+            case let .pinnedItem(p), let .activeItem(p), let .treeItem(p, _, _), let .statusItem(p): p.item.pane.hostID
+            }
+        } else {
+            activeTabSelectionKey.map { String($0.prefix { $0 != ":" }) }
+        }
+        if let hostID, let host = appState.resolveHostConfig(hostID: hostID), !host.local, !host.ssh.isEmpty {
+            return QuickTerminalHost(id: host.id, name: host.effectiveLabel, remote: host)
+        }
+        return QuickTerminalHost(id: "", name: appState.resolveLocalAxonHostID() ?? "")
+    }
     private var quickTerminalHotKey: GlobalHotKey?
+    /// Where the user stepped with "next" or "previous". They may only be on their way to another one.
+    private var steppedKey: String?
     private var isProgrammaticResize = false
     private var pendingNotificationItemKey: String?
     public private(set) var configLoadError: String?
@@ -380,6 +402,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 try? await axonClient.focusPane(paneKey: paneKey)
             }
         }
+
+        stageViewController.onItemOpened = { [weak self] key in self?.noteOpened(key) }
 
         appState.onSnapshotsUpdated = { [weak self] snapshots in
             guard let self else { return }
@@ -3437,7 +3461,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .workerSteps(model):
                 model.move(by: -3)
-            case .killConfirm, .textPrompt, .help, .imageViewer:
+            case let .imageViewer(model):
+                if model.viewer?.scroll(-1) != true { model.move(by: -1) }
+            case .killConfirm, .textPrompt, .help:
                 break
             }
         case .overlayMoveDown:
@@ -3465,7 +3491,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .workerSteps(model):
                 model.move(by: 3)
-            case .killConfirm, .textPrompt, .help, .imageViewer:
+            case let .imageViewer(model):
+                if model.viewer?.scroll(1) != true { model.move(by: 1) }
+            case .killConfirm, .textPrompt, .help:
                 break
             }
         case .overlayMoveLeft:
@@ -3488,6 +3516,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyViewedImage()
         case .overlaySaveImage:
             saveViewedImage()
+        case let .overlayZoomImage(step):
+            appState.paneImages.viewer?.zoom(step)
         case .overlayPullSplit:
             if case let .dispatchGraph(model) = activeOverlay,
                let node = model.selectedNode,
@@ -3562,6 +3592,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(command)
             return
         }
+        steppedKey = item.key
         // At once: until the window is shown, the sidebar would go back to the one that is.
         appState.cancelPendingPreview()
         appState.selectedKey = item.key
@@ -3571,6 +3602,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         focusTerminal()
         refreshAllChrome()
+    }
+
+    private func noteOpened(_ key: String?) {
+        if let key, key != steppedKey { steppedKey = nil }
+        guard appState.noteOpened(key, inPassing: key == steppedKey), appState.groupingMode == .byStatus else { return }
+        sidebarNav.sync(with: appState.projection)
+        refreshSidebar()
     }
 
     /// Opens the agent that was open before the one on screen, so that the next time leads back.
@@ -3618,6 +3656,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             appState.schedulePreview(for: item, debounceOverrideMs: previewDelayMs)
             refreshSidebar()
         case let .commitAndFocus(item):
+            steppedKey = nil
             appState.cancelPendingPreview()
             appState.activeKey = item.key
             appState.selectedKey = item.key

@@ -24,6 +24,15 @@ public enum AxonImageEvent: Sendable {
     case sent(sessionID: String, images: [PaneImage])
 }
 
+/// The view that shows a picture in full size.
+@MainActor
+public protocol PictureViewer: AnyObject {
+    /// Larger above zero, smaller below, and back to the start with zero.
+    func zoom(_ step: Int)
+    /// Down above zero. Returns false when the whole height is in view.
+    func scroll(_ direction: Int) -> Bool
+}
+
 /// The pictures of the agent in view, and whether their panel is open.
 @MainActor
 @Observable
@@ -51,6 +60,7 @@ public final class PaneImagesModel {
 
     /// The user looks at a picture in full size. A new one must not take its place.
     @ObservationIgnored public var isViewing = false
+    @ObservationIgnored public weak var viewer: (any PictureViewer)?
     @ObservationIgnored public var onChange: (() -> Void)?
     @ObservationIgnored public var visiblePaneKeys: () -> Set<String> = { [] }
     @ObservationIgnored public private(set) var source: Source?
@@ -207,8 +217,19 @@ public final class PaneImagesModel {
         return try await task.value
     }
 
-    private nonisolated static func decode(_ data: Data, maxPixels: Int) -> CGImage? {
+    /// 160 MB once it is decoded.
+    private nonisolated static let maxArea = 40_000_000.0
+
+    nonisolated static func decode(_ data: Data, maxPixels: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        var maxPixels = maxPixels
+        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? Double,
+           let height = properties[kCGImagePropertyPixelHeight] as? Double,
+           width * height > maxArea
+        {
+            maxPixels = min(maxPixels, Int(max(width, height) * (maxArea / (width * height)).squareRoot()))
+        }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

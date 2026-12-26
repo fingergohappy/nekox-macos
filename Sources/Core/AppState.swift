@@ -149,7 +149,11 @@ public struct HostGroup: Sendable, Equatable, Identifiable {
 }
 
 public struct StatusGroup: Sendable, Equatable, Identifiable {
+    /// From top to bottom.
+    static let order: [AgentState] = [.waiting, .done, .running, .idle]
+
     public var id: String { state.rawValue }
+    /// `.done` stands for everything unread.
     public let state: AgentState
     public let items: [ProjectedItem]
 }
@@ -243,6 +247,9 @@ public final class AppState {
     public private(set) var childHistory: ChildHistory
     /// Agents whose children the user folded. The others have them right below.
     public var foldedParentKeys: Set<String> { childHistory.folded }
+    public private(set) var agentTimes: AgentTimes
+    @ObservationIgnored
+    private var visit: AgentTimes.Visit?
     public var notificationsMuted: Bool
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var axonWorkers: [AxonWorker] = []
@@ -305,6 +312,9 @@ public final class AppState {
         self.hiddenStore = hiddenStore
         self.childHistory = ChildHistory(
             fileURL: hiddenStore.fileURL?.deletingLastPathComponent().appendingPathComponent("children.json")
+        )
+        self.agentTimes = AgentTimes(
+            fileURL: hiddenStore.fileURL?.deletingLastPathComponent().appendingPathComponent("recent.json")
         )
         self.showBareShells = config.showBareShells
         self.notificationsMuted = config.disableNotifications
@@ -781,9 +791,27 @@ public final class AppState {
             }
         }
         notePauses(in: merged)
+        var times = agentTimes
+        if times.update(items: merged.flatMap(\.items)) {
+            agentTimes = times
+            agentTimes.save()
+        }
         snapshots = merged
         lastUpdatedAt = Date()
         onSnapshotsUpdated?(merged)
+    }
+
+    /// Notes that the terminal of `key` has the focus, or that none has. Returns true when the list by status changed its order.
+    public func noteOpened(_ key: String?, inPassing: Bool) -> Bool {
+        guard let key else {
+            AgentTimes.leave(&visit)
+            return false
+        }
+        var times = agentTimes
+        guard times.open(key, inPassing: inPassing, visit: &visit) else { return false }
+        agentTimes = times
+        agentTimes.save()
+        return true
     }
 
     private func notePauses(in next: [HostSnapshot]) {
@@ -894,6 +922,42 @@ public final class AppState {
 
     // MARK: - Projection
 
+    private static let nameLocale = Locale(identifier: "zh_Hans_CN")
+
+    /// Who waits longest comes first, then who finished last. The others are in the order in which the user was last in them,
+    /// and those they never opened follow by name.
+    private static func sortedByStatus(
+        _ entries: [(item: AgentItem, hiddenReason: HiddenRuleKind?)],
+        times: AgentTimes,
+        state: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> AgentState
+    ) -> [(item: AgentItem, hiddenReason: HiddenRuleKind?)] {
+        entries.map { entry in
+            (
+                entry: entry,
+                state: state(entry),
+                since: times.news[entry.item.key]?.date,
+                opened: times.opened[entry.item.key] ?? .distantPast
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.state != rhs.state {
+                return StatusGroup.order.firstIndex(of: lhs.state) ?? 0 < StatusGroup.order.firstIndex(of: rhs.state) ?? 0
+            }
+            if lhs.state == .waiting, lhs.since != rhs.since { return lhs.since ?? .distantFuture < rhs.since ?? .distantFuture }
+            if lhs.state == .done, lhs.since != rhs.since { return lhs.since ?? .distantPast > rhs.since ?? .distantPast }
+            if lhs.opened != rhs.opened { return lhs.opened > rhs.opened }
+            let a = lhs.entry.item
+            let b = rhs.entry.item
+            // Pinyin for Chinese, and 2 before 10.
+            let byName = a.displayName.compare(b.displayName, options: [.caseInsensitive, .numeric], range: nil, locale: nameLocale)
+            if byName != .orderedSame { return byName == .orderedAscending }
+            if a.pane.hostLabel != b.pane.hostLabel { return a.pane.hostLabel < b.pane.hostLabel }
+            if a.pane.session != b.pane.session { return a.pane.session < b.pane.session }
+            return a.pane.paneID < b.pane.paneID
+        }
+        .map(\.entry)
+    }
+
     public var projection: SidebarProjection {
         var allItems: [AgentItem] = []
         for snapshot in snapshots {
@@ -972,10 +1036,30 @@ public final class AppState {
         let foldedWaiting = decorated.filter { isBelowParent($0.item) && $0.item.isWaitingForConfirmation }
         decorated.removeAll { isBelowParent($0.item) }
 
-        decorated.sort { lhs, rhs in
-            let a = lhs.item
-            let b = rhs.item
-            if groupingMode == .byHost {
+        let showChildren = self.showChildAgents
+        let isUnreadEntry: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> Bool = { entry in
+            guard entry.hiddenReason == nil, entry.item.needsAttention else { return false }
+            if entry.item.isChild(in: parentKeys) && !showChildren && !entry.item.isWaitingForConfirmation {
+                return false
+            }
+            return true
+        }
+
+        // Where the list by status has it. An agent that finished stays unread until the user has seen it,
+        // and one that pauses still works.
+        let paused = filter == .all ? pausedKeys : []
+        let listedState: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> AgentState = { entry in
+            if entry.item.isWaitingForConfirmation { return .waiting }
+            if isUnreadEntry(entry) { return .done }
+            return entry.item.state == .running || paused.contains(entry.item.key) ? .running : .idle
+        }
+
+        if groupingMode == .byStatus {
+            decorated = Self.sortedByStatus(decorated, times: agentTimes, state: listedState)
+        } else {
+            decorated.sort { lhs, rhs in
+                let a = lhs.item
+                let b = rhs.item
                 let ha = hostOrder[canonicalHostID(for: a.pane.hostID)] ?? Int.max
                 let hb = hostOrder[canonicalHostID(for: b.pane.hostID)] ?? Int.max
                 if ha != hb { return ha < hb }
@@ -984,24 +1068,7 @@ public final class AppState {
                 if a.pane.windowIndex != b.pane.windowIndex { return a.pane.windowIndex < b.pane.windowIndex }
                 if a.pane.paneIndex != b.pane.paneIndex { return a.pane.paneIndex < b.pane.paneIndex }
                 return a.pane.paneID < b.pane.paneID
-            } else {
-                let pa = a.state.priority
-                let pb = b.state.priority
-                if pa != pb { return pa < pb }
-                if a.pane.hostLabel != b.pane.hostLabel { return a.pane.hostLabel < b.pane.hostLabel }
-                if a.displayName != b.displayName { return a.displayName < b.displayName }
-                if a.pane.session != b.pane.session { return a.pane.session < b.pane.session }
-                return a.pane.paneID < b.pane.paneID
             }
-        }
-
-        let showChildren = self.showChildAgents
-        let isUnreadEntry: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> Bool = { entry in
-            guard entry.hiddenReason == nil, entry.item.needsAttention else { return false }
-            if entry.item.isChild(in: parentKeys) && !showChildren && !entry.item.isWaitingForConfirmation {
-                return false
-            }
-            return true
         }
 
         var pinnedItems: [ProjectedItem] = []
@@ -1083,11 +1150,12 @@ public final class AppState {
             var currentItems: [ProjectedItem] = []
 
             for entry in decorated {
-                if currentState != entry.item.state {
+                let listed = listedState(entry)
+                if currentState != listed {
                     if let state = currentState, !currentItems.isEmpty {
                         groups.append(StatusGroup(state: state, items: currentItems))
                     }
-                    currentState = entry.item.state
+                    currentState = listed
                     currentItems = []
                 }
                 let projected = ProjectedItem(

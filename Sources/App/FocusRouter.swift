@@ -152,6 +152,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlayRefresh
     case overlayCopyImage
     case overlaySaveImage
+    /// Larger above zero, smaller below, and back to the start with zero.
+    case overlayZoomImage(Int)
 }
 
 public struct KeyEventSnapshot: Sendable, Equatable {
@@ -580,6 +582,14 @@ public final class FocusRouter {
             }
 
         case .imageViewer:
+            if mods.subtracting([.command, .shift]).isEmpty {
+                switch keyCode {
+                case kVK_ANSI_Equal, kVK_ANSI_KeypadPlus: return .overlayZoomImage(1)
+                case kVK_ANSI_Minus, kVK_ANSI_KeypadMinus: return .overlayZoomImage(-1)
+                case kVK_ANSI_0, kVK_ANSI_Keypad0: return .overlayZoomImage(0)
+                default: break
+                }
+            }
             if mods == [.command] {
                 if keyCode == kVK_ANSI_C || lowerChar == "c" { return .overlayCopyImage }
                 if keyCode == kVK_ANSI_S || lowerChar == "s" { return .overlaySaveImage }
@@ -587,8 +597,10 @@ public final class FocusRouter {
             }
             guard mods.isEmpty else { return nil }
             switch keyCode {
-            case kVK_LeftArrow, kVK_UpArrow, kVK_ANSI_H, kVK_ANSI_K: return .overlayMoveLeft
-            case kVK_RightArrow, kVK_DownArrow, kVK_ANSI_L, kVK_ANSI_J: return .overlayMoveRight
+            case kVK_LeftArrow, kVK_ANSI_H: return .overlayMoveLeft
+            case kVK_RightArrow, kVK_ANSI_L: return .overlayMoveRight
+            case kVK_UpArrow, kVK_ANSI_K: return .overlayMoveUp
+            case kVK_DownArrow, kVK_ANSI_J: return .overlayMoveDown
             case kVK_Escape, kVK_Space, kVK_ANSI_Q: return .overlayDismiss
             default: return nil
             }

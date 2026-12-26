@@ -8,13 +8,17 @@ private struct PaneImageContent: View {
     let maxPixels: Int
     var fills = false
     let tint: Color
+    /// Set in full size, where the picture can be made larger still.
+    var onDismiss: (() -> Void)?
 
     @State private var bitmap: NSImage?
     @State private var failed = false
 
     var body: some View {
         ZStack {
-            if let bitmap {
+            if let bitmap, let onDismiss {
+                ZoomableImage(model: model, bitmap: bitmap, onDismiss: onDismiss)
+            } else if let bitmap {
                 Image(nsImage: bitmap)
                     .resizable()
                     .interpolation(.high)
@@ -156,9 +160,9 @@ struct ImageViewerOverlay: View {
                 .onTapGesture(perform: onDismiss)
             VStack(spacing: 12) {
                 if let selected = model.selected {
-                    PaneImageContent(model: model, image: selected, maxPixels: 3200, tint: .white)
+                    // A long page is still sharp when it is as wide as the stage.
+                    PaneImageContent(model: model, image: selected, maxPixels: 16384, tint: .white, onDismiss: onDismiss)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .allowsHitTesting(false)
                     ViewThatFits(in: .horizontal) {
                         footer(selected, showsLabels: true)
                         footer(selected, showsLabels: false)
@@ -180,6 +184,9 @@ struct ImageViewerOverlay: View {
                 key("←", L10n.s("上一张", "Previous"), showsLabels) { model.move(by: -1) }
                 key("→", L10n.s("下一张", "Next"), showsLabels) { model.move(by: 1) }
             }
+            key("−", L10n.s("缩小", "Smaller"), false) { model.viewer?.zoom(-1) }
+            key("+", L10n.s("放大", "Larger"), false) { model.viewer?.zoom(1) }
+            key("0", L10n.s("还原", "Fit"), showsLabels) { model.viewer?.zoom(0) }
             key("⌘C", L10n.s("复制图片", "Copy"), showsLabels, action: onCopy)
             key("⌘S", L10n.s("保存", "Save"), showsLabels, action: onSave)
             key("Esc", L10n.s("关闭", "Close"), showsLabels, action: onDismiss)

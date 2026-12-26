@@ -208,6 +208,96 @@ final class PaneImagesTests: XCTestCase {
         }
     }
 
+    private func bitmap(_ width: Int, _ height: Int) throws -> NSImage {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        return NSImage(cgImage: try XCTUnwrap(context.makeImage()), size: NSSize(width: width, height: height))
+    }
+
+    func testAPictureCanBeMadeLarger() throws {
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: 0, width: 800, height: 600), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let scale = window.backingScaleFactor
+        func pixels(_ width: CGFloat, _ height: CGFloat) throws -> NSImage { try bitmap(Int(width * scale), Int(height * scale)) }
+        let view = ImageZoomView(try pixels(1600, 1000))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        window.contentView?.addSubview(view)
+        XCTAssertEqual(view.magnification, 0.5, accuracy: 0.001, "all of it")
+        XCTAssertEqual(view.documentVisibleRect.midY, 500, accuracy: 1, "in the middle")
+        XCTAssertFalse(view.automaticallyAdjustsContentInsets, "a title bar above it would push the picture down")
+        XCTAssertFalse(view.scroll(1), "there is nothing more to see")
+
+        func click(_ x: CGFloat, _ y: CGFloat, movedBy distance: CGFloat = 0) throws {
+            let target = try XCTUnwrap(view.hitTest(NSPoint(x: x, y: y)))
+            func event(_ type: NSEvent.EventType, _ offset: CGFloat) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x + offset, y: y), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+            }
+            target.mouseDown(with: try event(.leftMouseDown, 0))
+            if distance > 0 { target.mouseDragged(with: try event(.leftMouseDragged, distance)) }
+            target.mouseUp(with: try event(.leftMouseUp, distance))
+        }
+        var closed = 0
+        view.onClickBeside = { closed += 1 }
+        try click(200, 300)
+        XCTAssertEqual(view.magnification, 1, accuracy: 0.001, "its real size")
+        XCTAssertLessThan(view.documentVisibleRect.midX, 700, "where the click was")
+        XCTAssertTrue(view.scroll(1))
+        try click(200, 300, movedBy: 40)
+        XCTAssertEqual(view.magnification, 1, accuracy: 0.001, "that moved it")
+        try click(200, 300, movedBy: 2)
+        XCTAssertEqual(view.magnification, 0.5, accuracy: 0.001, "that was a click")
+        XCTAssertEqual(closed, 0)
+        try click(400, 10)
+        XCTAssertEqual(closed, 1, "beside the picture")
+
+        view.zoom(1)
+        XCTAssertEqual(view.magnification, 0.625, accuracy: 0.001)
+        view.setFrameSize(NSSize(width: 700, height: 600))
+        XCTAssertEqual(view.magnification, 0.625, accuracy: 0.001, "the window changes, not what the user chose")
+        // Now it fits in a size that is larger than the chosen one, which is no choice any more.
+        view.setFrameSize(NSSize(width: 1200, height: 900))
+        XCTAssertEqual(view.magnification, 0.75, accuracy: 0.001)
+        view.setFrameSize(NSSize(width: 700, height: 600))
+        XCTAssertEqual(view.magnification, 700 / 1600, accuracy: 0.001)
+        view.zoom(1)
+        view.magnification = view.startMagnification
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveMagnifyNotification, object: view)
+        try click(200, 300)
+        XCTAssertEqual(view.magnification, 1, accuracy: 0.001, "a pinch that sprang back leaves it as it was")
+        view.zoom(0)
+        XCTAssertEqual(view.magnification, 700 / 1600, accuracy: 0.001)
+        for _ in 0 ..< 30 { view.zoom(1) }
+        XCTAssertEqual(view.magnification, 4, accuracy: 0.001)
+
+        // A long page would be a thin line. It starts at the top, as wide as fits.
+        view.show(try pixels(1400, 9000))
+        XCTAssertEqual(view.magnification, 0.5, accuracy: 0.001)
+        XCTAssertEqual(view.documentVisibleRect.minY, 0, accuracy: 1)
+        XCTAssertTrue(view.scroll(1))
+        XCTAssertEqual(view.documentVisibleRect.minY, 960, accuracy: 2)
+        for _ in 0 ..< 30 { view.zoom(-1) }
+        XCTAssertEqual(view.magnification, 600 / 9000, accuracy: 0.001, "and still fits as a whole")
+        view.show(try pixels(100, 50))
+        XCTAssertEqual(view.magnification, 2, accuracy: 0.001, "a small one does not fill the stage")
+    }
+
+    func testAHugePictureIsScaledDown() throws {
+        let data = NSMutableData()
+        let image = try XCTUnwrap(bitmap(12000, 5000).cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let decoded = try XCTUnwrap(PaneImagesModel.decode(data as Data, maxPixels: 16384))
+        XCTAssertLessThanOrEqual(decoded.width * decoded.height, 40_100_000)
+        XCTAssertGreaterThan(decoded.width, 9000)
+    }
+
     func testViewerKeys() {
         func action(_ code: Int, _ mods: NSEvent.ModifierFlags = [], _ char: String = "") -> FocusAction? {
             FocusRouter.route(
@@ -216,6 +306,8 @@ final class PaneImagesTests: XCTestCase {
         }
         XCTAssertEqual(action(123), .overlayMoveLeft)
         XCTAssertEqual(action(124), .overlayMoveRight)
+        XCTAssertEqual([action(126), action(125)], [.overlayMoveUp, .overlayMoveDown])
+        XCTAssertEqual([action(24), action(24, .shift, "+"), action(24, .command, "="), action(27), action(29)], [1, 1, 1, -1, 0].map { .overlayZoomImage($0) })
         XCTAssertEqual(action(8, [.command], "c"), .overlayCopyImage)
         XCTAssertEqual(action(1, [.command], "s"), .overlaySaveImage)
         XCTAssertEqual(action(53), .overlayDismiss)

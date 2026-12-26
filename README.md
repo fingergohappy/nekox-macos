@@ -30,7 +30,7 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
   - Menu bar status popover + in-app frosted banner + macOS system notifications that jump straight back to the target pane (including docked split panes).
 - **Child-Agent Folding & Dispatch Graph Canvas (`⌘G` / `d`)**:
   - The panes of a split window share a box with a split icon. No pane of the window you work in sends a notification.
-  - Pictures an agent sends with `axon send <picture>` open at the top right. Click one to enlarge it, or the button to fold them.
+  - Pictures an agent sends with `axon send <picture>` open at the top right. Click one to enlarge it, once more for its real size (or pinch, `+` / `-`), or the button to fold them.
   - Spawned child agents (`parentPaneKey != nil`) are listed, indented, below the agent that opened them (`z` folds them), suppressing routine completion noise while **always surfacing `waiting` confirmation prompts** into the red `Confirm` tab, menu bar, and notifications.
   - Headless agents (`axon` workers) are listed there too, with a dashed icon. `Enter` shows their steps, `j` / `k` scroll, `Esc` closes.
   - Persistent peer windows are never hidden.
@@ -131,7 +131,7 @@ control_mode = true
 | `⌃⌥P` / `⌃⌥B` | Pull pane into split / move a split to a new or existing window (docked panes just undock) |
 | `⌃⌥Z` | Zoom / unzoom focused split pane |
 | `⌘U` / `⌘D` | Page up / down in the terminal (full-screen programs such as Claude Code and Codex get PageUp / PageDown) |
-| `⌥Space` | Quick terminal that drops down from the top of the screen, as wide as the terminal area, from any app |
+| `⌥Space` | Quick terminal on the host of the agent in view, one per host. Drops down from the top of the screen, as wide as the terminal area, from any app |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
 | `⌘Y` | Copy current pane ID |
 | `⇧⌘P` | Toggle agent persistence |
@@ -155,6 +155,7 @@ control_mode = true
 | `r` / `R` | Rename display name / window name |
 | `n` / `N` | New window / new session |
 | `a` / `s` / `b` / `w` / `i` | Filter: All / Toggle shells / Confirm / Working / Idle |
+| `f` / `o` | Next host / Group by host or list by status (waiting longest first, then unread, working and idle, the last opened first) |
 | `T` / `?` | Theme picker / Shortcuts cheat sheet |
 
 ## Automated Releases

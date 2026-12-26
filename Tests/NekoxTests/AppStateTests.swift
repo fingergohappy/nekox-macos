@@ -271,7 +271,7 @@ final class AppStateTests: XCTestCase {
         let state = makeFixtureState()
         state.groupingMode = .byStatus
         let proj = state.projection
-        XCTAssertEqual(proj.statusGroups.map(\.state), [.waiting, .running, .done, .idle])
+        XCTAssertEqual(proj.statusGroups.map(\.state), [.waiting, .done, .running, .idle])
     }
 
     func testDebouncedPreviewReplacesEarlierSelection() async throws {

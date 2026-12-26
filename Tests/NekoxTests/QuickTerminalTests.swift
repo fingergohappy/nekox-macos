@@ -47,11 +47,13 @@ final class QuickTerminalTests: XCTestCase {
     }
 
     private var slots: [FakeSlot] = []
+    private var hosts: [String] = []
     private var nextStartFails = false
     private let theme = ThemeRegistry()
 
     private func makeController(_ shortcuts: ShortcutRegistry = .empty) -> QuickTerminalController {
-        let controller = QuickTerminalController(theme: theme, shortcuts: shortcuts) { [unowned self] in
+        let controller = QuickTerminalController(theme: theme, shortcuts: shortcuts) { [unowned self] host in
+            hosts.append(host.id)
             let slot = FakeSlot()
             slot.fails = nextStartFails
             nextStartFails = false
@@ -131,6 +133,64 @@ final class QuickTerminalTests: XCTestCase {
         controller.show()
         XCTAssertTrue(try take(kVK_Space, .option))
         XCTAssertFalse(controller.isShown)
+    }
+
+    func testEachHostHasItsOwnShell() {
+        let controller = makeController()
+        defer { controller.shutdown() }
+        var host = "a"
+        controller.currentHost = { QuickTerminalHost(id: host, name: host) }
+        controller.show()
+        host = "b"
+        XCTAssertEqual(controller.host.id, "a", "it stays while it is open")
+        // Again before it is gone from the screen.
+        controller.hide()
+        controller.show()
+        XCTAssertEqual(hosts, ["a", "b"])
+        XCTAssertTrue(controller.slot === slots[1])
+        XCTAssertEqual([slots[0].visible, slots[1].visible], [false, true])
+        XCTAssertEqual([slots[0].keys.isHidden, slots[1].keys.isHidden], [true, false])
+        XCTAssertTrue(slots[0].isRunning)
+
+        slots[0].onExit?(0)
+        XCTAssertTrue(controller.isShown, "that was the other one")
+        XCTAssertNil(slots[0].keys.superview)
+        controller.hide()
+        host = "a"
+        controller.show()
+        host = "b"
+        controller.hide()
+        controller.show()
+        XCTAssertEqual(hosts, ["a", "b", "a"], "b goes on where it was")
+        XCTAssertEqual([slots[2].keys.isHidden, slots[1].keys.isHidden], [true, false])
+    }
+
+    func testTheCommandThatLogsIn() throws {
+        XCTAssertEqual(QuickTerminalHost(id: "", name: "Mac").launchConfig(controlDir: "/tmp").arguments, ["-l"])
+        let remote = HostConfig(id: "h", label: "it's", ssh: "me@box")
+        let config = QuickTerminalHost(id: "h", name: "it's", remote: remote).launchConfig(controlDir: "/tmp")
+        XCTAssertEqual(config.executable, "/bin/sh")
+        // With another ssh, which only says what it was asked for.
+        func run(exit code: Int) throws -> (String, Int32) {
+            let fake = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try "#!/bin/sh\nfor last; do :; done\necho \"$last\"\nexit \(code)\n".write(to: fake, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+            defer { try? FileManager.default.removeItem(at: fake) }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: config.executable)
+            process.arguments = config.arguments.map { $0.replacingOccurrences(of: "/usr/bin/ssh", with: fake.path) }
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardInput = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            return (String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), process.terminationStatus)
+        }
+        let login = "me@box\n"
+        XCTAssertTrue(try run(exit: 3) == (login, 3))
+        let lost = try run(exit: 255)
+        XCTAssertTrue(lost.0.hasPrefix(login + "\n") && lost.0.contains("it's"), lost.0)
+        XCTAssertEqual(lost.1, 255)
     }
 
     func testAShellThatDoesNotStartIsTriedAgain() {

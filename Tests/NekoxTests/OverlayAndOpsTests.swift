@@ -1530,6 +1530,70 @@ final class OverlayAndOpsTests: XCTestCase {
     }
 
     @MainActor
+    func testTheListByStatusMovesOnlyWhatTheUserOpened() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        wc.appState.groupingMode = .byStatus
+        wc.appState.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: ["p1", "p2", "p3", "p4"].map { axonItem($0) })],
+            windows: [:]
+        )
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        func rows() -> [String] {
+            settle()
+            return wc.sidebarNav.rows.map { String($0.id.suffix(2)) }
+        }
+        XCTAssertEqual(rows(), ["p1", "p2", "p3", "p4"])
+        wc.focusSidebar()
+        wc.selectClickedRow("sitem:h1:p3")
+        XCTAssertEqual(rows(), ["p1", "p2", "p3", "p4"], "a look at it is not enough")
+        openFromSidebar("h1:p3", in: wc)
+        XCTAssertEqual(rows(), ["p3", "p1", "p2", "p4"])
+        XCTAssertEqual(wc.sidebarNav.selectedItem?.key, "h1:p3")
+
+        // Going through the list with the focus in the terminal gets to every one.
+        for (index, key) in ["h1:p1", "h1:p2", "h1:p4"].enumerated() {
+            wc.moveToAgent(forward: true)
+            XCTAssertEqual(rows(), ["p3", "p1", "p2", "p4"], "\(index)")
+            XCTAssertEqual(wc.tabPool.focusedItemKey, key)
+        }
+        wc.focusSidebar()
+        XCTAssertEqual(rows(), ["p3", "p1", "p2", "p4"], "nothing moves away from the pointer")
+        wc.handleFocusAction(.sidebarOpenOrToggle)
+        XCTAssertEqual(rows(), ["p4", "p3", "p1", "p2"], "the same agent, but opened now")
+    }
+
+    @MainActor
+    func testTheQuickTerminalOpensWhereTheUserIs() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        let hosts = [
+            HostConfig(id: "local", label: "Mac", local: true), HostConfig(id: "h1", label: "box", ssh: "me@box"), HostConfig(id: "h2", label: "h2"),
+        ]
+        wc.appState.config.hosts = hosts
+        XCTAssertNil(wc.quickTerminalHost.remote, "nothing is open")
+        wc.appState.applyAxonUpdate(snapshots: [
+            HostSnapshot(host: HostConfig(id: "Mac", label: "Mac", local: true), online: true, items: [axonItem("p0", host: "Mac")]),
+            HostSnapshot(host: hosts[1], online: true, items: [axonItem("p1")]),
+            HostSnapshot(host: hosts[2], online: true, items: [axonItem("p2", host: "h2")]),
+        ], windows: [:])
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        openFromSidebar("h1:p1", in: wc)
+        XCTAssertEqual(wc.focusZone, .terminal)
+        XCTAssertEqual(wc.quickTerminalHost, QuickTerminalHost(id: "h1", name: "box", remote: hosts[1]))
+        openFromSidebar("Mac:p0", in: wc)
+        XCTAssertEqual(wc.quickTerminalHost, QuickTerminalHost(id: "", name: "Mac"))
+        openFromSidebar("h2:p2", in: wc)
+        XCTAssertNil(wc.quickTerminalHost.remote, "there is no way to log in there")
+        // The heading of a host is enough.
+        wc.focusSidebar()
+        wc.sidebarNav.selectRow(id: "host:h1")
+        XCTAssertEqual(wc.quickTerminalHost.id, "h1")
+    }
+
+    @MainActor
     func testRowsOfTheActiveSectionKeepTheCursor() throws {
         let wc = makeOfflineWindowController()
         defer { wc.shutdown() }

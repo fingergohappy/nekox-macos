@@ -1069,12 +1069,17 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public let pool: TabSurfacePool
     public let themeRegistry: ThemeRegistry
     private var willNoteOpenedItem = false
+    /// With nil when the focus leaves the terminal, or goes to a local one.
+    var onItemOpened: ((String?) -> Void)?
 
     public var focusZone: FocusZone = .terminal {
         didSet {
             if oldValue != focusZone {
                 // Leaving the terminal: the end of the turn is too late to see what was open in it.
-                if oldValue == .terminal { noteOpenedItem() }
+                if oldValue == .terminal {
+                    noteOpenedItem()
+                    onItemOpened?(nil)
+                }
                 noteOpenedItemSoon()
                 refreshTabBar()
                 updateActivePaneStyles(animated: false)
@@ -1667,7 +1672,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
     /// Puts what has the focus in the terminal on top of the history.
     func noteOpenedItem() {
-        if let key = pool.focusedItemKey { pool.noteOpened(key: key) }
+        let key = pool.focusedItemKey
+        if let key { pool.noteOpened(key: key) }
+        onItemOpened?(key)
     }
 
     public func refreshUI() {
