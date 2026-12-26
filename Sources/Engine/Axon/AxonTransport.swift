@@ -386,7 +386,7 @@ final class AxonRawFD: @unchecked Sendable {
         }
         frame.append(contentsOf: mask)
         var masked = [UInt8](repeating: 0, count: len)
-        payload.withUnsafeBytes { raw in
+        payload.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             for i in 0 ..< len {
                 masked[i] = raw[i] ^ mask[i & 3]
             }
@@ -418,7 +418,7 @@ final class AxonRawFD: @unchecked Sendable {
         var payload = payloadLen > 0 ? try readExact(Int(payloadLen)) : Data()
         if let maskKey {
             var unmasked = [UInt8](repeating: 0, count: payload.count)
-            payload.withUnsafeBytes { raw in
+            payload.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
                 for i in 0 ..< raw.count {
                     unmasked[i] = raw[i] ^ maskKey[i & 3]
                 }
