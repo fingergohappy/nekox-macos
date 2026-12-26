@@ -102,6 +102,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(active(), ["linux:%11"])
         state.peekHidden = true
         XCTAssertEqual(active(), ["linux:%11"])
+        XCTAssertEqual(state.activeTabItems.map(\.id), ["linux:%11"])
         XCTAssertEqual(workspaces(), everything)
         state.peekHidden = false
         try state.undoHide(persist: false)
@@ -124,6 +125,8 @@ final class AppStateTests: XCTestCase {
         for filter in SidebarFilter.allCases where ![.all, .active].contains(filter) {
             state.filter = filter
             XCTAssertEqual(active(), [], filter.rawValue)
+            // The number on the tab is that of the rows it would show.
+            XCTAssertEqual(state.activeTabItems.map(\.id), ["local:%1", "linux:%11", "linux:%10"], filter.rawValue)
         }
         state.filter = .all
         state.searchQuery = "approval"
@@ -175,6 +178,7 @@ final class AppStateTests: XCTestCase {
         for agentState in [AgentState.running, .idle, .running, .idle] {
             set(agentState)
             XCTAssertEqual(active(), ["mac:a", "mac:b"])
+            XCTAssertEqual(state.activeTabItems.count, 2)
         }
         set(.idle)
         XCTAssertEqual(active(), ["mac:a", "mac:b"], "it pauses no longer with every update")

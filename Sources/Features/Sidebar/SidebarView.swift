@@ -307,17 +307,10 @@ public struct SidebarView: View {
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
                 && (!appState.hiddenState(of: $0).hidden || appState.peekHidden)
         }
-        let visibleScoped = baseScoped.filter {
-            !$0.isChild(in: projection.parentKeys) || appState.showChildAgents || appState.peekHidden
-        }
         let countedAgents = baseScoped.filter {
             !$0.isChild(in: projection.parentKeys) || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
         }
-        // Always include waiting spawned children so approvals are never missed.
-        let waitingTabCount = baseScoped.filter(\.isWaitingForConfirmation).count
-        // Exclude folded spawned children from Unread completions.
-        let unreadTabCount = visibleScoped.filter { SidebarFilter.unread.matches($0) }.count
-        let workingTabCount = countedAgents.filter { SidebarFilter.running.matches($0) }.count
+        let activeItems = appState.activeTabItems
         let idleTabCount = countedAgents.filter { SidebarFilter.idle.matches($0) }.count
         let hasWaitingFoldedChild = baseScoped.contains {
             $0.isChild(in: projection.parentKeys) && !appState.showChildAgents && $0.isWaitingForConfirmation
@@ -351,9 +344,9 @@ public struct SidebarView: View {
             .padding(.bottom, 6)
             filterStrip(
                 totalCount: countedAgents.count,
-                activeCount: waitingTabCount + unreadTabCount + workingTabCount,
+                activeCount: activeItems.count,
                 idleCount: idleTabCount,
-                isWaiting: waitingTabCount > 0
+                isWaiting: activeItems.contains { $0.item.isWaitingForConfirmation }
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)

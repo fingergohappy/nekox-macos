@@ -958,7 +958,12 @@ public final class AppState {
         .map(\.entry)
     }
 
-    public var projection: SidebarProjection {
+    public var projection: SidebarProjection { projection(filter: filter, searchQuery: searchQuery) }
+
+    /// What the active tab lists, whatever tab is open now.
+    var activeTabItems: [ProjectedItem] { projection(filter: .active, searchQuery: "").activeItems }
+
+    private func projection(filter: SidebarFilter, searchQuery: String) -> SidebarProjection {
         var allItems: [AgentItem] = []
         for snapshot in snapshots {
             for var item in snapshot.items {
