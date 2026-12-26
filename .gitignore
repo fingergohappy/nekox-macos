@@ -8,3 +8,4 @@ DerivedData/
 docs/tmux-channel/
 GEMINI.md
 Local.xcconfig
+dist/

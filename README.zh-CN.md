@@ -158,11 +158,12 @@ control_mode = true
 | `f` / `o` | 切换主机 / 按主机分组或按状态平铺（待确认里等得最久的在前，然后是未读、运行中、空闲，最近打开的在前） |
 | `T` / `?` | 主题选择器 / 快捷键速查 |
 
-## 自动发布 Release
+## 发布 Release
 
-推送 `v*` 标签会自动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)，并行构建 **Apple Silicon (`arm64`)** 与 **Intel (`x86_64`)** 两个 Release DMG，执行 `lipo -info` 架构校验、生成 `SHA256SUMS.txt` 并自动发布 GitHub Release：
+Release 在装有 Xcode 26 的 Mac 上构建，不使用 GitHub Actions。脚本会构建 Apple Silicon 与 Intel 两个 DMG，并连同 `SHA256SUMS.txt` 一起发布：
 
 ```bash
 git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
+./scripts/release.sh --publish v0.2.0
 ```

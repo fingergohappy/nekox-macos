@@ -158,11 +158,12 @@ control_mode = true
 | `f` / `o` | Next host / Group by host or list by status (waiting longest first, then unread, working and idle, the last opened first) |
 | `T` / `?` | Theme picker / Shortcuts cheat sheet |
 
-## Automated Releases
+## Releases
 
-Pushing a version tag matching `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build both **Apple Silicon (`arm64`)** and **Intel (`x86_64`)** Release DMGs, verify binary architectures via `lipo -info`, generate `SHA256SUMS.txt`, and publish a GitHub Release automatically:
+Releases are built on a Mac with Xcode 26, not on GitHub. The script builds the DMGs for Apple Silicon and Intel and publishes them with `SHA256SUMS.txt`:
 
 ```bash
 git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
+./scripts/release.sh --publish v0.2.0
 ```
