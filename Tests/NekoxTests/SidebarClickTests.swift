@@ -183,8 +183,15 @@ final class SidebarClickTests: XCTestCase {
         try toggleTwice("local:a", "first session")
         scroll(list, to: 1500)
         try toggleTwice("local:b", "it took the place of the first one")
+        // Below the last one is nothing that could keep it at the top: the list ends there, and it goes down with it.
         scroll(list, to: 2600)
-        try toggleTwice("linux:c", "of another host")
+        try click(12, in: list, of: sidebar, calls: 2)
+        XCTAssertEqual(sidebar.log.calls.suffix(2), ["select session:linux:c", "session linux:c"], "of another host")
+        pump(sidebar.host, 15)
+        let end = try XCTUnwrap(list.documentView).frame.height
+        XCTAssertEqual(list.documentVisibleRect.maxY, end, accuracy: 1, "no gap below the end")
+        try click(end - 10 - 6 - 12 - list.documentVisibleRect.minY, in: list, of: sidebar, calls: 2)
+        XCTAssertEqual(sidebar.log.calls.suffix(2), ["select session:linux:c", "session linux:c"], "still in sight")
 
         // Nothing else covers the rows below it.
         scroll(list, to: 400)
@@ -251,9 +258,7 @@ final class SidebarClickTests: XCTestCase {
         _ = sidebar.nav.applyFilter(.active, appState: sidebar.state)
         pump(sidebar.host)
         XCTAssertEqual(sidebar.nav.rows.map(\.id), ["active:local:%a0", "active:local:%a1"])
-        print("CKDBG", sidebar.nav.selectedRowID ?? "", list.documentVisibleRect, list.documentView?.frame ?? .zero)
         try click(45, in: list, of: sidebar)
-        print("CKDBG", sidebar.log.calls)
         XCTAssertEqual(sidebar.log.calls.last, "select active:local:%a0")
     }
 

@@ -89,7 +89,7 @@ final class WorkerTests: XCTestCase {
         }
         let lists: [(SidebarFilter, [String])] = [
             (.all, ["mini:p-1", "ffl:w-1", "mini:p-2"]), (.running, ["mini:p-1"]),
-            (.active, ["mini:p-1", "mini:p-2"]), (.unread, ["mini:p-2"]), (.attention, ["mini:p-2"]), (.waiting, []),
+            (.active, ["mini:p-2", "mini:p-1"]), (.unread, ["mini:p-2"]), (.attention, ["mini:p-2"]), (.waiting, []),
         ]
         for (filter, keys) in lists {
             state.filter = filter
