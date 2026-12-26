@@ -51,6 +51,11 @@ The app is not notarized by Apple. If macOS refuses to open it, run:
 xattr -dr com.apple.quarantine /Applications/Nekox.app
 \`\`\`
 EOF
-  gh release create "$tag" --repo "$repo" --verify-tag --title "Nekox $tag" \
-    --notes-file "$work/notes.md" --generate-notes "${files[@]}" SHA256SUMS.txt
+  # One after the other: gh sends a file again after a network error, and that ends a parallel upload.
+  gh release create "$tag" --repo "$repo" --draft --verify-tag --title "Nekox $tag" \
+    --notes-file "$work/notes.md" --generate-notes
+  for file in "${files[@]}" SHA256SUMS.txt; do
+    gh release upload "$tag" "$file" --repo "$repo" --clobber
+  done
+  gh release edit "$tag" --repo "$repo" --draft=false
 fi
