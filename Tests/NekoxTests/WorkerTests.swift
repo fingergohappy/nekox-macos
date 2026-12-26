@@ -64,17 +64,37 @@ final class WorkerTests: XCTestCase {
 
         // It is where its opener is, also when that one has no row.
         XCTAssertEqual(state.projection.allItems.first(where: \.isWorker)?.pane.session, "work")
-        state.filter = .running
-        nav.sync(with: state.projection)
-        XCTAssertEqual(keys(), ["ffl:w-1"])
-        XCTAssertEqual(Set(nav.rows.compactMap { if case let .session(s) = $0 { s.name } else { nil } }), ["work"])
-        state.filter = .all
-        nav.sync(with: state.projection)
 
         // The next agent is one with a terminal.
         XCTAssertEqual(nav.moveToAgent(forward: true), .preview(state.projection.allItems.first { $0.key == "mini:p-2" }!))
         state.applyAxonWorkers([])
         XCTAssertEqual(state.projection.allItems.count, 3)
+    }
+
+    func testIsNoWorkOrNewsOfTheUser() {
+        var busy = agent("mini:p-1")
+        busy.state = .running
+        var done = agent("mini:p-2")
+        done.unreadDone = true
+        let workers = [AxonWorker(workerKey: "ffl:w-1", state: "running", parentPaneKey: "mini:p-1")]
+        let state = makeState([busy, done], workers: workers)
+        XCTAssertEqual(state.projection.activeItems.map(\.item.key), ["mini:p-2", "mini:p-1"])
+        XCTAssertEqual(state.projection.childSummaries["mini:p-1"]?.runningCount, 1)
+        for children in [false, true] {
+            let bar = StatusBarController.makeSummary(
+                from: state.projection, hiddenStore: state.hiddenStore, isMuted: false, hideChildAgents: children
+            )
+            XCTAssertEqual(bar.workingItems.map(\.key), ["mini:p-1"])
+            XCTAssertEqual(bar.unreadItems.map(\.key), ["mini:p-2"])
+        }
+        let lists: [(SidebarFilter, [String])] = [
+            (.all, ["mini:p-1", "ffl:w-1", "mini:p-2"]), (.running, ["mini:p-1"]),
+            (.active, ["mini:p-1", "mini:p-2"]), (.unread, ["mini:p-2"]), (.attention, ["mini:p-2"]), (.waiting, []),
+        ]
+        for (filter, keys) in lists {
+            state.filter = filter
+            XCTAssertEqual(state.projection.visibleItems.map(\.item.key), keys, filter.rawValue)
+        }
     }
 
     func testShowsTheStepsAndFollowsTheLastOne() async {

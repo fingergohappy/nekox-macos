@@ -307,8 +307,8 @@ public struct SidebarView: View {
         // Always include waiting spawned children so approvals are never missed.
         let waitingTabCount = baseScoped.filter(\.isWaitingForConfirmation).count
         // Exclude folded spawned children from Unread completions.
-        let unreadTabCount = visibleScoped.filter(\.isUnreadCompletion).count
-        let workingTabCount = countedAgents.filter { $0.state == .running }.count
+        let unreadTabCount = visibleScoped.filter { SidebarFilter.unread.matches($0) }.count
+        let workingTabCount = countedAgents.filter { SidebarFilter.running.matches($0) }.count
         let idleTabCount = countedAgents.filter { SidebarFilter.idle.matches($0) }.count
         let hasWaitingFoldedChild = baseScoped.contains {
             $0.isChild(in: projection.parentKeys) && !appState.showChildAgents && $0.isWaitingForConfirmation
@@ -351,7 +351,7 @@ public struct SidebarView: View {
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)
-            footer(projection: projection, runCount: projection.allItems.filter { $0.state == .running && (appState.showBareShells || $0.provider.isAgent) }.count)
+            footer(projection: projection, runCount: projection.allItems.filter { SidebarFilter.running.matches($0) && (appState.showBareShells || $0.provider.isAgent) }.count)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(sidebarBackdrop)

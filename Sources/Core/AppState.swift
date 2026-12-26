@@ -536,7 +536,7 @@ public final class AppState {
         let waiting = rows.filter { $0.isUnread && $0.item.isWaitingForConfirmation }
         let unread = rows.filter { $0.isUnread && !$0.item.isWaitingForConfirmation }
         let running = rows.filter {
-            !$0.isHidden && !$0.isUnread && $0.item.provider.isAgent
+            !$0.isHidden && !$0.isUnread && $0.item.provider.isAgent && !$0.item.isWorker
                 && ($0.item.state == .running || paused.contains($0.item.key))
         }
         return (waiting + unread + running).map {

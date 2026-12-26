@@ -882,6 +882,9 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
         switch self {
         case .shells:
             !item.provider.isAgent
+        case .active, .attention, .unread, .running:
+            // The result of a headless one goes to the agent that started it. The user finds it below that one.
+            !item.isWorker && matches(item.state, unreadDone: item.unreadDone)
         default:
             matches(item.state, unreadDone: item.unreadDone)
         }
