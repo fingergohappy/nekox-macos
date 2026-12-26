@@ -970,6 +970,10 @@ public final class AppState {
 
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isSearching = !trimmedQuery.isEmpty
+        // It is made of the rows of the tree, so it needs all of them first.
+        let isActiveTab = filter == .active && !isSearching
+        let listedFilter = isActiveTab ? .all : filter
+        let grouping = isActiveTab ? .byHost : groupingMode
 
         let hostOrder: [String: Int] = Dictionary(
             config.hosts.enumerated().map { ($1.id, $0) },
@@ -1013,7 +1017,7 @@ public final class AppState {
                     continue
                 }
             }
-            if !filter.matches(item) {
+            if !listedFilter.matches(item) {
                 continue
             }
             if isSearching && !Self.matchesQuery(item, query: trimmedQuery) {
@@ -1047,14 +1051,14 @@ public final class AppState {
 
         // Where the list by status has it. An agent that finished stays unread until the user has seen it,
         // and one that pauses still works.
-        let paused = filter == .all ? pausedKeys : []
+        let paused = listedFilter == .all ? pausedKeys : []
         let listedState: ((item: AgentItem, hiddenReason: HiddenRuleKind?)) -> AgentState = { entry in
             if entry.item.isWaitingForConfirmation { return .waiting }
             if isUnreadEntry(entry) { return .done }
             return entry.item.state == .running || paused.contains(entry.item.key) ? .running : .idle
         }
 
-        if groupingMode == .byStatus {
+        if grouping == .byStatus {
             decorated = Self.sortedByStatus(decorated, times: agentTimes, state: listedState)
         } else {
             decorated.sort { lhs, rhs in
@@ -1143,7 +1147,7 @@ public final class AppState {
         // A pinned child already has its own row in that section, with its own children below it.
         pinnedItems = pinnedItems.flatMap { withChildren($0, leavingOut: pinnedKeys) }
 
-        if groupingMode == .byStatus {
+        if grouping == .byStatus {
             var groups: [StatusGroup] = []
             var visible: [ProjectedItem] = pinnedItems
             var currentState: AgentState?
@@ -1305,14 +1309,19 @@ public final class AppState {
         // The other filters and a search list every match, so copies would only repeat it.
         // A folded child has a row there only while it waits.
         var activeItems: [ProjectedItem] = []
-        if filter == .all, !isSearching {
+        if listedFilter == .all, !isSearching {
             let treeItems = hostGroups.flatMap(\.sessions).flatMap(\.items)
-            let leftOut = Set(pinnedItems.map(\.id))
+            let leftOut = isActiveTab ? [] : Set(pinnedItems.map(\.id))
             let treeKeys = Set(treeItems.map(\.id))
             activeItems = Self.activeItems(
                 in: (treeItems + unreadItems.filter { !treeKeys.contains($0.id) }).filter { !leftOut.contains($0.id) },
                 paused: pausedKeys
             )
+        }
+        if isActiveTab {
+            pinnedItems = []
+            visible = activeItems
+            hostGroups = []
         }
 
         return SidebarProjection(

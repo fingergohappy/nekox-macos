@@ -90,9 +90,11 @@ final class SidebarClickTests: XCTestCase {
         (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
     }
 
-    /// The one with the workspaces is the lower one.
+    /// Everything below the tabs scrolls together.
     private func list(in view: NSView) throws -> NSScrollView {
-        try XCTUnwrap(scrollViews(in: view).min { $0.convert($0.bounds, to: nil).minY < $1.convert($1.bounds, to: nil).minY })
+        let all = scrollViews(in: view)
+        XCTAssertEqual(all.count, 1)
+        return try XCTUnwrap(all.first)
     }
 
     /// `y` is from the top of what is in sight.
@@ -166,36 +168,28 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(list.documentVisibleRect.minY, 310)
     }
 
-    func testHeadersStayAtTheTopAndFoldThere() throws {
+    func testOnlyTheSessionStaysAtTheTopAndFoldsThere() throws {
         let sidebar = makeSidebar(items(30, session: "a") + items(30, session: "b") + items(30, session: "c", host: "linux"))
         let list = try list(in: sidebar.host)
-        let hostY = StickyHeaderMetrics.hostInset + 12
-        let sessionY = StickyHeaderMetrics.sessionInset + 12
         /// Folds and unfolds. The rows go, and the header is still where it was clicked.
-        func toggleTwice(_ y: CGFloat, _ calls: [String], _ message: String) throws {
+        func toggleTwice(_ session: String, _ message: String) throws {
             for _ in 0..<2 {
-                try click(y, in: list, of: sidebar, calls: 2)
-                XCTAssertEqual(sidebar.log.calls.suffix(2), calls[...], message)
+                try click(12, in: list, of: sidebar, calls: 2)
+                XCTAssertEqual(sidebar.log.calls.suffix(2), ["select session:\(session)", "session \(session)"], message)
                 pump(sidebar.host, 15)
             }
         }
         scroll(list, to: 400)
-        try toggleTwice(sessionY, ["select session:local:a", "session local:a"], "first session")
+        try toggleTwice("local:a", "first session")
         scroll(list, to: 1500)
-        try toggleTwice(sessionY, ["select session:local:b", "session local:b"], "it took the place of the first one")
-        scroll(list, to: 1500)
-        try toggleTwice(hostY, ["select host:local", "host local"], "first host")
+        try toggleTwice("local:b", "it took the place of the first one")
         scroll(list, to: 2600)
-        try click(hostY, in: list, of: sidebar, calls: 2)
-        XCTAssertEqual(sidebar.log.calls.last, "host linux", "it took the place of the first one")
-        pump(sidebar.host, 15)
+        try toggleTwice("linux:c", "of another host")
 
-        // Between the two headers is a gap. No row can be hit through it.
+        // Nothing else covers the rows below it.
         scroll(list, to: 400)
-        let count = sidebar.log.calls.count
-        try click(StickyHeaderMetrics.sessionInset - 1.5, in: list, count: 1)
-        pump(sidebar.host)
-        XCTAssertEqual(sidebar.log.calls.count, count)
+        try click(StickyHeaderMetrics.coveredHeight + 6, in: list, of: sidebar)
+        XCTAssertTrue(try XCTUnwrap(sidebar.nav.selectedRowID).hasPrefix("item:local:%a"))
     }
 
     func testFoldingFarAwayDoesNotMoveTheList() throws {
@@ -244,42 +238,43 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(first, index - 3, "it scrolled no further than it had to")
     }
 
-    func testActiveSectionStaysAndLeavesRoomForTheWorkspaces() throws {
-        let few = makeSidebar(items(30, session: "a", running: 2))
-        let list = try list(in: few.host)
-        let fixed = try XCTUnwrap(scrollViews(in: few.host).first { $0 !== list })
-        let height = try XCTUnwrap(fixed.documentView).frame.height
-        XCTAssertEqual(fixed.frame.height, height, accuracy: 1, "as high as its rows")
-        XCTAssertGreaterThan(height, 80)
+    func testActiveRowsScrollAwayWithTheWorkspaces() throws {
+        let sidebar = makeSidebar(items(30, session: "a", running: 2))
+        let list = try list(in: sidebar.host)
+        try click(45, in: list, of: sidebar)
+        XCTAssertEqual(sidebar.log.calls, ["select active:local:%a0"])
         scroll(list, to: 500)
-        XCTAssertEqual(fixed.documentVisibleRect.minY, 0)
-        try click(45, in: fixed, of: few)
-        XCTAssertEqual(few.log.calls, ["select active:local:%a0"])
+        try click(60, in: list, of: sidebar)
+        XCTAssertTrue(try XCTUnwrap(sidebar.nav.selectedRowID).hasPrefix("item:local:%a"))
 
-        let many = makeSidebar(items(30, session: "a", running: 30))
-        XCTAssertGreaterThan(try self.list(in: many.host).frame.height, 120)
+        // A tab of its own has them without the workspaces.
+        _ = sidebar.nav.applyFilter(.active, appState: sidebar.state)
+        pump(sidebar.host)
+        XCTAssertEqual(sidebar.nav.rows.map(\.id), ["active:local:%a0", "active:local:%a1"])
+        print("CKDBG", sidebar.nav.selectedRowID ?? "", list.documentVisibleRect, list.documentView?.frame ?? .zero)
+        try click(45, in: list, of: sidebar)
+        print("CKDBG", sidebar.log.calls)
+        XCTAssertEqual(sidebar.log.calls.last, "select active:local:%a0")
+    }
 
-        let none = makeSidebar(items(30, session: "a"))
-        XCTAssertGreaterThan(try self.list(in: none.host).frame.height, 270)
-
-        // The same sidebar follows what comes and goes.
-        func fixedHeight(running: Int) throws -> CGFloat {
-            few.state.snapshots[0].items = items(30, session: "a", running: running)
-            few.nav.sync(with: few.state.projection)
-            pump(few.host)
-            return fixed.frame.height
+    func testActiveGroups() {
+        func row(_ id: String, _ state: AgentState, unread: Bool = false) -> ProjectedItem {
+            var item = items(1, session: id)[0]
+            item.state = state
+            return ProjectedItem(item: item, isUnread: unread)
         }
-        XCTAssertGreaterThan(try fixedHeight(running: 3), height + 20)
-        XCTAssertEqual(try fixedHeight(running: 2), height, accuracy: 1)
-        XCTAssertEqual(try fixedHeight(running: 0), 0, accuracy: 0.5)
+        let groups = SidebarView.activeGroups([row("a", .waiting, unread: true), row("b", .idle, unread: true), row("c", .running), row("d", .idle)])
+        XCTAssertEqual(groups.map(\.state), [.waiting, .done, .running])
+        // The last one only pauses.
+        XCTAssertEqual(groups.map { $0.items.map(\.item.pane.session) }, [["a"], ["b"], ["c", "d"]])
+        XCTAssertTrue(SidebarView.activeGroups([]).isEmpty)
     }
 
     func testStickyOffset() {
-        func offset(_ top: CGFloat, room: CGFloat = 100) -> CGFloat { StickyHeaderMetrics.offset(top: top, inset: 4, room: room) }
-        XCTAssertEqual(offset(50), 0, "still below the top")
-        XCTAssertEqual(offset(4), 0)
-        XCTAssertEqual(offset(-30), 34)
-        XCTAssertEqual(offset(-300), 100, "pushed out by the end of its group")
-        XCTAssertEqual(offset(-30, room: -2), 0)
+        XCTAssertEqual(StickyHeaderMetrics.offset(top: 50, room: 100), 0, "still below the top")
+        XCTAssertEqual(StickyHeaderMetrics.offset(top: 0, room: 100), 0)
+        XCTAssertEqual(StickyHeaderMetrics.offset(top: -30, room: 100), 30)
+        XCTAssertEqual(StickyHeaderMetrics.offset(top: -300, room: 100), 100, "pushed out by the end of its group")
+        XCTAssertEqual(StickyHeaderMetrics.offset(top: -30, room: -2), 0)
     }
 }

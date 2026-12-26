@@ -1740,8 +1740,8 @@ public struct SettingsView: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
-            LabeledContent("筛选：全部 / 仅 Agent / 待确认 / 运行 / 空闲") {
-                Text("a  ·  s  ·  b  ·  w  ·  i")
+            LabeledContent("标签页：全部 / 工作区 / 活动 / 空闲，s 显示 Shell") {
+                Text("a  ·  w  ·  b  ·  i  ·  s")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(.secondary)
             }

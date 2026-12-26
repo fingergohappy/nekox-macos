@@ -332,6 +332,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var fgCommand: String
     /// What the user typed to start the agent, e.g. a shell alias. Empty when unknown.
     public var launchCommand: String
+    /// When the agent was started, or the shell while there is none. Nil from an older Axon.
+    public var startedAt: String?
     public var cwd: String
     public var title: String
     public var provider: AgentProvider
@@ -355,7 +357,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case key, backend, paneId, instanceId, session, windowId, windowIndex, windowName
-        case paneIndex, windowPaneCount, panePid, paneTty, fgCommand, launchCommand, cwd, title
+        case paneIndex, windowPaneCount, panePid, paneTty, fgCommand, launchCommand, startedAt, cwd, title
         case provider, state, unreadDone, doneRev, readThrough, hookMsg
         case displayName, dirName, summary, ctxPct, modelId, modelLabel, quotaText, quotaPct
         case pinned, persisted, attached, parentPaneKey
@@ -377,6 +379,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.paneTty = try c.decodeIfPresent(String.self, forKey: .paneTty) ?? ""
         self.fgCommand = try c.decodeIfPresent(String.self, forKey: .fgCommand) ?? ""
         self.launchCommand = try c.decodeIfPresent(String.self, forKey: .launchCommand) ?? ""
+        self.startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
         self.cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         self.provider = try c.decodeIfPresent(AgentProvider.self, forKey: .provider) ?? .shell
@@ -414,6 +417,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         paneTty: String = "",
         fgCommand: String = "",
         launchCommand: String = "",
+        startedAt: String? = nil,
         cwd: String = "",
         title: String = "",
         provider: AgentProvider = .shell,
@@ -449,6 +453,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.paneTty = paneTty
         self.fgCommand = fgCommand
         self.launchCommand = launchCommand
+        self.startedAt = startedAt
         self.cwd = cwd
         self.title = title
         self.provider = provider
@@ -514,7 +519,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             backendKind: backendKind,
             windowID: windowId,
             sessionID: sessionID,
-            doneRev: doneRev
+            doneRev: doneRev,
+            startedAt: startedAt.flatMap { try? Date.ISO8601FormatStyle().parse($0) }
         )
         return AgentItem(
             key: key,

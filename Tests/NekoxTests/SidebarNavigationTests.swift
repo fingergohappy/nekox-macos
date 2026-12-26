@@ -594,7 +594,11 @@ final class SidebarNavigationTests: XCTestCase {
         _ = nav.toggleBareShells(appState: state)
         XCTAssertTrue(state.showBareShells)
 
-        // `b` / `w` / `i` / `a` status filters
+        // `b` / `w` / `i` / `a` tabs, and the lists by status
+        _ = nav.applyFilter(.active, appState: state)
+        XCTAssertTrue(nav.rows.allSatisfy { $0.section == .active })
+        _ = nav.applyFilter(.workspaces, appState: state)
+        XCTAssertFalse(nav.rows.contains { $0.section == .active })
         _ = nav.applyFilter(.waiting, appState: state)
         XCTAssertEqual(nav.rows.compactMap(\.agentItem).map(\.key), ["local:%1"])
         _ = nav.applyFilter(.running, appState: state)

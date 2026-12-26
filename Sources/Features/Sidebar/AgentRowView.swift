@@ -626,13 +626,22 @@ public struct AgentRowView: View {
         return trimmed.isEmpty ? item.key : trimmed
     }
 
-    public static func compactPaneTag(for item: AgentItem, includeHost: Bool) -> String {
-        let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
-        let shortID = Self.displayPaneID(for: item.pane.paneID)
-        if shortID.isEmpty {
-            return includeHost ? host : ""
+    /// How long an agent has been open, in as few letters as a number of minutes takes.
+    static func openFor(since date: Date, now: Date) -> String {
+        let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
+        if minutes < 60 { return "\(max(1, minutes))m" }
+        return minutes < 24 * 60 ? "\(minutes / 60)h" : "\(minutes / 60 / 24)d"
+    }
+
+    private func openLabel(since date: Date, isRaised: Bool) -> some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            Text(Self.openFor(since: date, now: context.date))
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(isRaised ? 0.90 : 0.78))
+                .frame(minWidth: 19, alignment: .trailing)
         }
-        return includeHost ? "\(host) · \(shortID)" : shortID
+        .fixedSize()
+        .help(L10n.s("开启于 ", "Opened ") + date.formatted(date: .abbreviated, time: .shortened) + "\n" + projected.item.pane.paneID)
     }
 
     private var isRaisedGlass: Bool {
@@ -644,13 +653,13 @@ public struct AgentRowView: View {
         let iconKind = SidebarIconKind.resolve(for: item)
         let isAgent = item.provider.isAgent
         let subtitle = showSubtitle && isAgent ? item.plainSummary : ""
-        // Below an agent on another host, the host matters more than the pane ID, which is in the tooltip.
         let hostKey = item.key.prefix { $0 != ":" }
         let isOnOtherHost = projected.listedUnder.map { $0.prefix { $0 != ":" } != hostKey }
             ?? (item.isWorker && item.pane.hostID != hostKey)
-        let tag = isOnOtherHost
+        let hostTag = isOnOtherHost || includeHost && projected.depth == 0
             ? (item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel)
-            : Self.compactPaneTag(for: item, includeHost: includeHost && projected.depth == 0)
+            : ""
+        let paneTag = Self.displayPaneID(for: item.pane.paneID)
         let raised = isRaisedGlass
         let title = [item.displayName, item.pane.windowName, projected.record?.headline ?? "", item.pane.paneID].first { !$0.isEmpty } ?? ""
 
@@ -789,6 +798,14 @@ public struct AgentRowView: View {
                     .accessibilityValue(isExpanded ? L10n.s("已展开", "Shown") : L10n.s("已收起", "Folded"))
                 }
 
+                if !hostTag.isEmpty, !projected.isHidden {
+                    Text(hostTag)
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+
                 if item.state != .idle || item.unreadDone {
                     let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
                     AgentStatusGlyph(state: glyphState, palette: palette, size: 12)
@@ -807,14 +824,15 @@ public struct AgentRowView: View {
                     }
                     if let finishedAt {
                         finishedLabel(finishedAt)
-                    }
-                    if !tag.isEmpty {
-                        Text(tag)
+                    } else if let startedAt = item.pane.startedAt {
+                        openLabel(since: startedAt, isRaised: raised)
+                    } else if !paneTag.isEmpty, !item.isWorker {
+                        Text(paneTag)
                             .font(.system(size: 10, weight: .regular, design: .monospaced))
                             .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(raised ? 0.90 : 0.78))
                             .lineLimit(1)
                             .fixedSize()
-                            .help(item.pane.paneID.isEmpty ? tag : item.pane.paneID)
+                            .help(item.pane.paneID)
                     }
                 }
             }

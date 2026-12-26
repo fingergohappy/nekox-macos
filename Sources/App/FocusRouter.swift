@@ -108,8 +108,8 @@ public enum FocusAction: Equatable, Sendable {
     case sidebarNextAttention
     case sidebarFilterAll
     case sidebarToggleBareShells
-    case sidebarFilterWaiting
-    case sidebarFilterRunning
+    case sidebarFilterActive
+    case sidebarFilterWorkspaces
     case sidebarFilterIdle
     case sidebarCycleHostFilter
     case sidebarToggleGrouping
@@ -779,8 +779,8 @@ public final class FocusRouter {
         case kVK_Tab: return .sidebarNextAttention
         case kVK_ANSI_A: return .sidebarFilterAll
         case kVK_ANSI_S: return .sidebarToggleBareShells
-        case kVK_ANSI_B: return .sidebarFilterWaiting
-        case kVK_ANSI_W: return .sidebarFilterRunning
+        case kVK_ANSI_B: return .sidebarFilterActive
+        case kVK_ANSI_W: return .sidebarFilterWorkspaces
         case kVK_ANSI_I: return .sidebarFilterIdle
         case kVK_ANSI_F: return .sidebarCycleHostFilter
         case kVK_ANSI_O: return .sidebarToggleGrouping
@@ -819,8 +819,8 @@ public final class FocusRouter {
             case "\t": return .sidebarNextAttention
             case "a": return .sidebarFilterAll
             case "s": return .sidebarToggleBareShells
-            case "b": return .sidebarFilterWaiting
-            case "w": return .sidebarFilterRunning
+            case "b": return .sidebarFilterActive
+            case "w": return .sidebarFilterWorkspaces
             case "i": return .sidebarFilterIdle
             case "f": return .sidebarCycleHostFilter
             case "o": return .sidebarToggleGrouping

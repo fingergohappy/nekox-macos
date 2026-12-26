@@ -107,8 +107,21 @@ final class AppStateTests: XCTestCase {
         try state.undoHide(persist: false)
         try state.undoHide(persist: false)
 
+        // In a tab of their own they come without the workspaces, and pinned ones are among them.
+        state.filter = .active
+        state.groupingMode = .byStatus
+        try state.togglePinned(key: "linux:%10", persist: false)
+        XCTAssertEqual(active(), ["local:%1", "linux:%11", "linux:%10"])
+        XCTAssertEqual(workspaces(), [])
+        XCTAssertEqual(state.projection.visibleItems.map(\.id), active())
+        XCTAssertTrue(state.projection.pinnedItems.isEmpty)
+        try state.togglePinned(key: "linux:%10", persist: false)
+        state.groupingMode = .byHost
+        state.filter = .workspaces
+        XCTAssertEqual(workspaces(), everything)
+
         // Lists that are filtered or grouped by status show the same agents anyway.
-        for filter in SidebarFilter.allCases where filter != .all {
+        for filter in SidebarFilter.allCases where ![.all, .active].contains(filter) {
             state.filter = filter
             XCTAssertEqual(active(), [], filter.rawValue)
         }

@@ -143,7 +143,6 @@ public struct SidebarView: View {
     public let chromeState: SidebarChromeState
 
     @Namespace private var primaryFilterNS
-    @Namespace private var statusFilterNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let onSelectRow: (String) -> Void
@@ -314,7 +313,6 @@ public struct SidebarView: View {
         let countedAgents = baseScoped.filter {
             !$0.isChild(in: projection.parentKeys) || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
         }
-        let totalTabCount = countedAgents.count
         // Always include waiting spawned children so approvals are never missed.
         let waitingTabCount = baseScoped.filter(\.isWaitingForConfirmation).count
         // Exclude folded spawned children from Unread completions.
@@ -347,34 +345,18 @@ public struct SidebarView: View {
                 if showDispatchGraphButton {
                     dispatchGraphButton(hasWaitingChild: hasWaitingFoldedChild)
                 }
-                if showBackendStrip {
-                    backendFilterMenu(axonCount: axonCount, tmuxCount: tmuxCount)
-                }
+                filterMenu(showsBackends: showBackendStrip, axonCount: axonCount, tmuxCount: tmuxCount)
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
             filterStrip(
-                totalCount: totalTabCount,
-                waitingCount: waitingTabCount,
-                unreadCount: unreadTabCount,
-                workingCount: workingTabCount,
-                idleCount: idleTabCount
+                totalCount: countedAgents.count,
+                activeCount: waitingTabCount + unreadTabCount + workingTabCount,
+                idleCount: idleTabCount,
+                isWaiting: waitingTabCount > 0
             )
             .padding(.bottom, 4)
-            FixedTopLayout {
-                fixedSections(projection: projection)
-                VStack(alignment: .leading, spacing: 0) {
-                    if hasFixedSections(projection) {
-                        dividerLine
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 4)
-                    }
-                    if projection.statusGroups.isEmpty {
-                        workspacesHeader(projection: projection)
-                    }
-                    treeScrollView(projection: projection)
-                }
-            }
+            treeScrollView(projection: projection)
             footer(projection: projection, runCount: projection.allItems.filter { SidebarFilter.running.matches($0) && (appState.showBareShells || $0.provider.isAgent) }.count)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -451,52 +433,60 @@ public struct SidebarView: View {
 
     // MARK: - 5-Tab Filter Strip + Search-Row Backend Menu
 
-    private func backendFilterMenu(axonCount: Int, tmuxCount: Int) -> some View {
-        let isBackendFiltered = appState.backendFilter != .all
+    /// What kind of row and which backend the list has. Seldom changed, so it takes no room of its own.
+    private func filterMenu(showsBackends: Bool, axonCount: Int, tmuxCount: Int) -> some View {
+        let isShellOnly = appState.filter == .shells
         let backendLabel: String? = switch appState.backendFilter {
         case .all: nil
         case .axon: "AXON"
         case .tmux: "tmux"
         }
+        let labels = [isShellOnly ? "Shell" : nil, backendLabel].compactMap(\.self)
 
         return Menu {
-            Button {
-                onBackendFilterChange(.all)
-            } label: {
-                HStack {
-                    Text(L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"))
-                    if appState.backendFilter == .all {
-                        Image(systemName: "checkmark")
-                    }
-                }
+            menuChoice(L10n.s("Agent 和 Shell", "Agents and Shells"), isOn: !isShellOnly && appState.showBareShells) {
+                showKind(bareShells: true)
             }
-            Button {
-                onBackendFilterChange(.axon)
-            } label: {
-                HStack {
-                    Text(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"))
-                    if appState.backendFilter == .axon {
-                        Image(systemName: "checkmark")
-                    }
-                }
+            menuChoice(L10n.s("仅 Agent", "Agents Only"), isOn: !isShellOnly && !appState.showBareShells) {
+                showKind(bareShells: false)
             }
-            Button {
-                onBackendFilterChange(.tmux)
-            } label: {
-                HStack {
-                    Text(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"))
-                    if appState.backendFilter == .tmux {
-                        Image(systemName: "checkmark")
-                    }
+            menuChoice(L10n.s("仅 Shell", "Shells Only"), isOn: isShellOnly) {
+                onFilterChange(.shells)
+            }
+            if showsBackends {
+                Divider()
+                menuChoice(
+                    L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"),
+                    isOn: appState.backendFilter == .all
+                ) { onBackendFilterChange(.all) }
+                menuChoice(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"), isOn: appState.backendFilter == .axon) {
+                    onBackendFilterChange(.axon)
+                }
+                menuChoice(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"), isOn: appState.backendFilter == .tmux) {
+                    onBackendFilterChange(.tmux)
                 }
             }
         } label: {
-            backendMenuLabel(label: backendLabel, isFiltered: isBackendFiltered)
+            filterMenuLabel(label: labels.isEmpty ? nil : labels.joined(separator: " · "))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(L10n.s("筛选后端来源 (AXON / tmux)", "Filter backend (AXON / tmux)"))
+        .help(L10n.s("筛选", "Filter"))
+    }
+
+    private func menuChoice(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                if isOn { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
+    private func showKind(bareShells: Bool) {
+        if appState.showBareShells != bareShells { onToggleBareShells() }
+        if appState.filter == .shells { onFilterChange(.all) }
     }
 
     private func dispatchGraphButton(hasWaitingChild: Bool) -> some View {
@@ -531,47 +521,9 @@ public struct SidebarView: View {
         .help(L10n.s("Agent 派单关系画板 (⌘G / d)", "Agent Dispatch Graph (⌘G / d)"))
     }
 
-    private func filterStrip(
-        totalCount: Int,
-        waitingCount: Int,
-        unreadCount: Int,
-        workingCount: Int,
-        idleCount: Int
-    ) -> some View {
-        let isShellActive = appState.filter == .shells
-        let isAllKindActive = !isShellActive && appState.showBareShells
-        let isAgentKindActive = !isShellActive && !appState.showBareShells
-        let kindKey = isShellActive ? "shell" : (isAgentKindActive ? "agent" : "all")
-
-        let isStatusAllActive = appState.filter == .all
-        let isWaitingActive = appState.filter == .waiting
-        let isUnreadActive = appState.filter == .unread || appState.filter == .attention
-        let isWorkingActive = appState.filter == .running
-        let isIdleActive = appState.filter == .idle
-
-        return VStack(alignment: .leading, spacing: 6) {
-            kindSegmentedControl(
-                isAllActive: isAllKindActive,
-                isAgentActive: isAgentKindActive,
-                isShellActive: isShellActive,
-                kindKey: kindKey
-            )
-
-            if !isShellActive {
-                statusFilterRow(
-                    totalCount: totalCount,
-                    waitingCount: waitingCount,
-                    unreadCount: unreadCount,
-                    workingCount: workingCount,
-                    idleCount: idleCount,
-                    isAllActive: isStatusAllActive,
-                    isWaitingActive: isWaitingActive,
-                    isUnreadActive: isUnreadActive,
-                    isWorkingActive: isWorkingActive,
-                    isIdleActive: isIdleActive
-                )
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
+    private func filterStrip(totalCount: Int, activeCount: Int, idleCount: Int, isWaiting: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            tabBar(totalCount: totalCount, activeCount: activeCount, idleCount: idleCount, isWaiting: isWaiting)
 
             if !appState.hostFilter.isEmpty || appState.peekHidden || appState.showChildAgents {
                 HStack(spacing: 5) {
@@ -634,51 +586,30 @@ public struct SidebarView: View {
                 }
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: isShellActive)
         .padding(.horizontal, 10)
         .padding(.top, 2)
         .padding(.bottom, 2)
     }
 
-    private func kindSegmentedControl(
-        isAllActive: Bool,
-        isAgentActive: Bool,
-        isShellActive: Bool,
-        kindKey: String
-    ) -> some View {
+    private func tabBar(totalCount: Int, activeCount: Int, idleCount: Int, isWaiting: Bool) -> some View {
         let trackShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return HStack(spacing: 0) {
-            kindSegmentButton(label: L10n.s("全部", "All"), active: isAllActive) {
-                if !appState.showBareShells {
-                    onToggleBareShells()
+        return ViewThatFits(in: .horizontal) {
+            // The numbers go before a name is cut off.
+            ForEach([true, false], id: \.self) { showsCounts in
+                HStack(spacing: 0) {
+                    tabButton(L10n.s("全部", "All"), key: "a", filter: .all, count: showsCounts ? totalCount : 0)
+                    segmentDivider
+                    tabButton(L10n.s("工作区", "Spaces"), key: "w", filter: .workspaces, count: 0)
+                    segmentDivider
+                    tabButton(
+                        L10n.s("活动", "Active"), key: "b", filter: .active, count: showsCounts ? activeCount : 0, hasDot: isWaiting
+                    )
+                    segmentDivider
+                    tabButton(L10n.s("空闲", "Idle"), key: "i", filter: .idle, count: showsCounts ? idleCount : 0)
                 }
-                if appState.filter == .shells {
-                    onFilterChange(.all)
-                }
-            }
-
-            if !isAllActive && !isAgentActive {
-                segmentDivider
-            }
-
-            kindSegmentButton(label: "Agent", active: isAgentActive) {
-                if appState.showBareShells {
-                    onToggleBareShells()
-                }
-                if appState.filter == .shells {
-                    onFilterChange(.all)
-                }
-            }
-
-            if !isAgentActive && !isShellActive {
-                segmentDivider
-            }
-
-            kindSegmentButton(label: "Shell", active: isShellActive) {
-                onFilterChange(.shells)
             }
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: kindKey)
+        .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: appState.filter)
         .padding(2)
         .frame(maxWidth: .infinity)
         .frame(height: 26)
@@ -705,21 +636,33 @@ public struct SidebarView: View {
             .frame(width: 0.5, height: 10)
     }
 
-    private func kindSegmentButton(
-        label: String,
-        active: Bool,
-        action: @escaping () -> Void
+    private func tabButton(
+        _ label: String, key: String, filter: SidebarFilter, count: Int, hasDot: Bool = false
     ) -> some View {
         let thumbShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        return Button(action: action) {
-            Text(label)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
+        let active = appState.filter == filter
+        return Button {
+            onFilterChange(filter)
+        } label: {
+            HStack(spacing: 4) {
+                if hasDot {
+                    Circle()
+                        .fill(palette.stateDanger.swiftUIColor)
+                        .frame(width: 6, height: 6)
+                }
+                Text(label)
+                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.85))
+                        .contentTransition(.numericText())
+                }
+            }
                 .lineLimit(1)
-                .foregroundStyle(
-                    active
-                        ? palette.textPrimary.swiftUIColor
-                        : palette.textSecondary.swiftUIColor
-                )
+                .fixedSize()
+                .padding(.horizontal, 3)
                 .frame(maxWidth: .infinity)
                 .frame(height: 22)
                 .contentShape(thumbShape)
@@ -745,172 +688,21 @@ public struct SidebarView: View {
                                 x: 0,
                                 y: 0.75
                             )
-                            .matchedGeometryEffect(id: "kindFilterThumb", in: primaryFilterNS)
+                            .matchedGeometryEffect(id: "tabThumb", in: primaryFilterNS)
                     }
                 }
         }
         .buttonStyle(.plain)
-    }
-
-    private func statusFilterRow(
-        totalCount: Int,
-        waitingCount: Int,
-        unreadCount: Int,
-        workingCount: Int,
-        idleCount: Int,
-        isAllActive: Bool,
-        isWaitingActive: Bool,
-        isUnreadActive: Bool,
-        isWorkingActive: Bool,
-        isIdleActive: Bool
-    ) -> some View {
-        let statusKey = isWaitingActive ? "waiting" : (isUnreadActive ? "unread" : (isWorkingActive ? "working" : (isIdleActive ? "idle" : "all")))
-        let idleAccent = palette.ansiPalette[5]
-            .ensuringContrast(against: palette.bgSidebar, minRatio: 3.0, preferLight: palette.isDark).swiftUIColor
-        let tabs = { (showsLabel: Bool) in
-            HStack(spacing: 0) {
-                statusFilterTab(
-                    label: L10n.s("全部", "All"),
-                    key: "a",
-                    symbol: "tray.full",
-                    showsLabel: showsLabel,
-                    active: isAllActive,
-                    accent: palette.textPrimary.swiftUIColor,
-                    count: totalCount,
-                    emphasizeAccent: false
-                ) {
-                    onFilterChange(.all)
-                }
-                if isWaitingActive || waitingCount > 0 {
-                    statusFilterTab(
-                        label: L10n.s("待确认", "Confirm"),
-                        key: "b",
-                        symbol: "exclamationmark.circle",
-                        showsLabel: showsLabel,
-                        active: isWaitingActive,
-                        accent: palette.stateDanger.swiftUIColor,
-                        count: waitingCount,
-                        emphasizeAccent: waitingCount > 0
-                    ) {
-                        onFilterChange(.waiting)
-                    }
-                }
-                if isUnreadActive || unreadCount > 0 {
-                    statusFilterTab(
-                        label: L10n.s("未读", "Unread"),
-                        key: "",
-                        symbol: "checkmark.circle",
-                        showsLabel: showsLabel,
-                        active: isUnreadActive,
-                        accent: palette.stateDone.swiftUIColor,
-                        count: unreadCount,
-                        emphasizeAccent: false
-                    ) {
-                        onFilterChange(.unread)
-                    }
-                }
-                if isWorkingActive || workingCount > 0 {
-                    statusFilterTab(
-                        label: L10n.s("运行", "Working"),
-                        key: "w",
-                        symbol: "bolt",
-                        showsLabel: showsLabel,
-                        active: isWorkingActive,
-                        accent: palette.stateRunning.swiftUIColor,
-                        count: workingCount,
-                        emphasizeAccent: false
-                    ) {
-                        onFilterChange(.running)
-                    }
-                }
-                if isIdleActive || idleCount > 0 {
-                    statusFilterTab(
-                        label: L10n.s("空闲", "Idle"),
-                        key: "i",
-                        symbol: "moon",
-                        showsLabel: showsLabel,
-                        active: isIdleActive,
-                        accent: idleAccent,
-                        count: idleCount,
-                        emphasizeAccent: false
-                    ) {
-                        onFilterChange(.idle)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        return VStack(spacing: 0) {
-            // The name of the active one goes before the sidebar gets wider than its window.
-            ViewThatFits(in: .horizontal) {
-                tabs(true)
-                tabs(false)
-            }
-            .padding(.bottom, 4)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: statusKey)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: [waitingCount, unreadCount, workingCount, idleCount].map { $0 > 0 })
-
-            Rectangle()
-                .fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.08))
-                .frame(height: 0.5)
-        }
-    }
-
-    /// An icon and a number, there only while something has this status. Only the active one has room for its name, in the narrowest sidebar too.
-    private func statusFilterTab(
-        label: String,
-        key: String,
-        symbol: String,
-        showsLabel: Bool,
-        active: Bool,
-        accent: Color,
-        count: Int,
-        emphasizeAccent: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        let isLit = active || count > 0
-        return Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: active || emphasizeAccent ? "\(symbol).fill" : symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isLit ? accent : palette.textMuted.swiftUIColor.opacity(0.7))
-                if active, showsLabel {
-                    Text(label)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(accent)
-                }
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 10, weight: active || emphasizeAccent ? .bold : .medium, design: .monospaced))
-                        .foregroundStyle(active || emphasizeAccent ? accent : palette.textSecondary.swiftUIColor)
-                        .contentTransition(.numericText())
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: count)
-                }
-            }
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, active ? 6 : 1)
-            .frame(maxWidth: active ? nil : 52)
-            .frame(height: 24)
-            .contentShape(Rectangle())
-            .background {
-                if active {
-                    shape.fill(accent.opacity(palette.isDark ? 0.20 : 0.12))
-                        .matchedGeometryEffect(id: showsLabel ? "statusFilterName" : "statusFilterIcon", in: statusFilterNS)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .help(key.isEmpty ? label : "\(label) (\(key))")
+        .help("\(label) (\(key))")
         .accessibilityLabel(count > 0 ? "\(label) \(count)" : label)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func backendMenuLabel(label: String?, isFiltered: Bool) -> some View {
+    private func filterMenuLabel(label: String?) -> some View {
+        let isFiltered = label != nil
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return HStack(spacing: 3.5) {
-            Image(systemName: appState.backendFilter == .axon ? "bolt.horizontal.fill" : "line.3.horizontal.decrease")
+            Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 10.5, weight: isFiltered ? .semibold : .medium))
             if let label {
                 Text(label)
@@ -951,67 +743,72 @@ public struct SidebarView: View {
 
     // MARK: - Main Scroll Tree (Airy Native Source List on Liquid Glass)
 
-    private func hasFixedSections(_ projection: SidebarProjection) -> Bool {
-        !projection.pinnedItems.isEmpty || !projection.activeItems.isEmpty
-    }
-
-    /// What is pinned, waits, is unread or works. It stays while the workspaces scroll.
-    private func fixedSections(projection: SidebarProjection) -> some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 3) {
-                if !projection.pinnedItems.isEmpty {
-                    sectionHeader(
-                        title: L10n.s("置顶", "PINNED"),
-                        icon: "pin.fill",
-                        meta: "\(projection.pinnedItems.count(where: { $0.depth == 0 }))",
-                        color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
-                        topPadding: 6
-                    )
-                    rowCard(
-                        projection.pinnedItems,
-                        idPrefix: "pin",
-                        tint: palette.borderFocusSidebar.swiftUIColor,
-                        childSummaries: projection.childSummaries
-                    )
-                    if !projection.activeItems.isEmpty { sectionDivider }
-                }
-
-                if !projection.activeItems.isEmpty {
-                    let color = palette.stateRunning.swiftUIColor
-                    sectionHeader(
-                        title: L10n.s("工作中与未读", "ACTIVE"),
-                        icon: "bolt.fill",
-                        meta: "\(projection.activeItems.count)",
-                        color: color.opacity(palette.isDark ? 0.92 : 0.86),
-                        topPadding: projection.pinnedItems.isEmpty ? 6 : 4
-                    )
-                    rowCard(projection.activeItems, idPrefix: "active", tint: color)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, hasFixedSections(projection) ? 2 : 0)
-            // The shadow of the last card.
-            .padding(.bottom, hasFixedSections(projection) ? 12 : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    /// What is pinned, waits, is unread or works.
+    @ViewBuilder
+    private func topSections(projection: SidebarProjection) -> some View {
+        if !projection.pinnedItems.isEmpty {
+            sectionHeader(
+                title: L10n.s("置顶", "PINNED"),
+                icon: "pin.fill",
+                meta: "\(projection.pinnedItems.count(where: { $0.depth == 0 }))",
+                color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
+                topPadding: 6
+            )
+            rowCard(
+                projection.pinnedItems,
+                idPrefix: "pin",
+                tint: palette.borderFocusSidebar.swiftUIColor,
+                childSummaries: projection.childSummaries
+            )
+            if !projection.activeItems.isEmpty { sectionDivider }
         }
-        .scrollBounceBehavior(.basedOnSize)
+
+        if appState.filter == .active {
+            ForEach(Self.activeGroups(projection.activeItems), id: \.state) { group in
+                let color = statusSectionColor(group.state)
+                sectionHeader(title: statusSectionTitle(group.state), meta: "\(group.items.count)", color: color, topPadding: 6)
+                rowCard(group.items, idPrefix: "active", tint: color)
+            }
+        } else if !projection.activeItems.isEmpty {
+            let color = palette.stateRunning.swiftUIColor
+            sectionHeader(
+                title: L10n.s("活动", "ACTIVE"),
+                icon: "bolt.fill",
+                meta: "\(projection.activeItems.count)",
+                color: color.opacity(palette.isDark ? 0.92 : 0.86),
+                topPadding: projection.pinnedItems.isEmpty ? 6 : 4
+            )
+            rowCard(projection.activeItems, idPrefix: "active", tint: color)
+        }
+
+        if !(projection.pinnedItems + projection.activeItems).isEmpty, !projection.hostGroups.isEmpty {
+            sectionDivider
+            let count = projection.hostGroups.reduce(0) { $0 + $1.totalItemCount }
+            sectionHeader(
+                title: L10n.s("工作区", "WORKSPACES"),
+                icon: "square.grid.2x2",
+                meta: count > 0 ? "\(count)" : nil,
+                color: palette.textSecondary.swiftUIColor.opacity(0.92),
+                topPadding: 4
+            )
+        }
     }
 
-    private func workspacesHeader(projection: SidebarProjection) -> some View {
-        let workspaceCount = projection.hostGroups.reduce(0) { $0 + $1.totalItemCount }
-        return sectionHeader(
-            title: L10n.s("工作区", "WORKSPACES"),
-            icon: "square.grid.2x2",
-            meta: workspaceCount > 0 ? "\(workspaceCount)" : nil,
-            color: palette.textSecondary.swiftUIColor.opacity(0.92),
-            topPadding: hasFixedSections(projection) ? 4 : 6
-        )
-        .padding(.horizontal, 8)
+    /// The rows are in this order already.
+    static func activeGroups(_ items: [ProjectedItem]) -> [(state: AgentState, items: [ProjectedItem])] {
+        func state(_ row: ProjectedItem) -> AgentState {
+            row.item.isWaitingForConfirmation ? .waiting : row.isUnread ? .done : .running
+        }
+        return [AgentState.waiting, .done, .running].compactMap { wanted in
+            let rows = items.filter { state($0) == wanted }
+            return rows.isEmpty ? nil : (wanted, rows)
+        }
     }
 
     private func treeScrollView(projection: SidebarProjection) -> some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 3) {
+                topSections(projection: projection)
                 if !projection.statusGroups.isEmpty {
                     ForEach(Array(projection.statusGroups.enumerated()), id: \.element.id) { index, group in
                         sectionHeader(
@@ -1077,33 +874,21 @@ public struct SidebarView: View {
     private func hostCard(_ host: HostGroup, in projection: SidebarProjection) -> some View {
         let rowID = "host:\(host.id)"
         return VStack(alignment: .leading, spacing: 3) {
-            StickyHeader(
-                group: rowID,
-                inset: StickyHeaderMetrics.hostInset,
-                bleed: EdgeInsets(top: StickyHeaderMetrics.hostInset, leading: 5, bottom: 2, trailing: 5),
-                isCollapsed: host.isCollapsed,
-                isSelected: { navModel.selectedRowID == rowID },
-                palette: palette
-            ) {
-                SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in
-                    SidebarHostRow(
-                        host: host,
-                        palette: palette,
-                        sidebarWidth: sidebarWidth,
-                        isSelected: isSelected,
-                        isSettled: isSettled,
-                        isSidebarFocused: isSidebarFocused,
-                        onSelect: { onSelectRow(rowID) },
-                        onToggle: { onToggleHost(host.id) },
-                        onNewSession: { onNewSessionForHost(host.host) }
-                    )
-                }
-                .frame(height: StickyHeaderMetrics.hostHeight)
+            SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in
+                SidebarHostRow(
+                    host: host,
+                    palette: palette,
+                    sidebarWidth: sidebarWidth,
+                    isSelected: isSelected,
+                    isSettled: isSettled,
+                    isSidebarFocused: isSidebarFocused,
+                    onSelect: { onSelectRow(rowID) },
+                    onToggle: { onToggleHost(host.id) },
+                    onNewSession: { onNewSessionForHost(host.host) }
+                )
             }
-            .background { headerAnchor(rowID: rowID, coveredHeight: 0) }
+            .background { headerAnchor(rowID: rowID) }
             .id(rowID)
-            // Above its sessions: their headers go below it when they are pushed out. One set further inside would win.
-            .zIndex(1)
 
             if !host.isCollapsed && !host.sessions.isEmpty {
                 Rectangle()
@@ -1121,7 +906,6 @@ public struct SidebarView: View {
                 .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: host.sessions.map(\.isCollapsed))
             }
         }
-        .coordinateSpace(.named(rowID))
         .padding(6)
         .background(
             SidebarFrostedCardBackground(
@@ -1136,15 +920,15 @@ public struct SidebarView: View {
         return VStack(alignment: .leading, spacing: 2) {
             StickyHeader(
                 group: rowID,
-                inset: StickyHeaderMetrics.sessionInset,
-                bleed: EdgeInsets(top: 3, leading: 5, bottom: 2, trailing: 5),
+                bleed: EdgeInsets(top: 0, leading: 5, bottom: 2, trailing: 5),
                 isCollapsed: session.isCollapsed,
                 isSelected: { navModel.selectedRowID == rowID },
                 palette: palette
-            ) {
+            ) { isStuck in
                 SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in
                     SidebarSessionRow(
                         session: session,
+                        showsHost: isStuck,
                         palette: palette,
                         isSelected: isSelected,
                         isSettled: isSettled,
@@ -1157,9 +941,9 @@ public struct SidebarView: View {
                         sessionContextMenu(for: session)
                     }
                 }
-                .frame(height: StickyHeaderMetrics.sessionHeight)
+                .frame(height: StickyHeaderMetrics.height)
             }
-            .background { headerAnchor(rowID: rowID, coveredHeight: StickyHeaderMetrics.sessionInset) }
+            .background { headerAnchor(rowID: rowID) }
             .id(rowID)
             .zIndex(1)
 
@@ -1172,10 +956,10 @@ public struct SidebarView: View {
     }
 
     /// Outside the part that sticks: the cursor keys go to where the header belongs.
-    private func headerAnchor(rowID: String, coveredHeight: CGFloat) -> some View {
+    private func headerAnchor(rowID: String) -> some View {
         SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, _ in
             if isSelected {
-                RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection, coveredHeight: coveredHeight)
+                RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection)
             }
         }
     }
@@ -1501,10 +1285,10 @@ public struct SidebarView: View {
 
     private func statusSectionTitle(_ state: AgentState) -> String {
         switch state {
-        case .waiting: "WAITING"
-        case .running: "RUNNING"
-        case .done: "UNREAD"
-        case .idle: "IDLE"
+        case .waiting: L10n.s("待处理", "WAITING")
+        case .running: L10n.s("工作中", "RUNNING")
+        case .done: L10n.s("未读", "UNREAD")
+        case .idle: L10n.s("空闲", "IDLE")
         }
     }
 
@@ -1967,6 +1751,8 @@ private struct SidebarHostRow: View {
 
 private struct SidebarSessionRow: View {
     let session: SessionGroup
+    /// The row of the host is out of sight.
+    let showsHost: Bool
     let palette: NekoxThemePalette
     let isSelected: Bool
     let isSettled: Bool
@@ -1992,6 +1778,14 @@ private struct SidebarSessionRow: View {
                 .rotationEffect(.degrees(session.isCollapsed ? 0 : 90))
                 .animation(.snappy(duration: 0.20), value: session.isCollapsed)
                 .frame(width: 9, height: 9)
+
+            if showsHost {
+                Text("\(session.hostLabel) ›")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
 
             Text(session.name)
                 .font(.system(size: 11, weight: .semibold))

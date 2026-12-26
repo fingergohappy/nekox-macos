@@ -621,6 +621,16 @@ final class AxonIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testHowLongAnAgentHasBeenOpen() throws {
+        let json = #"{"key":"a:p-1","paneId":"p-1","session":"s","windowId":"w-1","startedAt":"2026-12-24T10:00:00Z"}"#
+        let pane = try JSONDecoder().decode(AxonPaneSummary.self, from: Data(json.utf8))
+        let started = try XCTUnwrap(pane.toAgentItem(hostLabel: "a").pane.startedAt)
+        func after(_ minutes: Double) -> String { AgentRowView.openFor(since: started, now: started.addingTimeInterval(minutes * 60)) }
+        XCTAssertEqual([-5, 0, 59.9, 60, 1439, 1440, 14500].map(after), ["1m", "1m", "59m", "1h", "23h", "1d", "10d"])
+        XCTAssertEqual(try JSONDecoder().decode(AxonPaneSummary.self, from: JSONEncoder().encode(pane)), pane)
+    }
+
+    @MainActor
     func testBackendTagsDistinguishAxonAndTmux() {
         let axonItem = AgentItem(
             key: "alpha:p-238287dac5984357",
@@ -637,12 +647,10 @@ final class AxonIntegrationTests: XCTestCase {
             displayName: "lead"
         )
 
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: false), "238287")
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: axonItem, includeHost: true), "alpha · 238287")
+        XCTAssertEqual(AgentRowView.displayPaneID(for: axonItem.pane.paneID), "238287")
         XCTAssertEqual(AgentRowView.displayPaneID(for: "p-1"), "1")
         XCTAssertEqual(AgentRowView.copyablePaneID(for: axonItem), "p-238287dac5984357")
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: false), "%42")
-        XCTAssertEqual(AgentRowView.compactPaneTag(for: tmuxItem, includeHost: true), "alpha · %42")
+        XCTAssertEqual(AgentRowView.displayPaneID(for: tmuxItem.pane.paneID), "%42")
 
         let axonTab = TabBarItemModel(id: UUID(), kind: .committedTmux, title: "hello", isActive: true, backendKind: .native)
         let tmuxTab = TabBarItemModel(id: UUID(), kind: .committedTmux, title: "lead", isActive: false, backendKind: .tmux)

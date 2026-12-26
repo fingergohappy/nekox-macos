@@ -507,6 +507,8 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
     public var sessionID: String
     public var doneRev: UInt64
     public var wrappedAxonKey: String
+    /// When the agent was started, or the shell while there is none.
+    public var startedAt: Date?
 
     /// The same for all panes of a window. Nil when the window is not known.
     public var windowKey: String? {
@@ -541,7 +543,8 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         windowID: String = "",
         sessionID: String = "",
         doneRev: UInt64 = 0,
-        wrappedAxonKey: String = ""
+        wrappedAxonKey: String = "",
+        startedAt: Date? = nil
     ) {
         self.hostID = hostID
         self.hostLabel = hostLabel
@@ -570,6 +573,7 @@ public struct PaneInfo: Sendable, Equatable, Hashable, Codable {
         self.sessionID = sessionID
         self.doneRev = doneRev
         self.wrappedAxonKey = wrappedAxonKey
+        self.startedAt = startedAt
     }
 
     public var hostConfig: HostConfig {
@@ -851,6 +855,8 @@ public enum BackendFilter: String, Sendable, Equatable, Hashable, CaseIterable {
 
 public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
     case all
+    /// Only the tree, without the copies of what is active above it.
+    case workspaces
     case shells
     case active
     case attention
@@ -861,7 +867,7 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
 
     public func matches(_ state: AgentState, unreadDone: Bool = false) -> Bool {
         switch self {
-        case .all, .shells:
+        case .all, .workspaces, .shells:
             true
         case .active:
             state == .waiting || state == .running || state == .done || unreadDone

@@ -3572,10 +3572,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.applyFilter(.all, appState: appState))
         case .sidebarToggleBareShells:
             handleSidebarCommand(sidebarNav.toggleBareShells(appState: appState))
-        case .sidebarFilterWaiting:
-            handleSidebarCommand(sidebarNav.applyFilter(.waiting, appState: appState))
-        case .sidebarFilterRunning:
-            handleSidebarCommand(sidebarNav.applyFilter(.running, appState: appState))
+        case .sidebarFilterActive:
+            handleSidebarCommand(sidebarNav.applyFilter(.active, appState: appState))
+        case .sidebarFilterWorkspaces:
+            handleSidebarCommand(sidebarNav.applyFilter(.workspaces, appState: appState))
         case .sidebarFilterIdle:
             handleSidebarCommand(sidebarNav.applyFilter(.idle, appState: appState))
         case .sidebarCycleHostFilter:
