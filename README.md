@@ -147,7 +147,7 @@ control_mode = true
 | `t` | Open in background tab |
 | `Space` | Mark agent read (or toggle collapse on host/session row) |
 | `z` / `h` / `←` · `Z` | Collapse/expand node · toggle all |
-| `Tab` | Jump to next waiting/unread agent |
+| `Tab` | Go to the terminal of the next waiting/unread agent |
 | `d` | Open Dispatch Graph scoped to selected agent |
 | `p` / `P` | Pin / toggle persistence |
 | `z` / `c` | Show / hide the child agents below the selected agent |

@@ -1448,6 +1448,88 @@ final class OverlayAndOpsTests: XCTestCase {
     }
 
     @MainActor
+    func testClickShowsAnAgentAtOnceAndASecondOneGoesToItsTerminal() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        wc.appState.config.followDebounceMs = 60_000
+        wc.appState.applyAxonUpdate(snapshots: [
+            HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: ["p1", "p2", "p3"].map { axonItem($0) }),
+        ], windows: [:])
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        openFromSidebar("h1:p1", in: wc)
+        XCTAssertEqual(wc.focusZone, .terminal)
+
+        wc.selectClickedRow("item:h1:p2")
+        settle()
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p2")
+        XCTAssertEqual(wc.focusZone, .sidebar, "one click only shows it")
+        wc.openFromRow(axonItem("p2"), rowID: "item:h1:p2")
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p2")
+        XCTAssertEqual(wc.focusZone, .terminal)
+
+        // Finished meanwhile, and its tab is still there. The first click must not mark it as read:
+        // it would leave the active section, and the second click would hit another row.
+        openFromSidebar("h1:p1", in: wc)
+        settle()
+        var done = axonItem("p2")
+        done.state = .done
+        done.unreadDone = true
+        wc.appState.applyAxonUpdate(snapshots: [
+            HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: [axonItem("p1"), done, axonItem("p3")]),
+        ], windows: [:])
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        XCTAssertEqual(wc.appState.projection.activeItems.map(\.item.key), ["h1:p2"])
+        wc.selectClickedRow("active:h1:p2")
+        settle()
+        settle()
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p2")
+        XCTAssertEqual(wc.tabPool.activeTab?.kind, .committedTmux)
+        XCTAssertEqual(wc.sidebarNav.selectedRowID, "active:h1:p2")
+        XCTAssertEqual(wc.appState.projection.activeItems.map(\.item.key), ["h1:p2"])
+        wc.openFromRow(done, rowID: "active:h1:p2")
+        settle()
+        XCTAssertEqual(wc.focusZone, .terminal)
+        XCTAssertTrue(wc.appState.projection.activeItems.isEmpty, "read now")
+
+        // The cursor keys still wait.
+        wc.focusSidebar()
+        wc.handleFocusAction(.sidebarMoveDown)
+        settle()
+        XCTAssertEqual(wc.sidebarNav.selectedRowID, "item:h1:p3")
+        XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p2")
+    }
+
+    @MainActor
+    func testTabGoesToTheTerminalOfTheNextUnreadAgent() throws {
+        let wc = makeOfflineWindowController()
+        defer { wc.shutdown() }
+        _ = try XCTUnwrap(wc.window).contentViewController?.view
+        var items = ["p1", "p2", "p3"].map { axonItem($0) }
+        for index in [1, 2] {
+            items[index].state = .done
+            items[index].unreadDone = true
+        }
+        wc.appState.applyAxonUpdate(
+            snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: items)], windows: [:]
+        )
+        wc.sidebarNav.sync(with: wc.appState.projection)
+        wc.sidebarNav.selectRow(id: "item:h1:p1")
+        for (key, left) in [("h1:p2", ["h1:p3"]), ("h1:p3", [])] {
+            wc.focusSidebar()
+            wc.handleFocusAction(.sidebarNextAttention)
+            XCTAssertEqual(wc.tabPool.focusedItemKey, key)
+            XCTAssertEqual(wc.focusZone, .terminal)
+            settle()
+            XCTAssertEqual(wc.appState.projection.activeItems.map(\.item.key), left, "read now")
+        }
+        // Nothing is left to go to.
+        wc.focusSidebar()
+        wc.handleFocusAction(.sidebarNextAttention)
+        XCTAssertEqual(wc.focusZone, .sidebar)
+    }
+
+    @MainActor
     func testRowsOfTheActiveSectionKeepTheCursor() throws {
         let wc = makeOfflineWindowController()
         defer { wc.shutdown() }

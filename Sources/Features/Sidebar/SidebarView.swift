@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import SwiftUI
 
-private final class NonHitTestingAnchorView: NSView {
+final class NonHitTestingAnchorView: NSView {
     override func hitTest(_: NSPoint) -> NSView? {
         nil
     }
@@ -11,7 +11,10 @@ private final class NonHitTestingAnchorView: NSView {
 
 private struct RowScrollIntoViewAnchor: NSViewRepresentable {
     let rowID: String
+    let navModel: SidebarNavigationModel
     var isEnabled = true
+    /// What the headers that stay at the top cover of the list.
+    var coveredHeight: CGFloat = 0
 
     final class Coordinator {
         var lastScrolledRowID: String?
@@ -29,8 +32,12 @@ private struct RowScrollIntoViewAnchor: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         let targetID = rowID
-        guard isEnabled, context.coordinator.lastScrolledRowID != targetID else { return }
+        let above = max(20, coveredHeight + 4)
+        guard context.coordinator.lastScrolledRowID != targetID else { return }
+        let isClicked = navModel.takeClick(on: targetID)
+        guard isEnabled || isClicked else { return }
         context.coordinator.lastScrolledRowID = targetID
+        if isClicked { return }
         DispatchQueue.main.async { [weak nsView] in
             guard let nsView,
                   nsView.window != nil,
@@ -40,7 +47,11 @@ private struct RowScrollIntoViewAnchor: NSViewRepresentable {
                   documentView.bounds.height > 0
             else { return }
             let rectInDoc = documentView.convert(nsView.bounds, from: nsView)
-            let padded = rectInDoc.insetBy(dx: 0, dy: -20).intersection(documentView.bounds)
+            // In a low window what is above matters more: headers can cover the row there.
+            let below = min(20, max(0, scrollView.documentVisibleRect.height - rectInDoc.height - above))
+            let padded = CGRect(
+                x: rectInDoc.minX, y: rectInDoc.minY - above, width: rectInDoc.width, height: rectInDoc.height + above + below
+            ).intersection(documentView.bounds)
             guard !padded.isNull, !padded.isEmpty else { return }
             if !scrollView.documentVisibleRect.contains(padded) {
                 documentView.scrollToVisible(padded)
@@ -350,7 +361,20 @@ public struct SidebarView: View {
                 idleCount: idleTabCount
             )
             .padding(.bottom, 4)
-            treeScrollView(projection: projection)
+            FixedTopLayout {
+                fixedSections(projection: projection)
+                VStack(alignment: .leading, spacing: 0) {
+                    if hasFixedSections(projection) {
+                        dividerLine
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 4)
+                    }
+                    if projection.statusGroups.isEmpty {
+                        workspacesHeader(projection: projection)
+                    }
+                    treeScrollView(projection: projection)
+                }
+            }
             footer(projection: projection, runCount: projection.allItems.filter { SidebarFilter.running.matches($0) && (appState.showBareShells || $0.provider.isAgent) }.count)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -927,7 +951,12 @@ public struct SidebarView: View {
 
     // MARK: - Main Scroll Tree (Airy Native Source List on Liquid Glass)
 
-    private func treeScrollView(projection: SidebarProjection) -> some View {
+    private func hasFixedSections(_ projection: SidebarProjection) -> Bool {
+        !projection.pinnedItems.isEmpty || !projection.activeItems.isEmpty
+    }
+
+    /// What is pinned, waits, is unread or works. It stays while the workspaces scroll.
+    private func fixedSections(projection: SidebarProjection) -> some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 3) {
                 if !projection.pinnedItems.isEmpty {
@@ -944,7 +973,7 @@ public struct SidebarView: View {
                         tint: palette.borderFocusSidebar.swiftUIColor,
                         childSummaries: projection.childSummaries
                     )
-                    sectionDivider
+                    if !projection.activeItems.isEmpty { sectionDivider }
                 }
 
                 if !projection.activeItems.isEmpty {
@@ -957,9 +986,32 @@ public struct SidebarView: View {
                         topPadding: projection.pinnedItems.isEmpty ? 6 : 4
                     )
                     rowCard(projection.activeItems, idPrefix: "active", tint: color)
-                    sectionDivider
                 }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, hasFixedSections(projection) ? 2 : 0)
+            // The shadow of the last card.
+            .padding(.bottom, hasFixedSections(projection) ? 12 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
 
+    private func workspacesHeader(projection: SidebarProjection) -> some View {
+        let workspaceCount = projection.hostGroups.reduce(0) { $0 + $1.totalItemCount }
+        return sectionHeader(
+            title: L10n.s("工作区", "WORKSPACES"),
+            icon: "square.grid.2x2",
+            meta: workspaceCount > 0 ? "\(workspaceCount)" : nil,
+            color: palette.textSecondary.swiftUIColor.opacity(0.92),
+            topPadding: hasFixedSections(projection) ? 4 : 6
+        )
+        .padding(.horizontal, 8)
+    }
+
+    private func treeScrollView(projection: SidebarProjection) -> some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 3) {
                 if !projection.statusGroups.isEmpty {
                     ForEach(Array(projection.statusGroups.enumerated()), id: \.element.id) { index, group in
                         sectionHeader(
@@ -984,15 +1036,14 @@ public struct SidebarView: View {
                                 childSummary: projection.childSummaries[projected.item.key],
                                 isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
                                 onToggleChildren: { onToggleChildren(projected.item.key) },
-                                onSelect: { onSelectRow(rowID) },
-                                onCommit: { onCommitItem(projected.item, rowID) }
+                                onClick: { clickRow(projected.item, rowID: rowID, count: $0) }
                             )
                             .contextMenu {
                                 itemContextMenu(for: projected, rowID: rowID)
                             }
                             .background {
                                 if isSelected {
-                                    RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
+                                    RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection)
                                 }
                             }
                             }
@@ -1000,87 +1051,9 @@ public struct SidebarView: View {
                         }
                     }
                 } else {
-                    let workspaceCount = projection.hostGroups.reduce(0) { $0 + $1.totalItemCount }
-                    sectionHeader(
-                        title: L10n.s("工作区", "WORKSPACES"),
-                        icon: "square.grid.2x2",
-                        meta: workspaceCount > 0 ? "\(workspaceCount)" : nil,
-                        color: palette.textSecondary.swiftUIColor.opacity(0.92),
-                        topPadding: projection.pinnedItems.isEmpty && projection.activeItems.isEmpty ? 6 : 4
-                    )
-
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(projection.hostGroups) { host in
-                            let hostRowID = "host:\(host.id)"
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                SelectableRow(selection: navModel.selection(of: hostRowID)) { isHostSelected, isSettled in SidebarHostRow(
-                                    host: host,
-                                    palette: palette,
-                                    sidebarWidth: sidebarWidth,
-                                    isSelected: isHostSelected,
-                                    isSettled: isSettled,
-                                    isSidebarFocused: isSidebarFocused,
-                                    onSelect: { onSelectRow(hostRowID) },
-                                    onToggle: { onToggleHost(host.id) },
-                                    onNewSession: { onNewSessionForHost(host.host) }
-                                )
-                                .background {
-                                    if isHostSelected {
-                                        RowScrollIntoViewAnchor(rowID: hostRowID, isEnabled: scrollsToSelection)
-                                    }
-                                }
-                                }
-                                .id(hostRowID)
-
-                                if !host.isCollapsed && !host.sessions.isEmpty {
-                                    Rectangle()
-                                        .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.35 : 0.45))
-                                        .frame(height: 0.5)
-                                        .padding(.horizontal, 4)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        ForEach(Array(host.sessions.enumerated()), id: \.element.id) { sIndex, session in
-                                            let sessRowID = "session:\(session.id)"
-                                            SelectableRow(selection: navModel.selection(of: sessRowID)) { isSessSelected, isSettled in SidebarSessionRow(
-                                                session: session,
-                                                palette: palette,
-                                                isSelected: isSessSelected,
-                                                isSettled: isSettled,
-                                                isSidebarFocused: isSidebarFocused,
-                                                onSelect: { onSelectRow(sessRowID) },
-                                                onToggle: { onToggleSession(session.id) },
-                                                onNewWindow: { onNewWindowForSession(session) }
-                                            )
-                                            .contextMenu {
-                                                sessionContextMenu(for: session)
-                                            }
-                                            .padding(.top, sIndex == 0 ? 1 : 5)
-                                            .background {
-                                                if isSessSelected {
-                                                    RowScrollIntoViewAnchor(rowID: sessRowID, isEnabled: scrollsToSelection)
-                                                }
-                                            }
-                                            }
-                                            .id(sessRowID)
-
-                                            if !session.isCollapsed && !session.items.isEmpty {
-                                                rowBlocks(SidebarRowBlock.blocks(of: session.items), depth: 0, in: projection, isSidebarFocused: isSidebarFocused)
-                                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                                            }
-                                        }
-                                    }
-                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                                    .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: host.sessions.map(\.isCollapsed))
-                                }
-                            }
-                            .padding(6)
-                            .background(
-                                SidebarFrostedCardBackground(
-                                    palette: palette,
-                                    cornerRadius: 12
-                                )
-                            )
+                            hostCard(host, in: projection)
                         }
                     }
                 }
@@ -1099,6 +1072,112 @@ public struct SidebarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func hostCard(_ host: HostGroup, in projection: SidebarProjection) -> some View {
+        let rowID = "host:\(host.id)"
+        return VStack(alignment: .leading, spacing: 3) {
+            StickyHeader(
+                group: rowID,
+                inset: StickyHeaderMetrics.hostInset,
+                bleed: EdgeInsets(top: StickyHeaderMetrics.hostInset, leading: 5, bottom: 2, trailing: 5),
+                isCollapsed: host.isCollapsed,
+                isSelected: { navModel.selectedRowID == rowID },
+                palette: palette
+            ) {
+                SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in
+                    SidebarHostRow(
+                        host: host,
+                        palette: palette,
+                        sidebarWidth: sidebarWidth,
+                        isSelected: isSelected,
+                        isSettled: isSettled,
+                        isSidebarFocused: isSidebarFocused,
+                        onSelect: { onSelectRow(rowID) },
+                        onToggle: { onToggleHost(host.id) },
+                        onNewSession: { onNewSessionForHost(host.host) }
+                    )
+                }
+                .frame(height: StickyHeaderMetrics.hostHeight)
+            }
+            .background { headerAnchor(rowID: rowID, coveredHeight: 0) }
+            .id(rowID)
+            // Above its sessions: their headers go below it when they are pushed out. One set further inside would win.
+            .zIndex(1)
+
+            if !host.isCollapsed && !host.sessions.isEmpty {
+                Rectangle()
+                    .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.35 : 0.45))
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 4)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(host.sessions.enumerated()), id: \.element.id) { index, session in
+                        sessionGroup(session, in: projection)
+                            .padding(.top, index == 0 ? 1 : 5)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: host.sessions.map(\.isCollapsed))
+            }
+        }
+        .coordinateSpace(.named(rowID))
+        .padding(6)
+        .background(
+            SidebarFrostedCardBackground(
+                palette: palette,
+                cornerRadius: 12
+            )
+        )
+    }
+
+    private func sessionGroup(_ session: SessionGroup, in projection: SidebarProjection) -> some View {
+        let rowID = "session:\(session.id)"
+        return VStack(alignment: .leading, spacing: 2) {
+            StickyHeader(
+                group: rowID,
+                inset: StickyHeaderMetrics.sessionInset,
+                bleed: EdgeInsets(top: 3, leading: 5, bottom: 2, trailing: 5),
+                isCollapsed: session.isCollapsed,
+                isSelected: { navModel.selectedRowID == rowID },
+                palette: palette
+            ) {
+                SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in
+                    SidebarSessionRow(
+                        session: session,
+                        palette: palette,
+                        isSelected: isSelected,
+                        isSettled: isSettled,
+                        isSidebarFocused: isSidebarFocused,
+                        onSelect: { onSelectRow(rowID) },
+                        onToggle: { onToggleSession(session.id) },
+                        onNewWindow: { onNewWindowForSession(session) }
+                    )
+                    .contextMenu {
+                        sessionContextMenu(for: session)
+                    }
+                }
+                .frame(height: StickyHeaderMetrics.sessionHeight)
+            }
+            .background { headerAnchor(rowID: rowID, coveredHeight: StickyHeaderMetrics.sessionInset) }
+            .id(rowID)
+            .zIndex(1)
+
+            if !session.isCollapsed && !session.items.isEmpty {
+                rowBlocks(SidebarRowBlock.blocks(of: session.items), depth: 0, in: projection, isSidebarFocused: isSidebarFocused)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .coordinateSpace(.named(rowID))
+    }
+
+    /// Outside the part that sticks: the cursor keys go to where the header belongs.
+    private func headerAnchor(rowID: String, coveredHeight: CGFloat) -> some View {
+        SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, _ in
+            if isSelected {
+                RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection, coveredHeight: coveredHeight)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1223,6 +1302,16 @@ public struct SidebarView: View {
         }
     }
 
+    /// The first click shows the agent, the second one goes to its terminal.
+    private func clickRow(_ item: AgentItem, rowID: String, count: Int) {
+        // Only where the first click went. The list can have moved in between.
+        if count > 1, navModel.selectedRowID == rowID {
+            onCommitItem(item, rowID)
+        } else {
+            onSelectRow(rowID)
+        }
+    }
+
     /// The rows of a section above the workspaces, in a card of their own.
     private func rowCard(
         _ items: [ProjectedItem],
@@ -1247,15 +1336,14 @@ public struct SidebarView: View {
                     childSummary: childSummaries[projected.item.key],
                     isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
                     onToggleChildren: { onToggleChildren(projected.item.key) },
-                    onSelect: { onSelectRow(rowID) },
-                    onCommit: { onCommitItem(projected.item, rowID) }
+                    onClick: { clickRow(projected.item, rowID: rowID, count: $0) }
                 )
                 .contextMenu {
                     itemContextMenu(for: projected, rowID: rowID)
                 }
                 .background {
                     if isSelected {
-                        RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
+                        RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection)
                     }
                 }
                 }
@@ -1335,15 +1423,14 @@ public struct SidebarView: View {
             childSummary: projection.childSummaries[projected.item.key],
             isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
             onToggleChildren: { onToggleChildren(projected.item.key) },
-            onSelect: { onSelectRow(rowID) },
-            onCommit: { onCommitItem(projected.item, rowID) }
+            onClick: { clickRow(projected.item, rowID: rowID, count: $0) }
         )
         .contextMenu {
             itemContextMenu(for: projected, rowID: rowID)
         }
         .background {
             if isSelected {
-                RowScrollIntoViewAnchor(rowID: rowID, isEnabled: scrollsToSelection)
+                RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection, coveredHeight: StickyHeaderMetrics.coveredHeight)
             }
         }
         }
@@ -1365,12 +1452,16 @@ public struct SidebarView: View {
     }
 
     private var sectionDivider: some View {
+        dividerLine
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+    }
+
+    private var dividerLine: some View {
         Rectangle()
             .fill(Color.primary.opacity(palette.isDark ? 0.16 : 0.13))
             .frame(height: 1)
             .padding(.horizontal, 4)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
     }
 
     private func sectionHeader(
@@ -1859,7 +1950,6 @@ private struct SidebarHostRow: View {
                 reduceMotion: reduceMotion
             )
         )
-        .zIndex(raised ? 1 : 0)
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         // Only where the cursor stops. It leaves a row at once.
         .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)
@@ -1972,7 +2062,6 @@ private struct SidebarSessionRow: View {
                 reduceMotion: reduceMotion
             )
         )
-        .zIndex(raised ? 1 : 0)
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         // Only where the cursor stops. It leaves a row at once.
         .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)

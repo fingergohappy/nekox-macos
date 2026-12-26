@@ -332,8 +332,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.openSearchPalette()
         }
         stage.onActiveTabChanged = { [weak self] _ in
-            self?.syncSidebarSelectionToActiveTab()
-            self?.markActiveTabReadIfNeeded()
+            guard let self else { return }
+            self.syncSidebarSelectionToActiveTab()
+            // Only looked at from the sidebar. Read, it would leave the active section between two clicks.
+            if self.focusZone != .sidebar { self.markActiveTabReadIfNeeded() }
         }
         stage.onNewTab = { [weak self] in
             self?.openNewTab()
@@ -3590,11 +3592,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Selects the row first: an agent can have another one, and the cursor would go there.
     func openFromRow(_ item: AgentItem, rowID: String) {
-        sidebarNav.selectRow(id: rowID)
+        sidebarNav.selectRow(id: rowID, clicked: true)
         handleSidebarCommand(.commitAndFocus(item))
     }
 
-    private func handleSidebarCommand(_ command: SidebarNavigationCommand) {
+    /// Shows the agent at once. Only the cursor keys pass by rows that nobody wants to see.
+    func selectClickedRow(_ rowID: String) {
+        if focusZone != .sidebar {
+            focusSidebar()
+        }
+        handleSidebarCommand(sidebarNav.selectRow(id: rowID, clicked: true), previewDelayMs: 0)
+    }
+
+    private func handleSidebarCommand(_ command: SidebarNavigationCommand, previewDelayMs: Int? = nil) {
         switch command {
         case .none:
             break
@@ -3605,7 +3615,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case let .commitAndFocus(item) where item.isWorker, let .openInBackground(item) where item.isWorker:
             openWorkerSteps(item)
         case let .preview(item):
-            appState.schedulePreview(for: item)
+            appState.schedulePreview(for: item, debounceOverrideMs: previewDelayMs)
             refreshSidebar()
         case let .commitAndFocus(item):
             appState.cancelPendingPreview()
@@ -3688,14 +3698,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             appState: appState,
             navModel: sidebarNav,
             chromeState: sidebarChromeState,
-            onSelectRow: { [weak self] rowID in
-                guard let self else { return }
-                if self.focusZone != .sidebar {
-                    self.focusSidebar()
-                }
-                let cmd = self.sidebarNav.selectRow(id: rowID)
-                self.handleSidebarCommand(cmd)
-            },
+            onSelectRow: { [weak self] rowID in self?.selectClickedRow(rowID) },
             onCommitItem: { [weak self] item, rowID in self?.openFromRow(item, rowID: rowID) },
             onToggleHost: { [weak self] hostID in
                 guard let self else { return }

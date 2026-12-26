@@ -1730,6 +1730,21 @@ public struct SettingsView: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+            LabeledContent("侧边栏按主机分组 / 按状态平铺") {
+                Text("o")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("循环切换主机过滤") {
+                Text("f")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("筛选：全部 / 仅 Agent / 待确认 / 运行 / 空闲") {
+                Text("a  ·  s  ·  b  ·  w  ·  i")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
             LabeledContent("快捷键帮助") {
                 Text("?")
                     .font(.system(size: 11.5, design: .monospaced))

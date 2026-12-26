@@ -534,7 +534,7 @@ final class SidebarNavigationTests: XCTestCase {
         // Start on a non-attention item
         _ = nav.selectRow(id: "item:local:%2")
         let firstJump = nav.handleJumpNextAttention(appState: state, persist: false)
-        if case let .preview(item) = firstJump {
+        if case let .commitAndFocus(item) = firstJump {
             XCTAssertEqual(item.key, "linux:%10")
         } else {
             XCTFail("Expected jump to pinned waiting item")
@@ -542,7 +542,7 @@ final class SidebarNavigationTests: XCTestCase {
 
         // Next Tab cycles to waiting item local:%1 in place (skipping duplicate item:linux:%10)
         let secondJump = nav.handleJumpNextAttention(appState: state, persist: false)
-        if case let .preview(item) = secondJump {
+        if case let .commitAndFocus(item) = secondJump {
             XCTAssertEqual(item.key, "local:%1")
         } else {
             XCTFail("Expected jump to waiting item local:%1")

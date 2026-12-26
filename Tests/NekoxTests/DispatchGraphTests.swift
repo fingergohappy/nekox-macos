@@ -447,14 +447,14 @@ final class DispatchGraphTests: XCTestCase {
         show([lead])
         state.hiddenStore.setSessionCollapsed("local:axon:work", collapsed: true)
         XCTAssertEqual(rows(), [])
-        guard case let .preview(item) = nav.handleJumpNextAttention(appState: state, persist: false) else { return XCTFail("nothing to jump to") }
+        guard case let .commitAndFocus(item) = nav.handleJumpNextAttention(appState: state, persist: false) else { return XCTFail("nothing to jump to") }
         XCTAssertEqual(item.key, peer.key)
         XCTAssertEqual(nav.selectedRowID, "active:\(peer.key)")
         XCTAssertEqual(rows(), [])
         // Grouped by status it has none, so Tab unfolds it.
         state.groupingMode = .byStatus
         XCTAssertEqual(rows(), [lead.key])
-        guard case .preview = nav.handleJumpNextAttention(appState: state, persist: false) else { return XCTFail("nothing to jump to") }
+        guard case .commitAndFocus = nav.handleJumpNextAttention(appState: state, persist: false) else { return XCTFail("nothing to jump to") }
         XCTAssertEqual(nav.selectedRowID, "sitem:\(peer.key)")
         state.groupingMode = .byHost
         nav.handleToggleChildren(appState: state, key: lead.key)

@@ -85,6 +85,7 @@ public final class SidebarNavigationModel {
         didSet {
             guard selectedRowID != oldValue else { return }
             if rowsAboveGap != nil { rowsAboveGap = nil }
+            clickedRowID = nil
             if let oldValue, let old = selections[oldValue] {
                 old.isSelected = false
                 if old.isSettled { old.isSettled = false }
@@ -111,6 +112,8 @@ public final class SidebarNavigationModel {
     private var rowsAboveGap: Set<String>?
     /// Whether the cursor went down to the workspaces by itself. Nobody wants to look there then.
     public var fellOutOfActiveSection: Bool { rowsAboveGap != nil }
+    /// The row that a click just selected.
+    @ObservationIgnored private var clickedRowID: String?
     private var parentKeys: [String: String] = [:]
     public private(set) var jumpHints: JumpHints?
 
@@ -282,11 +285,22 @@ public final class SidebarNavigationModel {
         if rowsAboveGap != nil { rowsAboveGap = nil }
     }
 
+    /// Whether the list has to stay where it is, as a click selected this row. Scrolling would take the row from under
+    /// the pointer before a second click. Tells it only once: later the row can get out of sight like any other.
+    func takeClick(on rowID: String) -> Bool {
+        guard clickedRowID == rowID else { return false }
+        clickedRowID = nil
+        return true
+    }
+
     @discardableResult
-    public func selectRow(id: String) -> SidebarNavigationCommand {
+    public func selectRow(id: String, clicked: Bool = false) -> SidebarNavigationCommand {
         cancelJumpHints()
         guard let row = rows.first(where: { $0.id == id }) else { return .none }
-        selectedRowID = row.id
+        if selectedRowID != row.id {
+            selectedRowID = row.id
+            if clicked { clickedRowID = row.id }
+        }
         settleOnSelection()
         if let item = row.agentItem {
             return .preview(item)
@@ -545,7 +559,7 @@ public final class SidebarNavigationModel {
 
     // MARK: - Quick Jump & Mutations
 
-    /// `Tab`: jumps to the next `waiting` or `unread` item across pinned, active, and collapsed groups.
+    /// `Tab`: opens the next `waiting` or `unread` item across pinned, active, and collapsed groups, and goes to its terminal.
     @discardableResult
     public func handleJumpNextAttention(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         let projection = appState.projection
@@ -611,7 +625,7 @@ public final class SidebarNavigationModel {
         let target = candidates[targetIdx]
         if foldedKeys.contains(target.item.key) {
             selectItem(key: target.item.key, appState: appState, persist: persist)
-            return .preview(target.item)
+            return .commitAndFocus(target.item)
         }
         var expanded = false
         if let hostID = target.expandHostID {
@@ -627,7 +641,7 @@ public final class SidebarNavigationModel {
             sync(with: appState.projection)
         }
         selectedRowID = target.rowID
-        return .preview(target.item)
+        return .commitAndFocus(target.item)
     }
 
     /// `1..9`: directly selects the Nth visible item row (0-based index) and commits/focuses it.

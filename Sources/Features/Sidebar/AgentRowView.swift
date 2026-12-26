@@ -519,8 +519,8 @@ public struct AgentRowView: View {
     public let childSummary: ChildAgentSummary?
     public let isExpanded: Bool
     public let onToggleChildren: (() -> Void)?
-    public let onSelect: () -> Void
-    public let onCommit: () -> Void
+    /// Gets how many clicks came in a row.
+    public let onClick: (Int) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -540,8 +540,7 @@ public struct AgentRowView: View {
         childSummary: ChildAgentSummary? = nil,
         isExpanded: Bool = false,
         onToggleChildren: (() -> Void)? = nil,
-        onSelect: @escaping () -> Void,
-        onCommit: @escaping () -> Void
+        onClick: @escaping (Int) -> Void
     ) {
         self.projected = projected
         self.palette = palette
@@ -557,8 +556,7 @@ public struct AgentRowView: View {
         self.childSummary = childSummary
         self.isExpanded = isExpanded
         self.onToggleChildren = onToggleChildren
-        self.onSelect = onSelect
-        self.onCommit = onCommit
+        self.onClick = onClick
     }
 
     /// How long ago a child finished, short enough for a nested row.
@@ -851,8 +849,14 @@ public struct AgentRowView: View {
                 isHovered = hovering
             }
         }
-        .onTapGesture(count: 2, perform: onCommit)
-        .onTapGesture(count: 1, perform: onSelect)
+        // With a gesture of its own for two clicks, the first one would have to wait until no second can follow.
+        .onTapGesture { onClick(Self.clickCount(of: NSApp.currentEvent)) }
+    }
+
+    /// Counted by the system from when the clicks were made, so a busy main thread does not split a double click.
+    static func clickCount(of event: NSEvent?) -> Int {
+        guard let event, event.type == .leftMouseUp else { return 1 }
+        return event.clickCount
     }
 }
 
