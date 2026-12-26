@@ -95,7 +95,8 @@ public struct HelpOverlayView: View {
                     ("p / P", "置顶 / 持久化 Agent"),
                     ("c", "展开 / 收起子 Agent"),
                     ("y / d", "复制 Pane ID / 派单关系画板"),
-                    ("a/s/b/w/i", "全部 / 仅Agent / 等 / 运 / 闲"),
+                    ("a / b / w", "全部 / 待办 / 工作中"),
+                    ("s", "显示 / 隐藏普通 Shell"),
                     ("f", "循环切换主机过滤"),
                     ("o", "按主机分组 / 按状态平铺"),
                 ])

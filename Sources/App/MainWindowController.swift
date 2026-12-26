@@ -364,7 +364,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stage.onActiveTabChanged = { [weak self] _ in
             guard let self else { return }
             self.syncSidebarSelectionToActiveTab()
-            // Only looked at from the sidebar. Read, it would leave the active section between two clicks.
+            // Only looked at from the sidebar. Read, it would leave the to-do list between two clicks.
             if self.focusZone != .sidebar { self.markActiveTabReadIfNeeded() }
         }
         stage.onNewTab = { [weak self] in
@@ -3572,12 +3572,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             handleSidebarCommand(sidebarNav.applyFilter(.all, appState: appState))
         case .sidebarToggleBareShells:
             handleSidebarCommand(sidebarNav.toggleBareShells(appState: appState))
-        case .sidebarFilterActive:
-            handleSidebarCommand(sidebarNav.applyFilter(.active, appState: appState))
-        case .sidebarFilterWorkspaces:
-            handleSidebarCommand(sidebarNav.applyFilter(.workspaces, appState: appState))
-        case .sidebarFilterIdle:
-            handleSidebarCommand(sidebarNav.applyFilter(.idle, appState: appState))
+        case .sidebarFilterTodo:
+            handleSidebarCommand(sidebarNav.applyFilter(.todo, appState: appState))
+        case .sidebarFilterWorking:
+            handleSidebarCommand(sidebarNav.applyFilter(.working, appState: appState))
         case .sidebarCycleHostFilter:
             handleSidebarCommand(sidebarNav.cycleHostFilter(appState: appState))
         case .sidebarToggleGrouping:

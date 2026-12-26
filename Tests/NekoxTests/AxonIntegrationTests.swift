@@ -745,10 +745,10 @@ final class AxonIntegrationTests: XCTestCase {
         let state = AppState(config: NekoxConfig(hosts: [HostConfig(id: "alpha", label: "alpha", local: false, ssh: "alpha")]))
         state.applyAxonUpdate(snapshots: projector.makeSnapshots(), windows: projector.windowsByKey)
 
-        // Even when state == .idle, unreadDone == true must hoist into UNREAD and match .active filter.
+        // Even when state == .idle, unreadDone == true must hoist into UNREAD and be on the to-do list.
         XCTAssertEqual(state.projection.unreadItems.map(\.id), ["alpha:p-1"])
-        state.filter = .active
-        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["alpha:p-1"])
+        state.filter = .todo
+        XCTAssertEqual(state.projection.activeItems.map(\.id), ["alpha:p-1"])
 
         projector.markPaneRead(paneKey: "alpha:p-1")
         let afterItem = try XCTUnwrap(projector.makeSnapshots().first?.items.first)

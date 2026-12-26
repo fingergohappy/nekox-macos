@@ -78,7 +78,11 @@ final class WorkerTests: XCTestCase {
         done.unreadDone = true
         let workers = [AxonWorker(workerKey: "ffl:w-1", state: "running", parentPaneKey: "mini:p-1")]
         let state = makeState([busy, done], workers: workers)
-        XCTAssertEqual(state.projection.activeItems.map(\.item.key), ["mini:p-2", "mini:p-1"])
+        for workerState in ["idle_cold", "waiting_lead", "running"] {
+            state.applyAxonWorkers([AxonWorker(workerKey: "ffl:w-1", state: workerState, parentPaneKey: "mini:p-1")])
+            XCTAssertEqual(state.tabItems.todo.map(\.item.key), ["mini:p-2"], workerState)
+            XCTAssertEqual(state.tabItems.working.map(\.item.key), ["mini:p-1"], workerState)
+        }
         XCTAssertEqual(state.projection.childSummaries["mini:p-1"]?.runningCount, 1)
         for children in [false, true] {
             let bar = StatusBarController.makeSummary(
@@ -89,7 +93,7 @@ final class WorkerTests: XCTestCase {
         }
         let lists: [(SidebarFilter, [String])] = [
             (.all, ["mini:p-1", "ffl:w-1", "mini:p-2"]), (.running, ["mini:p-1"]),
-            (.active, ["mini:p-2", "mini:p-1"]), (.unread, ["mini:p-2"]), (.attention, ["mini:p-2"]), (.waiting, []),
+            (.todo, ["mini:p-2"]), (.working, ["mini:p-1"]), (.unread, ["mini:p-2"]), (.attention, ["mini:p-2"]), (.waiting, []),
         ]
         for (filter, keys) in lists {
             state.filter = filter

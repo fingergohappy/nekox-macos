@@ -285,8 +285,9 @@ final class SidebarClickTests: XCTestCase {
             for id in sidebar.nav.rows.map(\.id) { XCTAssertFalse(sidebar.nav.selection(of: id).isAwaited, message) }
         }
         start()
-        _ = sidebar.nav.applyFilter(.workspaces, appState: sidebar.state)
+        _ = sidebar.nav.applyFilter(.working, appState: sidebar.state)
         assertGone("another tab")
+        _ = sidebar.nav.applyFilter(.all, appState: sidebar.state)
         pump(sidebar.host)
         start()
         _ = try sidebar.state.toggleSessionCollapsed(hostSession: "local:a", persist: false)
@@ -345,34 +346,35 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(first, index - 3, "it scrolled no further than it had to")
     }
 
-    func testActiveRowsScrollAwayWithTheWorkspaces() throws {
+    func testTabsWithoutTheTree() throws {
         let sidebar = makeSidebar(items(30, session: "a", running: 2))
         let list = try list(in: sidebar.host)
-        try click(45, in: list, of: sidebar)
-        XCTAssertEqual(sidebar.log.calls, ["select active:local:%a0"])
-        scroll(list, to: 500)
-        try click(60, in: list, of: sidebar)
-        XCTAssertTrue(try XCTUnwrap(sidebar.nav.selectedRowID).hasPrefix("item:local:%a"))
-
-        // A tab of its own has them without the workspaces.
-        _ = sidebar.nav.applyFilter(.active, appState: sidebar.state)
+        sidebar.state.snapshots[0].items[1].unreadDone = true
+        // No heading above a single group.
+        _ = sidebar.nav.applyFilter(.working, appState: sidebar.state)
         pump(sidebar.host)
         XCTAssertEqual(sidebar.nav.rows.map(\.id), ["active:local:%a0", "active:local:%a1"])
+        try click(20, in: list, of: sidebar)
+        XCTAssertEqual(sidebar.log.calls, ["select active:local:%a0"])
+        _ = sidebar.nav.applyFilter(.todo, appState: sidebar.state)
+        pump(sidebar.host)
+        XCTAssertEqual(sidebar.nav.rows.map(\.id), ["active:local:%a1"])
         try click(45, in: list, of: sidebar)
-        XCTAssertEqual(sidebar.log.calls.last, "select active:local:%a0")
+        XCTAssertEqual(sidebar.log.calls.last, "select active:local:%a1")
     }
 
-    func testActiveGroups() {
-        func row(_ id: String, _ state: AgentState, unread: Bool = false) -> ProjectedItem {
+    func testToDoGroups() {
+        func row(_ id: String, _ state: AgentState) -> ProjectedItem {
             var item = items(1, session: id)[0]
             item.state = state
-            return ProjectedItem(item: item, isUnread: unread)
+            item.unreadDone = true
+            return ProjectedItem(item: item, isUnread: true)
         }
-        let groups = SidebarView.activeGroups([row("a", .waiting, unread: true), row("b", .idle, unread: true), row("c", .running), row("d", .idle)])
-        XCTAssertEqual(groups.map(\.state), [.waiting, .done, .running])
-        // The last one only pauses.
-        XCTAssertEqual(groups.map { $0.items.map(\.item.pane.session) }, [["a"], ["b"], ["c", "d"]])
-        XCTAssertTrue(SidebarView.activeGroups([]).isEmpty)
+        // The last one went on working.
+        let groups = SidebarView.todoGroups([row("a", .waiting), row("b", .idle), row("c", .done), row("d", .running)])
+        XCTAssertEqual(groups.map(\.state), [.waiting, .done])
+        XCTAssertEqual(groups.map { $0.items.map(\.item.pane.session) }, [["a"], ["b", "c", "d"]])
+        XCTAssertTrue(SidebarView.todoGroups([]).isEmpty)
     }
 
     func testStickyOffset() {

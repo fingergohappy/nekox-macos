@@ -23,15 +23,16 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
 
 - **GPU-Accelerated Terminal & Flexible Splits**: Built on `libghostty` with native tabs, horizontal/vertical splits (`⌃⌥V` / `⌃⌥S`), zoom (`⌃⌥Z`), and client-side docked splits (`⌃⌥P` / `⌃⌥B`) across hosts and backends.
 - **Dual-Stack Multi-Host Engine**: Seamlessly manages both **Axon** native PTY panes (with real-time WebSocket state sync) and traditional **`tmux -C`** control-mode panes over SSH/Mosh.
-- **4-Tab Triage & Click-to-Jump Notifications**:
-  - Permanent sidebar status tabs: **`All` | `Spaces` | `Active` (waiting, unread and working agents, with a red dot while one waits) | `Idle`**.
-  - Agents that wait, are unread or work are also listed above the workspaces, in this order. Their rows in the workspaces stay where they are. One that stops stays for 15 more seconds, so that a short pause doesn't move the list.
-  - Press **`Space`** on any agent row in the sidebar to mark it read without stealing focus (and collapse/expand on host/session rows). Above the workspaces the cursor goes on to the next row.
+- **3-Tab Triage & Click-to-Jump Notifications**:
+  - Permanent sidebar tabs: **`All` (pinned agents and the tree) | `To Do` (waiting, then unread, with a red dot while one waits) | `Working`**.
+  - `To Do` has only what is yours to look at. What an agent opened stays below that agent in `All`. An agent that works again before you read it is on both tabs.
+  - One that stops stays on `Working` for 15 more seconds, so that a short pause doesn't move the list.
+  - Press **`Space`** on any agent row in the sidebar to mark it read without stealing focus (and collapse/expand on host/session rows). On `To Do` the cursor goes on to the next row.
   - Menu bar status popover + in-app frosted banner + macOS system notifications that jump straight back to the target pane (including docked split panes).
 - **Child-Agent Folding & Dispatch Graph Canvas (`⌘G` / `d`)**:
   - The panes of a split window share a box with a split icon. No pane of the window you work in sends a notification.
   - Pictures an agent sends with `axon send <picture>` open at the top right. Click one to enlarge it, once more for its real size (or pinch, `+` / `-`), or the button to fold them.
-  - Spawned child agents (`parentPaneKey != nil`) are listed, indented, below the agent that opened them (`z` folds them), suppressing routine completion noise while **always surfacing `waiting` confirmation prompts** into the `Active` tab, menu bar, and notifications.
+  - Spawned child agents (`parentPaneKey != nil`) are listed, indented, below the agent that opened them (`z` folds them), suppressing routine completion noise while **always surfacing `waiting` confirmation prompts** into the row of that agent, menu bar, and notifications.
   - Headless agents (`axon` workers) are listed there too, with a dashed icon. `Enter` shows their steps, `j` / `k` scroll, `Esc` closes.
   - Persistent peer windows are never hidden.
   - Interactive frosted-glass graph overlay renders solid edges for spawned children and dashed edges for cross-pane dispatches, with keyboard navigation (`h/j/k/l`), jump (`↵`), and pull-into-split (`v`).
@@ -154,7 +155,7 @@ control_mode = true
 | `y` | Copy pane ID |
 | `r` / `R` | Rename display name / window name |
 | `n` / `N` | New window / new session |
-| `a` / `w` / `b` / `i` | Tabs: All / Spaces / Active / Idle |
+| `a` / `b` / `w` | Tabs: All / To Do / Working |
 | `s` | Show or hide plain shells |
 | `f` / `o` | Next host / Group by host or list by status (waiting longest first, then unread, working and idle, the last opened first) |
 | `T` / `?` | Theme picker / Shortcuts cheat sheet |

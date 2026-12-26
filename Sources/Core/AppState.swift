@@ -180,8 +180,11 @@ public struct SidebarProjection: Sendable, Equatable {
     public let visibleItems: [ProjectedItem]
     public let pinnedItems: [ProjectedItem]
     public let unreadItems: [ProjectedItem]
-    /// What waits, is unread or works, for the section above the workspaces. Copies: the rows there stay.
+    /// The rows of the tab that is open, when it has a list of its own instead of the tree.
     public let activeItems: [ProjectedItem]
+    /// What the user has to look at, and what works. Only a tab with a list of its own needs them.
+    public let todoItems: [ProjectedItem]
+    public let workingItems: [ProjectedItem]
     public let hostGroups: [HostGroup]
     public let statusGroups: [StatusGroup]
     public let hasWaitingUnread: Bool
@@ -201,6 +204,8 @@ public struct SidebarProjection: Sendable, Equatable {
         pinnedItems: [ProjectedItem],
         unreadItems: [ProjectedItem],
         activeItems: [ProjectedItem] = [],
+        todoItems: [ProjectedItem] = [],
+        workingItems: [ProjectedItem] = [],
         hostGroups: [HostGroup],
         statusGroups: [StatusGroup],
         hasWaitingUnread: Bool,
@@ -214,6 +219,8 @@ public struct SidebarProjection: Sendable, Equatable {
         self.pinnedItems = pinnedItems
         self.unreadItems = unreadItems
         self.activeItems = activeItems
+        self.todoItems = todoItems
+        self.workingItems = workingItems
         self.hostGroups = hostGroups
         self.statusGroups = statusGroups
         self.hasWaitingUnread = hasWaitingUnread
@@ -291,7 +298,7 @@ public final class AppState {
     private var dismissedWaitingSignatures: [String: String] = [:]
 
     /// Agents that worked a moment ago. Many look idle again and again in the middle of a turn, mostly for up to 14 seconds,
-    /// and everything below the active section would move up and down with each of them.
+    /// and the list of what works would move up and down with each of them.
     private var pausedKeys: Set<String> = []
     @ObservationIgnored
     private var pauseTasks: [String: Task<Void, Never>] = [:]
@@ -540,16 +547,24 @@ public final class AppState {
         return result
     }
 
-    /// Flat copies of the rows that wait for the user, are unread or work, in this order and otherwise as in `rows`.
-    /// An agent in `paused` still counts as working.
-    static func activeItems(in rows: [ProjectedItem], paused: Set<String> = []) -> [ProjectedItem] {
-        let waiting = rows.filter { $0.isUnread && $0.item.isWaitingForConfirmation }
-        let unread = rows.filter { $0.isUnread && !$0.item.isWaitingForConfirmation }
-        let running = rows.filter {
-            !$0.isHidden && !$0.isUnread && $0.item.provider.isAgent && !$0.item.isWorker
-                && ($0.item.state == .running || paused.contains($0.item.key))
+    /// The agents in `rows` that wait for the user, then those that are unread, also when they went on working.
+    /// What an agent opened is its business, as long as that agent is among `known`.
+    static func todoItems(in rows: [ProjectedItem], parents: [String: String], known: Set<String>) -> [ProjectedItem] {
+        let own = rows.filter { row in
+            !row.isHidden && row.item.provider.isAgent && !row.item.isWorker && SidebarFilter.todo.matches(row.item)
+                && parents[row.item.key].map(known.contains) != true
         }
-        return (waiting + unread + running).map {
+        return (own.filter(\.item.isWaitingForConfirmation) + own.filter { !$0.item.isWaitingForConfirmation }).map {
+            ProjectedItem(item: $0.item, isUnread: true, record: $0.record)
+        }
+    }
+
+    /// The agents in `rows` that work. One in `paused` still does.
+    static func workingItems(in rows: [ProjectedItem], paused: Set<String> = []) -> [ProjectedItem] {
+        rows.filter {
+            !$0.isHidden && $0.item.provider.isAgent && !$0.item.isWorker
+                && ($0.item.state == .running || paused.contains($0.item.key))
+        }.map {
             ProjectedItem(item: $0.item, isUnread: $0.isUnread, record: $0.record)
         }
     }
@@ -960,8 +975,11 @@ public final class AppState {
 
     public var projection: SidebarProjection { projection(filter: filter, searchQuery: searchQuery) }
 
-    /// What the active tab lists, whatever tab is open now.
-    var activeTabItems: [ProjectedItem] { projection(filter: .active, searchQuery: "").activeItems }
+    /// What the other two tabs list, whatever tab is open now.
+    var tabItems: (todo: [ProjectedItem], working: [ProjectedItem]) {
+        let projection = projection(filter: .todo, searchQuery: "")
+        return (projection.todoItems, projection.workingItems)
+    }
 
     private func projection(filter: SidebarFilter, searchQuery: String) -> SidebarProjection {
         var allItems: [AgentItem] = []
@@ -976,9 +994,9 @@ public final class AppState {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isSearching = !trimmedQuery.isEmpty
         // It is made of the rows of the tree, so it needs all of them first.
-        let isActiveTab = filter == .active && !isSearching
-        let listedFilter = isActiveTab ? .all : filter
-        let grouping = isActiveTab ? .byHost : groupingMode
+        let hasOwnList = [.todo, .working].contains(filter) && !isSearching
+        let listedFilter = hasOwnList ? .all : filter
+        let grouping = hasOwnList ? .byHost : groupingMode
 
         let hostOrder: [String: Int] = Dictionary(
             config.hosts.enumerated().map { ($1.id, $0) },
@@ -1311,21 +1329,14 @@ public final class AppState {
             ))
         }
 
-        // The other filters and a search list every match, so copies would only repeat it.
-        // A folded child has a row there only while it waits.
-        var activeItems: [ProjectedItem] = []
-        if listedFilter == .all, !isSearching {
+        var todoItems: [ProjectedItem] = []
+        var workingItems: [ProjectedItem] = []
+        if hasOwnList {
             let treeItems = hostGroups.flatMap(\.sessions).flatMap(\.items)
-            let leftOut = isActiveTab ? [] : Set(pinnedItems.map(\.id))
-            let treeKeys = Set(treeItems.map(\.id))
-            activeItems = Self.activeItems(
-                in: (treeItems + unreadItems.filter { !treeKeys.contains($0.id) }).filter { !leftOut.contains($0.id) },
-                paused: pausedKeys
-            )
-        }
-        if isActiveTab {
+            todoItems = Self.todoItems(in: treeItems, parents: parentKeys, known: Set(allItems.map(\.key)))
+            workingItems = Self.workingItems(in: treeItems, paused: pausedKeys)
             pinnedItems = []
-            visible = activeItems
+            visible = filter == .todo ? todoItems : workingItems
             hostGroups = []
         }
 
@@ -1335,7 +1346,9 @@ public final class AppState {
             visibleItems: visible,
             pinnedItems: pinnedItems,
             unreadItems: unreadItems,
-            activeItems: activeItems,
+            activeItems: hasOwnList ? visible : [],
+            todoItems: todoItems,
+            workingItems: workingItems,
             hostGroups: hostGroups,
             statusGroups: [],
             hasWaitingUnread: hasWaitingUnread,

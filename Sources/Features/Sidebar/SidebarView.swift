@@ -190,9 +190,9 @@ public struct SidebarView: View {
         focusZone == .sidebar
     }
 
-    /// While someone works in the terminal, the list stays where it is when a read agent leaves the active section.
+    /// While someone works in the terminal, the list stays where it is when a read agent leaves it.
     private var scrollsToSelection: Bool {
-        isSidebarFocused || !navModel.fellOutOfActiveSection
+        isSidebarFocused || !navModel.wentOnByItself
     }
 
     private var isThemePickerOpen: Bool {
@@ -317,8 +317,7 @@ public struct SidebarView: View {
         let countedAgents = baseScoped.filter {
             !$0.isChild(in: projection.parentKeys) || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
         }
-        let activeItems = appState.activeTabItems
-        let idleTabCount = countedAgents.filter { SidebarFilter.idle.matches($0) }.count
+        let tabItems = appState.tabItems
         let hasWaitingFoldedChild = baseScoped.contains {
             $0.isChild(in: projection.parentKeys) && !appState.showChildAgents && $0.isWaitingForConfirmation
         }
@@ -351,9 +350,9 @@ public struct SidebarView: View {
             .padding(.bottom, 6)
             filterStrip(
                 totalCount: countedAgents.count,
-                activeCount: activeItems.count,
-                idleCount: idleTabCount,
-                isWaiting: activeItems.contains { $0.item.isWaitingForConfirmation }
+                todoCount: tabItems.todo.count,
+                workingCount: tabItems.working.count,
+                isWaiting: tabItems.todo.contains { $0.item.isWaitingForConfirmation }
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)
@@ -431,7 +430,7 @@ public struct SidebarView: View {
         .frame(height: 42)
     }
 
-    // MARK: - 5-Tab Filter Strip + Search-Row Backend Menu
+    // MARK: - 3-Tab Filter Strip + Search-Row Backend Menu
 
     /// What kind of row and which backend the list has. Seldom changed, so it takes no room of its own.
     private func filterMenu(showsBackends: Bool, axonCount: Int, tmuxCount: Int) -> some View {
@@ -521,9 +520,9 @@ public struct SidebarView: View {
         .help(L10n.s("Agent 派单关系画板 (⌘G / d)", "Agent Dispatch Graph (⌘G / d)"))
     }
 
-    private func filterStrip(totalCount: Int, activeCount: Int, idleCount: Int, isWaiting: Bool) -> some View {
+    private func filterStrip(totalCount: Int, todoCount: Int, workingCount: Int, isWaiting: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            tabBar(totalCount: totalCount, activeCount: activeCount, idleCount: idleCount, isWaiting: isWaiting)
+            tabBar(totalCount: totalCount, todoCount: todoCount, workingCount: workingCount, isWaiting: isWaiting)
 
             if !appState.hostFilter.isEmpty || appState.peekHidden || appState.showChildAgents {
                 HStack(spacing: 5) {
@@ -591,7 +590,7 @@ public struct SidebarView: View {
         .padding(.bottom, 2)
     }
 
-    private func tabBar(totalCount: Int, activeCount: Int, idleCount: Int, isWaiting: Bool) -> some View {
+    private func tabBar(totalCount: Int, todoCount: Int, workingCount: Int, isWaiting: Bool) -> some View {
         let trackShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return ViewThatFits(in: .horizontal) {
             // The numbers go before a name is cut off.
@@ -599,13 +598,11 @@ public struct SidebarView: View {
                 HStack(spacing: 0) {
                     tabButton(L10n.s("全部", "All"), key: "a", filter: .all, count: showsCounts ? totalCount : 0)
                     segmentDivider
-                    tabButton(L10n.s("工作区", "Spaces"), key: "w", filter: .workspaces, count: 0)
-                    segmentDivider
                     tabButton(
-                        L10n.s("活动", "Active"), key: "b", filter: .active, count: showsCounts ? activeCount : 0, hasDot: isWaiting
+                        L10n.s("待办", "To Do"), key: "b", filter: .todo, count: showsCounts ? todoCount : 0, hasDot: isWaiting
                     )
                     segmentDivider
-                    tabButton(L10n.s("空闲", "Idle"), key: "i", filter: .idle, count: showsCounts ? idleCount : 0)
+                    tabButton(L10n.s("工作中", "Working"), key: "w", filter: .working, count: showsCounts ? workingCount : 0)
                 }
             }
         }
@@ -743,7 +740,7 @@ public struct SidebarView: View {
 
     // MARK: - Main Scroll Tree (Airy Native Source List on Liquid Glass)
 
-    /// What is pinned, waits, is unread or works.
+    /// What is pinned, or the list of a tab that has no tree.
     @ViewBuilder
     private func topSections(projection: SidebarProjection) -> some View {
         if !projection.pinnedItems.isEmpty {
@@ -760,48 +757,24 @@ public struct SidebarView: View {
                 tint: palette.borderFocusSidebar.swiftUIColor,
                 childSummaries: projection.childSummaries
             )
-            if !projection.activeItems.isEmpty { sectionDivider }
         }
 
-        if appState.filter == .active {
-            ForEach(Self.activeGroups(projection.activeItems), id: \.state) { group in
+        if appState.filter == .todo {
+            ForEach(Self.todoGroups(projection.activeItems), id: \.state) { group in
                 let color = statusSectionColor(group.state)
                 sectionHeader(title: statusSectionTitle(group.state), meta: "\(group.items.count)", color: color, topPadding: 6)
                 rowCard(group.items, idPrefix: "active", tint: color)
             }
         } else if !projection.activeItems.isEmpty {
-            let color = palette.stateRunning.swiftUIColor
-            sectionHeader(
-                title: L10n.s("活动", "ACTIVE"),
-                icon: "bolt.fill",
-                meta: "\(projection.activeItems.count)",
-                color: color.opacity(palette.isDark ? 0.92 : 0.86),
-                topPadding: projection.pinnedItems.isEmpty ? 6 : 4
-            )
-            rowCard(projection.activeItems, idPrefix: "active", tint: color)
-        }
-
-        if !(projection.pinnedItems + projection.activeItems).isEmpty, !projection.hostGroups.isEmpty {
-            sectionDivider
-            let count = projection.hostGroups.reduce(0) { $0 + $1.totalItemCount }
-            sectionHeader(
-                title: L10n.s("工作区", "WORKSPACES"),
-                icon: "square.grid.2x2",
-                meta: count > 0 ? "\(count)" : nil,
-                color: palette.textSecondary.swiftUIColor.opacity(0.92),
-                topPadding: 4
-            )
+            rowCard(projection.activeItems, idPrefix: "active", tint: palette.stateRunning.swiftUIColor)
         }
     }
 
     /// The rows are in this order already.
-    static func activeGroups(_ items: [ProjectedItem]) -> [(state: AgentState, items: [ProjectedItem])] {
-        func state(_ row: ProjectedItem) -> AgentState {
-            row.item.isWaitingForConfirmation ? .waiting : row.isUnread ? .done : .running
-        }
-        return [AgentState.waiting, .done, .running].compactMap { wanted in
-            let rows = items.filter { state($0) == wanted }
-            return rows.isEmpty ? nil : (wanted, rows)
+    static func todoGroups(_ items: [ProjectedItem]) -> [(state: AgentState, items: [ProjectedItem])] {
+        [AgentState.waiting, .done].compactMap { state in
+            let rows = items.filter { $0.item.isWaitingForConfirmation == (state == .waiting) }
+            return rows.isEmpty ? nil : (state, rows)
         }
     }
 
@@ -853,6 +826,7 @@ public struct SidebarView: View {
                             hostCard(host, in: projection)
                         }
                     }
+                    .padding(.top, projection.pinnedItems.isEmpty ? 0 : 7)
                 }
 
                 if projection.allItems.isEmpty && projection.hostGroups.isEmpty {
@@ -1103,7 +1077,7 @@ public struct SidebarView: View {
         }
     }
 
-    /// The rows of a section above the workspaces, in a card of their own.
+    /// The rows of a section that is not part of the tree, in a card of their own.
     private func rowCard(
         _ items: [ProjectedItem],
         idPrefix: String,
@@ -1240,12 +1214,6 @@ public struct SidebarView: View {
             .frame(height: 0.5)
             .padding(.leading, leading)
             .padding(.trailing, 8)
-    }
-
-    private var sectionDivider: some View {
-        dividerLine
-            .padding(.top, 10)
-            .padding(.bottom, 4)
     }
 
     private var dividerLine: some View {

@@ -1469,7 +1469,7 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(wc.focusZone, .terminal)
 
         // Finished meanwhile, and its tab is still there. The first click must not mark it as read:
-        // it would leave the active section, and the second click would hit another row.
+        // it would leave the to-do list, and the second click would hit another row.
         openFromSidebar("h1:p1", in: wc)
         settle()
         var done = axonItem("p2")
@@ -1478,7 +1478,7 @@ final class OverlayAndOpsTests: XCTestCase {
         wc.appState.applyAxonUpdate(snapshots: [
             HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, items: [axonItem("p1"), done, axonItem("p3")]),
         ], windows: [:])
-        wc.sidebarNav.sync(with: wc.appState.projection)
+        wc.sidebarNav.applyFilter(.todo, appState: wc.appState)
         XCTAssertEqual(wc.appState.projection.activeItems.map(\.item.key), ["h1:p2"])
         wc.selectClickedRow("active:h1:p2")
         settle()
@@ -1493,6 +1493,8 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertTrue(wc.appState.projection.activeItems.isEmpty, "read now")
 
         // The cursor keys still wait.
+        wc.sidebarNav.applyFilter(.all, appState: wc.appState)
+        wc.sidebarNav.selectRow(id: "item:h1:p2")
         wc.focusSidebar()
         wc.handleFocusAction(.sidebarMoveDown)
         settle()
@@ -1521,7 +1523,7 @@ final class OverlayAndOpsTests: XCTestCase {
             XCTAssertEqual(wc.tabPool.focusedItemKey, key)
             XCTAssertEqual(wc.focusZone, .terminal)
             settle()
-            XCTAssertEqual(wc.appState.projection.activeItems.map(\.item.key), left, "read now")
+            XCTAssertEqual(wc.appState.tabItems.todo.map(\.item.key), left, "read now")
         }
         // Nothing is left to go to.
         wc.focusSidebar()
@@ -1594,11 +1596,11 @@ final class OverlayAndOpsTests: XCTestCase {
     }
 
     @MainActor
-    func testRowsOfTheActiveSectionKeepTheCursor() throws {
+    func testTheCursorGoesOnWhenItsAgentLeavesTheTab() throws {
         let wc = makeOfflineWindowController()
         defer { wc.shutdown() }
         _ = try XCTUnwrap(wc.window).contentViewController?.view
-        let items = ["p1", "p2", "p3"].map { axonItem($0) }
+        let items = ["p1", "p2", "p3", "p4"].map { axonItem($0) }
         func set(_ state: AgentState, second: AgentState? = nil) {
             let updated = items.enumerated().map { index, item in
                 var item = item
@@ -1614,16 +1616,19 @@ final class OverlayAndOpsTests: XCTestCase {
         set(.done)
 
         // Space on one after the other. They leave at once, although they worked a moment ago.
+        wc.sidebarNav.applyFilter(.todo, appState: wc.appState)
         wc.sidebarNav.selectRow(id: "active:h1:p1")
-        for next in ["active:h1:p2", "active:h1:p3", "active:h1:p3"] {
+        for next in ["active:h1:p2", "active:h1:p3", "active:h1:p4", "active:h1:p4"] {
             wc.handleFocusAction(.sidebarMarkReadOrToggleCollapse)
             XCTAssertEqual(wc.sidebarNav.selectedRowID, next)
             settle()
         }
-        XCTAssertTrue(wc.appState.projection.activeItems.isEmpty)
-        XCTAssertEqual(wc.sidebarNav.selectedRowID, "item:h1:p3")
+        XCTAssertTrue(wc.appState.tabItems.todo.isEmpty)
+        XCTAssertTrue(wc.appState.tabItems.working.isEmpty)
+        XCTAssertNil(wc.sidebarNav.selectedRowID)
 
-        // One that leaves the section under the cursor. The terminal goes on from where it was, the sidebar from the row it shows.
+        // One that leaves the list under the cursor. The terminal goes on from where it was, the sidebar from the row it shows.
+        wc.sidebarNav.applyFilter(.working, appState: wc.appState)
         func leave(from zone: FocusZone) {
             set(.running)
             wc.sidebarNav.selectRow(id: "active:h1:p2")
@@ -1633,14 +1638,14 @@ final class OverlayAndOpsTests: XCTestCase {
             XCTAssertEqual(wc.sidebarNav.selectedRowID, "active:h1:p2", "it only pauses")
             wc.appState.endPause(of: "h1:p2")
             wc.appState.onSnapshotsUpdated?(wc.appState.snapshots)
-            XCTAssertEqual(wc.sidebarNav.selectedRowID, "item:h1:p2")
+            XCTAssertEqual(wc.sidebarNav.selectedRowID, "active:h1:p3")
         }
         let ways: [(String, FocusZone, () -> Void, String)] = [
             ("stay in the terminal", .terminal, {}, "active:h1:p3"),
-            ("go to the sidebar", .terminal, { wc.focusSidebar() }, "item:h1:p3"),
-            ("look at the sidebar and go back", .terminal, { wc.focusSidebar(); wc.focusTerminal() }, "item:h1:p3"),
-            ("open the selected row", .terminal, { wc.openFromRow(items[1], rowID: "item:h1:p2") }, "item:h1:p3"),
-            ("be in the sidebar", .sidebar, {}, "item:h1:p3"),
+            ("go to the sidebar", .terminal, { wc.focusSidebar() }, "active:h1:p4"),
+            ("look at the sidebar and go back", .terminal, { wc.focusSidebar(); wc.focusTerminal() }, "active:h1:p4"),
+            ("open the selected row", .terminal, { wc.openFromRow(items[2], rowID: "active:h1:p3") }, "active:h1:p4"),
+            ("be in the sidebar", .sidebar, {}, "active:h1:p4"),
         ]
         for (name, zone, act, next) in ways {
             leave(from: zone)
@@ -1649,12 +1654,13 @@ final class OverlayAndOpsTests: XCTestCase {
             XCTAssertEqual(wc.sidebarNav.selectedRowID, next, name)
         }
 
-        // Opened with the mouse, while the cursor is in the workspaces.
+        // Opened with the mouse, while the cursor is on another row.
         set(.running)
-        for id in ["active:h1:p1", "item:h1:p1"] {
-            wc.sidebarNav.selectRow(id: id == "item:h1:p1" ? "active:h1:p2" : "item:h1:p2")
-            wc.openFromRow(items[0], rowID: id)
-            XCTAssertEqual(wc.sidebarNav.selectedRowID, id)
+        for (filter, prefix) in [(SidebarFilter.working, "active"), (.all, "item")] {
+            wc.sidebarNav.applyFilter(filter, appState: wc.appState)
+            wc.sidebarNav.selectRow(id: "\(prefix):h1:p2")
+            wc.openFromRow(items[0], rowID: "\(prefix):h1:p1")
+            XCTAssertEqual(wc.sidebarNav.selectedRowID, "\(prefix):h1:p1")
             XCTAssertEqual(wc.tabPool.focusedItemKey, "h1:p1")
         }
     }

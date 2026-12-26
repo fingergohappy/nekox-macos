@@ -855,32 +855,29 @@ public enum BackendFilter: String, Sendable, Equatable, Hashable, CaseIterable {
 
 public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
     case all
-    /// Only the tree, without the copies of what is active above it.
-    case workspaces
     case shells
-    case active
+    /// What the user has to look at.
+    case todo
+    case working
     case attention
     case waiting
     case unread
     case running
-    case idle
 
     public func matches(_ state: AgentState, unreadDone: Bool = false) -> Bool {
         switch self {
-        case .all, .workspaces, .shells:
+        case .all, .shells:
             true
-        case .active:
-            state == .waiting || state == .running || state == .done || unreadDone
+        case .todo:
+            state == .waiting || state == .done || unreadDone
         case .attention:
             state == .waiting || state == .done || (state == .idle && unreadDone)
         case .waiting:
             state == .waiting
         case .unread:
             state == .done || (state == .idle && unreadDone)
-        case .running:
+        case .working, .running:
             state == .running
-        case .idle:
-            state == .idle || state == .done
         }
     }
 
@@ -888,7 +885,7 @@ public enum SidebarFilter: String, Sendable, Equatable, Hashable, CaseIterable {
         switch self {
         case .shells:
             !item.provider.isAgent
-        case .active, .attention, .unread, .running:
+        case .todo, .working, .attention, .unread, .running:
             // The result of a headless one goes to the agent that started it. The user finds it below that one.
             !item.isWorker && matches(item.state, unreadDone: item.unreadDone)
         default:

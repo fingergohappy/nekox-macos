@@ -76,81 +76,67 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(proj.hostGroups[1].sessions[0].items[1].isUnread)
     }
 
-    func testActiveItemsAreCopiesAndTheWorkspacesKeepTheirRows() throws {
+    func testTabsListWhatTheUserHasToLookAtAndWhatWorks() throws {
         let state = makeFixtureState()
-        func active() -> [String] { state.projection.activeItems.map(\.id) }
+        /// The number on a tab is that of the rows it has, whatever is open.
+        func check(_ todo: [String], _ working: [String], line: UInt = #line) {
+            let open = state.filter
+            for (filter, ids) in [(SidebarFilter.todo, todo), (.working, working)] {
+                state.filter = filter
+                let projection = state.projection
+                XCTAssertEqual(projection.activeItems.map(\.id), ids, filter.rawValue, line: line)
+                XCTAssertEqual(projection.visibleItems.map(\.id), ids, filter.rawValue, line: line)
+                XCTAssertTrue(projection.pinnedItems.isEmpty && projection.hostGroups.isEmpty && projection.statusGroups.isEmpty, line: line)
+            }
+            state.filter = open
+            XCTAssertEqual(state.tabItems.todo.map(\.id), todo, line: line)
+            XCTAssertEqual(state.tabItems.working.map(\.id), working, line: line)
+        }
         func workspaces() -> [[String]] { state.projection.hostGroups.flatMap(\.sessions).map { $0.items.map(\.id) } }
         let everything = [["local:%1", "local:%2"], ["linux:%10", "linux:%11"]]
 
-        // Waiting, then unread, then working. The shell and what is idle are not in it.
-        XCTAssertEqual(active(), ["local:%1", "linux:%11", "linux:%10"])
-        XCTAssertEqual(state.projection.activeItems.map(\.isUnread), [true, true, false])
+        // Waiting, then unread. The shell and what is idle are in neither.
+        check(["local:%1", "linux:%11"], ["linux:%10"])
+        XCTAssertEqual(state.tabItems.todo.map(\.isUnread), [true, true])
         XCTAssertEqual(workspaces(), everything)
+        XCTAssertEqual(state.projection.activeItems, [], "all of them are in the tree")
 
-        // A pinned one is above the workspaces already.
+        // One that works again before it was read is in both.
+        state.snapshots[1].items[0].unreadDone = true
+        check(["local:%1", "linux:%10", "linux:%11"], ["linux:%10"])
+        state.snapshots[1].items[0].unreadDone = false
+
+        // Neither pins nor another tab or order change that.
         try state.togglePinned(key: "linux:%10", persist: false)
-        XCTAssertEqual(active(), ["local:%1", "linux:%11"])
-        XCTAssertEqual(workspaces(), everything)
+        XCTAssertEqual(state.projection.pinnedItems.map(\.id), ["linux:%10"])
+        for filter in SidebarFilter.allCases {
+            state.filter = filter
+            check(["local:%1", "linux:%11"], ["linux:%10"])
+        }
+        state.filter = .all
+        state.groupingMode = .byStatus
+        check(["local:%1", "linux:%11"], ["linux:%10"])
+        state.groupingMode = .byHost
         try state.togglePinned(key: "linux:%10", persist: false)
 
-        // Folding the workspaces doesn't matter, hiding does, also while hidden items are shown.
+        // Folding the tree doesn't matter, hiding does, also while hidden items are shown.
         try state.toggleSessionCollapsed(hostSession: "linux:api", persist: false)
         try state.toggleHostCollapsed(hostID: "local", persist: false)
-        XCTAssertEqual(active(), ["local:%1", "linux:%11", "linux:%10"])
+        check(["local:%1", "linux:%11"], ["linux:%10"])
         try state.hidePane(key: "linux:%10", persist: false)
         try state.hidePane(key: "local:%1", persist: false)
-        XCTAssertEqual(active(), ["linux:%11"])
+        check(["linux:%11"], [])
         state.peekHidden = true
-        XCTAssertEqual(active(), ["linux:%11"])
-        XCTAssertEqual(state.activeTabItems.map(\.id), ["linux:%11"])
+        check(["linux:%11"], [])
         XCTAssertEqual(workspaces(), everything)
         state.peekHidden = false
         try state.undoHide(persist: false)
         try state.undoHide(persist: false)
-
-        // In a tab of their own they come without the workspaces, and pinned ones are among them.
-        state.filter = .active
-        state.groupingMode = .byStatus
-        try state.togglePinned(key: "linux:%10", persist: false)
-        XCTAssertEqual(active(), ["local:%1", "linux:%11", "linux:%10"])
-        XCTAssertEqual(workspaces(), [])
-        XCTAssertEqual(state.projection.visibleItems.map(\.id), active())
-        XCTAssertTrue(state.projection.pinnedItems.isEmpty)
-        try state.togglePinned(key: "linux:%10", persist: false)
-        state.groupingMode = .byHost
-        state.filter = .workspaces
-        XCTAssertEqual(workspaces(), everything)
-
-        // Lists that are filtered or grouped by status show the same agents anyway.
-        for filter in SidebarFilter.allCases where ![.all, .active].contains(filter) {
-            state.filter = filter
-            XCTAssertEqual(active(), [], filter.rawValue)
-            // The number on the tab is that of the rows it would show.
-            XCTAssertEqual(state.activeTabItems.map(\.id), ["local:%1", "linux:%11", "linux:%10"], filter.rawValue)
-        }
-        state.filter = .all
-        state.searchQuery = "approval"
-        XCTAssertEqual(active(), [])
-        state.searchQuery = ""
-        state.groupingMode = .byStatus
-        XCTAssertEqual(active(), [])
-        state.groupingMode = .byHost
         state.hostFilter = "linux"
-        XCTAssertEqual(active(), ["linux:%11", "linux:%10"])
-        state.hostFilter = ""
-
-        // Nothing is active, so there is no section.
-        for s in state.snapshots.indices {
-            for i in state.snapshots[s].items.indices {
-                state.snapshots[s].items[i].state = .idle
-                state.snapshots[s].items[i].unreadDone = false
-            }
-        }
-        XCTAssertEqual(active(), [])
-        XCTAssertEqual(workspaces(), everything)
+        check(["linux:%11"], ["linux:%10"])
     }
 
-    func testAnAgentThatPausesStaysActiveForAMoment() async throws {
+    func testAnAgentThatPausesStillWorksForAMoment() async throws {
         let host = HostConfig(id: "mac", label: "mac")
         let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore())
         state.pauseDelay = .milliseconds(300)
@@ -166,7 +152,7 @@ final class AppStateTests: XCTestCase {
             }
             state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: items)], windows: [:])
         }
-        func active() -> [String] { state.projection.activeItems.map(\.id) }
+        func active() -> [String] { state.tabItems.working.map(\.id) }
         func updateAfterPause() async {
             let update = expectation(description: "update")
             state.onSnapshotsUpdated = { _ in update.fulfill() }
@@ -178,7 +164,6 @@ final class AppStateTests: XCTestCase {
         for agentState in [AgentState.running, .idle, .running, .idle] {
             set(agentState)
             XCTAssertEqual(active(), ["mac:a", "mac:b"])
-            XCTAssertEqual(state.activeTabItems.count, 2)
         }
         set(.idle)
         XCTAssertEqual(active(), ["mac:a", "mac:b"], "it pauses no longer with every update")
@@ -187,14 +172,20 @@ final class AppStateTests: XCTestCase {
         set(.idle)
         XCTAssertEqual(active(), ["mac:b"], "it did not work since")
 
-        // Done is listed as done, once. Read in its terminal it can go on working, read in the sidebar it is gone.
+        // One that asks or is done is to do at once. Read in its terminal it can go on working, read in the sidebar it is gone.
+        set(.running)
+        set(.waiting)
+        XCTAssertEqual(state.tabItems.todo.map(\.id), ["mac:a"])
+        XCTAssertEqual(active(), ["mac:a", "mac:b"])
         for (readInSidebar, left) in [(false, ["mac:a", "mac:b"]), (true, ["mac:b"])] {
             set(.running)
             set(.done)
-            XCTAssertEqual(state.projection.activeItems.map(\.isUnread), [true, false])
+            XCTAssertEqual(state.tabItems.todo.map(\.id), ["mac:a"])
+            XCTAssertEqual(active(), ["mac:a", "mac:b"])
             if readInSidebar { state.endPause(of: "mac:a") }
             await state.markRead(key: "mac:a")
             XCTAssertEqual(active(), left)
+            XCTAssertEqual(state.tabItems.todo, [], "only what works stays for a moment")
         }
 
         // The agent quit or its pane is closed: it is forgotten at once, also when another one starts in the same pane.
@@ -214,7 +205,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(updates, 0, "nothing is left to update")
     }
 
-    func testActiveItemsKeepTheOrderOfTheWorkspaces() {
+    func testTabsKeepTheOrderOfTheTree() {
         let hosts = [HostConfig(id: "b", label: "b"), HostConfig(id: "a", label: "a")]
         let state = AppState(config: NekoxConfig(hosts: hosts, showBareShells: true), hiddenStore: HiddenStore())
         // Neither the names nor the order in which a host reports its windows count.
@@ -233,12 +224,13 @@ final class AppStateTests: XCTestCase {
                 return HostSnapshot(host: host, online: true, items: reversed ? items.reversed() : items)
             }
         }
-        func active() -> [String] { state.projection.activeItems.map(\.id) }
+        func working() -> [String] { state.tabItems.working.map(\.id) }
         for reversed in [false, true] {
             show([:], reversed: reversed)
-            XCTAssertEqual(active(), ["b:0", "b:1", "b:2", "b:3", "a:0", "a:1", "a:2", "a:3"])
+            XCTAssertEqual(working(), ["b:0", "b:1", "b:2", "b:3", "a:0", "a:1", "a:2", "a:3"])
             show(["b:3": .waiting, "a:0": .waiting, "b:1": .done, "a:2": .done, "b:2": .idle], reversed: reversed)
-            XCTAssertEqual(active(), ["b:3", "a:0", "b:1", "a:2", "b:0", "a:1", "a:3"])
+            XCTAssertEqual(state.tabItems.todo.map(\.id), ["b:3", "a:0", "b:1", "a:2"])
+            XCTAssertEqual(working(), ["b:0", "a:1", "a:3"])
         }
     }
 
@@ -251,10 +243,6 @@ final class AppStateTests: XCTestCase {
         state.showBareShells = true
         state.filter = .waiting
         XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%1"])
-
-        state.filter = .idle
-        // Stable workspace order: local:%2 precedes linux:%11.
-        XCTAssertEqual(state.projection.filteredItems.map(\.id), ["local:%2", "linux:%11"])
 
         state.filter = .all
         state.searchQuery = "approval"
