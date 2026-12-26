@@ -33,29 +33,34 @@ private struct RowScrollIntoViewAnchor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         let targetID = rowID
         let above = max(20, coveredHeight + 4)
+        navModel.show(nsView, for: targetID)
         guard context.coordinator.lastScrolledRowID != targetID else { return }
         let isClicked = navModel.takeClick(on: targetID)
         guard isEnabled || isClicked else { return }
         context.coordinator.lastScrolledRowID = targetID
-        if isClicked { return }
-        DispatchQueue.main.async { [weak nsView] in
-            guard let nsView,
-                  nsView.window != nil,
-                  nsView.bounds.height > 0,
-                  let scrollView = nsView.enclosingScrollView,
-                  let documentView = scrollView.documentView,
-                  documentView.bounds.height > 0
-            else { return }
-            let rectInDoc = documentView.convert(nsView.bounds, from: nsView)
-            // In a low window what is above matters more: headers can cover the row there.
-            let below = min(20, max(0, scrollView.documentVisibleRect.height - rectInDoc.height - above))
-            let padded = CGRect(
-                x: rectInDoc.minX, y: rectInDoc.minY - above, width: rectInDoc.width, height: rectInDoc.height + above + below
-            ).intersection(documentView.bounds)
-            guard !padded.isNull, !padded.isEmpty else { return }
-            if !scrollView.documentVisibleRect.contains(padded) {
-                documentView.scrollToVisible(padded)
-            }
+        DispatchQueue.main.async { [weak nsView, navModel] in
+            guard let nsView else { return }
+            if !isClicked { Self.scroll(to: nsView, above: above) }
+            navModel.selectionDrop?.go(to: nsView)
+        }
+    }
+
+    private static func scroll(to nsView: NSView, above: CGFloat) {
+        guard nsView.window != nil,
+              nsView.bounds.height > 0,
+              let scrollView = nsView.enclosingScrollView,
+              let documentView = scrollView.documentView,
+              documentView.bounds.height > 0
+        else { return }
+        let rectInDoc = documentView.convert(nsView.bounds, from: nsView)
+        // In a low window what is above matters more: headers can cover the row there.
+        let below = min(20, max(0, scrollView.documentVisibleRect.height - rectInDoc.height - above))
+        let padded = CGRect(
+            x: rectInDoc.minX, y: rectInDoc.minY - above, width: rectInDoc.width, height: rectInDoc.height + above + below
+        ).intersection(documentView.bounds)
+        guard !padded.isNull, !padded.isEmpty else { return }
+        if !scrollView.documentVisibleRect.contains(padded) {
+            documentView.scrollToVisible(padded)
         }
     }
 }
@@ -65,7 +70,9 @@ private struct SelectableRow<Content: View>: View {
     let selection: RowSelection
     @ViewBuilder let content: (_ isSelected: Bool, _ isSettled: Bool) -> Content
 
-    var body: some View { content(selection.isSelected, selection.isSettled) }
+    var body: some View {
+        content(selection.isSelected, selection.isSettled).environment(\.isSelectionOnItsWay, selection.isAwaited)
+    }
 }
 
 /// The line between two rows, left out next to the selected one.
@@ -860,6 +867,12 @@ public struct SidebarView: View {
             .padding(.top, 2)
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                SelectionDrop(navModel: navModel, isDark: palette.isDark) { [chromeState] in
+                    chromeState.focusZone == .sidebar && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                }
+                .allowsHitTesting(false)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -916,6 +929,7 @@ public struct SidebarView: View {
                 bleed: EdgeInsets(top: 0, leading: 5, bottom: 2, trailing: 5),
                 isCollapsed: session.isCollapsed,
                 isSelected: { navModel.selectedRowID == rowID },
+                onCover: { navModel.headerCover[rowID] = $0 > 0 ? $0 : nil },
                 palette: palette
             ) { isStuck in
                 SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in

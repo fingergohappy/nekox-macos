@@ -210,6 +210,106 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(list.documentVisibleRect.minY, 600)
     }
 
+    private func drop(in sidebar: Fixture) throws -> SelectionDropView {
+        let drop = try XCTUnwrap(sidebar.nav.selectionDrop)
+        drop.movesUnseen = true
+        return drop
+    }
+
+    func testTheHighlightMovesAndTheRowGetsItWhenItIsThere() throws {
+        let sidebar = makeSidebar(items(30, session: "a"))
+        let drop = try drop(in: sidebar)
+        sidebar.nav.selectRow(id: "item:local:%a1")
+        pump(sidebar.host, 60)
+        XCTAssertNil(drop.motion)
+        XCTAssertTrue(sidebar.nav.selection(of: "item:local:%a1").isSettled)
+
+        sidebar.nav.moveDown()
+        let selection = sidebar.nav.selection(of: "item:local:%a2")
+        XCTAssertTrue(selection.isSelected)
+        XCTAssertTrue(selection.isAwaited)
+        pump(sidebar.host, 1)
+        // On to the next one before it is there.
+        sidebar.nav.moveDown()
+        XCTAssertFalse(selection.isAwaited)
+        let next = sidebar.nav.selection(of: "item:local:%a3")
+        XCTAssertTrue(next.isAwaited)
+        XCTAssertNotNil(drop.motion)
+        pump(sidebar.host, 2)
+        for _ in 0..<60 { drop.advance(by: 1.0 / 60) }
+        XCTAssertNil(drop.motion)
+        XCTAssertFalse(next.isAwaited)
+        pump(sidebar.host, 10)
+        XCTAssertTrue(next.isSettled)
+    }
+
+    func testTheHighlightDoesNotWaitWhenTheCursorComesBackAtOnce() throws {
+        let sidebar = makeSidebar(items(30, session: "a"))
+        let drop = try drop(in: sidebar)
+        sidebar.nav.selectRow(id: "item:local:%a1")
+        pump(sidebar.host, 60)
+        sidebar.nav.moveDown()
+        sidebar.nav.moveUp()
+        pump(sidebar.host, 1)
+        XCTAssertNotNil(drop.motion)
+        for _ in 0..<6 { drop.advance(by: 1.0 / 60) }
+        XCTAssertNil(drop.motion)
+        XCTAssertFalse(sidebar.nav.selection(of: "item:local:%a1").isAwaited)
+    }
+
+    func testAHeaderThatIsPushedOutCoversNothing() throws {
+        let sidebar = makeSidebar(items(30, session: "a") + items(30, session: "c", host: "linux"))
+        let list = try list(in: sidebar.host)
+        scroll(list, to: 300)
+        XCTAssertEqual(sidebar.nav.headerCover, ["session:local:a": 26])
+        // The host row is at the top now, and the session above it is gone.
+        sidebar.nav.selectRow(id: "host:linux")
+        pump(sidebar.host)
+        let host = try XCTUnwrap(sidebar.nav.selectedRowView)
+        scroll(list, to: try XCTUnwrap(list.documentView).convert(host.bounds, from: host).minY)
+        XCTAssertEqual(sidebar.nav.headerCover, [:])
+    }
+
+    func testTheHighlightDoesNotMoveWhenTheListChanges() throws {
+        let sidebar = makeSidebar(items(30, session: "a", running: 2) + items(30, session: "b"))
+        let drop = try drop(in: sidebar)
+        func start() {
+            sidebar.nav.selectRow(id: "item:local:%a3")
+            pump(sidebar.host, 60)
+            sidebar.nav.moveDown()
+            pump(sidebar.host, 1)
+            XCTAssertNotNil(drop.motion)
+        }
+        func assertGone(_ message: String) {
+            XCTAssertNil(drop.motion, message)
+            for id in sidebar.nav.rows.map(\.id) { XCTAssertFalse(sidebar.nav.selection(of: id).isAwaited, message) }
+        }
+        start()
+        _ = sidebar.nav.applyFilter(.workspaces, appState: sidebar.state)
+        assertGone("another tab")
+        pump(sidebar.host)
+        start()
+        _ = try sidebar.state.toggleSessionCollapsed(hostSession: "local:a", persist: false)
+        sidebar.nav.sync(with: sidebar.state.projection)
+        assertGone("folded")
+        _ = try sidebar.state.toggleSessionCollapsed(hostSession: "local:a", persist: false)
+        sidebar.nav.sync(with: sidebar.state.projection)
+        pump(sidebar.host)
+        start()
+        // Too far to see both ends.
+        sidebar.nav.jumpBottom()
+        pump(sidebar.host, 3)
+        assertGone("out of sight")
+        // Only a header that stays at the top is in sight, not the place where it belongs.
+        let list = try list(in: sidebar.host)
+        scroll(list, to: 500)
+        try click(120, in: list, of: sidebar)
+        pump(sidebar.host, 60)
+        sidebar.nav.selectRow(id: "session:local:a", clicked: true)
+        pump(sidebar.host, 3)
+        assertGone("header at the top")
+    }
+
     func testClickHoldsTheListOnlyOnce() {
         let sidebar = makeSidebar(items(3, session: "a"))
         let row = "item:local:%a1"
@@ -281,5 +381,9 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertEqual(StickyHeaderMetrics.offset(top: -30, room: 100), 30)
         XCTAssertEqual(StickyHeaderMetrics.offset(top: -300, room: 100), 100, "pushed out by the end of its group")
         XCTAssertEqual(StickyHeaderMetrics.offset(top: -30, room: -2), 0)
+        XCTAssertEqual(StickyHeaderMetrics.cover(top: 0, room: 100), 0)
+        XCTAssertEqual(StickyHeaderMetrics.cover(top: -30, room: 100), 26)
+        XCTAssertEqual(StickyHeaderMetrics.cover(top: -110, room: 100), 16)
+        XCTAssertEqual(StickyHeaderMetrics.cover(top: -300, room: 100), 0)
     }
 }

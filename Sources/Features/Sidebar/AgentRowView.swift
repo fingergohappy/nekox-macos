@@ -887,6 +887,9 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     let cornerRadius: CGFloat
     let reduceMotion: Bool
 
+    @Environment(\.isSelectionOnItsWay) private var isOnItsWay
+    private var showsSelection: Bool { isSelected && !isOnItsWay }
+
     /// The content stays the same view in every state. Otherwise SwiftUI would build the whole row anew on each move.
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -909,7 +912,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     @ViewBuilder
     private func fill(_ shape: RoundedRectangle) -> some View {
         if isHidden {
-            if isSelected {
+            if showsSelection {
                 shape.fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
             } else if isHovered {
                 shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.04))
@@ -930,7 +933,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 startPoint: .top,
                 endPoint: .bottom
             ))
-        } else if isSelected {
+        } else if showsSelection {
             shape.fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.075))
         } else if isHovered {
             shape.fill(Color.white.opacity(palette.isDark ? 0.08 : 0.42))
@@ -941,7 +944,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     private func border(_ shape: RoundedRectangle) -> some View {
         if isHidden {
             shape.strokeBorder(
-                isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
+                showsSelection ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
                 style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
             )
         } else if isRaisedGlass {
@@ -959,7 +962,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 ),
                 lineWidth: 1.0
             )
-        } else if isSelected {
+        } else if showsSelection {
             shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 0.5)
         }
     }
