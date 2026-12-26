@@ -106,6 +106,7 @@ public struct HelpOverlayView: View {
                     ("H / v", "偷看隐藏项 / 隐藏规则管理"),
                     ("r / R", "重命名显示名 / tmux window"),
                     ("n / N", "新建 window / session"),
+                    ("A", "用模板或 Agent 新开窗口"),
                     ("T", "切换配色主题（12 预设 + 485 扩展）"),
                     ("x", "向选中 pane 发送 Esc"),
                     ("K", "确认并清理整个进程树"),

@@ -83,6 +83,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case attentionQueue(AttentionQueueModel)
         case dispatchGraph(DispatchGraphModel)
         case agentLauncher(AgentLauncherModel)
+        case templateStart(TemplateStartModel)
+        case templateForm(TemplateFormModel)
         case killConfirm(KillConfirmModel)
         case textPrompt(TextPromptModel)
         case hiddenManager(HiddenManagerModel)
@@ -101,6 +103,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .attentionQueue: .attentionQueue
             case .dispatchGraph: .dispatchGraph
             case .agentLauncher: .agentLauncher
+            case .templateStart: .templateStart
+            case let .templateForm(model): model.overlayKind
             case .killConfirm: .killConfirm
             case let .textPrompt(model): model.overlayKind
             case .hiddenManager: .hiddenManager
@@ -118,6 +122,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let stageSplitItem: NSSplitViewItem
 
     private var activeOverlay: ActiveOverlay?
+    /// By host in Axon, so the launcher has its numbers at once. Every opening asks again.
+    private var templatesByHost: [String: [AgentTemplate]] = [:]
+    /// The latest request for the templates of a host. The answers to earlier ones do not count.
+    private var templateLoads: [String: UUID] = [:]
     private var settingsViewModel: SettingsViewModel?
     private var settingsWindowController: SettingsWindowController?
     private var previousFocusZone: FocusZone = .sidebar
@@ -1583,6 +1591,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let resolvedSession: String
         let resolvedCwd: String
         let resolvedIsAxon: Bool
+        var hasPlace = true
 
         if let host {
             resolvedHost = host
@@ -1601,6 +1610,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     resolvedIsAxon = isAxon ?? appState.canCreateAxonSession(on: h.host)
                 }
                 resolvedCwd = "~"
+                hasPlace = false
             case let .session(s):
                 resolvedHost = appState.resolveHostConfig(hostID: s.hostID)
                 resolvedSession = s.name
@@ -1619,18 +1629,246 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             resolvedHost = appState.config.hosts.first
             resolvedSession = "agents"
             resolvedCwd = "~"
+            hasPlace = false
             resolvedIsAxon = isAxon ?? (resolvedHost.map { appState.canCreateAxonSession(on: $0) } ?? false)
         }
 
         guard let finalHost = resolvedHost else { return }
+        var axonHostID = resolvedIsAxon || !hasPlace ? appState.resolveAxonHostID(for: finalHost) : nil
+        var isOnline = appState.axonSnapshots.first { $0.host.id == axonHostID }?.online ?? true
+        if !resolvedIsAxon, !isOnline {
+            // The presets open in tmux and do not need Axon.
+            axonHostID = nil
+            isOnline = true
+        }
         let model = AgentLauncherModel(
             host: finalHost,
             sessionName: resolvedSession,
             cwd: resolvedCwd,
             isAxon: resolvedIsAxon,
+            axonHostID: axonHostID,
+            hasPlace: hasPlace,
+            isOnline: isOnline,
             userPresets: appState.config.agentPresets
         )
+        if let axonHostID, isOnline, let known = templatesByHost[axonHostID] {
+            model.setTemplates(.loaded(known))
+        }
         presentOverlay(.agentLauncher(model))
+        loadTemplates(model)
+    }
+
+    // MARK: Templates
+
+    private func loadTemplates(_ model: AgentLauncherModel, selecting id: String? = nil) {
+        guard let client = appState.axonClient, let hostID = model.axonHostID, model.isOnline else { return }
+        let load = UUID()
+        templateLoads[hostID] = load
+        Task { @MainActor [weak self] in
+            model.sessionID = await client.resolveSessionID(hostID: hostID, sessionName: model.sessionName)
+            do {
+                let templates = try await client.templates(hostID: hostID)
+                guard let self, self.templateLoads[hostID] == load else { return }
+                self.templatesByHost[hostID] = templates
+                model.setTemplates(.loaded(templates))
+                if let id { model.select(templateID: id) }
+            } catch {
+                guard let self, self.templateLoads[hostID] == load else { return }
+                self.templatesByHost[hostID] = nil
+                model.setTemplates(.failed(Self.templateMessage(for: error)))
+            }
+        }
+    }
+
+    /// Shows a change at once, then reads the list again.
+    private func changeTemplates(
+        _ launcher: AgentLauncherModel,
+        selecting id: String? = nil,
+        _ change: (inout [AgentTemplate]) -> Void
+    ) {
+        if let hostID = launcher.axonHostID, case var .loaded(templates) = launcher.templates {
+            change(&templates)
+            templatesByHost[hostID] = templates
+            launcher.setTemplates(.loaded(templates))
+            if let id { launcher.select(templateID: id) }
+            loadTemplates(launcher)
+        } else {
+            loadTemplates(launcher, selecting: id)
+        }
+    }
+
+    private static func templateMessage(for error: any Error) -> String {
+        guard case let AxonTransportError.httpStatus(code, body) = error else { return error.localizedDescription }
+        struct Reply: Decodable { let error: String }
+        let text = (try? JSONDecoder().decode(Reply.self, from: Data(body.utf8)))?.error ?? ""
+        if code == 409 { return L10n.s("这台机器上已经有同名的模板", "This host has a template with this name already") }
+        if text.contains("without templates") || (code == 404 && text.isEmpty) {
+            return L10n.s("这台机器上的 Axon 版本太旧，还没有模板", "The Axon on this host is too old for templates")
+        }
+        if text.contains("invalid working directory") {
+            return L10n.s("模板的目录在这台机器上不存在", "The directory does not exist on this host")
+        }
+        if code == 404 { return L10n.s("找不到了，可能已经被删除", "Not found, maybe deleted already") }
+        return text.isEmpty ? error.localizedDescription : text
+    }
+
+    private func isActive(_ model: AnyObject) -> Bool {
+        switch activeOverlay {
+        case let .agentLauncher(current): current === model
+        case let .templateStart(current): current === model
+        case let .templateForm(current): current === model
+        default: false
+        }
+    }
+
+    /// From a dialog about a template to the list.
+    private func returnToLauncher(_ launcher: AgentLauncherModel) {
+        window?.makeFirstResponder(nil)
+        launcher.errorMessage = nil
+        launcher.restMouse()
+        presentOverlay(.agentLauncher(launcher))
+    }
+
+    private func launch(_ entry: AgentLauncherModel.Entry, from launcher: AgentLauncherModel) {
+        guard !launcher.isSubmitting, launcher.isEnabled(entry) else { return }
+        launcher.deletingID = nil
+        switch entry {
+        case let .preset(preset):
+            executeAgentLauncher(launcher, preset: preset)
+        case let .template(template) where template.params.isEmpty:
+            startTemplate(template, params: [:], launcher: launcher, dialog: nil)
+        case let .template(template):
+            presentOverlay(.templateStart(TemplateStartModel(template: template, launcher: launcher)))
+        }
+    }
+
+    private func confirmTemplateStart(_ model: TemplateStartModel) {
+        guard let params = model.filled else {
+            model.focusFirstMissing()
+            return
+        }
+        startTemplate(model.template, params: params, launcher: model.launcher, dialog: model)
+    }
+
+    private func startTemplate(
+        _ template: AgentTemplate,
+        params: [String: String],
+        launcher: AgentLauncherModel,
+        dialog: TemplateStartModel?
+    ) {
+        guard let client = appState.axonClient, let hostID = launcher.axonHostID,
+              !launcher.isSubmitting, dialog?.isSubmitting != true
+        else { return }
+        launcher.isSubmitting = true
+        dialog?.isSubmitting = true
+        launcher.errorMessage = nil
+        dialog?.errorMessage = nil
+        let source: AnyObject = dialog ?? launcher
+        Task { @MainActor [weak self] in
+            defer {
+                launcher.isSubmitting = false
+                dialog?.isSubmitting = false
+            }
+            do {
+                var sessionID: String?
+                if template.place == nil {
+                    sessionID = await client.resolveSessionID(hostID: hostID, sessionName: launcher.sessionName)
+                }
+                let started = try await client.startTemplate(
+                    hostID: hostID,
+                    template: template,
+                    params: params,
+                    sessionID: sessionID,
+                    cwd: template.place == nil ? launcher.cwd : nil
+                )
+                guard let self else { return }
+                await self.appState.syncAxonProjectionFromClient()
+                // Not if the user has left in the meantime.
+                guard self.isActive(source) else { return }
+                self.clearOverlayState()
+                self.showCreatedItem(key: started.paneKey)
+            } catch {
+                let message = Self.templateMessage(for: error)
+                if let dialog, self?.isActive(dialog) == true {
+                    dialog.errorMessage = message
+                    dialog.requestFocus()
+                } else {
+                    launcher.errorMessage = message
+                }
+            }
+        }
+    }
+
+    private func openTemplateForm(_ template: AgentTemplate?, launcher: AgentLauncherModel) {
+        guard launcher.canEditTemplates, !launcher.isSubmitting else { return }
+        launcher.deletingID = nil
+        presentOverlay(.templateForm(TemplateFormModel(editing: template, launcher: launcher)))
+    }
+
+    private func formFieldChanged(_ model: TemplateFormModel) {
+        // Without this the last text field would go on taking the keys.
+        if model.field == .place { window?.makeFirstResponder(nil) }
+        syncOverlayFocusZone()
+    }
+
+    private func saveTemplate(_ model: TemplateFormModel) {
+        guard !model.isSubmitting, let input = model.checkedInput(),
+              let client = appState.axonClient, let hostID = model.launcher.axonHostID
+        else { return }
+        let launcher = model.launcher
+        model.isSubmitting = true
+        launcher.isSubmitting = true
+        Task { @MainActor [weak self] in
+            defer {
+                model.isSubmitting = false
+                launcher.isSubmitting = false
+            }
+            do {
+                let saved = try await client.saveTemplate(hostID: hostID, id: model.original?.id, input: input)
+                guard let self else { return }
+                self.changeTemplates(launcher, selecting: saved.id) { templates in
+                    if let index = templates.firstIndex(where: { $0.id == saved.id }) {
+                        templates[index] = saved
+                    } else {
+                        templates.append(saved)
+                    }
+                }
+                if self.isActive(model) { self.returnToLauncher(launcher) }
+            } catch {
+                let message = Self.templateMessage(for: error)
+                if self?.isActive(model) == true {
+                    model.errorMessage = message
+                    model.requestFocus()
+                } else {
+                    launcher.errorMessage = message
+                }
+            }
+        }
+    }
+
+    /// The first press asks, the second one deletes.
+    private func deleteTemplate(_ template: AgentTemplate, launcher: AgentLauncherModel, isConfirmed: Bool) {
+        guard !launcher.isSubmitting else { return }
+        guard isConfirmed || launcher.deletingID == template.id else {
+            launcher.deletingID = template.id
+            return
+        }
+        guard let client = appState.axonClient, let hostID = launcher.axonHostID else { return }
+        launcher.deletingID = nil
+        // After a click in the context menu, the mouse rests on another row.
+        launcher.restMouse()
+        launcher.isSubmitting = true
+        launcher.errorMessage = nil
+        Task { @MainActor [weak self] in
+            defer { launcher.isSubmitting = false }
+            do {
+                try await client.deleteTemplate(hostID: hostID, id: template.id)
+                self?.changeTemplates(launcher) { $0.removeAll { $0.id == template.id } }
+            } catch {
+                launcher.errorMessage = Self.templateMessage(for: error)
+                self?.loadTemplates(launcher)
+            }
+        }
     }
 
     private func makeAttentionCandidates() -> [ProjectedItem] {
@@ -1717,20 +1955,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 } else {
                     await self.appState.refreshNow()
                 }
-                if stillActive {
-                    self.revealCreatedItem(key: createdKey)
-                    if let createdItem = self.sidebarNav.selectItem(key: createdKey, appState: self.appState, persist: true)
-                        ?? self.appState.projection.allItems.first(where: { $0.key == createdKey })
-                    {
-                        self.handleSidebarCommand(.commitAndFocus(createdItem))
-                    } else {
-                        self.focusSidebar()
-                    }
-                }
+                if stillActive { self.showCreatedItem(key: createdKey) }
             } catch {
                 model?.isSubmitting = false
                 model?.errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func showCreatedItem(key: String) {
+        revealCreatedItem(key: key)
+        if let item = sidebarNav.selectItem(key: key, appState: appState, persist: true)
+            ?? appState.projection.allItems.first(where: { $0.key == key })
+        {
+            handleSidebarCommand(.commitAndFocus(item))
+        } else {
+            focusSidebar()
         }
     }
 
@@ -1927,6 +2167,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         sidebarNav.sync(with: appState.projection)
+        if AxonEndpoint.fromConfig(previous) != AxonEndpoint.fromConfig(current) {
+            templatesByHost.removeAll()
+            templateLoads.removeAll()
+        }
         if !effects.reboundHostIDs.isEmpty {
             stageViewController.refreshUI()
         }
@@ -2082,7 +2326,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             } else if model.item.state == .running {
                 model.item.state = .idle
             }
-        case .agentLauncher, .killConfirm, .textPrompt, .themePicker, .help, .imageViewer:
+        case .agentLauncher, .templateStart, .templateForm, .killConfirm, .textPrompt, .themePicker, .help, .imageViewer:
             break
         }
     }
@@ -2205,8 +2449,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 AgentLauncherView(
                     model: model,
                     palette: palette,
-                    onLaunchPreset: { [weak self] preset in
-                        self?.executeAgentLauncher(model, preset: preset)
+                    onLaunch: { [weak self] entry in
+                        self?.launch(entry, from: model)
+                    },
+                    onNewTemplate: { [weak self] in
+                        self?.openTemplateForm(nil, launcher: model)
+                    },
+                    onEditTemplate: { [weak self] template in
+                        self?.openTemplateForm(template, launcher: model)
+                    },
+                    onDeleteTemplate: { [weak self] template in
+                        self?.deleteTemplate(template, launcher: model, isConfirmed: true)
                     },
                     onOpenPresetSettings: { [weak self] in
                         self?.dismissOverlay()
@@ -2215,6 +2468,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
+                )
+            ))
+        case let .templateStart(model):
+            stageViewController.setOverlayView(AnyView(
+                TemplateStartView(
+                    model: model,
+                    palette: palette,
+                    onStart: { [weak self] in
+                        // Takes over what an input method has not finished yet.
+                        self?.window?.makeFirstResponder(nil)
+                        self?.confirmTemplateStart(model)
+                    },
+                    onBack: { [weak self] in self?.returnToLauncher(model.launcher) },
+                    onDismiss: { [weak self] in self?.dismissOverlay() }
+                )
+            ))
+        case let .templateForm(model):
+            stageViewController.setOverlayView(AnyView(
+                TemplateFormView(
+                    model: model,
+                    palette: palette,
+                    onFieldChange: { [weak self] in self?.formFieldChanged(model) },
+                    onSave: { [weak self] in
+                        // Takes over what an input method has not finished yet.
+                        self?.window?.makeFirstResponder(nil)
+                        self?.saveTemplate(model)
+                    },
+                    onBack: { [weak self] in self?.returnToLauncher(model.launcher) },
+                    onDismiss: { [weak self] in self?.dismissOverlay() }
                 )
             ))
         case let .killConfirm(model):
@@ -3371,7 +3653,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         // Overlay actions
         case .overlayDismiss:
-            dismissOverlay()
+            switch activeOverlay {
+            case let .agentLauncher(model) where model.deletingID != nil: model.deletingID = nil
+            case let .templateStart(model): returnToLauncher(model.launcher)
+            case let .templateForm(model): returnToLauncher(model.launcher)
+            default: dismissOverlay()
+            }
         case .overlayJumpActive:
             if case let .sessionHistory(model) = activeOverlay,
                let session = model.selectedSession()
@@ -3410,9 +3697,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     jumpFromDispatchGraph(key: node.id)
                 }
             case let .agentLauncher(model):
-                if let preset = model.selectedPreset() {
-                    executeAgentLauncher(model, preset: preset)
+                if model.deletingID != nil {
+                    model.deletingID = nil
+                } else if let entry = model.entry(at: model.selectedIndex) {
+                    launch(entry, from: model)
                 }
+            case let .templateStart(model):
+                confirmTemplateStart(model)
+            case let .templateForm(model):
+                saveTemplate(model)
             case let .killConfirm(model):
                 executeKillConfirm(model)
             case let .textPrompt(model):
@@ -3430,11 +3723,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     commitSearchItem(item)
                 }
             case let .agentLauncher(model):
-                if let preset = model.preset(at: index) {
-                    executeAgentLauncher(model, preset: preset)
+                if let entry = model.entry(at: index) {
+                    launch(entry, from: model)
                 }
             default:
                 break
+            }
+        case .overlayNewTemplate:
+            if case let .agentLauncher(model) = activeOverlay { openTemplateForm(nil, launcher: model) }
+        case .overlayEditTemplate:
+            if case let .agentLauncher(model) = activeOverlay, let template = model.selectedTemplate {
+                openTemplateForm(template, launcher: model)
+            }
+        case .overlayDeleteTemplate:
+            if case let .agentLauncher(model) = activeOverlay, let template = model.selectedTemplate {
+                deleteTemplate(template, launcher: model, isConfirmed: false)
+            }
+        case .overlayNextField, .overlayPreviousField:
+            let offset = action == .overlayNextField ? 1 : -1
+            if case let .templateStart(model) = activeOverlay {
+                model.moveFocus(by: offset)
+            } else if case let .templateForm(model) = activeOverlay {
+                model.moveFocus(by: offset)
+                // At once, as the next key can come before the view has changed.
+                formFieldChanged(model)
             }
         case .overlayMoveUp:
             guard let activeOverlay else { break }
@@ -3463,7 +3775,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.move(by: -3)
             case let .imageViewer(model):
                 if model.viewer?.scroll(-1) != true { model.move(by: -1) }
-            case .killConfirm, .textPrompt, .help:
+            case .killConfirm, .textPrompt, .templateStart, .templateForm, .help:
                 break
             }
         case .overlayMoveDown:
@@ -3493,12 +3805,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.move(by: 3)
             case let .imageViewer(model):
                 if model.viewer?.scroll(1) != true { model.move(by: 1) }
-            case .killConfirm, .textPrompt, .help:
+            case .killConfirm, .textPrompt, .templateStart, .templateForm, .help:
                 break
             }
         case .overlayMoveLeft:
             if case let .themePicker(model) = activeOverlay {
                 model.moveLeft()
+            } else if case let .templateForm(model) = activeOverlay {
+                model.movePlace(by: -1)
             } else if case let .dispatchGraph(model) = activeOverlay {
                 model.moveSelection(dx: -1, dy: 0)
             } else if case let .imageViewer(model) = activeOverlay {
@@ -3507,6 +3821,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .overlayMoveRight:
             if case let .themePicker(model) = activeOverlay {
                 model.moveRight()
+            } else if case let .templateForm(model) = activeOverlay {
+                model.movePlace(by: 1)
             } else if case let .dispatchGraph(model) = activeOverlay {
                 model.moveSelection(dx: 1, dy: 0)
             } else if case let .imageViewer(model) = activeOverlay {

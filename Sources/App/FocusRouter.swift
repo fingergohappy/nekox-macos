@@ -11,6 +11,10 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case attentionQueue
     case dispatchGraph
     case agentLauncher
+    case templateStart
+    case templateForm
+    /// The form, with the focus on the place instead of a text field.
+    case templateFormPlace
     case renameAgent
     case renameWindow
     case killConfirm
@@ -26,9 +30,9 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
 
     public var isTextInput: Bool {
         switch self {
-        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
             true
-        case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .imageViewer, .workerSteps, .themePicker:
+        case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .imageViewer, .workerSteps, .themePicker, .templateFormPlace:
             false
         }
     }
@@ -148,6 +152,11 @@ public enum FocusAction: Equatable, Sendable {
     case overlayHiddenAddRule(HiddenRuleKind)
     case overlayHiddenClearAll
     case overlaySelectIndex(Int)
+    case overlayNewTemplate
+    case overlayEditTemplate
+    case overlayDeleteTemplate
+    case overlayNextField
+    case overlayPreviousField
     case overlayPullSplit
     case overlayRefresh
     case overlayCopyImage
@@ -458,6 +467,9 @@ public final class FocusRouter {
             if snapshot.hasMarkedText {
                 return nil
             }
+            if kind == .templateStart || kind == .templateForm, let action = fieldAction(keyCode: keyCode, mods: mods) {
+                return action
+            }
             if mods.isEmpty {
                 switch keyCode {
                 case kVK_Escape:
@@ -527,7 +539,22 @@ public final class FocusRouter {
                 }
                 if lowerChar == "j" { return .overlayMoveDown }
                 if lowerChar == "k" { return .overlayMoveUp }
+                guard kind == .agentLauncher else { return nil }
+                if keyCode == kVK_ANSI_N || lowerChar == "n" { return .overlayNewTemplate }
+                if keyCode == kVK_ANSI_E || lowerChar == "e" { return .overlayEditTemplate }
+                if keyCode == kVK_ANSI_D || lowerChar == "d" { return .overlayDeleteTemplate }
                 return nil
+            }
+
+        case .templateFormPlace:
+            if let action = fieldAction(keyCode: keyCode, mods: mods) { return action }
+            guard mods.isEmpty else { return nil }
+            switch keyCode {
+            case kVK_LeftArrow, kVK_ANSI_H: return .overlayMoveLeft
+            case kVK_RightArrow, kVK_ANSI_L: return .overlayMoveRight
+            case kVK_Return, kVK_ANSI_KeypadEnter: return .overlayConfirm
+            case kVK_Escape: return .overlayDismiss
+            default: return nil
             }
 
         case .killConfirm:
@@ -679,8 +706,19 @@ public final class FocusRouter {
                 }
             }
 
-        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
             return nil
+        }
+    }
+
+    /// Tab and the vertical arrows go through the fields of a form.
+    private nonisolated static func fieldAction(keyCode: Int, mods: NSEvent.ModifierFlags) -> FocusAction? {
+        switch keyCode {
+        case kVK_Tab where mods.isEmpty: .overlayNextField
+        case kVK_Tab where mods == [.shift]: .overlayPreviousField
+        case kVK_DownArrow where mods.isEmpty: .overlayNextField
+        case kVK_UpArrow where mods.isEmpty: .overlayPreviousField
+        default: nil
         }
     }
 

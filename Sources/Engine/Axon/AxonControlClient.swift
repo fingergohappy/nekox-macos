@@ -430,6 +430,66 @@ public actor AxonControlClient {
         return spawned
     }
 
+    // MARK: Templates, kept by the host that runs them
+
+    private static func templatesPath(_ hostID: String, _ id: String? = nil) -> String {
+        let base = "/v1/machines/\(escapePathSegment(hostID))/templates"
+        return id.map { "\(base)/\(escapePathSegment($0))" } ?? base
+    }
+
+    public func templates(hostID: String) async throws -> [AgentTemplate] {
+        struct Reply: Decodable { let templates: [AgentTemplate] }
+        return try await getJSON(Reply.self, pathAndQuery: Self.templatesPath(hostID)).templates
+    }
+
+    /// Creates a template, or replaces the one with this ID.
+    public func saveTemplate(hostID: String, id: String?, input: AgentTemplateInput) async throws -> AgentTemplate {
+        let data = try await sendJSON(
+            method: id == nil ? "POST" : "PUT",
+            pathAndQuery: Self.templatesPath(hostID, id),
+            body: input
+        )
+        return try JSONDecoder().decode(AgentTemplate.self, from: data)
+    }
+
+    public func deleteTemplate(hostID: String, id: String) async throws {
+        _ = try await request(method: "DELETE", pathAndQuery: Self.templatesPath(hostID, id))
+    }
+
+    /// Opens a template in a new window. Without a place of its own, it needs a session and a directory.
+    public func startTemplate(
+        hostID: String,
+        template: AgentTemplate,
+        params: [String: String],
+        sessionID: String?,
+        cwd: String?
+    ) async throws -> AxonSpawnedPaneResponse {
+        struct Body: Encodable {
+            let params: [String: String]
+            let sessionId: String?
+            let cwd: String?
+        }
+        struct Name: Decodable { let windowName: String? }
+        let data = try await sendJSON(
+            method: "POST",
+            pathAndQuery: Self.templatesPath(hostID, template.id) + "/start",
+            body: Body(params: params, sessionId: sessionID, cwd: cwd)
+        )
+        let spawned = try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+        let sessionID = spawned.sessionId ?? sessionID ?? template.place?.sessionId
+        let isKnown = projector.sessionsByKey.values.contains { $0.hostId == hostID && $0.sessionId == sessionID }
+        projector.insertSpawnedWindowLocal(
+            hostID: hostID,
+            sessionID: sessionID,
+            sessionName: isKnown ? nil : template.place?.sessionName,
+            windowName: (try? JSONDecoder().decode(Name.self, from: data))?.windowName ?? template.name,
+            cwd: cwd ?? template.place?.cwd,
+            spawned: spawned
+        )
+        emitProjection()
+        return spawned
+    }
+
     public func renameSession(hostID: String, sessionID: String, newName: String) async throws {
         let h = Self.escapePathSegment(hostID)
         let s = Self.escapePathSegment(sessionID)

@@ -156,6 +156,32 @@ public struct OverlayKeycap: View {
     }
 }
 
+private extension NSTextField {
+    var hasFocus: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        return responder === self || responder === currentEditor()
+    }
+}
+
+/// Says that a click has given it the focus.
+private final class FocusReportingTextField: NSTextField {
+    var onFocus: (() -> Void)?
+    /// Whoever gives it the focus by code knows about it, and may be one field further already.
+    var isFocusedByCode = false
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted, !isFocusedByCode, onFocus != nil {
+            DispatchQueue.main.async { [weak self] in
+                // The focus can have gone on to the next field by now.
+                guard let self, self.hasFocus else { return }
+                self.onFocus?()
+            }
+        }
+        return accepted
+    }
+}
+
 /// AppKit-backed single-line text field with reliable auto-focus and safe Chinese IME marked-text handling.
 public struct OverlayTextField: NSViewRepresentable {
     @Binding public var text: String
@@ -164,6 +190,9 @@ public struct OverlayTextField: NSViewRepresentable {
     public var font: NSFont = .systemFont(ofSize: 15, weight: .medium)
     public var selectAllOnAppear: Bool = false
     public var focusTrigger: Int = 0
+    /// With several fields, the one that has the focus. Without it, the field takes the focus as it appears.
+    public var isFocused: Bool?
+    public var onFocus: (() -> Void)?
     public var onTextChange: ((String) -> Void)?
 
     public init(
@@ -173,6 +202,8 @@ public struct OverlayTextField: NSViewRepresentable {
         font: NSFont = .systemFont(ofSize: 15, weight: .medium),
         selectAllOnAppear: Bool = false,
         focusTrigger: Int = 0,
+        isFocused: Bool? = nil,
+        onFocus: (() -> Void)? = nil,
         onTextChange: ((String) -> Void)? = nil
     ) {
         self._text = text
@@ -181,6 +212,8 @@ public struct OverlayTextField: NSViewRepresentable {
         self.font = font
         self.selectAllOnAppear = selectAllOnAppear
         self.focusTrigger = focusTrigger
+        self.isFocused = isFocused
+        self.onFocus = onFocus
         self.onTextChange = onTextChange
     }
 
@@ -189,7 +222,8 @@ public struct OverlayTextField: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField(string: text)
+        let field = FocusReportingTextField(string: text)
+        field.onFocus = { [weak coordinator = context.coordinator] in coordinator?.parent.onFocus?() }
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -207,12 +241,18 @@ public struct OverlayTextField: NSViewRepresentable {
         field.cell?.wraps = false
         field.delegate = context.coordinator
 
-        scheduleFocus(on: field, coordinator: context.coordinator, selectAll: selectAllOnAppear)
+        if isFocused != false {
+            scheduleFocus(on: field, coordinator: context.coordinator, selectAll: selectAllOnAppear)
+        }
         return field
     }
 
     public func updateNSView(_ nsView: NSTextField, context: Context) {
+        let gainsFocus = isFocused == true && context.coordinator.parent.isFocused == false
         context.coordinator.parent = self
+        if gainsFocus {
+            scheduleFocus(on: nsView, coordinator: context.coordinator, selectAll: false)
+        }
 
         let editor = nsView.currentEditor() as? NSTextView
         let hasMarkedText = editor?.hasMarkedText() ?? false
@@ -238,8 +278,11 @@ public struct OverlayTextField: NSViewRepresentable {
 
     private func scheduleFocus(on field: NSTextField, coordinator: Coordinator, selectAll: Bool) {
         DispatchQueue.main.async { [weak field, weak coordinator] in
-            guard let field, let window = field.window else { return }
-            if window.firstResponder !== field && window.firstResponder !== field.currentEditor() {
+            guard let field, let window = field.window, coordinator?.parent.isFocused != false else { return }
+            let reporting = field as? FocusReportingTextField
+            reporting?.isFocusedByCode = true
+            defer { reporting?.isFocusedByCode = false }
+            if !field.hasFocus {
                 window.makeFirstResponder(field)
             }
             if selectAll && !(coordinator?.didInitialSelect ?? false) {
