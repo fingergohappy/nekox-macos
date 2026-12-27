@@ -659,6 +659,7 @@ struct AxonTimelineItem: Decodable {
 
         var date: Date { (try? Date(createdAt, strategy: .iso8601)) ?? .distantPast }
     }
+    let id: String?
     let origin: String?
     let attachments: [Attachment]?
 

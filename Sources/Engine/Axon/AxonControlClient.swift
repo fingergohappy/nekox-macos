@@ -97,6 +97,8 @@ public struct AxonAttachmentFile: Sendable, Equatable {
 public actor AxonControlClient {
     public let endpoint: AxonEndpoint
     private let urlSession: URLSession
+    private let hasOwnSession: Bool
+    private var patientSessions: [TimeInterval: URLSession] = [:]
     private var projector = AxonTopologyProjector()
     private var streamTask: Task<Void, Never>?
     private var projectionCoalesceTask: Task<Void, Never>?
@@ -117,13 +119,28 @@ public actor AxonControlClient {
         self.endpoint = endpoint
         if let session {
             self.urlSession = session
+            hasOwnSession = false
         } else {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 10
-            cfg.timeoutIntervalForResource = 15
-            cfg.connectionProxyDictionary = [:]
-            self.urlSession = URLSession(configuration: cfg)
+            self.urlSession = URLSession(configuration: Self.configuration(request: 10, resource: 15))
+            hasOwnSession = true
         }
+    }
+
+    private static func configuration(request: TimeInterval, resource: TimeInterval) -> URLSessionConfiguration {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = request
+        cfg.timeoutIntervalForResource = resource
+        cfg.connectionProxyDictionary = [:]
+        return cfg
+    }
+
+    /// The limit for a whole request belongs to the session, so one that may take longer needs a session of its own.
+    func session(for timeoutSeconds: TimeInterval) -> URLSession {
+        guard hasOwnSession, timeoutSeconds > Self.defaultRequestTimeoutSeconds else { return urlSession }
+        if let known = patientSessions[timeoutSeconds] { return known }
+        let session = URLSession(configuration: Self.configuration(request: timeoutSeconds, resource: timeoutSeconds))
+        patientSessions[timeoutSeconds] = session
+        return session
     }
 
     // MARK: - Path Escaping
@@ -184,6 +201,8 @@ public actor AxonControlClient {
 
     // MARK: - HTTP Transport Dispatch
 
+    /// Longer than Axon waits for another host.
+    static let promptTimeoutSeconds: TimeInterval = 30
     public static let pollingTimeoutSeconds: TimeInterval = 5.0
     public static let defaultRequestTimeoutSeconds: TimeInterval = 25.0
 
@@ -239,7 +258,7 @@ public actor AxonControlClient {
                 req.setValue(contentType, forHTTPHeaderField: "Content-Type")
                 req.httpBody = body
             }
-            let (data, response) = try await urlSession.data(for: req)
+            let (data, response) = try await session(for: timeoutSeconds).data(for: req)
             guard let http = response as? HTTPURLResponse else {
                 throw AxonTransportError.invalidHTTPResponse("missing HTTPURLResponse")
             }
@@ -312,6 +331,30 @@ public actor AxonControlClient {
         return (items.flatMap(\.sentImages), items.flatMap(\.sentDocuments))
     }
 
+    /// The conversation in each pane.
+    public func agentSessions() async throws -> [String: String] {
+        try await refreshAgentSessions()
+        return agentSessionsByPaneKey
+    }
+
+    /// All documents that were sent in this conversation, or nil if it is too long to go through.
+    public func sentDocuments(sessionID: String) async throws -> [SentDocument]? {
+        struct Reply: Decodable { let items: [AxonTimelineItem]; let hasMore: Bool? }
+        var found: [SentDocument] = []
+        var before = ""
+        for _ in 0 ..< 10 {
+            let path = "/v1/sessions/\(Self.escapePathSegment(sessionID))/timeline?limit=1000" + (before.isEmpty ? "" : "&before=\(Self.escapeQueryValue(before))")
+            let reply = try await getJSON(Reply.self, pathAndQuery: path)
+            found += reply.items.flatMap(\.sentDocuments)
+            // An empty page after "more" is what Axon gives for a place it does not know any more.
+            guard let first = reply.items.first else { return before.isEmpty ? found : nil }
+            guard reply.hasMore == true else { return found }
+            guard let id = first.id else { return nil }
+            before = id
+        }
+        return nil
+    }
+
     /// The conversation of the agent that runs in this pane now.
     public func runningSession(paneKey: String) async throws -> String? {
         try await refreshAgentSessions()
@@ -331,7 +374,7 @@ public actor AxonControlClient {
                 method: "POST",
                 pathAndQuery: "/v1/sessions/\(Self.escapePathSegment(sessionID))/prompt",
                 body: Body(text: text, delivery: "auto", origin: "iphone", messageId: messageID),
-                timeoutSeconds: 30
+                timeoutSeconds: Self.promptTimeoutSeconds
             )
             return (try? JSONDecoder().decode(Reply.self, from: data))?.deliveryApplied != "queued"
         } catch {
@@ -339,11 +382,12 @@ public actor AxonControlClient {
         }
     }
 
-    /// Only an answer that says no is a no. Behind any other the message can have arrived.
+    /// Only an answer that Axon gives before it takes the message is a no. Behind any other it can have arrived: 409 also comes
+    /// after the delivery, when the agent has moved on meanwhile.
     static func promptError(_ error: any Error) -> DocumentNotesError {
         let message = extractServerErrorMessage(from: error)
         switch error {
-        case let AxonTransportError.httpStatus(code, _) where (400 ..< 500).contains(code) && code != 408: return .refused(message)
+        case let AxonTransportError.httpStatus(code, _) where [400, 401, 403, 404, 413].contains(code): return .refused(message)
         case AxonTransportError.connectFailed, AxonTransportError.invalidSocketPath, AxonTransportError.invalidURL: return .refused(message)
         case let error as URLError where [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet].contains(error.code): return .refused(message)
         default: return .unclear(message)

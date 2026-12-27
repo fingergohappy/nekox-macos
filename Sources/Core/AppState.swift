@@ -367,6 +367,15 @@ public final class AppState {
         if axonClient === client { paneDocuments.add(documents, to: key) }
     }
 
+    /// Finds out in the background what the agents in these panes have sent.
+    public func askForDocuments(of paneKeys: Set<String>) {
+        guard let client = axonClient else { return }
+        paneDocuments.ask(paneKeys, prepare: { try await client.agentSessions() }, load: { sessions, key in
+            guard let session = sessions[key] else { return [] }
+            return try await client.sentDocuments(sessionID: session)
+        })
+    }
+
     private func connectImages(_ client: AxonControlClient) async {
         guard axonClient === client else { return }
         paneDocuments.reset()
@@ -390,11 +399,11 @@ public final class AppState {
             Task { @MainActor [weak self, weak client] in
                 guard let self, let client, self.axonClient === client else { return }
                 self.paneImages.handle(event)
-                if case let .sentDocuments(sessionID, documents) = event, let key = try? await client.paneKey(ofAgentSession: sessionID),
-                   self.axonClient === client
-                {
-                    self.paneDocuments.add(documents, to: key)
-                }
+                if case .connected = event { self.paneDocuments.forgetAsked() }
+                guard case let .sentDocuments(sessionID, documents) = event else { return }
+                let key = try? await client.paneKey(ofAgentSession: sessionID)
+                guard self.axonClient === client else { return }
+                if let key { self.paneDocuments.add(documents, to: key) } else { self.paneDocuments.forgetAsked() }
             }
         }
     }

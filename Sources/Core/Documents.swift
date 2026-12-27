@@ -131,6 +131,12 @@ public final class PaneDocumentsModel {
     private var unseen: Set<String> = []
     @ObservationIgnored public var onChange: (() -> Void)?
     @ObservationIgnored private var startedAt: Date
+    /// The panes of which everything is here that their agents have sent.
+    public private(set) var asked: Set<String> = []
+    @ObservationIgnored private var asking: Set<String> = []
+    /// When to ask those again that gave no answer.
+    @ObservationIgnored private var nextTry: [String: Date] = [:]
+    @ObservationIgnored private var generation = 0
 
     public init(startedAt: Date = .now) {
         self.startedAt = startedAt
@@ -148,7 +154,49 @@ public final class PaneDocumentsModel {
         byPane = [:]
         unseen = []
         startedAt = .now
+        forgetAsked()
         onChange?()
+    }
+
+    /// Something can have been sent that this has not heard of.
+    public func forgetAsked() {
+        generation += 1
+        asked = []
+        asking = []
+        nextTry = [:]
+    }
+
+    /// Asks each of these panes once, one after the other. `prepare` is for all of them. `load` returns nil if it cannot get to
+    /// the beginning.
+    public func ask<Context: Sendable>(
+        _ keys: Set<String>, prepare: @escaping @Sendable () async throws -> Context, load: @escaping @Sendable (Context, String) async throws -> [SentDocument]?
+    ) {
+        let keys = keys.subtracting(asked).subtracting(asking).filter { nextTry[$0].map { $0 < .now } ?? true }
+        guard !keys.isEmpty else { return }
+        asking.formUnion(keys)
+        Task { [generation] in
+            var context: Context?
+            for key in keys.sorted() {
+                let result: Result<[SentDocument]?, any Error>
+                do {
+                    let known: Context
+                    if let context { known = context } else { known = try await prepare() }
+                    context = known
+                    result = try await .success(load(known, key))
+                } catch {
+                    result = .failure(error)
+                }
+                guard generation == self.generation else { return }
+                asking.remove(key)
+                switch result {
+                case let .success(documents?):
+                    add(documents, to: key)
+                    asked.insert(key)
+                case .success: nextTry[key] = .distantFuture
+                case .failure: nextTry[key] = .now + 30
+                }
+            }
+        }
     }
 
     public func add(_ documents: [SentDocument], to key: String) {
