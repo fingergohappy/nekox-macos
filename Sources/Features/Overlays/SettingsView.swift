@@ -333,6 +333,7 @@ public struct SettingsView: View {
     public let onReloadConfig: () -> Void
     public let onFetchNotificationStatus: () async -> NotificationAuthorizationSummary
     public let onSendTestNotification: () async -> (Bool, NotificationAuthorizationSummary)
+    public let onOpenHelp: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var captureMonitor = ShortcutCaptureMonitor()
@@ -355,7 +356,8 @@ public struct SettingsView: View {
         onRevealConfigFile: @escaping () -> Void = {},
         onReloadConfig: @escaping () -> Void = {},
         onFetchNotificationStatus: @escaping () async -> NotificationAuthorizationSummary = { .unavailable },
-        onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) }
+        onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) },
+        onOpenHelp: @escaping () -> Void = {}
     ) {
         self.model = model
         self.onSelectTheme = onSelectTheme
@@ -365,6 +367,7 @@ public struct SettingsView: View {
         self.onReloadConfig = onReloadConfig
         self.onFetchNotificationStatus = onFetchNotificationStatus
         self.onSendTestNotification = onSendTestNotification
+        self.onOpenHelp = onOpenHelp
     }
 
     public var body: some View {
@@ -1628,28 +1631,14 @@ public struct SettingsView: View {
             }
         }
 
-        Section(L10n.s("侧边栏", "Sidebar")) {
-            shortcutReferenceRow(L10n.s("上下移动", "Move Up / Down"), "j / k  ·  ↑ / ↓")
-            shortcutReferenceRow(L10n.s("打开 / 进入终端", "Open / Go to Terminal"), "↵ / l")
-            shortcutReferenceRow(
-                L10n.s("搜索 / 置顶 / 持久化 / 复制 ID / 关闭 Pane", "Search / Pin / Persist / Copy ID / Close Pane"),
-                "/  ·  p  ·  P  ·  y  ·  K"
-            )
-            shortcutReferenceRow(L10n.s("按主机 / 按状态", "By Host / By Status"), "o")
-            shortcutReferenceRow(L10n.s("切换主机", "Next Host"), "f")
-            shortcutReferenceRow(
-                L10n.s("全部 / 待办 / 工作中 / 普通终端", "All / To Do / Working / Plain Shells"),
-                "a  ·  b  ·  w  ·  s"
-            )
-            shortcutReferenceRow(L10n.s("快捷键帮助", "Keyboard Shortcuts"), "?")
-        }
-    }
-
-    private func shortcutReferenceRow(_ title: String, _ keys: String) -> some View {
-        LabeledContent(title) {
-            Text(keys)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(chrome.textSecondary.swiftUIColor)
+        Section {
+            LabeledContent(L10n.s("全部快捷键", "All Shortcuts")) {
+                Button(L10n.s("打开", "Open")) {
+                    stopRecording()
+                    onOpenHelp()
+                }
+                .buttonStyle(.bordered)
+            }
         }
     }
 
@@ -2139,7 +2128,8 @@ public final class SettingsWindowController: NSWindowController {
         onRevealConfigFile: @escaping () -> Void,
         onReloadConfig: @escaping () -> Void = {},
         onFetchNotificationStatus: @escaping () async -> NotificationAuthorizationSummary = { .unavailable },
-        onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) }
+        onSendTestNotification: @escaping () async -> (Bool, NotificationAuthorizationSummary) = { (false, .unavailable) },
+        onOpenHelp: @escaping () -> Void = {}
     ) {
         let initialSize = NSSize(width: 740, height: 540)
         let window = NSWindow(
@@ -2166,7 +2156,8 @@ public final class SettingsWindowController: NSWindowController {
             onRevealConfigFile: onRevealConfigFile,
             onReloadConfig: onReloadConfig,
             onFetchNotificationStatus: onFetchNotificationStatus,
-            onSendTestNotification: onSendTestNotification
+            onSendTestNotification: onSendTestNotification,
+            onOpenHelp: onOpenHelp
         )
         let hosting = NSHostingView(rootView: rootView)
         hosting.wantsLayer = true

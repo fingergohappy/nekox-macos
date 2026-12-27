@@ -2217,6 +2217,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     )
                     self.stageViewController.showNotificationToast(result.event)
                     return (result.systemDelivered, result.status)
+                },
+                onOpenHelp: { [weak self] in
+                    guard let self else { return }
+                    self.bringToFront()
+                    self.clearOverlayState()
+                    self.presentOverlay(.help)
                 }
             )
             self.settingsViewModel = model
