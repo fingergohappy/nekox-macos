@@ -1,9 +1,9 @@
 import AppKit
 import GhosttyTerminal
 
-/// What the slots do about links. All of them show and open links the same way.
+/// What the slots do about links and new terminals. All of them do it the same way.
 @MainActor
-public protocol TerminalLinkDelegate: TerminalSurfaceOpenURLDelegate, TerminalSurfaceHoverLinkDelegate {
+public protocol TerminalLinkDelegate: TerminalSurfaceOpenURLDelegate, TerminalSurfaceHoverLinkDelegate, TerminalSurfaceLifecycleDelegate {
     var terminalView: TerminalView { get }
     var onHoverLinkChange: ((String?) -> Void)? { get }
     /// What a ⌘-click on the link does, or nil if it is not for Nekox to open.
@@ -22,6 +22,9 @@ public extension TerminalLinkDelegate {
     func terminalDidUpdateHoverLink(_ url: String?) {
         if let view = terminalView as? LinkTerminalView { view.show(url) } else { onHoverLinkChange?(url) }
     }
+
+    func terminalDidAttachSurface(_: TerminalSurface) { (terminalView as? LinkTerminalView)?.output?.terminalIsNew() }
+    func terminalDidDetachSurface() {}
 }
 
 /// A terminal in which ⌘ shows and opens links, also while a program has the mouse.

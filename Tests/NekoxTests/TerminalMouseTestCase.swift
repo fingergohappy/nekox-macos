@@ -135,9 +135,10 @@ class TerminalMouseTestCase: XCTestCase {
         XCTFail("timed out: \(what)")
     }
 
-    func show(_ view: NSView) -> Window {
+    func show(_ view: NSView, isInFront: Bool = true) -> Window {
         let window = Window(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.isInFront = isInFront
         window.contentView = view
         window.orderFront(nil)
         addTeardownBlock { @MainActor in
