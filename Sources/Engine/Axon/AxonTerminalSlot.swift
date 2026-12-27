@@ -202,7 +202,6 @@ private final class AxonOutboundSender: @unchecked Sendable {
 
 @MainActor
 private final class AxonInteractiveTerminalView: LinkTerminalView {
-    var onMouseUp: (() -> Void)?
     /// Returns true when it took files or an image from the pasteboard.
     var onPasteboard: ((NSPasteboard, _ isDrop: Bool) -> Bool)?
     /// Agents bind Ctrl+V to "paste image", which reads the clipboard of the remote host.
@@ -230,22 +229,6 @@ private final class AxonInteractiveTerminalView: LinkTerminalView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         if onPasteboard?(sender.draggingPasteboard, true) == true { return true }
         return super.performDragOperation(sender)
-    }
-
-    /// A ⌘-click, at a point from the top left.
-    var onCommandClick: ((NSPoint) -> Void)?
-
-    override func mouseUp(with event: NSEvent) {
-        super.mouseUp(with: event)
-        onMouseUp?()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        super.mouseDown(with: event)
-        if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
-            let point = convert(event.locationInWindow, from: nil)
-            onCommandClick?(NSPoint(x: point.x, y: isFlipped ? point.y : bounds.height - point.y))
-        }
     }
 }
 
@@ -416,7 +399,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         interactiveTerminalView.onMouseUp = { [weak self] in
             self?.reclaimViewportSizeIfNeeded()
         }
-        interactiveTerminalView.onCommandClick = { [weak self] in self?.openDocument(at: $0) }
         interactiveTerminalView.onPasteboard = { [weak self] pasteboard, isDrop in
             self?.uploadFiles(from: pasteboard, isDrop: isDrop) ?? false
         }
@@ -1505,12 +1487,13 @@ extension AxonTerminalSlot:
     }
 
     /// For a plain name such as "README.md". What the terminal takes for a link comes through `linkAction(for:)`.
-    private func openDocument(at point: NSPoint) {
-        guard interactiveTerminalView.hoverLink == nil, let onOpenDocument, let metrics = lastCellMetrics, let text = memorySession?.readViewportText() else { return }
+    public func linkAction(at point: NSPoint) -> (() -> Void)? {
+        guard let onOpenDocument, let metrics = lastCellMetrics, let text = memorySession?.readViewportText() else { return nil }
         let column = Int(((point.x - CGFloat(ThemePresets.terminalPaddingX)) / metrics.cellWidthPt).rounded(.down))
         let row = Int(((point.y - CGFloat(ThemePresets.terminalPaddingY)) / metrics.cellHeightPt).rounded(.down))
         let rows = CopyScreenParser.rows(ansi: text, columns: (serverViewportSize ?? lastViewportSize).columns)
-        if let path = DocumentPath.markdown(in: rows, row: row, column: column) { onOpenDocument(path) }
+        guard let path = DocumentPath.markdown(in: rows, row: row, column: column) else { return nil }
+        return { onOpenDocument(path) }
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {

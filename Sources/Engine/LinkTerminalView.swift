@@ -8,16 +8,19 @@ public protocol TerminalLinkDelegate: TerminalSurfaceOpenURLDelegate, TerminalSu
     var onHoverLinkChange: ((String?) -> Void)? { get }
     /// What a ⌘-click on the link does, or nil if it is not for Nekox to open.
     func linkAction(for link: String) -> (() -> Void)?
+    /// The same for a place where Ghostty finds no link, from the top left.
+    func linkAction(at point: NSPoint) -> (() -> Void)?
 }
 
 public extension TerminalLinkDelegate {
+    func linkAction(at _: NSPoint) -> (() -> Void)? { nil }
+
     func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
         linkAction(for: url)?()
     }
 
     func terminalDidUpdateHoverLink(_ url: String?) {
-        (terminalView as? LinkTerminalView)?.hoverLink = url
-        onHoverLinkChange?(url)
+        if let view = terminalView as? LinkTerminalView { view.show(url) } else { onHoverLinkChange?(url) }
     }
 }
 
@@ -27,17 +30,35 @@ public extension TerminalLinkDelegate {
 /// it is told so. The click itself stays here: the program does not get it, and it does not change the selection.
 @MainActor
 class LinkTerminalView: TerminalView {
-    /// The link shown under the mouse.
-    fileprivate(set) var hoverLink: String? {
-        didSet { if (oldValue == nil) != (hoverLink == nil) { window?.invalidateCursorRects(for: self) } }
+    private enum Press {
+        /// Stays here. Nil if there is nothing to open any more.
+        case link(from: NSPoint, open: (() -> Void)?)
+        /// Ghostty has it, so it also has to get the end of it.
+        case terminal(at: NSPoint, NSEvent.ModifierFlags, selects: Bool)
     }
 
+    /// Tests have no real mouse.
+    static var pressedMouseButtons: () -> Int = { NSEvent.pressedMouseButtons }
+    static var mouseLocation: (NSWindow) -> NSPoint = { $0.mouseLocationOutsideOfEventStream }
+
+    /// The link shown under the mouse.
+    private(set) var hoverLink: String?
+    /// While Ghostty looks again it says "none" first, and nobody has to see that.
+    private var isLooking = false
+    private var found: String?
+    /// Whether Ghostty believes that Shift is held.
+    private var hasLentShift = false
+    private var press: Press?
+    /// Comes after every press, also after one whose end went elsewhere.
+    var onMouseUp: (() -> Void)?
+
     /// Whether the left button went down here and is not up yet.
-    private(set) var isMouseDown = false
-    /// Where the mouse is, in the window. Nil if it is elsewhere.
-    private var mouse: NSPoint?
-    /// The click on a link that is going on.
-    private var click: (start: NSPoint, open: (() -> Void)?)?
+    var isMouseDown: Bool { press != nil && Self.pressedMouseButtons() & 1 != 0 }
+
+    /// Whether the user is selecting text.
+    var isSelecting: Bool {
+        if case .terminal(_, _, selects: true) = press { isMouseDown } else { false }
+    }
 
     private static func isCommandAlone(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
@@ -48,72 +69,172 @@ class LinkTerminalView: TerminalView {
         if hoverLink != nil { addCursorRect(bounds, cursor: .pointingHand) }
     }
 
-    private func move(to point: NSPoint, _ flags: NSEvent.ModifierFlags) {
-        guard let window, let event = NSEvent.mouseEvent(
-            with: .mouseMoved, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
-        ) else { return }
-        super.mouseMoved(with: event)
+    fileprivate func show(_ link: String?) {
+        if isLooking {
+            found = link
+            return
+        }
+        guard link != hoverLink else { return }
+        hoverLink = link
+        window?.invalidateCursorRects(for: self)
+        (delegate as? any TerminalLinkDelegate)?.onHoverLinkChange?(link)
+    }
+
+    // MARK: Looking for links
+
+    private func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint, _ flags: NSEvent.ModifierFlags) -> NSEvent? {
+        window.flatMap {
+            NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: $0.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+            )
+        }
     }
 
     /// Ghostty does not look again as long as the mouse stays where it is, so it leaves and comes back.
-    private func look(at point: NSPoint, _ flags: NSEvent.ModifierFlags) {
-        sendMousePos(x: -1, y: -1, modifiers: TerminalInputModifiers(from: flags))
-        move(to: point, flags)
+    private func look(at point: NSPoint, _ flags: NSEvent.ModifierFlags, lendsShift: Bool = true) {
+        isLooking = true
+        found = nil
+        let isLent = lendsShift && isMouseCaptured && flags.intersection([.command, .shift, .option, .control]) == .command
+        // The program hears of the move first, as it is. After that Ghostty has nothing new to tell it.
+        for flags in isLent ? [flags, flags.union(.shift)] : [flags] {
+            sendMousePos(x: -1, y: -1, modifiers: TerminalInputModifiers(from: flags))
+            if let event = mouseEvent(.mouseMoved, at: point, flags) { super.mouseMoved(with: event) }
+        }
+        hasLentShift = isLent
+        isLooking = false
+        show(found)
+    }
+
+    /// What comes next is for the program, and it does not know of the Shift. Ghostty also does not take back a link by itself then.
+    /// Returns whether there was anything to take back.
+    @discardableResult
+    private func takeShiftBack(for event: NSEvent) -> Bool {
+        guard hasLentShift || (hoverLink != nil && isMouseCaptured) else { return false }
+        look(at: event.locationInWindow, event.modifierFlags, lendsShift: false)
+        return true
     }
 
     override func mouseMoved(with event: NSEvent) {
-        mouse = event.locationInWindow
         // Drags come through here too, and those are for the program.
-        guard event.type == .mouseMoved, isMouseCaptured else { return super.mouseMoved(with: event) }
-        if Self.isCommandAlone(event) {
-            move(to: event.locationInWindow, event.modifierFlags.union(.shift))
-        } else if hoverLink != nil {
-            // ⌘ went up while the keyboard was elsewhere. Ghostty does not take the link back by itself.
+        guard event.type == .mouseMoved else { return super.mouseMoved(with: event) }
+        // The button is up, and nobody said so.
+        if press != nil, !isMouseDown { endPress() }
+        if isMouseCaptured, Self.isCommandAlone(event) {
             look(at: event.locationInWindow, event.modifierFlags)
-        } else {
+        } else if !takeShiftBack(for: event) {
             super.mouseMoved(with: event)
         }
     }
 
-    override func mouseExited(with event: NSEvent) {
-        mouse = nil
-        super.mouseExited(with: event)
-    }
-
     override func flagsChanged(with event: NSEvent) {
         super.flagsChanged(with: event)
-        guard let mouse, Self.isCommandAlone(event), isMouseCaptured, !isMouseDown else { return }
-        look(at: mouse, event.modifierFlags.union(.shift))
+        // Ghostty has the keys as they are now.
+        hasLentShift = false
+        guard let window, Self.isCommandAlone(event), isMouseCaptured, !isMouseDown else { return }
+        let point = Self.mouseLocation(window)
+        // The list, another pane or a card can be there by now.
+        guard let hit = window.contentView?.superview?.hitTest(point), hit.isDescendant(of: self) else { return }
+        look(at: point, event.modifierFlags)
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        takeShiftBack(for: event)
+        super.scrollWheel(with: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        takeShiftBack(for: event)
+        super.rightMouseDown(with: event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        takeShiftBack(for: event)
+        super.otherMouseDown(with: event)
+    }
+
+    // MARK: Clicks
+
     override func mouseDown(with event: NSEvent) {
-        isMouseDown = true
-        click = nil
-        mouse = event.locationInWindow
+        endPress()
+        let point = event.locationInWindow
         if Self.isCommandAlone(event) {
-            let isCaptured = isMouseCaptured
-            look(at: event.locationInWindow, isCaptured ? event.modifierFlags.union(.shift) : event.modifierFlags)
-            if let hoverLink, let open = (delegate as? any TerminalLinkDelegate)?.linkAction(for: hoverLink) {
+            look(at: point, event.modifierFlags)
+            let place = convert(point, from: nil)
+            let slot = delegate as? any TerminalLinkDelegate
+            let open = if let hoverLink { slot?.linkAction(for: hoverLink) } else { slot?.linkAction(at: NSPoint(x: place.x, y: isFlipped ? place.y : bounds.height - place.y)) }
+            if let open {
                 window?.makeFirstResponder(self)
-                click = (event.locationInWindow, event.clickCount == 1 ? open : nil)
+                press = .link(from: point, open: event.clickCount == 1 ? open : nil)
                 return
             }
-            // With a link under the mouse Ghostty would keep the release from the program.
-            if isCaptured { look(at: event.locationInWindow, event.modifierFlags) }
         }
+        // With a link under the mouse Ghostty would keep the release from the program.
+        takeShiftBack(for: event)
+        press = .terminal(at: point, event.modifierFlags, selects: !isMouseCaptured || event.modifierFlags.contains(.shift))
         super.mouseDown(with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if click == nil { super.mouseDragged(with: event) }
+        guard case let .terminal(_, flags, selects) = press else { return }
+        press = .terminal(at: event.locationInWindow, flags, selects: selects)
+        super.mouseDragged(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
-        isMouseDown = false
-        guard let click else { return super.mouseUp(with: event) }
-        self.click = nil
-        let end = event.locationInWindow
-        if hypot(end.x - click.start.x, end.y - click.start.y) < 5 { click.open?() }
+        let ended = press
+        press = nil
+        switch ended {
+        case let .link(start, open):
+            let end = event.locationInWindow
+            if Self.isCommandAlone(event), hypot(end.x - start.x, end.y - start.y) < 5 { open?() }
+        case .terminal:
+            super.mouseUp(with: event)
+        case nil:
+            // It ended before, when the terminal lost the keyboard.
+            return
+        }
+        onMouseUp?()
+    }
+
+    /// Without this the program, or the selection, would wait for a release that goes elsewhere.
+    private func endPress() {
+        guard let ended = press else { return }
+        press = nil
+        if case let .terminal(point, flags, _) = ended, let event = mouseEvent(.leftMouseUp, at: point, flags) { super.mouseUp(with: event) }
+        onMouseUp?()
+    }
+
+    // MARK: Losing the keyboard or the window
+
+    override func resignFirstResponder() -> Bool {
+        endPress()
+        return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window, newWindow !== window {
+            endPress()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        // This takes away all observers of the window that the view has, so ours come after it.
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+        guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(leave), name: NSWindow.didResignKeyNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(leave), name: NSApplication.didResignActiveNotification, object: nil)
+    }
+
+    @objc private func leave(_: Notification) {
+        endPress()
+        // ⌘ goes up elsewhere.
+        if hoverLink != nil || hasLentShift {
+            sendMousePos(x: -1, y: -1)
+            hasLentShift = false
+            show(nil)
+        }
     }
 }

@@ -40,14 +40,13 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         try await wait("other size") { pane.slot.serverViewportSize?.columns == 50 }
         try await Task.sleep(for: .milliseconds(200))
         pane.window.makeFirstResponder(nil)
-        var resizes: Int { pane.transport.sent.count { if case .resize = $0.payload { true } else { false } } }
-        let before = resizes
+        let before = pane.resizes
         try send(.leftMouseDown, 17, row: 0, in: view)
         for x in stride(from: CGFloat(30), through: 110, by: 20) { try send(.leftMouseDragged, x, row: 0, in: view) }
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(resizes, before)
+        XCTAssertEqual(pane.resizes, before)
         try send(.leftMouseUp, 110, row: 0, in: view)
-        try await wait("size") { resizes > before }
+        try await wait("size") { pane.resizes > before }
         XCTAssertEqual(copied?.hasPrefix("hello wond"), true, copied ?? "nothing")
     }
 

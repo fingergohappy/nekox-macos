@@ -77,16 +77,29 @@ class TerminalMouseTestCase: XCTestCase {
             )))
         }
 
+        var resizes: Int { transport.sent.count { if case .resize = $0.payload { true } else { false } } }
+
         @MainActor func output(_ text: String) {
             transport.enqueue(AxonTermFrame(streamID: stream, payload: .output(Data(text.utf8))))
         }
     }
+
+    /// Instead of the real mouse, which somebody may be using.
+    var buttons = 0
+    var mouse = NSPoint.zero
 
     var copied: String? { NSPasteboard.general.string(forType: .string) }
 
     override func setUp() async throws {
         NSPasteboard.general.clearContents()
         XCTAssertNotEqual(NSPasteboard.general.name, .general)
+        let (pressed, location) = (LinkTerminalView.pressedMouseButtons, LinkTerminalView.mouseLocation)
+        LinkTerminalView.pressedMouseButtons = { [unowned self] in buttons }
+        LinkTerminalView.mouseLocation = { [unowned self] _ in mouse }
+        addTeardownBlock { @MainActor in
+            LinkTerminalView.pressedMouseButtons = pressed
+            LinkTerminalView.mouseLocation = location
+        }
         // The windows of the tests are not in front, so the click that would bring them there has to count.
         let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
         class_addMethod(AppTerminalView.self, #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "c@:@")
@@ -118,13 +131,23 @@ class TerminalMouseTestCase: XCTestCase {
     /// Goes the way of a real event: through the monitors of the app and through the window.
     func send(_ type: NSEvent.EventType, _ x: CGFloat, row: CGFloat, in view: NSView, clicks: Int = 1, _ flags: NSEvent.ModifierFlags = []) throws {
         let window = try XCTUnwrap(view.window)
+        mouse = view.convert(point(x, row, in: view), to: nil)
+        buttons = type == .leftMouseUp ? 0 : 1
         NSApp.postEvent(try XCTUnwrap(NSEvent.mouseEvent(
-            with: type, location: view.convert(point(x, row, in: view), to: nil), modifierFlags: flags,
+            with: type, location: mouse, modifierFlags: flags,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             eventNumber: 1, clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1
         )), atStart: false)
         let event = NSApp.nextEvent(matching: NSEvent.EventTypeMask(type: type), until: Date().addingTimeInterval(1), inMode: .default, dequeue: true)
         NSApp.sendEvent(try XCTUnwrap(event))
+    }
+
+    func move(to x: CGFloat, row: CGFloat, in view: NSView, _ flags: NSEvent.ModifierFlags = []) throws {
+        mouse = view.convert(point(x, row, in: view), to: nil)
+        view.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved, location: mouse, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: try XCTUnwrap(view.window).windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        )))
     }
 
     /// From the first column of the first row. Returns once the text had the time to arrive.
