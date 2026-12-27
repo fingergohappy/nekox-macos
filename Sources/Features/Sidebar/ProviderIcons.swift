@@ -25,7 +25,7 @@ public enum ProviderIconAssets {
     }
 }
 
-public enum SidebarIconKind: String, Sendable, Equatable, CaseIterable {
+public enum SidebarIconKind: String, Codable, Sendable, Equatable, CaseIterable {
     case claude
     case codex
     case agy

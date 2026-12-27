@@ -241,7 +241,7 @@ final class DocumentNotesTests: XCTestCase {
         try await js("nekox.notes.type('半句')")
         try await wait { controller.model.writing?.text == "半句" }
         controller.finishNotes()
-        XCTAssertEqual(DocumentNotesStore(folder: folder.appending(path: "Notes")).content(of: tab.location).notes.map(\.text), ["半句"])
+        XCTAssertEqual(try DocumentNotesStore(folder: folder.appending(path: "Notes")).content(of: tab.location).notes.map(\.text), ["半句"])
 
         controller.perform(.editNote)
         try await wait { controller.model.writing != nil }

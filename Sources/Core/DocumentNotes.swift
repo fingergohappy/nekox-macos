@@ -24,6 +24,10 @@ public struct DocumentNote: Codable, Equatable, Identifiable, Sendable {
         public var before: String
         public var after: String
         public var place: Int
+        /// Which one it is where the same text is there more than once. Not in notes from before that counted.
+        public var copy, copies: Int?
+        public var isOwn: Bool?
+        public var pair, pairs: Int?
     }
 
     public var id: String
@@ -61,6 +65,8 @@ public struct DocumentNotesBatch: Codable, Equatable, Sendable {
     public var sessionID: String
     public var notes: [String]
     public var text: String
+    /// Who gets it, as it was called then. Its pane can be closed by the time the user tries again.
+    public var agent: DocumentAgent?
 }
 
 public enum DocumentNotesError: Error, Equatable {
@@ -70,6 +76,8 @@ public enum DocumentNotesError: Error, Equatable {
     case unclear(String)
     case noAgent
     case notStored
+    /// The file could not be read again, so nobody knows what the notes are about by now.
+    case notLatest(String)
 
     @MainActor public var message: String {
         switch self {
@@ -77,6 +85,7 @@ public enum DocumentNotesError: Error, Equatable {
         case let .unclear(text): L10n.s("未确认送达：", "Not confirmed: ") + text
         case .noAgent: L10n.s("这个窗口里没有 agent", "No agent in this window")
         case .notStored: L10n.s("批注无法存储", "The notes could not be saved")
+        case let .notLatest(text): L10n.s("未发送，读不到最新文件：", "Not sent: ") + text
         }
     }
 }
@@ -86,6 +95,8 @@ public final class DocumentNotesStore: @unchecked Sendable {
     public struct Content: Codable, Equatable, Sendable {
         public var notes: [DocumentNote] = []
         public var batch: DocumentNotesBatch?
+        /// The ones after it. More than one is only there if the document had two names, with a message under way for each.
+        public var later: [DocumentNotesBatch]?
         /// The agent that the user has chosen.
         public var paneKey: String?
 
@@ -95,6 +106,8 @@ public final class DocumentNotesStore: @unchecked Sendable {
     private let folder: URL
     /// In the order of the calls.
     private let queue = DispatchQueue(label: "nekox.document-notes", qos: .utility)
+    /// The notes that are not on the disk yet. They must not go away with their tab.
+    @MainActor fileprivate(set) var unsaved: [ObjectIdentifier: DocumentNotes] = [:]
 
     public init(folder: URL = URL.applicationSupportDirectory.appending(path: "Nekox/Notes", directoryHint: .isDirectory)) {
         self.folder = folder
@@ -108,20 +121,26 @@ public final class DocumentNotesStore: @unchecked Sendable {
         return folder.appending(path: SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined() + ".json")
     }
 
-    public func content(of location: DocumentLocation) -> Content {
+    /// Empty only if there is no file. Whoever gets an error must not write either: the notes are still in there.
+    public func content(of location: DocumentLocation) throws -> Content {
         let file = file(for: location)
-        return queue.sync {
-            guard let data = try? Data(contentsOf: file) else { return Content() }
+        return try queue.sync {
+            let data: Data
+            do { data = try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { return Content() }
             if let content = try? JSONDecoder().decode(Content.self, from: data) { return content }
             // Not to be replaced by the next note.
-            try? FileManager.default.moveItem(at: file, to: file.appendingPathExtension("unreadable-\(Int(Date.now.timeIntervalSince1970))"))
+            try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("unreadable-\(Int(Date.now.timeIntervalSince1970))"))
             return Content()
         }
     }
 
-    public func keep(_ content: Content, of location: DocumentLocation) {
+    /// `then` says whether it is on the disk, in the order of the calls.
+    public func keep(_ content: Content, of location: DocumentLocation, then: @escaping @MainActor @Sendable (Bool) -> Void) {
         let file = file(for: location)
-        queue.async { [self] in try? write(content, to: file) }
+        queue.async { [self] in
+            let isKept = (try? write(content, to: file)) != nil
+            DispatchQueue.main.async { MainActor.assumeIsolated { then(isKept) } }
+        }
     }
 
     /// Returns once it is on the disk.
@@ -147,8 +166,11 @@ public final class DocumentNotesStore: @unchecked Sendable {
         }
     }
 
-    /// Waits for what is still to be written.
-    public func finish() { queue.sync {} }
+    /// Returns once everything is written, as far as that is possible.
+    @MainActor public func finish() {
+        for notes in unsaved.values { notes.saveNow() }
+        queue.sync {}
+    }
 }
 
 /// The notes of one document.
@@ -157,21 +179,102 @@ public final class DocumentNotesStore: @unchecked Sendable {
 public final class DocumentNotes {
     public let location: DocumentLocation
     @ObservationIgnored private let store: DocumentNotesStore
-    private var content: DocumentNotesStore.Content
+    private var content = DocumentNotesStore.Content()
     /// In the order of the document.
     public private(set) var open: [DocumentNote] = []
     public private(set) var done: [DocumentNote] = []
     public var currentID: String?
     public var isSending = false
-    public var problem: DocumentNotesError?
+    /// What was deleted while the document is open, the last one at the end.
+    @ObservationIgnored private var removed: [DocumentNote] = []
+    /// Goes up with every change that did not come from a page. A page with another number does not have the notes as they are.
+    @ObservationIgnored public private(set) var revision = 0
+
+    /// Whether the notes from before are here. Until then nothing is written, which would replace them.
+    @ObservationIgnored private var isLoaded = false
+    /// False once the disk did not take the notes, or did not give them.
+    public private(set) var isStored = true
+    @ObservationIgnored private var saveCount = 0
+    private var sendProblem: DocumentNotesError?
+    public var problem: DocumentNotesError? {
+        get { isStored ? sendProblem : .notStored }
+        set {
+            // That one goes by itself, once the disk takes them.
+            if newValue != .notStored { sendProblem = newValue }
+        }
+    }
+
+    private static var unfinished: DocumentNotesError { .unclear(L10n.s("上次发送没有完成", "the last attempt did not finish")) }
 
     public init(location: DocumentLocation, store: DocumentNotesStore) {
         self.location = location
         self.store = store
-        content = store.content(of: location)
+        load()
+    }
+
+    // MARK: The disk
+
+    /// Returns false if there may be notes that cannot be read.
+    @discardableResult
+    private func load() -> Bool {
+        if isLoaded { return true }
+        guard let old = try? store.content(of: location) else {
+            if isStored { isStored = false }
+            return false
+        }
+        isLoaded = true
+        isStored = true
+        add(old)
+        return true
+    }
+
+    /// Puts what was kept elsewhere to what is here.
+    private func add(_ other: DocumentNotesStore.Content) {
+        let known = Set(content.notes.map(\.id)), batches = Set(([content.batch].compactMap { $0 } + (content.later ?? [])).map(\.id))
+        content.notes += other.notes.filter { !known.contains($0.id) }
+        for batch in [other.batch].compactMap({ $0 }) + (other.later ?? []) where !batches.contains(batch.id) {
+            if content.batch == nil { content.batch = batch } else { content.later = (content.later ?? []) + [batch] }
+        }
+        content.paneKey = content.paneKey ?? other.paneKey
         // The app ended before the answer came.
-        if content.batch != nil { problem = .unclear(L10n.s("上次发送没有完成", "the last attempt did not finish")) }
+        if content.batch != nil, sendProblem == nil, !isSending { sendProblem = Self.unfinished }
+        revision += 1
         sort()
+    }
+
+    /// Takes over the notes that were written while the document had another name. They are only gone there once they are here.
+    public func takeOver(from other: DocumentLocation) {
+        guard other != location, load(), let old = try? store.content(of: other), old != .init() else { return }
+        add(old)
+        saveNow()
+        if isStored { try? store.keepNow(.init(), of: other) }
+    }
+
+    private func save() {
+        store.unsaved[ObjectIdentifier(self)] = self
+        guard load() else { return }
+        saveCount += 1
+        store.keep(content, of: location) { [self, saveCount] isKept in
+            if saveCount == self.saveCount { saved(isKept) }
+        }
+    }
+
+    private func saved(_ isKept: Bool) {
+        if isStored != isKept { isStored = isKept }
+        store.unsaved[ObjectIdentifier(self)] = isKept ? nil : self
+    }
+
+    /// Tries again what did not work.
+    public func saveAgain() {
+        guard !isStored else { return }
+        if store.unsaved[ObjectIdentifier(self)] != nil { save() } else { load() }
+    }
+
+    /// Returns once it is on the disk, or cannot be.
+    public func saveNow() {
+        guard load() else { return }
+        saveCount += 1
+        saved((try? store.keepNow(content, of: location)) != nil)
     }
 
     public var all: [DocumentNote] { content.notes }
@@ -185,7 +288,7 @@ public final class DocumentNotes {
         get { content.paneKey }
         set {
             content.paneKey = newValue
-            store.keep(content, of: location)
+            save()
         }
     }
 
@@ -199,11 +302,12 @@ public final class DocumentNotes {
 
     private func changed() {
         sort()
-        store.keep(content, of: location)
+        save()
     }
 
     public func put(_ note: DocumentNote) {
         if let index = content.notes.firstIndex(where: { $0.id == note.id }) { content.notes[index] = note } else { content.notes.append(note) }
+        revision += 1
         changed()
     }
 
@@ -214,8 +318,19 @@ public final class DocumentNotes {
         let list = note.phase == .done ? done : open
         let index = list.firstIndex { $0.id == id } ?? 0
         content.notes.removeAll { $0.id == id }
+        removed.append(note)
+        revision += 1
         if currentID == id { currentID = list.indices.contains(index + 1) ? list[index + 1].id : index > 0 ? list[index - 1].id : nil }
         changed()
+        return true
+    }
+
+    /// Brings back the one that was deleted last.
+    @discardableResult
+    public func restore() -> Bool {
+        guard let note = removed.popLast() else { return false }
+        put(note)
+        currentID = note.id
         return true
     }
 
@@ -265,24 +380,37 @@ public final class DocumentNotes {
 
     /// Before the first attempt, and on the disk before anything goes out.
     func begin(_ batch: DocumentNotesBatch) throws(DocumentNotesError) {
+        guard load() else { throw .notStored }
         let before = content
         content.batch = batch
         setPhase(.pending, of: batch.notes)
         do { try store.keepNow(content, of: location) } catch {
             content = before
             sort()
+            saved(false)
             throw .notStored
         }
+        saveCount += 1
+        saved(true)
+        revision += 1
         sort()
     }
 
     func finishBatch(arrived: Bool) {
         guard let batch else { return }
-        content.batch = nil
+        content.batch = content.later?.first
+        content.later = content.later.flatMap { $0.count > 1 ? Array($0.dropFirst()) : nil }
+        if content.batch != nil { sendProblem = Self.unfinished }
         if arrived {
-            for index in content.notes.indices where content.notes[index].phase == .done { content.notes[index].showsChange = false }
+            let ids = Set(batch.notes)
+            for index in content.notes.indices {
+                if content.notes[index].phase == .done { content.notes[index].showsChange = false }
+                // Its text can have changed since it went out. Now that may be the answer.
+                if ids.contains(content.notes[index].id) { content.notes[index].isLost = false }
+            }
         }
         setPhase(arrived ? .sent : .draft, of: batch.notes)
+        revision += 1
         changed()
     }
 
@@ -323,7 +451,7 @@ public final class DocumentNotes {
 }
 
 /// An agent that notes can go to.
-public struct DocumentAgent: Equatable, Identifiable, Sendable {
+public struct DocumentAgent: Codable, Equatable, Identifiable, Sendable {
     /// The key of its pane.
     public var id: String
     public var name: String
@@ -344,6 +472,10 @@ public struct DocumentAgents {
     public var all: () -> [DocumentAgent] = { [] }
     /// The panes whose agents have sent this document.
     public var senders: (DocumentLocation) -> Set<String> = { _ in [] }
+    /// The panes of which it is known what their agents have sent. The others may have sent the document too.
+    public var asked: () -> Set<String> = { [] }
+    /// Asks those panes in the background, unless that is going on already.
+    public var ask: (Set<String>) -> Void = { _ in }
     /// The conversation in the pane.
     public var session: (_ paneKey: String) async throws(DocumentNotesError) -> String = { _ throws(DocumentNotesError) in throw .noAgent }
     /// Returns whether the agent has it already. Otherwise it gets it when it can.
