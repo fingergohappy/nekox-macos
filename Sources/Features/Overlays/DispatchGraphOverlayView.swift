@@ -2,370 +2,228 @@ import Foundation
 import Observation
 import SwiftUI
 
-// MARK: - Pure Graph Model & Layout
+// MARK: - Layout
 
-public enum DispatchGraphEdgeKind: String, Sendable, Equatable {
-    case spawned
-    case dispatched
-}
-
+/// An agent in the graph, or one that is closed and only known from the task it got.
 public struct DispatchGraphNode: Sendable, Equatable, Identifiable {
     public let id: String
+    public let parentID: String?
     public let item: AgentItem?
-    public let displayName: String
-    public let hostLabel: String
-    public let shortPaneID: String
-    public let state: AgentState?
-    public let summary: String
-    public let isSpawnedChild: Bool
-    public let isRootFocus: Bool
+    public let title: String
+    /// The task it got from its parent, or what it asks the user.
+    public let detail: String
     public let column: Int
-    public let row: Int
     public let frame: CGRect
 
     public var isLive: Bool { item != nil }
 }
 
-public struct DispatchGraphEdge: Sendable, Equatable, Identifiable {
-    public let id: String
-    public let fromKey: String
-    public let toKey: String
-    public let kind: DispatchGraphEdgeKind
-    public let headline: String
-    public let status: String
-    public let isActive: Bool
-    public let watchClosed: Bool
-}
-
 public struct DispatchGraphSnapshot: Sendable, Equatable {
-    public let nodes: [DispatchGraphNode]
-    public let edges: [DispatchGraphEdge]
-    public let canvasSize: CGSize
-
-    public var nodesByID: [String: DispatchGraphNode] {
-        Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
-    }
+    /// From top to bottom, each parent before its children.
+    public var nodes: [DispatchGraphNode] = []
+    public var canvasSize: CGSize = .zero
+    /// How many closed agents belong here, whether they are shown or not.
+    public var closedCount = 0
 }
 
+/// Who opened whom, as trees from left to right. As in the sidebar, a message between two windows of the user
+/// makes neither a child of the other.
 public enum DispatchGraphLayout {
-    public static let nodeWidth: CGFloat = 232
-    public static let nodeHeight: CGFloat = 78
-    public static let colGap: CGFloat = 88
-    public static let rowGap: CGFloat = 20
-    public static let padding: CGFloat = 28
+    static let nodeSize = CGSize(width: 252, height: 52)
+    static let columnGap: CGFloat = 44
+    static let rowGap: CGFloat = 10
+    static let treeGap: CGFloat = 24
+    static let padding: CGFloat = 22
 
     public static func build(
         items: [AgentItem],
         dispatches: [AxonDispatchEdge],
-        rootFocusKey: String? = nil,
-        onlyActive: Bool = false
+        focusKey: String? = nil,
+        showsClosed: Bool = false
     ) -> DispatchGraphSnapshot {
-        let itemsByKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-
-        // 1. Collect deduplicated edges (spawned edges take precedence and absorb matching dispatch metadata).
-        struct EdgeKey: Hashable {
-            let from: String
-            let to: String
-        }
-        var edgesByPair: [EdgeKey: DispatchGraphEdge] = [:]
-        var allNodeKeys = Set<String>()
-
-        for item in items where item.isSpawnedChildAgent {
-            guard let parent = item.parentPaneKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !parent.isEmpty,
-                  parent != item.key
-            else { continue }
-            let pair = EdgeKey(from: parent, to: item.key)
-            edgesByPair[pair] = DispatchGraphEdge(
-                id: "spawn:\(parent)->\(item.key)",
-                fromKey: parent,
-                toKey: item.key,
-                kind: .spawned,
-                headline: "",
-                status: item.state.rawValue,
-                isActive: item.state == .running || item.state == .waiting,
-                watchClosed: false
-            )
-            allNodeKeys.insert(parent)
-            allNodeKeys.insert(item.key)
+        let live = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let openers = AppState.openers(of: items)
+        let tasks = Dictionary(dispatches.filter { !$0.isInternalReply }.map { ($0.targetPaneKey, $0) }) { a, b in
+            a.createdAt >= b.createdAt ? a : b
         }
 
-        for edge in dispatches where !edge.isInternalReply {
-            if onlyActive && !edge.isActive { continue }
-            let from = edge.senderPaneKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            let to = edge.targetPaneKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !from.isEmpty, !to.isEmpty, from != to else { continue }
-            let pair = EdgeKey(from: from, to: to)
-            if let existing = edgesByPair[pair] {
-                if existing.kind == .spawned {
-                    edgesByPair[pair] = DispatchGraphEdge(
-                        id: existing.id,
-                        fromKey: from,
-                        toKey: to,
-                        kind: .spawned,
-                        headline: !edge.headline.isEmpty ? edge.headline : existing.headline,
-                        status: !edge.status.isEmpty ? edge.status : existing.status,
-                        isActive: existing.isActive || edge.isActive,
-                        watchClosed: edge.watchClosed
-                    )
-                } else {
-                    edgesByPair[pair] = DispatchGraphEdge(
-                        id: edge.dispatchId,
-                        fromKey: from,
-                        toKey: to,
-                        kind: .dispatched,
-                        headline: !edge.headline.isEmpty ? edge.headline : existing.headline,
-                        status: !edge.status.isEmpty ? edge.status : existing.status,
-                        isActive: existing.isActive || edge.isActive,
-                        watchClosed: existing.watchClosed && edge.watchClosed
-                    )
-                }
-            } else {
-                edgesByPair[pair] = DispatchGraphEdge(
-                    id: edge.dispatchId,
-                    fromKey: from,
-                    toKey: to,
-                    kind: .dispatched,
-                    headline: edge.headline,
-                    status: edge.status,
-                    isActive: edge.isActive,
-                    watchClosed: edge.watchClosed
+        func host(of key: String) -> Substring { key.prefix { $0 != ":" } }
+        let hosts = Set(live.keys.map(host))
+        // Nothing is known about a window on a host that is offline.
+        let closed = tasks.values
+            .filter { live[$0.targetPaneKey] == nil && $0.senderPaneKey != $0.targetPaneKey && hosts.contains(host(of: $0.targetPaneKey)) }
+            .sorted { ($0.createdAt, $0.targetPaneKey) > ($1.createdAt, $1.targetPaneKey) }
+
+        let agents = items.filter { $0.provider.isAgent && live[$0.key] == $0 }
+        let parents = openers.filter { live[$0.value] != nil }
+            .merging(closed.map { ($0.targetPaneKey, $0.senderPaneKey) }, uniquingKeysWith: { first, _ in first })
+        let keys = agents.map(\.key) + closed.map(\.targetPaneKey)
+        let children = Dictionary(grouping: keys.filter { parents[$0] != nil }, by: { parents[$0] ?? "" })
+
+        var isWaiting: [String: Bool] = [:]
+        func waits(_ key: String, below path: Set<String> = []) -> Bool {
+            if let known = isWaiting[key] { return known }
+            guard !path.contains(key) else { return false }
+            let result = live[key]?.state == .waiting
+                || (children[key] ?? []).contains { waits($0, below: path.union([key])) }
+            isWaiting[key] = result
+            return result
+        }
+        /// What waits for the user is on top. The rest keeps its order, so that nothing moves while the user looks.
+        func sorted(_ keys: [String]) -> [String] {
+            keys.filter { waits($0) } + keys.filter { !waits($0) }
+        }
+
+        // Agents that opened each other in a circle have no root, so the first one is.
+        var tree: [String: String] = [:]
+        func claim(_ key: String, root: String) {
+            guard tree[key] == nil else { return }
+            tree[key] = root
+            for child in children[key] ?? [] { claim(child, root: root) }
+        }
+        var roots: [String] = []
+        for key in agents.map(\.key).filter({ parents[$0] == nil }) + agents.map(\.key) where tree[key] == nil {
+            roots.append(key)
+            claim(key, root: key)
+        }
+
+        let focus = focusKey.flatMap { tree[$0] }
+        let shown = sorted(roots).filter { root in
+            if let focus { return root == focus }
+            return (children[root] ?? []).contains { showsClosed || live[$0] != nil }
+        }
+
+        var snapshot = DispatchGraphSnapshot()
+        snapshot.closedCount = closed.count { edge in
+            tree[edge.targetPaneKey].map { focus == nil || $0 == focus } ?? false
+        }
+        var placed = Set<String>()
+        var y = padding
+        var columns = 0
+
+        func place(_ key: String, parent: String?, column: Int) {
+            guard placed.insert(key).inserted else { return }
+            columns = max(columns, column + 1)
+            let item = live[key]
+            let task = tasks[key].flatMap { $0.senderPaneKey == parent ? $0.headline.trimmingCharacters(in: .whitespacesAndNewlines) : nil } ?? ""
+            let paneID = String(key.drop { $0 != ":" }.dropFirst())
+            let question = item?.state == .waiting ? item?.plainSummary ?? "" : ""
+            snapshot.nodes.append(DispatchGraphNode(
+                id: key,
+                parentID: parent,
+                item: item,
+                title: item?.displayName ?? (task.isEmpty ? paneID : task),
+                detail: item == nil ? "" : question.isEmpty ? task : question,
+                column: column,
+                frame: CGRect(
+                    origin: CGPoint(x: padding + CGFloat(column) * (nodeSize.width + columnGap), y: y),
+                    size: nodeSize
                 )
+            ))
+            let top = y
+            for child in sorted(children[key] ?? []) where showsClosed || live[child] != nil {
+                place(child, parent: key, column: column + 1)
             }
-            allNodeKeys.insert(from)
-            allNodeKeys.insert(to)
+            // The first child is beside its parent, and the next one below everything under the first.
+            if y == top { y += nodeSize.height + rowGap }
+        }
+        for root in shown {
+            if !snapshot.nodes.isEmpty { y += treeGap - rowGap }
+            place(root, parent: nil, column: 0)
         }
 
-        // 2. Scope to undirected connected component when rootFocusKey is provided.
-        var scopedNodeKeys = allNodeKeys
-        var scopedEdges = Array(edgesByPair.values)
-        if let focus = rootFocusKey?.trimmingCharacters(in: .whitespacesAndNewlines), !focus.isEmpty {
-            var adjacency: [String: Set<String>] = [:]
-            for edge in scopedEdges {
-                adjacency[edge.fromKey, default: []].insert(edge.toKey)
-                adjacency[edge.toKey, default: []].insert(edge.fromKey)
-            }
-            var component = Set<String>([focus])
-            var queue: [String] = [focus]
-            var idx = 0
-            while idx < queue.count {
-                let current = queue[idx]
-                idx += 1
-                for next in adjacency[current] ?? [] where component.insert(next).inserted {
-                    queue.append(next)
-                }
-            }
-            scopedNodeKeys = component
-            scopedEdges = scopedEdges.filter { component.contains($0.fromKey) && component.contains($0.toKey) }
+        if !snapshot.nodes.isEmpty {
+            snapshot.canvasSize = CGSize(
+                width: padding * 2 + CGFloat(columns) * nodeSize.width + CGFloat(columns - 1) * columnGap,
+                height: y - rowGap + padding
+            )
         }
-
-        scopedEdges.sort { lhs, rhs in
-            if lhs.kind != rhs.kind { return lhs.kind == .spawned }
-            if lhs.fromKey != rhs.fromKey { return lhs.fromKey < rhs.fromKey }
-            return lhs.toKey < rhs.toKey
-        }
-
-        guard !scopedNodeKeys.isEmpty else {
-            return DispatchGraphSnapshot(nodes: [], edges: [], canvasSize: CGSize(width: 480, height: 240))
-        }
-
-        // 3. Cycle-safe topological column assignment.
-        var inDegree: [String: Int] = Dictionary(uniqueKeysWithValues: scopedNodeKeys.map { ($0, 0) })
-        var outgoing: [String: [String]] = [:]
-        for edge in scopedEdges {
-            outgoing[edge.fromKey, default: []].append(edge.toKey)
-            inDegree[edge.toKey, default: 0] += 1
-        }
-
-        var depthByKey: [String: Int] = [:]
-        let maxDepth = max(1, min(scopedNodeKeys.count, 16))
-        var seeds = scopedNodeKeys.filter { (inDegree[$0] ?? 0) == 0 }.sorted()
-        if seeds.isEmpty {
-            if let focus = rootFocusKey, scopedNodeKeys.contains(focus) {
-                seeds = [focus]
-            } else {
-                seeds = scopedNodeKeys.sorted()
-            }
-        }
-        var bfsQueue: [(String, Int)] = seeds.map { ($0, 0) }
-        for s in seeds { depthByKey[s] = 0 }
-
-        var qIdx = 0
-        var relaxCounts: [String: Int] = [:]
-        while qIdx < bfsQueue.count {
-            let (nodeKey, depth) = bfsQueue[qIdx]
-            qIdx += 1
-            guard depth < maxDepth else { continue }
-            for target in outgoing[nodeKey] ?? [] {
-                let candidate = depth + 1
-                let count = relaxCounts[target, default: 0]
-                if count >= maxDepth { continue }
-                if let current = depthByKey[target], current >= candidate { continue }
-                depthByKey[target] = candidate
-                relaxCounts[target] = count + 1
-                bfsQueue.append((target, candidate))
-            }
-        }
-        for key in scopedNodeKeys where depthByKey[key] == nil {
-            depthByKey[key] = 0
-        }
-
-        // 4. Bucket by column and sort deterministically.
-        var columns: [Int: [String]] = [:]
-        for key in scopedNodeKeys {
-            columns[depthByKey[key] ?? 0, default: []].append(key)
-        }
-        let sortedColKeys = columns.keys.sorted()
-        var nodes: [DispatchGraphNode] = []
-        var maxRows = 1
-
-        func metadata(for key: String) -> (name: String, host: String, pane: String, state: AgentState?, summary: String, isChild: Bool) {
-            if let item = itemsByKey[key] {
-                let name = item.displayName.isEmpty
-                    ? (item.pane.windowName.isEmpty ? AgentRowView.displayPaneID(for: item.pane.paneID) : item.pane.windowName)
-                    : item.displayName
-                let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
-                let summary = item.summary.isEmpty ? item.pane.hookMsg : item.plainSummary
-                return (name, host, AgentRowView.displayPaneID(for: item.pane.paneID), item.state, summary, item.isSpawnedChildAgent)
-            }
-            let parts = key.split(separator: ":", maxSplits: 1).map(String.init)
-            let host = parts.first ?? ""
-            let rawPane = parts.count > 1 ? parts[1] : key
-            let short = AgentRowView.displayPaneID(for: rawPane)
-            return (short, host, short, nil, "", false)
-        }
-
-        for col in sortedColKeys {
-            let keys = (columns[col] ?? []).sorted { a, b in
-                if a == rootFocusKey { return true }
-                if b == rootFocusKey { return false }
-                let ma = metadata(for: a)
-                let mb = metadata(for: b)
-                let pa = ma.state?.priority ?? 9
-                let pb = mb.state?.priority ?? 9
-                if pa != pb { return pa < pb }
-                return ma.name < mb.name
-            }
-            maxRows = max(maxRows, keys.count)
-            for (rowIdx, key) in keys.enumerated() {
-                let m = metadata(for: key)
-                let x = padding + CGFloat(col) * (nodeWidth + colGap)
-                let y = padding + CGFloat(rowIdx) * (nodeHeight + rowGap)
-                nodes.append(DispatchGraphNode(
-                    id: key,
-                    item: itemsByKey[key],
-                    displayName: m.name,
-                    hostLabel: m.host,
-                    shortPaneID: m.pane,
-                    state: m.state,
-                    summary: m.summary.trimmingCharacters(in: .whitespacesAndNewlines),
-                    isSpawnedChild: m.isChild,
-                    isRootFocus: key == rootFocusKey,
-                    column: col,
-                    row: rowIdx,
-                    frame: CGRect(x: x, y: y, width: nodeWidth, height: nodeHeight)
-                ))
-            }
-        }
-
-        let colCount = max(1, (sortedColKeys.last ?? 0) + 1)
-        let canvasWidth = padding * 2 + CGFloat(colCount) * nodeWidth + CGFloat(max(0, colCount - 1)) * colGap
-        let canvasHeight = padding * 2 + CGFloat(maxRows) * nodeHeight + CGFloat(max(0, maxRows - 1)) * rowGap
-        return DispatchGraphSnapshot(
-            nodes: nodes,
-            edges: scopedEdges,
-            canvasSize: CGSize(width: max(560, canvasWidth), height: max(260, canvasHeight))
-        )
+        return snapshot
     }
 }
 
-// MARK: - Observable Model
+// MARK: - Model
 
 @MainActor
 @Observable
 public final class DispatchGraphModel {
-    public var allItems: [AgentItem]
-    public var dispatches: [AxonDispatchEdge]
-    public var rootFocusKey: String?
-    public var scopeToFocus: Bool
-    public var onlyActive: Bool = false
+    /// The agent the user comes from. Nil when that is a shell.
+    public let focusKey: String?
+    public private(set) var snapshot = DispatchGraphSnapshot()
     public var selectedNodeKey: String?
-    public var isLoading: Bool = false
+    public var isLoading = false
     public var errorMessage: String?
+
+    public var scopeToFocus: Bool {
+        didSet { rebuild() }
+    }
+
+    public var showsClosed = false {
+        didSet { rebuild() }
+    }
+
+    @ObservationIgnored private var items: [AgentItem]
+    @ObservationIgnored private var dispatches: [AxonDispatchEdge]
 
     public init(
         allItems: [AgentItem] = [],
         dispatches: [AxonDispatchEdge] = [],
-        rootFocusKey: String? = nil
+        focusKey: String? = nil,
+        scopeToFocus: Bool = false
     ) {
-        self.allItems = allItems
+        let focus = allItems.first { $0.key == focusKey && $0.provider.isAgent }?.key
+        items = allItems
         self.dispatches = dispatches
-        self.rootFocusKey = rootFocusKey
-        self.scopeToFocus = rootFocusKey != nil
-        self.selectedNodeKey = rootFocusKey
-        ensureValidSelection()
-    }
-
-    public var snapshot: DispatchGraphSnapshot {
-        DispatchGraphLayout.build(
-            items: allItems,
-            dispatches: dispatches,
-            rootFocusKey: scopeToFocus ? rootFocusKey : nil,
-            onlyActive: onlyActive
-        )
+        self.focusKey = focus
+        self.scopeToFocus = scopeToFocus && focus != nil
+        selectedNodeKey = focus
+        rebuild()
     }
 
     public var selectedNode: DispatchGraphNode? {
-        let snap = snapshot
-        if let selectedNodeKey, let hit = snap.nodes.first(where: { $0.id == selectedNodeKey }) {
-            return hit
-        }
-        return snap.nodes.first
+        snapshot.nodes.first { $0.id == selectedNodeKey }
     }
 
     public func update(items: [AgentItem], dispatches: [AxonDispatchEdge]) {
-        self.allItems = items
+        self.items = items
         self.dispatches = dispatches
-        ensureValidSelection()
+        rebuild()
     }
 
-    public func ensureValidSelection() {
-        let snap = snapshot
-        if let selectedNodeKey, snap.nodes.contains(where: { $0.id == selectedNodeKey }) {
-            return
-        }
-        selectedNodeKey = snap.nodes.first?.id
+    private func rebuild() {
+        let next = DispatchGraphLayout.build(
+            items: items, dispatches: dispatches, focusKey: scopeToFocus ? focusKey : nil, showsClosed: showsClosed
+        )
+        if next != snapshot { snapshot = next }
+        guard selectedNode == nil else { return }
+        selectedNodeKey = (next.nodes.first { $0.id == focusKey } ?? next.nodes.first)?.id
     }
 
+    /// Left is the agent that opened this one, right the first one it opened.
+    /// Up and down stay in the column, and go on further left where it ends.
     public func moveSelection(dx: Int, dy: Int) {
-        let snap = snapshot
-        guard !snap.nodes.isEmpty else {
-            selectedNodeKey = nil
-            return
-        }
         guard let current = selectedNode else {
-            selectedNodeKey = snap.nodes.first?.id
+            selectedNodeKey = snapshot.nodes.first?.id
             return
         }
-        if dx != 0 {
-            let cols = Array(Set(snap.nodes.map(\.column))).sorted()
-            guard let colIdx = cols.firstIndex(of: current.column) else { return }
-            let nextColIdx = min(max(colIdx + dx, 0), cols.count - 1)
-            let targetCol = cols[nextColIdx]
-            let candidates = snap.nodes.filter { $0.column == targetCol }.sorted { $0.row < $1.row }
-            if let closest = candidates.min(by: { abs($0.row - current.row) < abs($1.row - current.row) }) {
-                selectedNodeKey = closest.id
-            }
-        } else if dy != 0 {
-            let candidates = snap.nodes.filter { $0.column == current.column }.sorted { $0.row < $1.row }
-            guard let rowIdx = candidates.firstIndex(where: { $0.id == current.id }) else { return }
-            let nextIdx = min(max(rowIdx + dy, 0), candidates.count - 1)
-            selectedNodeKey = candidates[nextIdx].id
+        let next: DispatchGraphNode? = if dx < 0 {
+            snapshot.nodes.first { $0.id == current.parentID }
+        } else if dx > 0 {
+            snapshot.nodes.first { $0.parentID == current.id }
+        } else {
+            snapshot.nodes
+                .filter { $0.column <= current.column && ($0.frame.minY - current.frame.minY) * CGFloat(dy) > 0 }
+                .min { a, b in
+                    if (a.column == current.column) != (b.column == current.column) { return a.column == current.column }
+                    let first = abs(a.frame.minY - current.frame.minY), second = abs(b.frame.minY - current.frame.minY)
+                    return first == second ? a.column > b.column : first < second
+                }
         }
+        if let next { selectedNodeKey = next.id }
     }
 }
 
-// MARK: - Frosted-Glass Graph Overlay View
+// MARK: - View
 
 public struct DispatchGraphOverlayView: View {
     public let model: DispatchGraphModel
@@ -374,6 +232,11 @@ public struct DispatchGraphOverlayView: View {
     public let onPullSplit: (String) -> Void
     public let onRefresh: () -> Void
     public let onDismiss: () -> Void
+
+    /// Header, footer and the lines between them and the graph.
+    private static let chromeHeight: CGFloat = 86
+    /// Below this the names are too small to read, so a wider graph scrolls.
+    private static let minScale: CGFloat = 0.75
 
     public init(
         model: DispatchGraphModel,
@@ -392,411 +255,194 @@ public struct DispatchGraphOverlayView: View {
     }
 
     public var body: some View {
-        let snap = model.snapshot
-        OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette) {
-                VStack(spacing: 0) {
-                    header(nodeCount: snap.nodes.count)
-                    OverlayDivider(palette: palette)
-                    legendBar
-                    OverlayDivider(palette: palette)
-
-                    if snap.nodes.isEmpty {
-                        emptyState
-                    } else if snap.edges.isEmpty && snap.nodes.count == 1, let sole = snap.nodes.first {
-                        isolatedFocusView(node: sole)
-                    } else {
-                        graphCanvas(snapshot: snap)
+        GeometryReader { proxy in
+            let canvas = model.snapshot.canvasSize
+            let room = CGSize(width: max(320, proxy.size.width - 48), height: max(120, proxy.size.height - 48 - Self.chromeHeight))
+            let scale = canvas.width > 0 ? min(1, max(Self.minScale, room.width / canvas.width)) : 1
+            let width = min(room.width, max(600, canvas.width * scale))
+            OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
+                OverlayGlassCard(palette: palette) {
+                    VStack(spacing: 0) {
+                        header
+                        OverlayDivider(palette: palette)
+                        if model.snapshot.nodes.isEmpty {
+                            OverlayEmptyText(L10n.s("还没有派单", "No Dispatches Yet"), palette: palette)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: min(room.height, 200))
+                        } else {
+                            graph(scale: scale, width: width)
+                                .frame(height: min(room.height, canvas.height * scale))
+                        }
+                        footer
                     }
-
-                    footer
                 }
+                .frame(width: width)
             }
-            .frame(maxWidth: 960, maxHeight: 620)
-            .padding(24)
         }
     }
 
-    private func header(nodeCount: Int) -> some View {
+    private var header: some View {
         HStack(spacing: 10) {
             OverlayIconTile(systemName: "point.3.connected.trianglepath.dotted", palette: palette)
-
             Text(L10n.s("派单关系", "Dispatch Graph"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
-
-            if nodeCount > 0 {
-                OverlayBadge("\(nodeCount)", palette: palette)
-            }
-
-            Spacer()
-
-            if model.rootFocusKey != nil {
-                togglePill(
-                    label: model.scopeToFocus
-                        ? L10n.s("当前相关", "Related")
-                        : L10n.s("所有 Agent", "All Agents"),
-                    active: model.scopeToFocus
-                ) {
-                    model.scopeToFocus.toggle()
-                    model.ensureValidSelection()
-                }
-            }
-
-            togglePill(
-                label: model.onlyActive
-                    ? L10n.s("仅进行中", "Active Only")
-                    : L10n.s("全部记录", "All Records"),
-                active: model.onlyActive
-            ) {
-                model.onlyActive.toggle()
-                model.ensureValidSelection()
-            }
-
-            Button(action: onRefresh) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.veil(dark: 0.09, light: 0.05))
-                    )
-            }
-            .buttonStyle(.plain)
-            .help(L10n.s("刷新派单关系 (r)", "Refresh Dispatches (r)"))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-    }
-
-    private func togglePill(label: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .lineLimit(1)
-                .fixedSize()
-                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
-                .foregroundStyle(
-                    active
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : palette.textSecondary.swiftUIColor
-                )
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(
-                            active
-                                ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
-                                : palette.veil(dark: 0.08, light: 0.05)
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var legendBar: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 5) {
-                Rectangle()
-                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(0.85))
-                    .frame(width: 18, height: 1.5)
-                Text(L10n.s("派生子 Agent", "Spawned Child"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            HStack(spacing: 5) {
-                Rectangle()
-                    .stroke(
-                        palette.textSecondary.swiftUIColor.opacity(0.85),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
-                    )
-                    .frame(width: 18, height: 1)
-                Text(L10n.s("跨窗口派单", "Peer Dispatch"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            Spacer()
-            statusLegendDot(.waiting)
-            statusLegendDot(.running)
-            statusLegendDot(.done)
             if model.isLoading {
-                ProgressView()
-                    .controlSize(.mini)
-            }
-        }
-        .lineLimit(1)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-    }
-
-    private func statusLegendDot(_ state: AgentState) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(palette.color(of: state).swiftUIColor).frame(width: 6, height: 6)
-            Text(state.title)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-        }
-    }
-
-    private func graphCanvas(snapshot: DispatchGraphSnapshot) -> some View {
-        let map = snapshot.nodesByID
-        return ScrollView([.horizontal, .vertical], showsIndicators: true) {
-            ZStack(alignment: .topLeading) {
-                dotGrid(size: snapshot.canvasSize)
-
-                Canvas { context, _ in
-                    for edge in snapshot.edges {
-                        guard let fromNode = map[edge.fromKey], let toNode = map[edge.toKey] else { continue }
-                        let start = CGPoint(x: fromNode.frame.maxX, y: fromNode.frame.midY)
-                        let end = CGPoint(x: toNode.frame.minX, y: toNode.frame.midY)
-                        let sameOrBack = end.x <= start.x
-                        let dx = sameOrBack ? 56 : max(36, (end.x - start.x) * 0.5)
-                        let c1 = CGPoint(x: start.x + dx, y: start.y)
-                        let c2 = CGPoint(x: end.x - dx, y: end.y)
-
-                        var path = Path()
-                        path.move(to: start)
-                        path.addCurve(to: end, control1: c1, control2: c2)
-
-                        let strokeColor: Color = {
-                            if toNode.state == .waiting { return palette.stateDanger.swiftUIColor.opacity(0.90) }
-                            if toNode.state == .running { return palette.stateRunning.swiftUIColor.opacity(0.85) }
-                            if toNode.state == .done { return palette.stateDone.swiftUIColor.opacity(0.82) }
-                            return edge.kind == .spawned
-                                ? palette.borderFocusSidebar.swiftUIColor.opacity(0.72)
-                                : palette.textSecondary.swiftUIColor.opacity(0.55)
-                        }()
-
-                        let style: StrokeStyle = edge.kind == .spawned
-                            ? StrokeStyle(lineWidth: 1.75, lineCap: .round)
-                            : StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [5, 4])
-                        context.stroke(path, with: .color(strokeColor), style: style)
-
-                        // Arrowhead
-                        let arrowLen: CGFloat = 6.5
-                        var arrow = Path()
-                        arrow.move(to: end)
-                        arrow.addLine(to: CGPoint(x: end.x - arrowLen, y: end.y - 3.6))
-                        arrow.addLine(to: CGPoint(x: end.x - arrowLen, y: end.y + 3.6))
-                        arrow.closeSubpath()
-                        context.fill(arrow, with: .color(strokeColor))
-                    }
-                }
-                .frame(width: snapshot.canvasSize.width, height: snapshot.canvasSize.height)
-                .allowsHitTesting(false)
-
-                ForEach(snapshot.edges) { edge in
-                    if !edge.headline.isEmpty,
-                       let fromNode = map[edge.fromKey],
-                       let toNode = map[edge.toKey]
-                    {
-                        let midX = (fromNode.frame.maxX + toNode.frame.minX) * 0.5
-                        let midY = (fromNode.frame.midY + toNode.frame.midY) * 0.5
-                        Text(edge.headline)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .lineLimit(1)
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.bgSidebar.swiftUIColor.opacity(palette.isDark ? 0.90 : 0.92))
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 0.5)
-                            )
-                            .frame(maxWidth: 132)
-                            .position(x: midX, y: midY)
-                            .allowsHitTesting(false)
-                    }
-                }
-
-                ForEach(snapshot.nodes) { node in
-                    nodeCard(node, isSelected: node.id == model.selectedNode?.id)
-                        .frame(width: node.frame.width, height: node.frame.height)
-                        .position(x: node.frame.midX, y: node.frame.midY)
-                }
-            }
-            .frame(width: snapshot.canvasSize.width, height: snapshot.canvasSize.height)
-        }
-        .frame(maxWidth: .infinity, minHeight: 280, maxHeight: 460)
-    }
-
-    private func dotGrid(size: CGSize) -> some View {
-        Canvas { context, _ in
-            let step: CGFloat = 20
-            let dotColor = palette.textMuted.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.14)
-            var y: CGFloat = 10
-            while y < size.height {
-                var x: CGFloat = 10
-                while x < size.width {
-                    context.fill(
-                        Path(ellipseIn: CGRect(x: x, y: y, width: 1.5, height: 1.5)),
-                        with: .color(dotColor)
-                    )
-                    x += step
-                }
-                y += step
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        .allowsHitTesting(false)
-    }
-
-    private func nodeCard(_ node: DispatchGraphNode, isSelected: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        let accent: Color = {
-            if node.state == .waiting { return palette.stateDanger.swiftUIColor }
-            if node.state == .running { return palette.stateRunning.swiftUIColor }
-            if node.state == .done { return palette.stateDone.swiftUIColor }
-            if isSelected { return palette.borderFocusSidebar.swiftUIColor }
-            return palette.borderSubtle.swiftUIColor
-        }()
-
-        return HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(palette.veil(dark: 0.08, light: 0.05))
-                if let item = node.item {
-                    ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette, compact: true)
-                } else {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                }
-            }
-            .frame(width: 28, height: 28)
-
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 4) {
-                    Text(node.displayName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle((node.isLive ? palette.textPrimary : palette.textSecondary).swiftUIColor)
-                        .lineLimit(1)
-                    if node.isSpawnedChild {
-                        Text(L10n.s("子", "child"))
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12))
-                            )
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                HStack(spacing: 5) {
-                    if let state = node.state {
-                        AgentStatusGlyph(state: state, palette: palette, size: 10)
-                    }
-                    Text("\(node.hostLabel)·\(node.shortPaneID)")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        .lineLimit(1)
-                    if !node.isLive {
-                        Text(L10n.s("已关闭", "closed"))
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    }
-                }
-
-                if !node.summary.isEmpty {
-                    Text(node.summary)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(
-                            node.state == .waiting
-                                ? palette.stateDanger.swiftUIColor
-                                : palette.textSecondary.swiftUIColor
-                        )
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if node.isLive, node.item?.isWorker != true {
-                Button {
-                    onPullSplit(node.id)
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        .frame(width: 22, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(palette.veil(dark: 0.08, light: 0.05))
-                        )
+                ProgressView().controlSize(.mini)
+            } else if let error = model.errorMessage, !error.isEmpty {
+                Button(action: onRefresh) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.stateDanger.swiftUIColor)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L10n.s("拉入当前分屏并排 (v)", "Pull into Split (v)"))
+                .help(error)
+                .accessibilityLabel(error)
+            }
+            Spacer(minLength: 0)
+            if model.focusKey != nil {
+                OverlayChoice(
+                    titles: [L10n.s("当前", "Current"), L10n.s("全部", "All")],
+                    selected: model.scopeToFocus ? 0 : 1,
+                    palette: palette
+                ) { model.scopeToFocus = $0 == 0 }
+                    .frame(width: 124)
+            }
+            if model.snapshot.closedCount > 0 {
+                OverlayChoice(
+                    titles: [L10n.s("已关闭", "Closed") + " \(model.snapshot.closedCount)"],
+                    selected: model.showsClosed ? 0 : -1,
+                    palette: palette
+                ) { _ in model.showsClosed.toggle() }
+                    .frame(width: 92)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            shape.fill((isSelected ? palette.bgSelected : palette.isDark ? palette.bgElevated : palette.bgTerminal).swiftUIColor)
-        )
-        .overlay(
-            shape.strokeBorder(
-                accent.opacity(isSelected ? 0.95 : (node.state == .waiting ? 0.72 : 0.42)),
-                lineWidth: isSelected ? 1.6 : (node.state == .waiting ? 1.25 : 0.75)
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+    }
+
+    private func graph(scale: CGFloat, width: CGFloat) -> some View {
+        let snapshot = model.snapshot
+        let size = CGSize(width: snapshot.canvasSize.width * scale, height: snapshot.canvasSize.height * scale)
+        return ScrollViewReader { reader in
+            ScrollView(size.width > width ? [.horizontal, .vertical] : .vertical) {
+                ZStack(alignment: .topLeading) {
+                    lines(of: snapshot, scale: scale)
+                    ForEach(snapshot.nodes) { node in
+                        card(node, scale: scale)
+                            .frame(width: node.frame.width * scale, height: node.frame.height * scale)
+                            // Not by padding: that would belong to the card, and scrolling to it would lead nowhere.
+                            .alignmentGuide(.leading) { _ in -node.frame.minX * scale }
+                            .alignmentGuide(.top) { _ in -node.frame.minY * scale }
+                    }
+                }
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .frame(minWidth: width)
+            }
+            .task { if let key = model.selectedNodeKey { reader.scrollTo(key) } }
+            .onChange(of: model.selectedNodeKey) { _, key in
+                if let key { reader.scrollTo(key) }
+            }
+        }
+    }
+
+    private func lines(of snapshot: DispatchGraphSnapshot, scale: CGFloat) -> some View {
+        Canvas { context, _ in
+            let frames = Dictionary(uniqueKeysWithValues: snapshot.nodes.map { ($0.id, $0.frame) })
+            var path = Path()
+            for node in snapshot.nodes {
+                guard let parent = node.parentID.flatMap({ frames[$0] }) else { continue }
+                let start = CGPoint(x: parent.maxX, y: parent.midY), end = CGPoint(x: node.frame.minX, y: node.frame.midY)
+                path.move(to: start)
+                if end.y > start.y {
+                    let corner = CGPoint(x: (start.x + end.x) / 2, y: end.y)
+                    path.addLine(to: CGPoint(x: corner.x, y: start.y))
+                    path.addArc(tangent1End: corner, tangent2End: end, radius: 8)
+                }
+                path.addLine(to: end)
+            }
+            context.stroke(
+                path.applying(CGAffineTransform(scaleX: scale, y: scale)),
+                with: .color(palette.textMuted.swiftUIColor.opacity(0.55)),
+                lineWidth: 1.25
             )
-        )
-        .shadow(
-            color: Color.black.opacity(palette.isDark ? 0.34 : (isSelected ? 0.14 : 0.07)),
-            radius: isSelected ? 8 : 4,
-            x: 0,
-            y: isSelected ? 3 : 1.5
-        )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func card(_ node: DispatchGraphNode, scale: CGFloat) -> some View {
+        let isSelected = node.id == model.selectedNodeKey
+        let isWaiting = node.item?.state == .waiting
+        let shape = RoundedRectangle(cornerRadius: 10 * scale, style: .continuous)
+        return HStack(spacing: 9 * scale) {
+            Group {
+                if let item = node.item {
+                    ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette)
+                } else {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .frame(width: 20, height: 20)
+                }
+            }
+            .scaleEffect(scale)
+            .frame(width: 20 * scale)
+
+            VStack(alignment: .leading, spacing: 2 * scale) {
+                Text(node.title)
+                    .font(.system(size: 12.5 * scale, weight: node.isLive ? .semibold : .regular))
+                    .foregroundStyle((node.isLive ? palette.textPrimary : palette.textSecondary).swiftUIColor)
+                if !node.detail.isEmpty {
+                    Text(node.detail)
+                        .font(.system(size: 11 * scale))
+                        .foregroundStyle((isWaiting ? palette.readable(palette.stateDanger) : palette.textSecondary).swiftUIColor)
+                }
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let item = node.item {
+                VStack(alignment: .trailing, spacing: 4 * scale) {
+                    AgentStatusGlyph(state: item.state, palette: palette, size: 11 * scale)
+                    if let started = item.pane.startedAt {
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            Text(AgentRowView.openFor(since: started, now: context.date))
+                                .font(.system(size: 10 * scale, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                        }
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 11 * scale)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(shape.fill((isSelected ? palette.bgSelected : palette.isDark ? palette.bgElevated : palette.bgTerminal).swiftUIColor))
+        .overlay(shape.strokeBorder(
+            (isSelected ? palette.borderFocusSidebar : isWaiting ? palette.stateDanger : palette.borderSubtle).swiftUIColor
+                .opacity(isSelected || !isWaiting ? 1 : 0.6),
+            lineWidth: isSelected ? 1.5 : 1
+        ))
+        .opacity(node.isLive ? 1 : 0.7)
         .contentShape(shape)
         .onTapGesture {
             model.selectedNodeKey = node.id
-            if node.isLive {
-                onJump(node.id)
-            }
+            if node.isLive { onJump(node.id) }
         }
-    }
-
-    private func isolatedFocusView(node: DispatchGraphNode) -> some View {
-        VStack(spacing: 14) {
-            nodeCard(node, isSelected: true)
-                .frame(width: DispatchGraphLayout.nodeWidth, height: DispatchGraphLayout.nodeHeight)
-            Text(L10n.s("还没有派单", "No Dispatches Yet"))
-                .font(.system(size: 12.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-        }
-        .frame(maxWidth: .infinity, minHeight: 240)
-        .padding(24)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-            Text(L10n.s("还没有派单", "No Dispatches Yet"))
-                .font(.system(size: 12.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-            if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
-                Text(errorMessage)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.stateDanger.swiftUIColor)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 240)
-        .padding(28)
+        .help([node.title, node.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
     private var footer: some View {
         OverlayFooter(hints: [
             .init("↵", L10n.s("打开", "Open")),
-            .init("h/j/k/l", L10n.s("移动", "Move")),
+            .init("h j k l", L10n.s("移动", "Move")),
             .init("v", L10n.s("拉入当前窗口", "Pull into This Window")),
-            .init("r", L10n.s("刷新", "Refresh")),
         ], palette: palette)
     }
 }

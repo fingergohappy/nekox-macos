@@ -2006,27 +2006,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// The same agents as on the tab To Do of the sidebar.
     private func makeAttentionCandidates() -> [ProjectedItem] {
-        var out: [ProjectedItem] = []
-        let parents = AppState.openers(of: appState.snapshots.flatMap(\.items))
-        for snap in appState.snapshots {
-            for var item in snap.items {
-                guard item.needsAttention else { continue }
-                item.displayName = appState.resolvedDisplayName(for: item)
-                let (isHidden, reason) = appState.hiddenStore.isItemHidden(item)
-                if isHidden { continue }
-                if item.isChild(in: parents) && !appState.showChildAgents && !item.isWaitingForConfirmation {
-                    continue
-                }
-                out.append(ProjectedItem(
-                    item: item,
-                    hiddenReason: reason,
-                    isPinned: appState.isPinned(item),
-                    isUnread: true
-                ))
-            }
+        let items = appState.snapshots.flatMap(\.items)
+        let rows = items.filter { $0.provider.isAgent }.map { item in
+            var item = item
+            item.displayName = appState.resolvedDisplayName(for: item)
+            return ProjectedItem(item: item, hiddenReason: appState.hiddenStore.isItemHidden(item).reason)
         }
-        return out
+        return AppState.todoItems(in: rows, parents: AppState.openers(of: items), known: Set(items.map(\.key)))
     }
 
     private func executeAgentLauncher(_ model: AgentLauncherModel, preset: AgentPreset) {
@@ -3468,14 +3456,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func openDispatchGraph(rootKey: String? = nil) {
-        if case let .dispatchGraph(existing) = activeOverlay, rootKey == nil, existing.rootFocusKey == nil {
+        if case .dispatchGraph = activeOverlay, rootKey == nil {
             dismissOverlay()
             return
         }
         let model = DispatchGraphModel(
             allItems: appState.projection.allItems,
             dispatches: appState.dispatchEdges,
-            rootFocusKey: rootKey
+            focusKey: rootKey ?? tabPool.focusedItemKey,
+            scopeToFocus: rootKey != nil
         )
         presentOverlay(.dispatchGraph(model))
         refreshDispatchGraph(model: model)

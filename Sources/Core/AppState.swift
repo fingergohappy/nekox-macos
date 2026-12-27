@@ -512,7 +512,7 @@ public final class AppState {
 
     /// Which agent opened each agent. Shells are neither parents nor children: one in between is skipped,
     /// and what was opened from a shell of the user is on its own.
-    static func openers(of items: [AgentItem]) -> [String: String] {
+    nonisolated static func openers(of items: [AgentItem]) -> [String: String] {
         let byKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var result: [String: String] = [:]
         for item in items where item.provider.isAgent {

@@ -901,41 +901,113 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(summaries["mac:b"]?.totalCount, 1)
     }
 
-    func testGraphLayoutDeduplicatesAndScopesAndHandlesCycles() {
-        let root = makePane(key: "mac:p-1", paneID: "p-1", name: "lead", state: .running)
-        let child = makePane(key: "mac:p-2", paneID: "p-2", name: "worker", state: .waiting, parentPaneKey: "mac:p-1")
-        let peer = makePane(key: "linux:p-3", hostID: "linux", paneID: "p-3", name: "ios", state: .done)
-        let unrelatedA = makePane(key: "mac:p-9", paneID: "p-9", name: "other-a", state: .idle)
-        let unrelatedB = makePane(key: "mac:p-10", paneID: "p-10", name: "other-b", state: .idle, parentPaneKey: "mac:p-9")
+    private func makeEdge(_ from: String, _ to: String, _ headline: String, at time: String = "2026-12-26T10:00:00Z") -> AxonDispatchEdge {
+        AxonDispatchEdge(
+            dispatchId: "\(from)>\(to)@\(time)", senderPaneKey: from, targetPaneKey: to, headline: headline, status: "delivered",
+            createdAt: time, updatedAt: time
+        )
+    }
 
-        let edges = [
-            // Same pair as spawned child -> should merge headline onto spawned edge instead of duplicating.
-            AxonDispatchEdge(dispatchId: "d-spawn", senderPaneKey: "mac:p-1", targetPaneKey: "mac:p-2", headline: "Refactor parser", status: "delivered"),
-            // Cross-window peer dispatch -> dashed edge.
-            AxonDispatchEdge(dispatchId: "d-peer", senderPaneKey: "mac:p-1", targetPaneKey: "linux:p-3", headline: "Sync iOS", status: "delivered"),
-            // Cycle back-edge -> layout must terminate cleanly.
-            AxonDispatchEdge(dispatchId: "d-cycle", senderPaneKey: "linux:p-3", targetPaneKey: "mac:p-1", headline: "Reply check", status: "delivered"),
+    func testGraphIsATreeOfWhoOpenedWhom() throws {
+        let items = [
+            makePane(key: "mac:lead", paneID: "lead", name: "lead", state: .running),
+            makePane(key: "mac:a", paneID: "a", name: "a", state: .running, parentPaneKey: "mac:lead"),
+            makePane(key: "mac:a1", paneID: "a1", name: "a1", parentPaneKey: "mac:a"),
+            makePane(key: "mac:a2", paneID: "a2", name: "a2", parentPaneKey: "mac:a"),
+            makePane(key: "mac:b", paneID: "b", name: "b", parentPaneKey: "mac:lead"),
+            makePane(key: "mac:peer", paneID: "peer", name: "peer"),
+            makePane(key: "mac:boss", paneID: "boss", name: "boss"),
+            makePane(key: "mac:q", paneID: "q", name: "q", state: .waiting, parentPaneKey: "mac:boss", summary: "Go on?"),
         ]
+        let edges = [
+            makeEdge("mac:lead", "mac:a", "old", at: "2026-12-26T09:00:00Z"),
+            makeEdge("mac:lead", "mac:a", "Refactor parser"),
+            // Neither an answer nor a message to a window of the user draws anything.
+            makeEdge("mac:a", "mac:lead", "Reply"),
+            makeEdge("mac:lead", "mac:peer", "Sync"),
+            makeEdge("mac:boss", "mac:q", "Look into it"),
+        ]
+        let graph = DispatchGraphLayout.build(items: items, dispatches: edges)
+        // The tree with the question comes first, and an agent on its own is not in the graph.
+        XCTAssertEqual(graph.nodes.map(\.id), ["mac:boss", "mac:q", "mac:lead", "mac:a", "mac:a1", "mac:a2", "mac:b"])
+        XCTAssertEqual(graph.nodes.map(\.column), [0, 1, 0, 1, 2, 2, 1])
+        let node = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        XCTAssertEqual(node["mac:q"]?.detail, "Go on?")
+        XCTAssertEqual(node["mac:a"]?.detail, "Refactor parser")
+        XCTAssertEqual(node["mac:lead"]?.detail, "")
+        XCTAssertEqual(node["mac:lead"]?.frame.minY, node["mac:a1"]?.frame.minY)
+        XCTAssertGreaterThan(try XCTUnwrap(node["mac:b"]?.frame.minY), try XCTUnwrap(node["mac:a2"]?.frame.maxY))
+        for (index, one) in graph.nodes.enumerated() {
+            XCTAssertTrue(CGRect(origin: .zero, size: graph.canvasSize).contains(one.frame))
+            XCTAssertFalse(graph.nodes.dropFirst(index + 1).contains { $0.frame.intersects(one.frame) })
+        }
 
-        let scoped = DispatchGraphLayout.build(
-            items: [root, child, peer, unrelatedA, unrelatedB],
-            dispatches: edges,
-            rootFocusKey: "mac:p-1"
-        )
-        XCTAssertEqual(Set(scoped.nodes.map(\.id)), Set(["mac:p-1", "mac:p-2", "linux:p-3"]))
-        XCTAssertEqual(scoped.edges.count, 3)
-        let spawnEdge = scoped.edges.first(where: { $0.fromKey == "mac:p-1" && $0.toKey == "mac:p-2" })
-        XCTAssertEqual(spawnEdge?.kind, .spawned)
-        XCTAssertEqual(spawnEdge?.headline, "Refactor parser")
-        let peerEdge = scoped.edges.first(where: { $0.fromKey == "mac:p-1" && $0.toKey == "linux:p-3" })
-        XCTAssertEqual(peerEdge?.kind, .dispatched)
+        let scoped = DispatchGraphLayout.build(items: items, dispatches: edges, focusKey: "mac:a1")
+        XCTAssertEqual(scoped.nodes.map(\.id), ["mac:lead", "mac:a", "mac:a1", "mac:a2", "mac:b"])
+        XCTAssertEqual(DispatchGraphLayout.build(items: items, dispatches: edges, focusKey: "mac:peer").nodes.map(\.id), ["mac:peer"])
+    }
 
-        let global = DispatchGraphLayout.build(
-            items: [root, child, peer, unrelatedA, unrelatedB],
-            dispatches: edges,
-            rootFocusKey: nil
-        )
-        XCTAssertEqual(global.nodes.count, 5)
+    func testClosedAgentsAreCountedAndShownOnRequest() {
+        let items = [
+            makePane(key: "mac:lead", paneID: "lead", name: "lead"),
+            makePane(key: "mac:a", paneID: "a", name: "a", parentPaneKey: "mac:lead"),
+            makePane(key: "mac:solo", paneID: "solo", name: "solo"),
+        ]
+        let edges = [
+            makeEdge("mac:lead", "mac:gone", "Fix the build"),
+            makeEdge("mac:gone", "mac:deeper", "Review it"),
+            makeEdge("mac:solo", "mac:other", "Try it"),
+            // Nobody in the graph sent this one, and nothing is known about that host.
+            makeEdge("mac:unknown", "mac:lost", "Lost"),
+            makeEdge("mac:lead", "off:p-1", "Elsewhere"),
+        ]
+        let graph = DispatchGraphLayout.build(items: items, dispatches: edges)
+        XCTAssertEqual(graph.nodes.map(\.id), ["mac:lead", "mac:a"])
+        XCTAssertEqual(graph.closedCount, 3)
+
+        let all = DispatchGraphLayout.build(items: items, dispatches: edges, showsClosed: true)
+        XCTAssertEqual(all.nodes.map(\.id), ["mac:lead", "mac:a", "mac:gone", "mac:deeper", "mac:solo", "mac:other"])
+        XCTAssertEqual(all.nodes.first { $0.id == "mac:gone" }?.title, "Fix the build")
+        XCTAssertEqual(all.nodes.filter(\.isLive).count, 3)
+        XCTAssertEqual(DispatchGraphLayout.build(items: items, dispatches: edges, focusKey: "mac:solo").closedCount, 1)
+    }
+
+    func testAgentsThatOpenedEachOtherAreShownOnce() {
+        let items = [
+            makePane(key: "mac:a", paneID: "a", name: "a", parentPaneKey: "mac:b"),
+            makePane(key: "mac:b", paneID: "b", name: "b", parentPaneKey: "mac:a"),
+        ]
+        XCTAssertEqual(DispatchGraphLayout.build(items: items, dispatches: []).nodes.map(\.id), ["mac:a", "mac:b"])
+    }
+
+    func testMovingInTheGraph() {
+        let items = [
+            makePane(key: "mac:lead", paneID: "lead", name: "lead"),
+            makePane(key: "mac:a", paneID: "a", name: "a", parentPaneKey: "mac:lead"),
+            makePane(key: "mac:a1", paneID: "a1", name: "a1", parentPaneKey: "mac:a"),
+            makePane(key: "mac:b", paneID: "b", name: "b", parentPaneKey: "mac:lead"),
+            makePane(key: "mac:sh", paneID: "sh", name: "sh", provider: .shell),
+        ]
+        let model = DispatchGraphModel(allItems: items, focusKey: "mac:a", scopeToFocus: true)
+        XCTAssertEqual(model.selectedNodeKey, "mac:a")
+        func move(_ dx: Int, _ dy: Int) -> String? {
+            model.moveSelection(dx: dx, dy: dy)
+            return model.selectedNodeKey
+        }
+        XCTAssertEqual(move(1, 0), "mac:a1")
+        XCTAssertEqual(move(1, 0), "mac:a1")
+        // Its column ends here, and the graph does not.
+        XCTAssertEqual(move(0, 1), "mac:b")
+        XCTAssertEqual(move(0, 1), "mac:b")
+        XCTAssertEqual(move(0, -1), "mac:a")
+        XCTAssertEqual(move(-1, 0), "mac:lead")
+        XCTAssertEqual(move(-1, 0), "mac:lead")
+
+        // The selected one is closed.
+        model.selectedNodeKey = "mac:b"
+        model.update(items: Array(items.prefix(3)), dispatches: [])
+        XCTAssertEqual(model.selectedNodeKey, "mac:a")
+        XCTAssertNil(DispatchGraphModel(allItems: items, focusKey: "mac:sh", scopeToFocus: true).focusKey)
     }
 
     func testFocusRouterBindingsForDispatchGraph() {
