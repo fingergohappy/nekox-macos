@@ -634,8 +634,9 @@ public struct ShortcutRegistry: Sendable, Equatable {
         return nil
     }
 
-    public func matchOverride(_ snapshot: KeyEventSnapshot) -> FocusAction? {
-        for action in ShortcutActionID.allCases {
+    /// Without voice its shortcut is free for another action.
+    public func matchOverride(_ snapshot: KeyEventSnapshot, isVoiceAvailable: Bool = true) -> FocusAction? {
+        for action in ShortcutActionID.allCases where action != .voice || isVoiceAvailable {
             if let custom = overrides[action], custom.matches(snapshot) {
                 return action.focusAction
             }

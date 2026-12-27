@@ -2,6 +2,18 @@ import AppKit
 import Carbon.HIToolbox
 import Observation
 
+/// A shortcut that works in every app. Tests have their own, which takes nothing from anyone.
+@MainActor
+protocol VoiceHotKey: AnyObject {
+    var shortcut: KeyShortcut? { get }
+    var isRegistered: Bool { get }
+    var eventTime: TimeInterval { get }
+    func register(_ shortcut: KeyShortcut) -> Bool
+    func unregister()
+}
+
+extension GlobalHotKey: VoiceHotKey {}
+
 /// Brings together the conversation, its shortcut and its place on the screen. Without a key for Gemini there is nothing to see.
 @MainActor
 @Observable
@@ -13,35 +25,41 @@ final class VoiceCoordinator {
 
     @ObservationIgnored private let settings: () -> NekoxConfig
     @ObservationIgnored private let fetch: @MainActor () async throws -> AxonVoiceConfig
-    /// Says that another app has the shortcut.
-    @ObservationIgnored private let onTaken: (KeyShortcut) -> Void
+    typealias MakeKey = @MainActor (_ onRelease: @escaping () -> Void, _ action: @escaping () -> Void) -> any VoiceHotKey
+
+    /// Says that another action has the shortcut, or without one that another app has it.
+    @ObservationIgnored private let onTaken: (KeyShortcut, ShortcutActionID?) -> Void
+    /// The action that has the shortcut.
+    @ObservationIgnored private var conflict: (shortcut: KeyShortcut, action: ShortcutActionID)?
     @ObservationIgnored private let key: VoiceKey
     @ObservationIgnored private let makePanel: @MainActor (VoiceController) -> VoicePanel?
     @ObservationIgnored private lazy var panel = makePanel(controller)
     @ObservationIgnored private var panelIsLoaded = false
-    @ObservationIgnored private var hotKey: GlobalHotKey?
+    @ObservationIgnored private var hotKey: (any VoiceHotKey)?
     /// Only while something can be called off. Any other time Esc belongs to the app in front.
-    @ObservationIgnored private var escapeKey: GlobalHotKey?
+    @ObservationIgnored private var escapeKey: (any VoiceHotKey)?
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
     @ObservationIgnored private var askedAt: TimeInterval = 0
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private let sleep: @Sendable (Double) async throws -> Void
     @ObservationIgnored private var endpoint: AxonEndpoint?
     @ObservationIgnored private var activation: (any NSObjectProtocol)?
-    @ObservationIgnored private let registersKeys: Bool
+    /// Nil in tests that need no shortcuts.
+    @ObservationIgnored private let makeKey: MakeKey?
+    @ObservationIgnored private var isFollowing = false
 
     init(
         settings: @escaping () -> NekoxConfig,
         fetch: @escaping @MainActor () async throws -> AxonVoiceConfig,
         makeController: (@escaping @MainActor () -> AxonVoiceConfig?) -> VoiceController,
         makePanel: @escaping @MainActor (VoiceController, _ onRetry: @escaping () -> Void) -> VoicePanel?,
-        registersKeys: Bool = true,
+        makeKey: MakeKey? = { GlobalHotKey(onRelease: $0, action: $1) },
         sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0), tolerance: .seconds($0 / 10)) },
-        onTaken: @escaping (KeyShortcut) -> Void = { _ in }
+        onTaken: @escaping (KeyShortcut, ShortcutActionID?) -> Void = { _, _ in }
     ) {
         self.settings = settings
         self.fetch = fetch
-        self.registersKeys = registersKeys
+        self.makeKey = makeKey
         self.sleep = sleep
         self.onTaken = onTaken
         final class Box { weak var coordinator: VoiceCoordinator? }
@@ -50,10 +68,13 @@ final class VoiceCoordinator {
         key = VoiceKey(controller: controller)
         self.makePanel = { controller in makePanel(controller) { controller.start() } }
         box.coordinator = self
+        // Not only once the change has been observed: Esc has to be free at once.
+        controller.onEnd = { [weak self] in self?.escapeKey?.unregister() }
     }
 
     convenience init(
-        appState: AppState, theme: ThemeRegistry, select: @escaping @MainActor (String) -> Void, onTaken: @escaping (KeyShortcut) -> Void
+        appState: AppState, theme: ThemeRegistry, select: @escaping @MainActor (String) -> Void,
+        onTaken: @escaping (KeyShortcut, ShortcutActionID?) -> Void
     ) {
         self.init(
             settings: { appState.config },
@@ -71,6 +92,8 @@ final class VoiceCoordinator {
 
     var isConfigured: Bool { service?.geminiApiKey.isEmpty == false }
     var isAvailable: Bool { isEnabled && isConfigured }
+    /// In the app the shortcut works the same way, unless it is that of another action.
+    var takesShortcut: Bool { isAvailable && conflict == nil }
     var model: String {
         let model = service?.geminiLiveModel ?? ""
         return model.isEmpty ? GeminiLiveClient.defaultModel : model
@@ -81,10 +104,12 @@ final class VoiceCoordinator {
             MainActor.assumeIsolated { self?.appBecameActive() }
         }
         settingsChanged()
+        isFollowing = true
         follow()
     }
 
     func shutdown() {
+        isFollowing = false
         stopAsking()
         if let activation { NotificationCenter.default.removeObserver(activation) }
         controller.end()
@@ -190,20 +215,26 @@ final class VoiceCoordinator {
 
     private func availabilityChanged() {
         if !isEnabled || service != nil && !isConfigured { controller.end() }
-        guard registersKeys else { return }
-        guard isAvailable else {
+        guard let makeKey else { return }
+        let registry = ShortcutRegistry(configMap: settings().shortcuts)
+        let shortcut = registry.binding(for: .voice)
+        // While voice was off the user can have given its shortcut to something else.
+        let other = isAvailable ? registry.conflictingAction(for: shortcut, excluding: .voice) : nil
+        let isNoted = conflict.map { $0.shortcut == shortcut && $0.action == other } ?? false
+        conflict = other.map { (shortcut, $0) }
+        guard isAvailable, other == nil else {
             key.cancel()
             hotKey?.unregister()
             hotKey = nil
+            if let other, !isNoted { onTaken(shortcut, other) }
             return
         }
-        let shortcut = ShortcutRegistry(configMap: settings().shortcuts).binding(for: .voice)
-        let hotKey = hotKey ?? GlobalHotKey(onRelease: { [weak self] in self?.released() }) { [weak self] in self?.pressed() }
+        let hotKey = hotKey ?? makeKey({ [weak self] in self?.released() }, { [weak self] in self?.pressed() })
         self.hotKey = hotKey
         let isNew = hotKey.shortcut != shortcut
         if hotKey.isRegistered, !isNew { return }
         key.cancel()
-        if !hotKey.register(shortcut), isNew { onTaken(shortcut) }
+        if !hotKey.register(shortcut), isNew { onTaken(shortcut, nil) }
     }
 
     private func pressed() {
@@ -225,6 +256,7 @@ final class VoiceCoordinator {
     // MARK: - What is on the screen
 
     private func follow() {
+        guard isFollowing else { return }
         withObservationTracking {
             update()
         } onChange: { [weak self] in
@@ -234,22 +266,27 @@ final class VoiceCoordinator {
 
     private func update() {
         let isShown = controller.phase != .idle
-        let takesText = controller.takesText && controller.isActive
-        let canCallOff = controller.tools.action?.stage == .waiting
+        let action = controller.tools.action
+        // An action takes the place of the field, and then nothing would show where the letters go.
+        let takesText = controller.takesText && controller.isActive && action == nil
+        let canCallOff = controller.isActive && action?.stage == .waiting
         if isShown {
+            panelIsLoaded = true
             panel?.setTakesText(takesText)
             panel?.show()
         } else if panelIsLoaded {
             panel?.hide()
         }
-        guard registersKeys else { return }
+        guard let makeKey else { return }
         if canCallOff {
-            let escapeKey = escapeKey ?? GlobalHotKey { [weak self] in self?.controller.tools.callOff() }
+            let escapeKey = escapeKey ?? makeKey({}, { [weak self] in
+                self?.controller.tools.callOff()
+                self?.escapeKey?.unregister()
+            })
             self.escapeKey = escapeKey
             if !escapeKey.isRegistered { _ = escapeKey.register(KeyShortcut(keyCode: UInt16(kVK_Escape))) }
         } else {
             escapeKey?.unregister()
         }
-        if isShown { panelIsLoaded = true }
     }
 }

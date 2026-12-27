@@ -2,10 +2,28 @@ import AppKit
 import Observation
 import SwiftUI
 
-private final class VoicePanelWindow: NSPanel {
+final class VoicePanelWindow: NSPanel {
     /// Only for typing. Otherwise the keyboard stays with the app in front.
     var takesKeyboard = false
     override var canBecomeKey: Bool { takesKeyboard }
+
+    /// The menu with these belongs to the app in front, which can be another one.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard let action = Self.editing(event) else { return false }
+        return firstResponder?.tryToPerform(action, with: self) ?? false
+    }
+
+    static func editing(_ event: NSEvent) -> Selector? {
+        guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command else { return nil }
+        return switch event.charactersIgnoringModifiers?.lowercased() {
+        case "x": #selector(NSText.cut(_:))
+        case "c": #selector(NSText.copy(_:))
+        case "v": #selector(NSText.paste(_:))
+        case "a": #selector(NSResponder.selectAll(_:))
+        default: nil
+        }
+    }
 }
 
 private final class VoiceHostingView: NSHostingView<AnyView> {
@@ -48,6 +66,9 @@ final class VoicePanel: NSObject, NSWindowDelegate {
     private var makeContent: () -> NSView = { NSView() }
     private var size = CGSize.zero
     private var isPlacing = false
+    /// The window of this app that had the keyboard last.
+    private weak var earlierKeyWindow: NSWindow?
+    private var resignObserver: (any NSObjectProtocol)?
     /// The middle of the lower edge. It stays where it is while the bar grows.
     private var anchor = NSPoint.zero
     private(set) var isShown = false
@@ -91,6 +112,15 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         size = .zero
         resize(content.fittingSize)
         window.orderFrontRegardless()
+        earlierKeyWindow = NSApp.keyWindow
+        // Also when the user clicks into the field.
+        resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: nil) { [weak self] note in
+            let resigned = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let self, let resigned, resigned !== self.window else { return }
+                self.earlierKeyWindow = resigned
+            }
+        }
     }
 
     /// The views go as well, so there is nothing left that could be drawn.
@@ -98,6 +128,8 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         guard isShown else { return }
         isShown = false
         leaveScreen()
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        resignObserver = nil
         window.contentView = nil
         model.draft = ""
         model.focusRequest = 0
@@ -118,12 +150,17 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         model.focusRequest += 1
     }
 
-    /// The app in front never stopped being that, and has the keyboard again once this is gone. In this app the main window
-    /// stays the same while the panel has the keyboard.
+    /// The app in front never stopped being that, and has the keyboard again once this is gone. In this app it goes back to
+    /// the window that had it.
     private func leaveScreen() {
         let hadKeyboard = window.isKeyWindow
         window.orderOut(nil)
-        if hadKeyboard, NSApp.isActive { NSApp.mainWindow?.makeKey() }
+        if hadKeyboard, NSApp.isActive { Self.heir(of: earlierKeyWindow, main: NSApp.mainWindow)?.makeKey() }
+    }
+
+    static func heir(of earlier: NSWindow?, main: NSWindow?) -> NSWindow? {
+        if let earlier, earlier.isVisible, earlier.canBecomeKey { return earlier }
+        return main
     }
 
     // MARK: - Place

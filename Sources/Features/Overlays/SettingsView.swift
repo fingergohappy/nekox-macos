@@ -518,7 +518,7 @@ public struct SettingsView: View {
             targetWindow: model.settingsWindow,
             onCapture: { shortcut in
                 let registry = ShortcutRegistry(configMap: model.config.shortcuts)
-                if let conflict = registry.conflictingAction(for: shortcut, excluding: action, isVoiceAvailable: model.voice?.isAvailable == true) {
+                if let conflict = registry.conflictingAction(for: shortcut, excluding: action, isVoiceAvailable: model.voice?.isConfigured == true) {
                     model.errorMessage = L10n.s(
                         "快捷键 \(shortcut.displayString) 已被「\(conflict.localizedTitle)」占用",
                         "\(shortcut.displayString) is already used by “\(conflict.localizedTitle)”"

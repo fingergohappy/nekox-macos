@@ -816,15 +816,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let voice = VoiceCoordinator(
             appState: appState, theme: themeRegistry,
             select: { [weak self] in self?.activateAndSelectItem(key: $0) },
-            onTaken: { [weak self] shortcut in
+            onTaken: { [weak self] shortcut, action in
                 self?.showNote(
-                    title: L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
+                    title: action.map { L10n.s("\(shortcut.displayString) 已被「\($0.localizedTitle)」占用", "\(shortcut.displayString) is already used by “\($0.localizedTitle)”") }
+                        ?? L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
                     body: L10n.s("语音可以在设置里换一个快捷键", "Choose another shortcut for the voice in the settings")
                 )
             }
         )
         self.voice = voice
-        activeFocusRouter?.isVoiceAvailable = { [weak voice] in voice?.isAvailable ?? false }
+        activeFocusRouter?.isVoiceAvailable = { [weak voice] in voice?.takesShortcut ?? false }
         appState.onAxonConnected = { [weak voice] in voice?.axonConnected() }
         voice.start()
     }

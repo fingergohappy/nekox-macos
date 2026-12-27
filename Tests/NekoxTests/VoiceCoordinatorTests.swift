@@ -21,6 +21,146 @@ final class VoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    private final class HotKey: VoiceHotKey {
+        var shortcut: KeyShortcut?
+        var isRegistered = false
+        var eventTime = 0.0
+        let press: () -> Void
+        init(_ press: @escaping () -> Void) { self.press = press }
+        func register(_ shortcut: KeyShortcut) -> Bool {
+            (self.shortcut, isRegistered) = (shortcut, true)
+            return true
+        }
+        func unregister() { isRegistered = false }
+    }
+
+    private let workspace = FakeVoiceWorkspace()
+    private var transports: [FakeVoiceTransport] = []
+    private var keys: [HotKey] = []
+    private var notes: [ShortcutActionID?] = []
+    private var escape: HotKey? { keys.first { $0.isRegistered && $0.shortcut?.keyCode == UInt16(kVK_Escape) } }
+    private var voiceKey: HotKey? { keys.first { $0.isRegistered && $0.shortcut?.keyCode != UInt16(kVK_Escape) } }
+
+    /// With shortcuts that take nothing from anyone, and an action whose last look at Axon hangs.
+    private func makeCoordinatorWithKeys() -> VoiceCoordinator {
+        VoiceCoordinator(
+            settings: { [unowned self] in settings }, fetch: { [unowned self] in try answer.get() },
+            makeController: { [unowned self, audio, workspace] in
+                VoiceController(
+                    workspace: workspace, config: $0, audio: audio, tools: VoiceTools(workspace: workspace, wait: { _ in }),
+                    makeTransport: { [unowned self] in
+                        transports.append(FakeVoiceTransport())
+                        return transports[transports.count - 1]
+                    }
+                )
+            },
+            makePanel: { _, _ in nil },
+            makeKey: { [unowned self] _, press in
+                keys.append(HotKey(press))
+                return keys[keys.count - 1]
+            },
+            onTaken: { [unowned self] in notes.append($1) }
+        )
+    }
+
+    private func actionThatHangs(_ voice: VoiceCoordinator) async throws {
+        voice.toggle()
+        await waitUntil { transports.last?.config != nil }
+        let transport = try XCTUnwrap(transports.last)
+        workspace.holdsOverview = true
+        transport.emit(.ready, .toolCall([.init(id: "a", name: "send_to_session", argsJSON: Data(#"{"sessionId":"s1","message":"go"}"#.utf8))]))
+        await waitUntil("first look") { workspace.overviewGate != nil }
+        workspace.letGoOfOverview()
+        await waitUntil("last look") { workspace.overviewGate != nil && escape != nil }
+    }
+
+    func testEscapeIsFreeAsSoonAsTheConversationIsOver() async throws {
+        let ends: [(String, (VoiceCoordinator) -> Void)] = [
+            ("ended", { $0.controller.end() }),
+            ("switched off", { [unowned self] in
+                settings.voice = false
+                $0.settingsChanged()
+            }),
+            ("another Axon", { [unowned self] in
+                settings.axonURL = "http://127.0.0.1:2"
+                $0.settingsChanged()
+            }),
+            ("called off", { [unowned self] _ in escape?.press() }),
+            ("shut down", { $0.shutdown() }),
+        ]
+        for (name, end) in ends {
+            settings = NekoxConfig()
+            keys = []
+            let voice = makeCoordinatorWithKeys()
+            voice.start()
+            await waitUntil { voice.isAvailable }
+            try await actionThatHangs(voice)
+            end(voice)
+            XCTAssertNil(escape, name)
+            await settle()
+            XCTAssertNil(escape, "\(name), and it stays so")
+            workspace.holdsOverview = false
+            workspace.letGoOfOverview()
+            await settle()
+            XCTAssertEqual(workspace.log, [], name)
+            voice.shutdown()
+        }
+    }
+
+    func testAShortcutGivenAwayWhileVoiceWasOffIsNotTakenBack() async {
+        settings.voice = false
+        settings.shortcuts = ["open_settings": "alt+shift+space"]
+        let voice = makeCoordinatorWithKeys()
+        voice.start()
+        voice.look()
+        await waitUntil { voice.isConfigured }
+        XCTAssertEqual(notes, [])
+        settings.voice = true
+        voice.settingsChanged()
+        voice.settingsChanged()
+        XCTAssertTrue(voice.isAvailable)
+        XCTAssertFalse(voice.takesShortcut)
+        XCTAssertNil(voiceKey)
+        XCTAssertEqual(notes, [.openSettings], "said once")
+        settings.shortcuts = [:]
+        voice.settingsChanged()
+        XCTAssertNotNil(voiceKey)
+        XCTAssertTrue(voice.takesShortcut)
+        voice.shutdown()
+        XCTAssertNil(voiceKey)
+    }
+
+    func testTheKeyboardGoesBackToTheWindowThatHadIt() {
+        let main = NSWindow(contentRect: NSRect(x: -9000, y: -9000, width: 10, height: 10), styleMask: [.titled], backing: .buffered, defer: true)
+        main.isReleasedWhenClosed = false
+        let settings = NSWindow(contentRect: main.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        settings.isReleasedWhenClosed = false
+        XCTAssertTrue(VoicePanel.heir(of: settings, main: main) === main, "it is closed")
+        settings.orderFrontRegardless()
+        XCTAssertTrue(VoicePanel.heir(of: settings, main: main) === settings)
+        settings.close()
+        XCTAssertTrue(VoicePanel.heir(of: nil, main: main) === main)
+    }
+
+    func testTheFieldKnowsTheUsualShortcuts() throws {
+        let window = VoicePanelWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+        text.string = "hello"
+        window.contentView = text
+        window.makeFirstResponder(text)
+        func press(_ key: String, _ flags: NSEvent.ModifierFlags = .command) throws -> Bool {
+            try window.performKeyEquivalent(with: XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0
+            )))
+        }
+        XCTAssertTrue(try press("a"))
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 0, length: 5))
+        XCTAssertFalse(try press("a", [.command, .shift]))
+        XCTAssertFalse(try press("k"))
+    }
+
     private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
 
     /// Without shortcuts and windows.
@@ -34,7 +174,7 @@ final class VoiceCoordinatorTests: XCTestCase {
             makeController: { [audio] in
                 VoiceController(workspace: FakeVoiceWorkspace(), config: $0, audio: audio, makeTransport: { FakeVoiceTransport() })
             },
-            makePanel: { _, _ in nil }, registersKeys: false, sleep: { [pauses] in try await pauses.wait($0) }
+            makePanel: { _, _ in nil }, makeKey: nil, sleep: { [pauses] in try await pauses.wait($0) }
         )
     }
 

@@ -242,9 +242,7 @@ public final class FocusRouter {
                 return event
             }
             let snapshot = KeyEventSnapshot(event: event)
-            if let action = Self.route(snapshot, zone: self.zone, shortcuts: self.shortcutRegistry),
-               action != .toggleVoice || self.isVoiceAvailable()
-            {
+            if let action = Self.route(snapshot, zone: self.zone, shortcuts: self.shortcutRegistry, isVoiceAvailable: self.isVoiceAvailable()) {
                 self.onAction(action)
                 return nil
             }
@@ -286,7 +284,8 @@ public final class FocusRouter {
     public nonisolated static func route(
         _ snapshot: KeyEventSnapshot,
         zone: FocusZone,
-        shortcuts: ShortcutRegistry = .empty
+        shortcuts: ShortcutRegistry = .empty,
+        isVoiceAvailable: Bool = true
     ) -> FocusAction? {
         if zone == .overlay(.pullPane) {
             let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
@@ -311,7 +310,7 @@ public final class FocusRouter {
                     return nil
                 }
             }
-            if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts) {
+            if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts, isVoiceAvailable: isVoiceAvailable) {
                 if global == .closeCurrentPaneOrTab {
                     return .overlayDismiss
                 }
@@ -319,7 +318,7 @@ public final class FocusRouter {
             }
             return matchOverlayAction(snapshot, kind: kind)
         }
-        if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts) {
+        if let global = matchGlobalShortcut(snapshot, shortcuts: shortcuts, isVoiceAvailable: isVoiceAvailable) {
             return global
         }
         switch zone {
@@ -334,12 +333,13 @@ public final class FocusRouter {
 
     public nonisolated static func matchGlobalShortcut(
         _ snapshot: KeyEventSnapshot,
-        shortcuts: ShortcutRegistry = .empty
+        shortcuts: ShortcutRegistry = .empty,
+        isVoiceAvailable: Bool = true
     ) -> FocusAction? {
-        if let overridden = shortcuts.matchOverride(snapshot) {
+        if let overridden = shortcuts.matchOverride(snapshot, isVoiceAvailable: isVoiceAvailable) {
             return overridden
         }
-        guard let defaultAction = matchDefaultGlobalShortcut(snapshot) else {
+        guard let defaultAction = matchDefaultGlobalShortcut(snapshot), defaultAction != .toggleVoice || isVoiceAvailable else {
             return nil
         }
         return shortcuts.isOverridden(defaultAction) ? nil : defaultAction

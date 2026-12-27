@@ -100,6 +100,16 @@ final class ShortcutBindingsTests: XCTestCase {
         XCTAssertEqual(registry.conflictingAction(for: cmdShiftK, excluding: .newLocalTab), .openSearchPalette)
         XCTAssertEqual(registry.conflictingAction(for: cmdT, excluding: .openSearchPalette), .newLocalTab)
 
+        // While voice is off its shortcut works for whatever else has it, its own or a chosen one.
+        for spelling in [voice.configString, "ctrl+opt+shift+v"] {
+            let both = ShortcutRegistry(configMap: ["voice": "ctrl+opt+shift+v", "open_settings": spelling])
+            let key = try XCTUnwrap(KeyShortcut(parsing: spelling))
+            let press = KeyEventSnapshot(keyCode: key.keyCode, modifierFlags: key.modifierFlags)
+            XCTAssertEqual(FocusRouter.route(press, zone: .terminal, shortcuts: both, isVoiceAvailable: false), .openSettings)
+        }
+        let voicePress = KeyEventSnapshot(keyCode: voice.keyCode, modifierFlags: voice.modifierFlags)
+        XCTAssertNil(FocusRouter.route(voicePress, zone: .terminal, isVoiceAvailable: false))
+
         // New custom binding ⇧⌘K triggers .openSearchPalette.
         XCTAssertEqual(
             FocusRouter.route(snap(kVK_ANSI_K, mods: [.command, .shift], charsIgnoringMods: "K"), zone: .terminal, shortcuts: registry),
