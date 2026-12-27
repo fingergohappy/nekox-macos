@@ -1,7 +1,13 @@
 import SwiftUI
 
 extension DesktopCaller {
-    var title: String { (name.isEmpty ? provider : name).onOneLine.shortened(to: 40) }
+    var title: String {
+        let name = name.onOneLine
+        return (name.isEmpty ? provider.onOneLine : name).shortened(to: 40)
+    }
+
+    /// Others can have the same name, but not the same pane.
+    var pane: String { String((id.split(separator: ":").last ?? "").prefix(10)).onOneLine }
     var icon: SidebarIconKind { SidebarIconKind(rawValue: provider) ?? .shell }
 }
 
@@ -15,55 +21,112 @@ extension DesktopRequest {
         }
 
         var parts: [Part]
+        /// What comes at once, where the consent is for more than that.
+        var step: [Part] = []
+        /// The title of the window.
+        var place = ""
         /// Longer things, in full: the user decides by them.
         var detail: String?
     }
 
     @MainActor
     var sentence: Sentence {
-        guard case .once = asking else { return Sentence(parts: [.plain(L10n.s("操作这台 Mac", "Control this Mac"))]) }
-        let app = (app?.name ?? "").onOneLine
-        let control = (control ?? "").onOneLine
-        func inApp(_ zh: String, _ en: String, _ object: String? = nil) -> [Sentence.Part] {
-            let hasApp = !app.isEmpty
-            if L10n.shared.isEnglish {
-                return [.plain(en)] + (object.map { [.plain(" “"), .risk($0), .plain("”")] } ?? []) + (hasApp ? [.plain(" in "), .name(app)] : [])
-            }
-            return (hasApp ? [.plain("在 "), .name(app), .plain(" ")] : []) + [.plain(zh)]
-                + (object.map { [.plain("「"), .risk($0), .plain("」")] } ?? [])
+        var sentence = Sentence(parts: step, place: target.windowTitle.text.onOneLine.shortened(to: 80), detail: detail)
+        if asking == .forAWhile {
+            sentence.step = sentence.parts.map { if case let .risk(text) = $0 { .name(text) } else { $0 } }
+            sentence.parts = [.plain(L10n.s("操作这台 Mac", "Control this Mac"))]
         }
+        return sentence
+    }
+
+    private var detail: String? {
+        switch action {
+        case let .type(text), let .set(_, text), let .script(text): return text
+        case let .shortcut(_, input): return input
+        case let .open(opening):
+            // Where it is, once that has been looked up. An app from an unusual place is named with it.
+            var lines: [String] = []
+            if case let .url(url) = opening, target.located?.link != nil || target.located == nil {
+                let link = target.located?.link ?? url
+                lines.append(link.isFileURL ? link.path : link.absoluteString)
+            }
+            if let app = target.located?.application, !DesktopRules.isInstalled(app) { lines.append(app.path) }
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        case .status, .windows, .screenshot, .tree, .press, .click, .scroll, .key: return nil
+        }
+    }
+
+    @MainActor
+    private var step: [Sentence.Part] {
+        let app = (app?.name ?? "").onOneLine.shortened(to: 40)
+        let control = (control ?? "").onOneLine.shortened(to: 80)
+        let isEnglish = L10n.shared.isEnglish
+        func quoted(_ name: String) -> [Sentence.Part] { isEnglish ? [.plain("“"), .risk(name), .plain("”")] : [.plain("「"), .risk(name), .plain("」")] }
+        func inApp(_ zh: [Sentence.Part], _ en: [Sentence.Part]) -> [Sentence.Part] {
+            if app.isEmpty { return isEnglish ? en : zh }
+            return isEnglish ? en + [.plain(" in "), .name(app)] : [.plain("在 "), .name(app), .plain(" ")] + zh
+        }
+        // The button that Return would press.
+        let button: String? = if case let .once(.riskyControl(label)) = asking { label.onOneLine.shortened(to: 80) } else { nil }
+
         switch action {
         case let .press(_, name):
-            return Sentence(parts: inApp("点", "Click", control.isEmpty ? name?.onOneLine ?? L10n.s("按钮", "button") : control))
-        case .click:
-            return control.isEmpty ? Sentence(parts: inApp("点击", "Click")) : Sentence(parts: inApp("点", "Click", control))
-        case let .key(key): return Sentence(parts: inApp("按", "Press", key.text))
-        case let .type(text): return Sentence(parts: inApp("输入", "Type"), detail: text)
-        case let .set(_, text): return Sentence(parts: inApp("填写", "Fill in"), detail: text)
-        case let .open(.url(url)):
-            let link = url.absoluteString
-            return Sentence(parts: app.isEmpty ? [.plain(L10n.s("打开", "Open"))] : [.plain(L10n.s("用 ", "Open with ")), .name(app), .plain(L10n.s(" 打开", ""))], detail: link)
-        case let .shortcut(name, input):
-            return Sentence(parts: [.plain(L10n.s("运行快捷指令「", "Run the shortcut “")), .risk(name.onOneLine), .plain(L10n.s("」", "”"))], detail: input)
-        case let .script(source): return Sentence(parts: [.plain(L10n.s("运行 ", "Run ")), .risk("AppleScript")], detail: source)
-        case .status, .windows, .screenshot, .tree, .scroll, .open(.app): return Sentence(parts: inApp("操作", "Act"))
+            if let name, name != "AXPress" {
+                let action = quoted(name.onOneLine.shortened(to: 80))
+                return control.isEmpty
+                    ? inApp([.plain("执行")] + action, [.plain("Perform ")] + action)
+                    : inApp([.plain("对")] + quoted(control) + [.plain("执行")] + action, [.plain("Perform ")] + action + [.plain(" on ")] + quoted(control))
+            }
+            let name = control.isEmpty ? L10n.s("没有名字的按钮", "a button without a name") : control
+            return inApp([.plain("点")] + quoted(name), [.plain("Click ")] + quoted(name))
+        case let .click(point, _, _):
+            let name = control.isEmpty ? "\(Int(point.x)), \(Int(point.y))" : control
+            return inApp([.plain("点")] + quoted(name), [.plain("Click ")] + quoted(name))
+        case .scroll: return inApp([.plain("滚动")], [.plain("Scroll")])
+        case let .key(key):
+            return inApp(
+                [.plain("按")] + quoted(key.text) + (button.map { [.plain("，点")] + quoted($0) } ?? []),
+                [.plain("Press ")] + quoted(key.text) + (button.map { [.plain(" for ")] + quoted($0) } ?? [])
+            )
+        case .type:
+            return inApp(
+                [.plain("输入")] + (button.map { [.plain("，点")] + quoted($0) } ?? []),
+                [.plain("Type")] + (button.map { [.plain(" and click ")] + quoted($0) } ?? [])
+            )
+        case .set:
+            return inApp(
+                [.plain("填写")] + (control.isEmpty ? [] : quoted(control)), [.plain("Fill in")] + (control.isEmpty ? [] : [.plain(" ")] + quoted(control))
+            )
+        case .open:
+            if target.located?.link == nil { return isEnglish ? [.plain("Open "), .name(app)] : [.plain("打开 "), .name(app)] }
+            return isEnglish ? [.plain("Open with "), .name(app)] : [.plain("用 "), .name(app), .plain(" 打开")]
+        case let .shortcut(name, _):
+            let name = name.onOneLine.shortened(to: 80)
+            return isEnglish ? [.plain("Run the shortcut “"), .risk(name), .plain("”")] : [.plain("运行快捷指令「"), .risk(name), .plain("」")]
+        case .script: return [.plain(L10n.s("运行 ", "Run ")), .risk("AppleScript")]
+        case .tree: return isEnglish ? [.plain("Read what is in "), .name(app)] : [.plain("读取 "), .name(app), .plain(" 的内容")]
+        case .screenshot: return isEnglish ? [.plain("Take a screenshot of "), .name(app)] : [.plain("截取 "), .name(app), .plain(" 的窗口")]
+        case .status, .windows: return []
         }
     }
 }
 
 extension String {
     /// Text from elsewhere must not look like a part of the question: without line breaks and characters that turn the direction.
-    var onOneLine: String { replacing(allowed: "") { $0 == .format ? nil : " " }.trimmingCharacters(in: .whitespaces) }
+    var onOneLine: String { replacing(allowed: "") { $0 == .format ? "\u{FFFD}" : " " }.trimmingCharacters(in: .whitespaces) }
 
-    /// The same for text with lines. Hidden characters are shown as a sign.
-    var withoutHiddenCharacters: String { replacing(allowed: "\n\r\t") { _ in "\u{FFFD}" } }
+    /// The same for text with lines. Hidden characters are shown as a sign, and so are the ends of the lines.
+    var withoutHiddenCharacters: String {
+        let text = replacing(allowed: "\n\r\t") { _ in "\u{FFFD}" }.map { $0.isNewline ? "↵\n" : $0 == "\t" ? "⇥\t" : String($0) }.joined()
+        return text.hasSuffix("\n") ? String(text.dropLast()) : text
+    }
 
     func shortened(to count: Int) -> String {
         self.count > count ? prefix(count / 2) + "…" + suffix(count / 2 - 1) : self
     }
 
-    private func replacing(allowed: String, _ sign: (Unicode.GeneralCategory) -> Unicode.Scalar?) -> String {
-        String(String.UnicodeScalarView(unicodeScalars.compactMap { scalar in
+    private func replacing(allowed: String, _ sign: (Unicode.GeneralCategory) -> Unicode.Scalar) -> String {
+        String(String.UnicodeScalarView(unicodeScalars.map { scalar in
             switch scalar.properties.generalCategory {
             case .control, .format, .lineSeparator, .paragraphSeparator:
                 allowed.unicodeScalars.contains(scalar) ? scalar : sign(scalar.properties.generalCategory)
@@ -87,6 +150,10 @@ private struct DesktopCallerLabel: View {
                 .font(.system(size: size, weight: weight))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .truncationMode(.middle)
+            Text(verbatim: caller.pane)
+                .font(.system(size: size - 2.5, design: .monospaced))
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                .layoutPriority(2)
             Text(verbatim: caller.machine.onOneLine)
                 .font(.system(size: size))
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
@@ -107,6 +174,7 @@ private extension View {
 
 struct DesktopQuestionView: View {
     let request: DesktopRequest
+    let reading: DesktopReading
     let palette: NekoxThemePalette
     let onAnswer: (_ isAllowed: Bool, DesktopEventOrigin?) -> Void
 
@@ -116,26 +184,41 @@ struct DesktopQuestionView: View {
         let sentence = request.sentence
         VStack(alignment: .leading, spacing: 0) {
             DesktopCallerLabel(caller: request.caller, palette: palette, size: 14)
-            text(of: sentence)
+            text(of: sentence.parts)
                 .font(.system(size: 17))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
-                .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 12)
-            if let detail = sentence.detail?.withoutHiddenCharacters, !detail.isEmpty {
-                OverlayListHeight(limit: 200) {
-                    ScrollView {
-                        Text(verbatim: detail)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(palette.textPrimary.swiftUIColor)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                    }
+            if !sentence.step.isEmpty {
+                text(of: sentence.step)
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.textPrimary.swiftUIColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
+            }
+            if !sentence.place.isEmpty {
+                Label {
+                    Text(verbatim: sentence.place).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "macwindow")
                 }
-                .overlayField(isFocused: false, palette: palette)
-                .padding(.top, 10)
+                .font(.system(size: 12))
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                .padding(.top, 6)
+            }
+            if let detail = sentence.detail, !detail.isEmpty {
+                DesktopDetail(text: detail.withoutHiddenCharacters, reading: reading, palette: palette)
+                    .overlayField(isFocused: false, palette: palette)
+                    .padding(.top, 10)
             }
             HStack(spacing: 10) {
+                if let detail = sentence.detail, detail.count > 100 || detail.contains(where: \.isNewline) {
+                    let lines = detail.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count - (detail.last?.isNewline == true ? 1 : 0)
+                    Text(L10n.s("\(lines) 行 · \(detail.count) 个字符", "\(lines) line\(lines == 1 ? "" : "s") · \(detail.count) characters"))
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
+                }
                 Spacer(minLength: 0)
                 button(L10n.s("拒绝", "Deny"), isAllowed: false, fill: palette.bgElevated, text: palette.textPrimary)
                 if isRisky {
@@ -152,8 +235,8 @@ struct DesktopQuestionView: View {
         .desktopCard(palette, radius: 16)
     }
 
-    private func text(of sentence: DesktopRequest.Sentence) -> Text {
-        sentence.parts.reduce(Text(verbatim: "")) { text, part in
+    private func text(of parts: [DesktopRequest.Sentence.Part]) -> Text {
+        parts.reduce(Text(verbatim: "")) { text, part in
             let next: Text = switch part {
             case let .plain(value): Text(verbatim: value)
             case let .name(value): Text(verbatim: value).fontWeight(.semibold)
@@ -170,6 +253,7 @@ struct DesktopQuestionView: View {
             .padding(.horizontal, 13)
             .frame(height: 34)
             .background(fill.swiftUIColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .opacity(isAllowed && !reading.isAtEnd ? 0.4 : 1)
             .onDeviceClick(title) { onAnswer(isAllowed, $0) }
     }
 }

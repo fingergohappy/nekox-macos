@@ -9,6 +9,10 @@ actor DesktopAccessibility: DesktopElements {
         var depth = 60
         var seconds = 5.0
         var text = 1000
+        /// For everything about one element. An app without an answer can take a second more.
+        var factSeconds = 3.0
+        var names = 60
+        var nameDepth = 6
         var snapshots = 8
     }
 
@@ -102,7 +106,7 @@ actor DesktopAccessibility: DesktopElements {
     private func root(of pid: pid_t, window: CGWindowID?) throws -> AXUIElement {
         let app = AXUIElementCreateApplication(pid)
         if let window {
-            let (error, value) = attribute(app, kAXWindowsAttribute)
+            let (error, value) = Self.attribute(app, kAXWindowsAttribute)
             guard error != .cannotComplete else { throw Self.noAnswer }
             let all = value as? [AXUIElement] ?? []
             guard let found = all.first(where: { Self.windowID(of: $0) == window }) else {
@@ -143,16 +147,16 @@ actor DesktopAccessibility: DesktopElements {
         return facts
     }
 
-    func press(_ id: DesktopElementID, action: String?) throws {
+    func press(_ id: DesktopElementID, action: String?, pass: DesktopPass) throws {
         let (entry, raw) = try entry(id)
         guard !raw.isSecure else { throw DesktopError(.denied, "Password fields are left to the user.") }
         let name = action ?? kAXPressAction
         guard actions(of: entry.element).contains(name) else { throw DesktopError(.invalid, "The element has no such action.") }
-        try Task.checkCancellation()
-        try check(Self.perform(name, on: entry.element))
+        try pass.check()
+        try check(Self.perform(name, on: entry.element, pass))
     }
 
-    func set(_ id: DesktopElementID, text: String) throws {
+    func set(_ id: DesktopElementID, text: String, pass: DesktopPass) throws {
         let (entry, raw) = try entry(id)
         guard !raw.isSecure else { throw DesktopError(.denied, "Password fields are left to the user.") }
         let isSettable = Self.asking(entry.element) {
@@ -162,11 +166,16 @@ actor DesktopAccessibility: DesktopElements {
         guard isSettable else {
             throw DesktopError(.invalid, "The value of the element cannot be set.")
         }
-        try Task.checkCancellation()
-        try check(Self.asking(entry.element) { AXUIElementSetAttributeValue($0, kAXValueAttribute as CFString, text as CFString) })
+        try check(Self.asking(entry.element) {
+            // Right before, for Nekox itself on the main thread, where a stop comes from.
+            guard (try? pass.check()) != nil else { return nil }
+            return AXUIElementSetAttributeValue($0, kAXValueAttribute as CFString, text as CFString)
+        })
     }
 
-    private func check(_ error: AXError) throws {
+    /// Nil when it was stopped before.
+    private func check(_ error: AXError?) throws {
+        guard let error else { throw CancellationError() }
         switch error {
         case .success: return
         case .invalidUIElement: throw DesktopError(.stale, "The element does not exist any more.")
@@ -189,66 +198,182 @@ actor DesktopAccessibility: DesktopElements {
     }
 
     func focus(in pid: pid_t) -> DesktopFocus {
-        let app = AXUIElementCreateApplication(pid)
-        var focus = DesktopFocus()
+        let app = AXUIElementCreateApplication(pid), patience = Patience(limits.factSeconds)
         // The first one also finds a panel of an app that is not in front.
-        var focused = pid == Self.ownPID
-            ? Self.onMain { element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) }
-            : element(everything, kAXFocusedUIElementAttribute)
-        if focused == nil { focused = element(app, kAXFocusedUIElementAttribute) }
-        if let focused, case let .value(raw) = read(focused) { focus.element = facts(of: focused, raw) }
-        if let window = element(app, kAXFocusedWindowAttribute), let button = element(window, kAXDefaultButtonAttribute),
-           case let .value(raw) = read(button)
-        {
-            focus.defaultLabels = labels(raw)
+        let focused = (pid == Self.ownPID ? nil : element(everything, kAXFocusedUIElementAttribute)) ?? patience.element(app, kAXFocusedUIElementAttribute)
+        return focus(on: focused, of: app, patience)
+    }
+
+    func focus(on id: DesktopElementID) throws -> DesktopFocus {
+        let entry = try entry(id).entry
+        return focus(on: entry.element, of: AXUIElementCreateApplication(entry.app), Patience(limits.factSeconds))
+    }
+
+    private func focus(on focused: AXUIElement?, of app: AXUIElement, _ patience: Patience) -> DesktopFocus {
+        var focus = DesktopFocus()
+        if let focused, case let .value(raw) = patience.read(focused) {
+            focus.element = facts(of: focused, raw, patience)
+            focus.highlighted = highlighted(in: focused, raw, patience)
         }
+        if focus.highlighted.isEmpty, let bar = patience.element(app, kAXMenuBarAttribute) { focus.highlighted = chosen(in: bar, patience) }
+        focus.defaultLabels = defaultLabels(around: focused, in: app, patience)
         return focus
     }
 
-    private func facts(of element: AXUIElement, _ raw: Raw) -> DesktopElementFacts {
+    /// Of the dialog that the element is in, or else of its window. The one in front can be another.
+    private func defaultLabels(around element: AXUIElement?, in app: AXUIElement, _ patience: Patience) -> [String] {
+        for (start, name) in [(element, kAXTopLevelUIElementAttribute), (element, kAXWindowAttribute), (app, kAXFocusedWindowAttribute)] {
+            if let start, let window = patience.element(start, name), let button = patience.element(window, kAXDefaultButtonAttribute),
+               case let .value(raw) = patience.read(button) { return names(of: raw, patience) }
+        }
+        return []
+    }
+
+    /// What Return would take, while the focus is on what has opened the list.
+    private func highlighted(in focused: AXUIElement, _ raw: Raw, _ patience: Patience) -> [String] {
+        // The way of the web to say it.
+        if let active = patience.element(focused, "AXActiveElement"), !CFEqual(active, focused), case let .value(raw) = patience.read(active) {
+            return names(of: raw, patience)
+        }
+        if raw.role == kAXMenuRole { return chosen(in: focused, patience) }
+        if raw.role == kAXListRole { return chosen(in: focused, patience, only: kAXStaticTextRole) }
+        if let menu = patience.element(focused, kAXShownMenuUIElementAttribute) { return chosen(in: menu, patience) }
+        guard [kAXPopUpButtonRole, kAXMenuButtonRole].contains(raw.role) else { return [] }
+        for child in raw.children.prefix(3) {
+            if case let .value(menu) = patience.read(child), menu.role == kAXMenuRole { return chosen(in: child, patience) }
+        }
+        return []
+    }
+
+    /// Down through the menus that are open.
+    private func chosen(in menu: AXUIElement, _ patience: Patience, only role: String? = nil) -> [String] {
+        var menu = menu, labels: [String] = []
+        for _ in 0 ..< 8 {
+            guard let item = (patience.value(menu, kAXSelectedChildrenAttribute) as? [AXUIElement])?.first,
+                  case let .value(raw) = patience.read(item), role == nil || raw.role == role else { break }
+            // The name of an open menu says nothing: only the last one counts.
+            labels = raw.role == kAXMenuBarItemRole ? [] : names(of: raw, patience)
+            guard let next = raw.children.first else { break }
+            menu = next
+        }
+        return labels
+    }
+
+    func dialogButtons(in pid: pid_t) -> [String] {
+        let patience = Patience(limits.factSeconds)
+        guard let window = patience.element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute),
+              case let .value(raw) = patience.read(window) else { return [] }
+        var count = limits.names
+        func buttons(in level: [AXUIElement], isDialog: Bool, depth: Int) -> [String] {
+            level.flatMap { element -> [String] in
+                guard count > 0, case let .value(raw) = patience.read(element) else { return [] }
+                count -= 1
+                if raw.role == kAXSheetRole { return buttons(in: raw.children, isDialog: true, depth: 0) }
+                guard isDialog else { return [] }
+                if raw.role == kAXButtonRole { return raw.names }
+                return depth < 3 ? buttons(in: raw.children, isDialog: true, depth: depth + 1) : []
+            }
+        }
+        let isDialog = raw.role == kAXSheetRole || [kAXDialogSubrole, kAXSystemDialogSubrole].contains(raw.subrole)
+        return buttons(in: raw.children, isDialog: isDialog, depth: 0).filter { !$0.isEmpty }
+    }
+
+    private func facts(of element: AXUIElement, _ raw: Raw, _ patience: Patience? = nil) -> DesktopElementFacts {
+        let patience = patience ?? Patience(limits.factSeconds)
         var facts = DesktopElementFacts()
         facts.role = raw.role
         facts.isSecure = raw.isSecure
-        facts.isTextInput = Self.textInputs.contains(raw.role)
-        facts.isInMenu = raw.role.hasPrefix("AXMenu")
-        facts.labels = labels(raw)
+        facts.isInMenu = Self.menus.contains(raw.role)
         facts.pids = pid(of: element).map { [$0] } ?? []
-        var window = self.element(element, kAXWindowAttribute)
-        if raw.role == kAXWindowRole { window = element }
-
-        // A button often has its title in a text of its own, and a click on that text presses the button.
-        if Self.pressable.contains(raw.role) { facts.labels += contentLabels(raw) }
-        var parent = self.element(element, kAXParentAttribute)
-        for _ in 0 ..< 6 {
-            guard let current = parent, case let .value(around) = read(current), !Self.borders.contains(around.role) else { break }
-            if around.role.hasPrefix("AXMenu") { facts.isInMenu = true }
-            if Self.pressable.contains(around.role) { facts.labels += labels(around) }
-            parent = self.element(current, kAXParentAttribute)
-        }
-        if let window {
+        // First, because the windows of Nekox are told apart by it.
+        if let window = raw.role == kAXWindowRole ? element : patience.element(element, kAXWindowAttribute) {
             facts.windowID = Self.windowID(of: window)
             if let owner = pid(of: window), !facts.pids.contains(owner) { facts.pids.append(owner) }
+            facts.windowTitle.text = clip(patience.value(window, kAXTitleAttribute) as? String ?? "")
+            facts.document = (patience.value(window, kAXDocumentAttribute) as? String).flatMap(URL.init(string:))
+        }
+        facts.labels = names(of: raw, patience)
+        guard !DesktopElementFacts.buttons.contains(raw.role) else { return facts }
+        // In a page, a text for editing can have any role.
+        let text = patience.element(element, "AXHighestEditableAncestor") ?? (DesktopElementFacts.textFields.contains(raw.role) ? element : nil)
+        if let text {
+            facts.isTextInput = true
+            facts.text = DesktopIdentity(reference: text)
+            return facts
+        }
+
+        // A click on the text in a button presses the button. Only the nearest one counts, and not what else can be clicked around it.
+        var parent = patience.element(element, kAXParentAttribute)
+        for _ in 0 ..< 10 {
+            guard let current = parent, case let .value(around) = patience.read(current), !Self.borders.contains(around.role) else { break }
+            if Self.menus.contains(around.role) { facts.isInMenu = true }
+            if DesktopElementFacts.buttons.contains(around.role) {
+                facts.enclosingButton = around.role
+                for name in names(of: around, patience) where !facts.labels.contains(name) { facts.labels.append(name) }
+                break
+            }
+            parent = patience.element(current, kAXParentAttribute)
         }
         return facts
     }
 
-    private func labels(_ raw: Raw) -> [String] {
-        var labels = [raw.title, raw.help]
-        if raw.role == kAXStaticTextRole, let value = raw.value { labels.append(value) }
-        return labels.filter { !$0.isEmpty }.map(clip)
-    }
+    /// One limit for all the questions about something. It ends with the first one that the app does not answer.
+    private final class Patience {
+        private let end: ContinuousClock.Instant
+        private var isOver = false
 
-    private func contentLabels(_ raw: Raw) -> [String] {
-        raw.children.prefix(8).flatMap { child -> [String] in
-            guard case let .value(content) = read(child) else { return [] }
-            return labels(content)
+        init(_ seconds: Double) { end = .now + .seconds(seconds) }
+
+        private var hasTime: Bool { !isOver && ContinuousClock.now < end && !Task.isCancelled }
+
+        func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            guard hasTime else { return nil }
+            let (error, value) = DesktopAccessibility.attribute(element, name)
+            if error == .cannotComplete { isOver = true }
+            return value
+        }
+
+        func element(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+            guard let value = value(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+
+        func read(_ element: AXUIElement) -> Reading {
+            guard hasTime else { return .noAnswer }
+            let reading = DesktopAccessibility.read(element)
+            if case .noAnswer = reading { isOver = true }
+            return reading
         }
     }
 
-    private static let textInputs: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
-    private static let pressable: Set<String> = [
-        kAXButtonRole, "AXLink", kAXMenuItemRole, kAXMenuBarItemRole, kAXMenuButtonRole, kAXPopUpButtonRole, kAXCheckBoxRole, kAXRadioButtonRole,
-    ]
+    /// What names it. A button also has the texts in it, but not the buttons and menus in it: those are something else.
+    private func names(of raw: Raw, _ patience: Patience) -> [String] {
+        // The title of a window or a page is not that of a place in it.
+        guard !Self.borders.contains(raw.role) else { return [] }
+        var labels: [String] = []
+        func add(_ raw: Raw) {
+            for name in raw.names + (raw.role == kAXStaticTextRole ? [raw.value ?? ""] : []) where !name.isEmpty && !labels.contains(name) {
+                labels.append(clip(name))
+            }
+        }
+        add(raw)
+        guard DesktopElementFacts.buttons.contains(raw.role) else { return labels }
+        var level = raw.children, count = limits.names
+        for _ in 0 ..< limits.nameDepth {
+            var next: [AXUIElement] = []
+            for child in level.prefix(max(0, count)) {
+                guard case let .value(content) = patience.read(child), !content.isSecure, !Self.menus.contains(content.role),
+                      !DesktopElementFacts.buttons.contains(content.role) else { continue }
+                add(content)
+                next += content.children
+            }
+            count -= level.count
+            level = next
+        }
+        return labels
+    }
+
+    private static let menus: Set<String> = [kAXMenuRole, kAXMenuItemRole, kAXMenuBarRole, kAXMenuBarItemRole]
     private static let borders: Set<String> = [kAXWindowRole, kAXApplicationRole, "AXWebArea", kAXScrollAreaRole, kAXSheetRole]
     private static let noAnswer = DesktopError(.failed, "The app does not answer.")
 
@@ -256,9 +381,11 @@ actor DesktopAccessibility: DesktopElements {
 
     private struct Raw {
         var role = ""
+        var subrole = ""
         var isSecure = false
+        /// The title, or else the description.
         var title = ""
-        var help = ""
+        var names: [String] = []
         var value: String?
         var frame = CGRect.zero
         var isEnabled = true
@@ -277,26 +404,28 @@ actor DesktopAccessibility: DesktopElements {
     ]
 
     /// All at once: every question goes to the other app and back.
-    private nonisolated func read(_ element: AXUIElement) -> Reading {
-        let (error, values) = Self.asking(element) {
+    private static func read(_ element: AXUIElement) -> Reading {
+        let (error, values) = asking(element) {
             var values: CFArray?
-            return (AXUIElementCopyMultipleAttributeValues($0, Self.attributes as CFArray, AXCopyMultipleAttributeOptions(), &values), values)
+            return (AXUIElementCopyMultipleAttributeValues($0, attributes as CFArray, AXCopyMultipleAttributeOptions(), &values), values)
         }
-        guard error == .success, let all = values as? [AnyObject], all.count == Self.attributes.count else {
+        guard error == .success, let all = values as? [AnyObject], all.count == attributes.count else {
             return error == .cannotComplete ? .noAnswer : .gone
         }
         var raw = Raw()
         raw.role = all[0] as? String ?? ""
         // An element that is gone can still answer, with an error for each attribute.
         guard !raw.role.isEmpty else { return .gone }
-        raw.isSecure = [raw.role, all[1] as? String].contains(kAXSecureTextFieldSubrole)
+        raw.subrole = all[1] as? String ?? ""
+        raw.isSecure = [raw.role, raw.subrole].contains(kAXSecureTextFieldSubrole)
         let title = all[2] as? String ?? ""
-        raw.title = title.isEmpty ? all[3] as? String ?? "" : title
-        raw.help = all[4] as? String ?? ""
-        if !raw.isSecure { raw.value = Self.text(all[5]) }
+        let description = all[3] as? String ?? ""
+        raw.title = title.isEmpty ? description : title
+        raw.names = [title, description, all[4] as? String ?? ""]
+        if !raw.isSecure { raw.value = text(all[5]) }
         var origin = CGPoint.zero, size = CGSize.zero
-        if let value = Self.axValue(all[6]) { AXValueGetValue(value, .cgPoint, &origin) }
-        if let value = Self.axValue(all[7]) { AXValueGetValue(value, .cgSize, &size) }
+        if let value = axValue(all[6]) { AXValueGetValue(value, .cgPoint, &origin) }
+        if let value = axValue(all[7]) { AXValueGetValue(value, .cgSize, &size) }
         raw.frame = CGRect(origin: origin, size: size)
         raw.isEnabled = all[8] as? Bool ?? true
         raw.children = all[9] as? [AXUIElement] ?? []
@@ -313,15 +442,17 @@ actor DesktopAccessibility: DesktopElements {
         return CFGetTypeID(number) == CFBooleanGetTypeID() ? (number.boolValue ? "true" : "false") : number.stringValue
     }
 
-    private nonisolated func attribute(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
-        Self.asking(element) {
+    private func read(_ element: AXUIElement) -> Reading { Self.read(element) }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
+        asking(element) {
             var value: CFTypeRef?
             return (AXUIElementCopyAttributeValue($0, name as CFString, &value), value)
         }
     }
 
     private nonisolated func element(_ element: AXUIElement, _ name: String) -> AXUIElement? {
-        guard let value = attribute(element, name).1, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        guard let value = Self.attribute(element, name).1, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
 
@@ -361,18 +492,18 @@ actor DesktopAccessibility: DesktopElements {
         }
     }
 
-    private static func perform(_ action: String, on element: AXUIElement) -> AXError {
+    private static func perform(_ action: String, on element: AXUIElement, _ pass: DesktopPass) -> AXError? {
         guard pid(of: element) == ownPID, !Thread.isMainThread else { return AXUIElementPerformAction(element, action as CFString) }
         final class Call: @unchecked Sendable {
             let element: AXUIElement
-            var error = AXError.cannotComplete
+            var error: AXError?
             let done = DispatchSemaphore(value: 0)
             init(_ element: AXUIElement) { self.element = element }
         }
         // A press that opens a menu comes back when it is closed. For other apps the time limit of the messages sees to that.
         let call = Call(element)
         DispatchQueue.main.async {
-            call.error = AXUIElementPerformAction(call.element, action as CFString)
+            if (try? pass.check()) != nil { call.error = AXUIElementPerformAction(call.element, action as CFString) }
             call.done.signal()
         }
         return call.done.wait(timeout: .now() + 1) == .success ? call.error : .cannotComplete

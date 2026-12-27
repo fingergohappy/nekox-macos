@@ -138,6 +138,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     private var sidebarWidthPersistTask: Task<Void, Never>?
     private var didShutdown = false
+    /// A window of `windowsWithSecrets` is there, or has just become one of them.
+    var onSecret: (NSWindow) -> Void = { _ in }
+    private var wasConfigSelected = false
+    private var configLeft: ContinuousClock.Instant?
     private var loadedDocuments: DocumentWindowController?
     private var documents: DocumentWindowController {
         if let loadedDocuments { return loadedDocuments }
@@ -145,8 +149,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         controller.openInNvim = { [weak self] in try await self?.openInNvim($0) }
         controller.agents = documentAgents
         controller.mainFrame = { [weak self] in self?.window.flatMap { $0.isVisible && !$0.isMiniaturized ? $0.frame : nil } }
-        loadedDocuments = controller
+        use(controller)
         return controller
+    }
+
+    func use(_ controller: DocumentWindowController) {
+        controller.onSelect = { [weak self] in self?.documentWasSelected() }
+        loadedDocuments = controller
     }
 
     /// For the notes on documents.
@@ -832,11 +841,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Lets agents operate this Mac, if the user has turned that on.
     func startDesktopControl() {
-        let center = desktopCenter ?? DesktopCenter(theme: themeRegistry) { [weak self] in
-            self?.settingsViewModel?.selectedTab == .desktop ? self?.settingsWindowController?.window : nil
-        }
+        let center = desktopCenter ?? DesktopCenter(
+            theme: themeRegistry, protected: { [weak self] in self?.windowsForTheUserAlone ?? [] }, secret: { [weak self] in self?.windowsWithSecrets ?? [] }
+        )
         desktopCenter = center
+        onSecret = { [weak center] in center?.secretAppeared(in: $0) }
         center.apply(appState.config)
+    }
+
+    /// Whoever can operate these decides what Nekox runs, so no agent may.
+    var windowsForTheUserAlone: [NSWindow] {
+        let runs = switch activeOverlay {
+        case .agentLauncher, .templateStart, .templateForm, .sessionHistory: true
+        default: false
+        }
+        return windowsWithSecrets + (runs ? [window].compactMap { $0 } : [])
+    }
+
+    /// The settings and `config.toml` have tokens and the code for a phone.
+    var windowsWithSecrets: [NSWindow] {
+        var windows = [settingsWindowController?.window]
+        // The page needs a moment to show the next document.
+        if isConfigSelected || configLeft.map({ .now - $0 < .seconds(1) }) == true { windows.append(loadedDocuments?.window) }
+        return windows.compactMap { $0 }
+    }
+
+    private var isConfigSelected: Bool {
+        guard case let .file(_, path)? = loadedDocuments?.model.selected?.location else { return false }
+        return DesktopNekoxWindows.isConfig(path)
+    }
+
+    private func documentWasSelected() {
+        let isConfig = isConfigSelected
+        if isConfig, let window = loadedDocuments?.window { onSecret(window) }
+        if !isConfig, wasConfigSelected { configLeft = .now }
+        wasConfigSelected = isConfig
     }
 
     private func showNote(title: String, body: String) {
@@ -2180,6 +2219,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func openSettings(initialTab: SettingsTab = .appearance) {
+        loadSettings(initialTab: initialTab)
+        settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
+    }
+
+    func loadSettings(initialTab: SettingsTab) {
         if settingsWindowController == nil {
             let model = SettingsViewModel(
                 initialTab: initialTab,
@@ -2288,7 +2332,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.statusMessage = nil
             model.errorMessage = nil
         }
-        settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
+        if let window = settingsWindowController?.window { onSecret(window) }
     }
 
     @discardableResult

@@ -138,6 +138,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     private var searchCount = 0
     private var lastCrash: (tab: String?, time: Date)?
     var takesKeyboard = true
+    /// Another document is in front now.
+    var onSelect: () -> Void = {}
     var openWebAddress: (String) -> Void = { NekoxURLOpener.openIfSupported($0) }
     /// What the window must not cover.
     var mainFrame: () -> NSRect? = { nil }
@@ -208,6 +210,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     func select(_ tab: DocumentTab, loaded: LoadedDocument? = nil) {
         finishWriting()
         model.selectedID = tab.id
+        onSelect()
         updateNoteViews()
         window?.title = tab.location.name
         if tab.isEditing { clearFind() }

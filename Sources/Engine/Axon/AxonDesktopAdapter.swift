@@ -8,7 +8,7 @@ protocol AxonDesktopLink: Sendable {
     func connect() async throws -> any AxonDesktopConnection
 }
 
-protocol AxonDesktopConnection: Sendable {
+protocol AxonDesktopConnection: AnyObject, Sendable {
     /// Ends when the connection does.
     var messages: AsyncThrowingStream<Data, any Error> { get }
     func send(_ message: Data) async throws
@@ -28,7 +28,7 @@ final class AxonDesktopAdapter {
         case connected
     }
 
-    typealias Perform = @MainActor (DesktopAction, DesktopCaller) async throws(DesktopError) -> DesktopValue
+    typealias Perform = @MainActor (DesktopAction, DesktopCaller, _ limit: Duration?) async throws(DesktopError) -> DesktopValue
 
     struct Delays: Sendable {
         var first: Duration = .seconds(1)
@@ -136,12 +136,12 @@ final class AxonDesktopAdapter {
         if let id = incoming.cancel?.id { calls.removeValue(forKey: id)?.cancel() }
         guard let invoke = incoming.invoke, remember(invoke.id) else { return }
 
-        calls[invoke.id] = Task { [weak self, perform] in
+        calls[invoke.id] = Task { [weak self, weak connection, perform] in
             var result: Result<DesktopValue, DesktopError>
             do throws(DesktopError) {
                 guard invoke.capability == AxonDesktopMessage.capability else { throw DesktopError(.invalid, "There is no such capability.") }
                 let action = try AxonDesktopMessage.action(invoke.action, in: message)
-                result = .success(try await perform(action, invoke.caller.desktop))
+                result = .success(try await perform(action, invoke.caller.desktop, invoke.limit))
             } catch {
                 result = .failure(error)
             }
@@ -150,7 +150,8 @@ final class AxonDesktopAdapter {
             let answer = await Self.encode(invoke.id, result)
             guard !Task.isCancelled else { return }
             self?.calls[invoke.id] = nil
-            do { try await connection.send(answer) } catch { connection.close() }
+            // A call that takes long does not keep a connection that is gone.
+            do { try await connection?.send(answer) } catch { connection?.close() }
         }
     }
 
@@ -239,7 +240,8 @@ private final class AxonDesktopSocketConnection: AxonDesktopConnection {
             do {
                 var message = Data()
                 while true {
-                    let frame = try socket.readWSFrame()
+                    // The parts of a message count together.
+                    let frame = try socket.readWSFrame(maxPayload: AxonDesktopMessage.maxBytes - message.count)
                     switch frame.opcode {
                     case 0x0, 0x1:
                         message += frame.payload

@@ -16,19 +16,24 @@ final class DesktopControlTests: XCTestCase {
         func request(_ permission: DesktopPermission) { requested.append(permission) }
         func app(of pid: pid_t) -> DesktopApp? { pid == frontApp?.pid ? frontApp : others[pid] }
         func window(at _: CGPoint) -> (id: CGWindowID, pid: pid_t)? { windowAtPoint }
-        func owner(of window: CGWindowID) -> pid_t? { window == 70 ? 7 : nil }
+        var owners: [CGWindowID: pid_t] = [70: 7]
+        func owner(of window: CGWindowID) -> pid_t? { owners[window] }
         func frontWindow(of pid: pid_t) -> CGWindowID? { pid == 7 ? 70 : nil }
+        func title(of window: CGWindowID) -> String? { window == 70 ? "Inbox" : nil }
         func isOnDisplay(_ point: CGPoint) -> Bool { point.x >= 0 }
     }
 
     private final class Windows: DesktopOwnWindows {
         let pid: pid_t = 1
         var protected: Set<CGWindowID> = []
+        var isProtectedBehindMenus = false
         var isProtectedKey = false
         var hasKeyboard = false
         var isTerminalFocused = false
         var leftOutOfScreenshots: [CGWindowID] = [99]
+        var appearances: [CGWindowID] = []
         func isTerminal(at _: CGPoint) -> Bool { false }
+        func isOwnFile(_ file: URL) -> Bool { file.path == "/own/config.toml" }
     }
 
     private actor Elements: DesktopElements {
@@ -37,49 +42,84 @@ final class DesktopControlTests: XCTestCase {
         var focuses = [DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXTextArea", isTextInput: true))]
         var pressed: [String] = []
         var forgotten = 0
+        var isAnythingThere = true
         func use(_ facts: DesktopElementFacts) { self.facts = facts }
+        func findNothing() { isAnythingThere = false }
         func use(_ focuses: [DesktopFocus]) { self.focuses = focuses }
-        func tree(of _: pid_t, window _: CGWindowID?, depth _: Int?) throws -> DesktopTree { throw DesktopError(.failed, "") }
+        var onTree: (@MainActor @Sendable () -> Void)?
+        func whenReading(_ body: @escaping @MainActor @Sendable () -> Void) { onTree = body }
+        func tree(of _: pid_t, window _: CGWindowID?, depth _: Int?) async throws -> DesktopTree {
+            guard let onTree else { throw DesktopError(.failed, "") }
+            await onTree()
+            return DesktopTree(snapshot: "s", root: DesktopNode(id: "1", role: "AXWindow", title: "", value: nil, isSecure: false, frame: DesktopFrame(.zero), isEnabled: true, actions: []), isTruncated: nil)
+        }
+        func focus(on _: DesktopElementID) -> DesktopFocus { focuses[0] }
         func facts(of _: DesktopElementID) -> DesktopElementFacts { facts }
-        func press(_ element: DesktopElementID, action _: String?) { pressed.append(element.id) }
-        func set(_: DesktopElementID, text _: String) {}
-        func element(at _: CGPoint, in _: pid_t) -> DesktopElementFacts? { facts }
+        func press(_ element: DesktopElementID, action _: String?, pass _: DesktopPass) { pressed.append(element.id) }
+        func set(_: DesktopElementID, text _: String, pass _: DesktopPass) {}
+        func element(at _: CGPoint, in _: pid_t) -> DesktopElementFacts? { isAnythingThere ? facts : nil }
         func focus(in _: pid_t) -> DesktopFocus { focuses.count > 1 ? focuses.removeFirst() : focuses[0] }
+        var dialog: [String] = []
+        func show(dialog: [String]) { self.dialog = dialog }
+        func dialogButtons(in _: pid_t) -> [String] { dialog }
         func forget() { forgotten += 1 }
     }
 
     private actor Screen: DesktopScreen {
         var hidden: [CGWindowID] = []
         func windows(front _: pid_t?) -> [DesktopWindow] { [] }
-        func capture(_: DesktopShot, front _: pid_t?, without hidden: [CGWindowID]) -> DesktopImage {
+        var shot: DesktopShot?
+        var isSlow = false
+        func takeLong() { isSlow = true }
+        var onCapture: (@MainActor @Sendable () -> Void)?
+        func whenCapturing(_ body: (@MainActor @Sendable () -> Void)?) { onCapture = body }
+        func capture(_ shot: DesktopShot, without hidden: [CGWindowID]) async throws -> DesktopImage {
+            if isSlow { try await Task.sleep(for: .seconds(60)) }
+            await onCapture?()
             self.hidden = hidden
+            self.shot = shot
             return DesktopImage(data: Data(), width: 1, height: 1, scale: 1)
         }
     }
 
     private actor Input: DesktopInput {
         var log: [String] = []
-        func click(_ point: CGPoint, button: DesktopMouseButton, count: Int) { log.append("click \(Int(point.x)) \(button) \(count)") }
-        func scroll(_: CGPoint, dx _: Double, dy _: Double) { log.append("scroll") }
-        func type(_ text: String) { log.append(text) }
-        func press(_ key: DesktopKey) { log.append("<\(key.text)>") }
-    }
-
-    private struct Launcher: DesktopLauncher {
-        func locate(_: DesktopOpening) -> DesktopLocated {
-            DesktopLocated(app: .init(pid: 0, bundleID: "com.apple.Safari", name: "Safari"), application: URL(fileURLWithPath: "/"))
+        func click(_ point: CGPoint, button: DesktopMouseButton, count: Int, pass: DesktopPass) throws {
+            try pass.run { log.append("click \(Int(point.x)) \(button) \(count)") }
         }
 
-        func open(_: DesktopLocated) {}
-        func runShortcut(_: String, input _: String?) -> String { "" }
+        func scroll(_: CGPoint, dx _: Double, dy _: Double, pass: DesktopPass) throws { try pass.run { log.append("scroll") } }
+        func type(_ text: String, pass: DesktopPass) throws { try pass.run { log.append(text) } }
+        var onPress: (@Sendable () -> Void)?
+        func whenPressing(_ body: @escaping @Sendable () -> Void) { onPress = body }
+        func press(_ key: DesktopKey, pass: DesktopPass) throws {
+            try pass.run { log.append("<\(key.text)>") }
+            onPress?()
+        }
+    }
+
+    private actor Launcher: DesktopLauncher {
+        /// Where it finds an app, one after the other, and the last one for the rest.
+        @MainActor var applications = ["/Applications/Safari.app"]
+        @MainActor var link: URL?
+        var opened: [DesktopLocated] = []
+
+        @MainActor
+        func locate(_: DesktopOpening) -> DesktopLocated {
+            let path = applications.count > 1 ? applications.removeFirst() : applications[0]
+            return DesktopLocated(app: .init(pid: 0, bundleID: "com.apple.Safari", name: "Safari"), application: URL(fileURLWithPath: path), link: link)
+        }
+
+        func open(_ located: DesktopLocated, pass _: DesktopPass) { opened.append(located) }
+        func runShortcut(_: String, input _: String?, pass _: DesktopPass) -> String { "" }
         /// Never comes to an end by itself.
-        func runScript(_ source: String) async throws -> String {
+        func runScript(_ source: String, pass _: DesktopPass) async throws -> String {
             if source == "wait" { try await Task.sleep(for: .seconds(60)) }
             return source
         }
     }
 
-    private let mac = Mac(), windows = Windows(), elements = Elements(), screen = Screen(), input = Input()
+    private let mac = Mac(), windows = Windows(), elements = Elements(), screen = Screen(), input = Input(), launcher = Launcher()
     private var now = ContinuousClock.now
     private var selected: [String] = []
     private let device = DesktopEventOrigin(processID: 0, stateID: 1)
@@ -89,7 +129,7 @@ final class DesktopControlTests: XCTestCase {
 
     private func makeControl(_ change: (inout DesktopControl.Parts) -> Void = { _ in }) -> DesktopControl {
         var parts = DesktopControl.Parts(
-            system: mac, windows: windows, elements: elements, screen: screen, input: input, launcher: Launcher(),
+            system: mac, windows: windows, elements: elements, screen: screen, input: input, launcher: launcher,
             inputSources: InputSources(current: { "pinyin" }, latin: { "abc" }, select: { [unowned self] in selected.append($0); return true }),
             now: { [unowned self] in now }, lingering: .milliseconds(20), lingeringWhileAllowed: .milliseconds(200), settling: .milliseconds(1)
         )
@@ -123,6 +163,388 @@ final class DesktopControlTests: XCTestCase {
     private func code(_ task: Task<DesktopValue, any Error>) async -> DesktopError.Code? {
         do { _ = try await task.value } catch { return (error as? DesktopError)?.code }
         return nil
+    }
+
+    /// Allowed for half an hour, by hand.
+    private func allow(_ control: DesktopControl) async throws {
+        let call = start(control, click)
+        await answer(control, true)
+        _ = try await call.value
+    }
+
+    /// Whether the user is asked for this one, although the agent has been allowed.
+    private func isAsked(_ control: DesktopControl, _ action: DesktopAction) async -> Bool {
+        var isDone = false
+        let call = start(control, action)
+        Task {
+            _ = try? await call.value
+            isDone = true
+        }
+        await wait { control.request != nil || isDone }
+        let isAsked = control.request != nil
+        call.cancel()
+        await wait { isDone }
+        return isAsked
+    }
+
+    // MARK: - After the review
+
+    func testTheMenusOfNekoxAreThoseOfItsTerminalWhileThatHasTheFocus() async throws {
+        let control = makeControl()
+        try await allow(control)
+        await elements.use(DesktopElementFacts(pids: [1], windowID: nil, isInMenu: true, role: "AXMenuItem", labels: ["Paste"]))
+        let press = DesktopAction.press(.init(snapshot: "s", id: "1"), action: nil)
+        let before = await isAsked(control, press)
+        XCTAssertFalse(before)
+        windows.isTerminalFocused = true
+        let pressed = await isAsked(control, press)
+        XCTAssertTrue(pressed)
+        mac.windowAtPoint = (12, 1)
+        let clicked = await isAsked(control, click)
+        XCTAssertTrue(clicked)
+    }
+
+    func testAnAppThatCannotBeRecognizedIsAskedForEachTime() async throws {
+        let control = makeControl()
+        try await allow(control)
+        // The menu bar belongs to the window server, which is no app.
+        mac.windowAtPoint = (3, 999)
+        await elements.findNothing()
+        let atMenuBar = await isAsked(control, click)
+        XCTAssertTrue(atMenuBar)
+        // An app that says nothing about its controls is still an app.
+        mac.windowAtPoint = (70, 7)
+        let inApp = await isAsked(control, click)
+        XCTAssertFalse(inApp)
+        await elements.use([DesktopFocus()])
+        let typing = await isAsked(control, .type("a"))
+        XCTAssertFalse(typing)
+    }
+
+    func testTypingWaitsUntilTheFocusHasMoved() async throws {
+        let control = makeControl { $0.settling = .milliseconds(60) }
+        try await allow(control)
+        await input.whenPressing { [elements] in
+            Task {
+                try? await Task.sleep(for: .milliseconds(25))
+                await elements.use([DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXTextField", isSecure: true, isTextInput: true))])
+            }
+        }
+        let result = await code(start(control, .type("me\tsecret")))
+        XCTAssertEqual(result, .stale)
+        let log = await input.log
+        XCTAssertEqual(log, ["click 5 left 1", "me", "<tab>"])
+    }
+
+    func testConsentForOneButtonIsNotForAnother() async throws {
+        let control = makeControl()
+        await elements.use([DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXTextField", isTextInput: true), defaultLabels: ["Send"])])
+        await input.whenPressing { [elements] in
+            Task { await elements.use([DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXButton", labels: ["Delete"]), defaultLabels: ["Send"])]) }
+        }
+        let call = start(control, .type("x\t\n"))
+        await answer(control, true)
+        let result = await code(call)
+        XCTAssertEqual(result, .stale)
+        let log = await input.log
+        XCTAssertEqual(log, ["x", "<tab>"])
+    }
+
+    func testNothingIsPressedAfterAStop() async throws {
+        let control = makeControl { $0.settling = .milliseconds(60) }
+        let call = start(control, .key(DesktopKey(parsing: "a")!))
+        await answer(control, true)
+        await wait("for the other keyboard") { self.selected == ["abc"] }
+        control.stop()
+        let result = await code(call)
+        XCTAssertEqual(result, .cancelled)
+        let log = await input.log
+        XCTAssertEqual(log, [])
+        XCTAssertEqual(selected, ["abc", "pinyin"])
+    }
+
+    func testAStopRightAfterTheAnswerLeavesNoGrant() async {
+        for stop in [{ $0.stop() }, { $0.setEnabled(false) }, { $0.revoke("ffl:p-1") }] as [(DesktopControl) -> Void] {
+            let control = makeControl()
+            let call = start(control, click)
+            await wait { control.request != nil }
+            now += .seconds(1)
+            XCTAssertTrue(control.answer(control.request!.id, isAllowed: true, from: device))
+            stop(control)
+            let result = await code(call)
+            XCTAssertEqual(result, .cancelled)
+            XCTAssertTrue(control.activeGrants.isEmpty)
+            let log = await input.log
+            XCTAssertEqual(log, [])
+        }
+    }
+
+    func testTheNoteDoesNotComeBackAfterAStop() async throws {
+        let control = makeControl()
+        await screen.takeLong()
+        let script = start(control, .script("wait"))
+        await answer(control, true)
+        await wait { control.shown?.action == .script("wait") }
+        let shot = start(control, .screenshot(.display(1)))
+        await wait { control.shown?.action == .screenshot(.display(1)) }
+        var wasShown = false
+        control.stop()
+        control.onChange = { wasShown = wasShown || control.shown != nil }
+        for call in [script, shot] { _ = await code(call) }
+        XCTAssertFalse(wasShown)
+        XCTAssertNil(control.shown)
+    }
+
+    func testWhatIsTooLongToReadIsRefused() async {
+        let control = makeControl()
+        let long = String(repeating: "a", count: 20001)
+        let element = DesktopElementID(snapshot: "s", id: "1")
+        for action in [.script(long), .set(element, text: long), .shortcut(name: "a", input: long), .type(long)] as [DesktopAction] {
+            let call = start(control, action)
+            let unwanted = Task {
+                while control.request == nil { try await Task.sleep(for: .milliseconds(5)) }
+                call.cancel()
+            }
+            let result = await code(call)
+            unwanted.cancel()
+            XCTAssertEqual(result, .invalid)
+        }
+    }
+
+    func testNekoxCannotBeToldWhatToRun() async {
+        let control = makeControl()
+        func refused(_ action: DesktopAction, line: UInt = #line) async {
+            let result = await code(start(control, action))
+            XCTAssertEqual(result, .denied, line: line)
+            XCTAssertNil(control.request, line: line)
+        }
+        launcher.link = URL(fileURLWithPath: "/own/config.toml")
+        await refused(.open(.url(URL(fileURLWithPath: "/own/config.toml"))))
+        // In an editor.
+        let editor = DesktopElementFacts(pids: [7], windowID: 70, role: "AXTextArea", isTextInput: true, document: URL(fileURLWithPath: "/own/config.toml"))
+        await elements.use(editor)
+        await elements.use([DesktopFocus(element: editor)])
+        await refused(click)
+        await refused(.type("a"))
+        await refused(.set(.init(snapshot: "s", id: "1"), text: "a"))
+        windows.isProtectedBehindMenus = true
+        await elements.use(DesktopElementFacts(pids: [1], windowID: nil, isInMenu: true, role: "AXMenuItem", labels: ["Paste"]))
+        await refused(.press(.init(snapshot: "s", id: "1"), action: nil))
+    }
+
+    func testTheWindowsWhereNekoxIsToldWhatToRunAreForTheUserAlone() {
+        var config = NekoxConfig.defaults()
+        config.hosts = []
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        (config.axonSocketPath, config.axonURL) = ("", "")
+        let controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
+        defer { controller.shutdown() }
+        XCTAssertEqual(controller.windowsForTheUserAlone, [])
+        for tab in SettingsTab.allCases {
+            controller.loadSettings(initialTab: tab)
+            XCTAssertEqual(controller.windowsForTheUserAlone.count, 1, "\(tab)")
+            XCTAssertFalse(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+        }
+        controller.openAgentLauncher(host: HostConfig(id: "h1", label: "h1"), isAxon: false)
+        XCTAssertTrue(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+        controller.dismissOverlay()
+        XCTAssertFalse(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+        controller.openSessionHistory()
+        XCTAssertTrue(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+        XCTAssertEqual(controller.windowsWithSecrets.count, 1, "the main window may be seen")
+        XCTAssertFalse(controller.windowsWithSecrets.contains { $0 === controller.window })
+    }
+
+    /// Nothing has to look at the right moment: whatever opens one says so, also when it is closed at once.
+    func testEverySecretThatComesUpIsReported() {
+        var config = NekoxConfig.defaults()
+        config.hosts = []
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        (config.axonSocketPath, config.axonURL) = ("", "")
+        let controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
+        defer { controller.shutdown() }
+        var reported: [NSWindow] = []
+        controller.onSecret = { reported.append($0) }
+        controller.loadSettings(initialTab: .appearance)
+        XCTAssertEqual(reported, controller.windowsWithSecrets)
+
+        let documents = DocumentWindowController(theme: ThemeRegistry(), autosaveName: nil, refreshInterval: .seconds(3600), source: { nil })
+        documents.takesKeyboard = false
+        controller.use(documents)
+        reported = []
+        documents.open(.file(hostID: "h", path: "/tmp/notes.md"))
+        XCTAssertEqual(reported, [])
+        XCTAssertEqual(controller.windowsWithSecrets.count, 1)
+        documents.open(.file(hostID: "h", path: ConfigStore.defaultConfigPath().path))
+        XCTAssertEqual(reported, [documents.window])
+        XCTAssertTrue(controller.windowsWithSecrets.contains { $0 === documents.window })
+        documents.select(documents.model.tabs[0])
+        XCTAssertEqual(reported.count, 1)
+        XCTAssertTrue(controller.windowsWithSecrets.contains { $0 === documents.window }, "the page may still show it")
+    }
+
+    func testTheConfigIsKnownByItsRealPath() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nekox-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let real = folder.appendingPathComponent("mine.toml"), link = folder.appendingPathComponent("config.toml")
+        try Data().write(to: real)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        for path in [link.path, real.path, real.path.replacingOccurrences(of: "mine.toml", with: "MINE.toml")] {
+            XCTAssertTrue(DesktopNekoxWindows.isConfig(path, link), path)
+        }
+        XCTAssertFalse(DesktopNekoxWindows.isConfig("/other/nekox/config.toml", link))
+        XCTAssertTrue(DesktopNekoxWindows.isConfig("~/.config/nekox/config.toml", URL(fileURLWithPath: NSHomeDirectory() + "/.config/nekox/config.toml")))
+    }
+
+    func testWindowsWithSecretsAreNotRead() async {
+        let control = makeControl()
+        mac.frontApp = DesktopApp(pid: 1, bundleID: "com.nekox.app", name: "Nekox")
+        mac.owners[99] = 1
+        for action in [.screenshot(.window(99)), .tree(windowID: 99, depth: nil)] as [DesktopAction] {
+            let result = await code(start(control, action))
+            XCTAssertEqual(result, .denied)
+        }
+        // Without a window of its own in front, a tree would be that of all of them.
+        let all = await code(start(control, .tree(windowID: nil, depth: nil)))
+        XCTAssertEqual(all, .notFound)
+    }
+
+    func testANumberInTheTitleThatChangesStopsTheAction() async {
+        let control = makeControl()
+        var facts = DesktopElementFacts(pids: [7], windowID: 70, windowTitle: .init(text: "Transfer $10"), role: "AXButton", labels: ["OK"])
+        await elements.use(facts)
+        let call = start(control, click)
+        await wait { control.request != nil }
+        facts.windowTitle.text = "Transfer $10000"
+        await elements.use(facts)
+        await answer(control, true)
+        let result = await code(call)
+        XCTAssertEqual(result, .stale)
+    }
+
+    func testNotSavingIsAskedForOnlyInADialog() async throws {
+        let control = makeControl()
+        try await allow(control)
+        let key = DesktopAction.key(DesktopKey(parsing: "cmd+d")!)
+        let bookmark = await isAsked(control, key)
+        XCTAssertFalse(bookmark)
+        await elements.show(dialog: ["Save", "Cancel", "Don’t Save"])
+        let dialog = await isAsked(control, key)
+        XCTAssertTrue(dialog)
+    }
+
+    func testManyLinesAreTypedInSecondsAndStopWhereTheFocusLeaves() async throws {
+        let control = makeControl { $0.settling = .milliseconds(150) }
+        try await allow(control)
+        let text = String(repeating: "line\n", count: 100), begin = ContinuousClock.now
+        _ = try await control.perform(.type(text), for: agent)
+        XCTAssertLessThan(ContinuousClock.now - begin, .seconds(5))
+        let count = await input.log.count
+        XCTAssertEqual(count, 201)
+
+        await input.whenPressing { [elements] in
+            Task { await elements.use([DesktopFocus(element: .init(pids: [7], windowID: 71, role: "AXTextArea", isTextInput: true))]) }
+        }
+        let result = await code(start(control, .type(text)))
+        XCTAssertEqual(result, .stale)
+        let log = await input.log
+        XCTAssertEqual(log.count, 203)
+    }
+
+    func testWhatIsOpenedIsWhatTheUserSaw() async throws {
+        let control = makeControl()
+        launcher.applications = ["/tmp/A.app"]
+        let call = start(control, .open(.app("A")))
+        await wait { control.request != nil }
+        XCTAssertEqual(control.request?.sentence.detail, "/tmp/A.app")
+        launcher.applications = ["/tmp/B.app"]
+        await answer(control, true)
+        let changed = await code(call)
+        XCTAssertEqual(changed, .stale)
+
+        // Looked up once for the question, once after it, and not again for the opening.
+        launcher.applications = ["/tmp/A.app", "/tmp/A.app", "/tmp/B.app"]
+        let next = start(control, .open(.app("A")))
+        await answer(control, true)
+        _ = try await next.value
+        let opened = await launcher.opened
+        XCTAssertEqual(opened.map(\.application.path), ["/tmp/A.app"])
+    }
+
+    func testTheEndOfTheTimeStopsAnAction() async {
+        let control = makeControl()
+        let asking = Task { try await control.perform(self.click, for: self.agent, within: .milliseconds(50)) }
+        let asked = await code(asking)
+        XCTAssertEqual(asked, .cancelled)
+        XCTAssertNil(control.request)
+        let running = Task { try await control.perform(.script("wait"), for: self.agent, within: .milliseconds(300)) }
+        await answer(control, true)
+        let result = await code(running)
+        XCTAssertEqual(result, .cancelled)
+    }
+
+    func testAPasswordManagerIsNotReadWithoutAQuestion() async throws {
+        let control = makeControl()
+        mac.others[8] = DesktopApp(pid: 8, bundleID: "com.apple.Passwords", name: "Passwords")
+        mac.owners[80] = 8
+        for action in [.tree(windowID: 80, depth: nil), .screenshot(.window(80))] as [DesktopAction] {
+            let call = start(control, action)
+            await wait { control.request != nil }
+            XCTAssertEqual(control.request?.app?.name, "Passwords")
+            await answer(control, false)
+            let result = await code(call)
+            XCTAssertEqual(result, .denied)
+        }
+        mac.owners[99] = 1
+        let own = await code(start(control, .screenshot(.window(99))))
+        XCTAssertEqual(own, .denied, "the question itself")
+    }
+
+    func testAllowWorksOnlyAfterTheEndHasBeenSeen() async throws {
+        let control = makeControl()
+        let panels = DesktopPanels(control: control, theme: ThemeRegistry())
+        defer { panels.close() }
+        panels.place = { _ in NSRect(x: -20000, y: -20000, width: 1400, height: 900) }
+        func all<T: NSView>(_: T.Type, in view: NSView?) -> [T] {
+            guard let view else { return [] }
+            return (view as? T).map { [$0] } ?? view.subviews.flatMap { all(T.self, in: $0) }
+        }
+        func allow() throws {
+            let buttons = all(DesktopClickView.self, in: panels.question.contentView)
+            try XCTUnwrap(buttons.first { $0.accessibilityLabel() == L10n.s("允许一次", "Allow Once") }).action?(device)
+        }
+
+        let long = start(control, .script((1 ... 200).map { "beep \($0)" }.joined(separator: "\n")))
+        await wait { control.request != nil }
+        panels.question.contentView?.layoutSubtreeIfNeeded()
+        now += .seconds(1)
+        let detail = try XCTUnwrap(all(DesktopDetailView.self, in: panels.question.contentView).first)
+        XCTAssertEqual(detail.frame.height, 200, accuracy: 1)
+        XCTAssertFalse(try XCTUnwrap(detail.verticalScroller).isHidden)
+        XCTAssertEqual(detail.contentView.bounds.minY, 0, "it begins with its beginning")
+        XCTAssertGreaterThan(try XCTUnwrap(detail.verticalScroller).frame.width, 5)
+        try allow()
+        XCTAssertNotNil(control.request, "there is more to read")
+        let height = try XCTUnwrap(detail.documentView).frame.height
+        detail.contentView.scroll(to: NSPoint(x: 0, y: height / 2))
+        XCTAssertFalse(panels.reading.isAtEnd)
+        detail.contentView.scroll(to: NSPoint(x: 0, y: height - detail.contentView.bounds.height))
+        await wait("for the end") { panels.reading.isAtEnd }
+        try allow()
+        XCTAssertNil(control.request)
+        _ = try await long.value
+
+        let short = start(control, .script("beep"))
+        await wait { control.request != nil }
+        panels.question.contentView?.layoutSubtreeIfNeeded()
+        now += .seconds(1)
+        await wait("for the end of a short one") { panels.reading.isAtEnd }
+        try allow()
+        XCTAssertNil(control.request)
+        _ = try await short.value
     }
 
     // MARK: - Consent
@@ -177,7 +599,7 @@ final class DesktopControlTests: XCTestCase {
         await elements.use(DesktopElementFacts(pids: [7], windowID: 70, role: "AXButton", labels: ["Send"]))
         let first = start(control, click)
         await wait { control.request != nil }
-        XCTAssertEqual(control.request?.asking, .once(.riskyControl))
+        XCTAssertEqual(control.request?.asking, .once(.riskyControl("Send")))
         XCTAssertEqual(control.request?.control, "Send")
         XCTAssertEqual(control.request?.app?.name, "Safari")
         await answer(control, true)
@@ -267,7 +689,7 @@ final class DesktopControlTests: XCTestCase {
         windows.isTerminalFocused = true
         let call = start(control, .type("ls\n"))
         await wait { control.request != nil }
-        XCTAssertEqual(control.request?.asking, .once(.sensitiveApp))
+        XCTAssertEqual(control.request?.asking, .once(.sensitiveApp(nil)))
         XCTAssertEqual(control.request?.app?.name, "Nekox")
         call.cancel()
         let result = await code(call)
@@ -354,10 +776,10 @@ final class DesktopControlTests: XCTestCase {
         await answer(control, true)
         _ = try await first.value
 
-        await elements.use([area, area, password])
+        await elements.use([area, area, area, password])
         let toPassword = await code(start(control, .type("me\tsecret")))
         XCTAssertEqual(toPassword, .stale)
-        await elements.use([area, area, send])
+        await elements.use([area, area, area, send])
         let toButton = await code(start(control, .type("hi\t\n")))
         XCTAssertEqual(toButton, .stale)
         let log = await input.log
@@ -374,6 +796,148 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertEqual(selected, ["abc", "pinyin"], "shortcuts do not go through it")
     }
 
+    private func field(_ name: String, _ role: String = "AXTextField", in window: CGWindowID = 70, isSecure: Bool = false) -> DesktopFocus {
+        DesktopFocus(element: .init(
+            pids: [7], windowID: window, role: role, labels: ["Text"], isSecure: isSecure, isTextInput: true, text: .init(reference: name as CFString)
+        ))
+    }
+
+    /// What is typed and what comes of it, when the focus goes there with the first Return or Tab.
+    private func type(_ text: String, from start: DesktopFocus, to next: DesktopFocus) async throws -> (error: DesktopError?, log: [String]) {
+        let input = Input(), elements = Elements()
+        let control = makeControl { ($0.input, $0.elements) = (input, elements) }
+        await elements.use([start])
+        try await allow(control)
+        await input.whenPressing { Task { await elements.use([next]) } }
+        var error: DesktopError?
+        do { _ = try await control.perform(.type(text), for: agent) } catch let failure { error = failure }
+        return (error, Array(await input.log.dropFirst()))
+    }
+
+    func testTypingStopsWhenTheFocusLeavesTheTextInTheSameWindow() async throws {
+        let area = field("body", "AXTextArea")
+        let places: [(String, DesktopFocus)] = [
+            ("the page", DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXWebArea"))),
+            ("a button", DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXButton", labels: ["Submit"]))),
+            ("another field with the same name", field("search")),
+            ("another text with the same name", field("other", "AXTextArea")),
+            ("nothing", DesktopFocus()),
+        ]
+        for (what, place) in places {
+            let (error, log) = try await type("one\ntwo\nthree", from: area, to: place)
+            XCTAssertEqual(error?.code, .stale, what)
+            XCTAssertEqual(log, ["one", "<return>"], what)
+            XCTAssertTrue(error?.message.contains("4 of 13 characters") == true, "\(what): \(error?.message ?? "")")
+        }
+    }
+
+    func testOnlyATabOfTheTextLeadsToTheNextField() async throws {
+        let first = field("first"), second = field("second")
+        let toField = try await type("Ada\tLovelace\t", from: first, to: second)
+        XCTAssertNil(toField.error)
+        XCTAssertEqual(toField.log, ["Ada", "<tab>", "Lovelace", "<tab>"])
+        let toRichText = try await type("Ada\tHello", from: first, to: field("body", "AXGroup"))
+        XCTAssertNil(toRichText.error)
+        for (what, place) in [
+            ("a password", field("second", isSecure: true)), ("another window", field("second", in: 71)),
+            ("a button", DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXButton", labels: ["OK"]))),
+        ] {
+            let (error, log) = try await type("Ada\tLovelace", from: first, to: place)
+            XCTAssertEqual(error?.code, .stale, what)
+            XCTAssertEqual(log, ["Ada", "<tab>"], what)
+        }
+        // The tab has done its work: from the second field nothing but another one leads on.
+        let elements = Elements(), input = Input()
+        let control = makeControl { ($0.input, $0.elements) = (input, elements) }
+        await elements.use([first])
+        try await allow(control)
+        await elements.use([first, first, first, second, second, second, first])
+        let result = await code(start(control, .type("a\t" + String(repeating: "b", count: 60))))
+        XCTAssertEqual(result, .stale)
+    }
+
+    func testTypingGoesOnInTheSameTextAndWhereThereWasNone() async throws {
+        // Every paragraph is an element of its own, in one text for editing.
+        var paragraph = field("body", "AXGroup")
+        paragraph.element?.labels = ["The second paragraph"]
+        let rich = try await type("one\ntwo", from: field("body", "AXTextArea"), to: paragraph)
+        XCTAssertNil(rich.error)
+        XCTAssertEqual(rich.log, ["one", "<return>", "two"])
+        // A canvas has no text field at all.
+        let canvas = DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXGroup"))
+        let drawn = try await type("one\ntwo", from: canvas, to: DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXWebArea")))
+        XCTAssertNil(drawn.error)
+    }
+
+    func testAKeyForATextFieldIsNotPressedElsewhere() async throws {
+        let control = makeControl()
+        await elements.use([field("first")])
+        try await allow(control)
+        await elements.use([field("first"), field("second")])
+        let result = await code(start(control, .key(DesktopKey(parsing: "a")!)))
+        XCTAssertEqual(result, .stale)
+    }
+
+    /// With the real controls of a window, up to the question.
+    func testConfirmingAFieldAsksForTheDefaultButton() async throws {
+        try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 10, y: 100, width: 200, height: 24)), button = NSButton(title: "Delete", target: nil, action: nil)
+        button.frame = NSRect(x: 10, y: 20, width: 100, height: 30)
+        window.contentView?.addSubview(field)
+        window.contentView?.addSubview(button)
+        window.defaultButtonCell = button.cell as? NSButtonCell
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        let real = DesktopAccessibility(), pid = ProcessInfo.processInfo.processIdentifier
+        mac.others[pid] = DesktopApp(pid: pid, bundleID: "com.example.files", name: "Files")
+        let control = makeControl { $0.elements = real }
+        try await allow(control)
+        let tree = try await real.tree(of: pid, window: CGWindowID(exactly: window.windowNumber), depth: nil)
+        func all(_ node: DesktopNode) -> [DesktopNode] { [node] + node.children.flatMap(all) }
+        let node = try XCTUnwrap(all(tree.root).first { $0.role == "AXTextField" })
+        let confirm = DesktopAction.press(.init(snapshot: tree.snapshot, id: node.id), action: "AXConfirm")
+        let isRisky = await isAsked(control, confirm)
+        XCTAssertTrue(isRisky)
+        button.title = "Find"
+        let isOrdinary = await isAsked(control, confirm)
+        XCTAssertFalse(isOrdinary)
+    }
+
+    func testAPictureWithASecretWindowThatCameUpMeanwhileIsThrownAway() async throws {
+        let control = makeControl(), windows = windows
+        let screenshot = DesktopAction.screenshot(.display(1))
+        // Opened, and closed again before the picture was there.
+        await screen.whenCapturing { windows.appearances.append(98) }
+        let gone = await code(start(control, screenshot))
+        XCTAssertEqual(gone, .stale)
+        // Still there, but nobody has said when it came.
+        await screen.whenCapturing { windows.leftOutOfScreenshots.append(98) }
+        let open = await code(start(control, screenshot))
+        XCTAssertEqual(open, .stale)
+        // It is known by now, so the next picture is without it.
+        await screen.whenCapturing(nil)
+        let next = await code(start(control, screenshot))
+        XCTAssertNil(next)
+        let hidden = await screen.hidden
+        XCTAssertEqual(hidden, [99, 98])
+    }
+
+    func testAWindowThatShowedASecretMeanwhileIsNotHandedOut() async throws {
+        let control = makeControl(), windows = windows
+        mac.owners[80] = 1
+        for (action, code) in [(.screenshot(.window(80)), .stale), (.tree(windowID: 80, depth: nil), .stale), (.screenshot(.window(70)), nil)]
+            as [(DesktopAction, DesktopError.Code?)]
+        {
+            await screen.whenCapturing { windows.appearances.append(80) }
+            await elements.whenReading { windows.appearances.append(80) }
+            let result = await self.code(start(control, action))
+            XCTAssertEqual(result, code, "\(action)")
+        }
+    }
+
     // MARK: - The note on the screen
 
     func testTheNoteStaysLongerForAnAgentThatIsAllowed() async throws {
@@ -381,6 +945,8 @@ final class DesktopControlTests: XCTestCase {
         _ = try await control.perform(.screenshot(.frontWindow), for: agent)
         XCTAssertEqual(control.shown?.windowID, 70)
         XCTAssertEqual(control.shown?.app?.name, "Safari")
+        let shot = await screen.shot
+        XCTAssertEqual(shot, .window(70), "the one that was looked at")
         let hidden = await screen.hidden
         XCTAssertEqual(hidden, [99], "the outline is not for the agent")
         await wait { control.shown == nil }
@@ -398,9 +964,9 @@ final class DesktopControlTests: XCTestCase {
     // MARK: - Windows
 
     private func request(_ asking: DesktopAsking, _ action: DesktopAction, app: String? = nil, control: String? = nil) -> DesktopRequest {
-        DesktopRequest(
-            caller: agent, action: action, asking: asking, app: app.map { .init(pid: 1, bundleID: "", name: $0) }, control: control, shownAt: now
-        )
+        var target = DesktopTarget(apps: app.map { [.init(pid: 1, bundleID: "", name: $0)] } ?? [])
+        if let control { target.element = .init(role: "AXButton", labels: [control]) }
+        return DesktopRequest(caller: agent, action: action, asking: asking, target: target, shownAt: now)
     }
 
     func testTheQuestionSaysWhatWillHappen() {
@@ -414,8 +980,10 @@ final class DesktopControlTests: XCTestCase {
             }.joined()
         }
         L10n.shared.language = .zhHans
-        XCTAssertEqual(text(request(.forAWhile, click, app: "Safari")), "操作这台 Mac")
-        let send = request(.once(.riskyControl), click, app: "Safari", control: "发送")
+        let first = request(.forAWhile, click, app: "Safari", control: "打开")
+        XCTAssertEqual(text(first), "操作这台 Mac")
+        XCTAssertEqual(first.sentence.step, [.plain("在 "), .name("Safari"), .plain(" "), .plain("点"), .plain("「"), .name("打开"), .plain("」")])
+        let send = request(.once(.riskyControl("发送")), click, app: "Safari", control: "邮件")
         XCTAssertEqual(text(send), "在 Safari 点「发送」")
         XCTAssertTrue(send.sentence.parts.contains(.risk("发送")))
         XCTAssertEqual(text(request(.once(.script), .script("beep"))), "运行 AppleScript")
@@ -423,9 +991,14 @@ final class DesktopControlTests: XCTestCase {
         L10n.shared.language = .en
         XCTAssertEqual(text(request(.forAWhile, click)), "Control this Mac")
         XCTAssertEqual(text(send), "Click “发送” in Safari")
-        XCTAssertEqual(text(request(.once(.sensitiveApp), .type("ls"), app: "Terminal")), "Type in Terminal")
-        XCTAssertEqual("a\u{202E}b\nc".onOneLine, "ab c")
-        XCTAssertEqual("a\u{202E}b\nc".withoutHiddenCharacters, "a\u{FFFD}b\nc")
+        XCTAssertEqual(text(request(.once(.sensitiveApp(.init(pid: 2, bundleID: "", name: "Terminal"))), .type("ls"), app: "Safari")), "Type in Terminal")
+        XCTAssertEqual(text(request(.once(.riskyControl("Send")), .key(.returnKey), app: "Mail", control: "Subject")), "Press “return” for “Send” in Mail")
+        XCTAssertEqual(text(request(.once(.unknown), click)), "Click “5, 5”")
+        XCTAssertEqual("a\u{202E}b\nc".onOneLine, "a\u{FFFD}b c")
+        XCTAssertEqual("a\u{202E}b\nc".withoutHiddenCharacters, "a\u{FFFD}b↵\nc")
+        XCTAssertEqual("ls\n".withoutHiddenCharacters, "ls↵", "it would run")
+        XCTAssertEqual(DesktopCaller(id: "ffl:p-6d77c574d9264186", name: "\u{0} \n", machine: "ffl", provider: "claude").title, "claude")
+        XCTAssertEqual(DesktopCaller(id: "ffl:p-6d77c574d9264186", name: "", machine: "ffl", provider: "claude").pane, "p-6d77c574")
     }
 
     func testPanelsTakeNoKeyboardAndTheOutlineFollowsItsWindow() async throws {
@@ -441,6 +1014,8 @@ final class DesktopControlTests: XCTestCase {
         await wait { control.request != nil }
         XCTAssertTrue(panels.question.isVisible)
         XCTAssertFalse(panels.question.isKeyWindow)
+        await wait("for the outline") { panels.outline.isVisible }
+        XCTAssertNil(control.shown, "only the question is there")
         await answer(control, true)
         _ = try await call.value
         XCTAssertFalse(panels.question.isVisible)

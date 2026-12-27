@@ -27,6 +27,17 @@ enum DesktopAction: Equatable, Sendable {
         }
     }
 
+    /// What the caller has written.
+    var texts: [String] {
+        switch self {
+        case let .press(_, action): [action ?? ""]
+        case let .set(_, text), let .type(text), let .script(text), let .open(.app(text)): [text]
+        case let .open(.url(url)): [url.absoluteString]
+        case let .shortcut(name, input): [name, input ?? ""]
+        case .status, .windows, .screenshot, .tree, .click, .scroll, .key: []
+        }
+    }
+
     var permission: DesktopPermission? {
         switch self {
         // Without it there are no titles, and nobody would notice.
@@ -104,6 +115,21 @@ struct DesktopKey: Hashable, Sendable {
         [kVK_Return, kVK_ANSI_KeypadEnter, kVK_Space].contains(Int(code))
     }
 
+    var isReturn: Bool { [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(code)) }
+    var isDeleting: Bool { [kVK_Delete, kVK_ForwardDelete].contains(Int(code)) }
+
+    /// In many apps it deletes, empties the trash, sends or logs out.
+    var isRisky: Bool {
+        if isDeleting { return command }
+        if isReturn { return command || control }
+        return command && shift && !control && Int(code) == kVK_ANSI_Q
+    }
+
+    /// Don't Save in a dialog. Elsewhere it is a bookmark or a copy.
+    var isWithoutSaving: Bool { command && !shift && !option && !control && Int(code) == kVK_ANSI_D }
+    /// Only in an app for mail.
+    var isSendingMail: Bool { command && shift && !control && Int(code) == kVK_ANSI_D }
+
     func matches(_ shortcut: KeyShortcut) -> Bool {
         code == shortcut.keyCode && command == shortcut.command && option == shortcut.option
             && control == shortcut.control && shift == shortcut.shift
@@ -117,6 +143,7 @@ enum DesktopTyping: Equatable {
 
     /// More than that in one event is lost.
     static let limit = 20
+    /// More than anybody reads before allowing it.
     static let maxLength = 20000
 
     static func pieces(of text: String) -> [DesktopTyping] {

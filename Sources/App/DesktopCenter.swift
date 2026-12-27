@@ -5,13 +5,14 @@ import AppKit
 @MainActor
 final class DesktopCenter {
     let control: DesktopControl
+    private let windows: DesktopNekoxWindows
     private let panels: DesktopPanels
     private let adapter: AxonDesktopAdapter
     private let stopKey: GlobalHotKey
     private var socket: AxonDesktopSocket?
 
-    /// `settings` is the window of the settings while it shows the page for desktop control.
-    init(theme: ThemeRegistry, settings: @escaping () -> NSWindow?) {
+    /// `protected` has the windows where the user tells Nekox what to run, and `secret` those that no agent may see either.
+    init(theme: ThemeRegistry, protected: @escaping () -> [NSWindow], secret: @escaping () -> [NSWindow]) {
         let windows = DesktopNekoxWindows()
         let control = DesktopControl(parts: .init(
             system: DesktopMac(), windows: windows, elements: DesktopAccessibility(), screen: DesktopScreenshots(),
@@ -20,14 +21,18 @@ final class DesktopCenter {
         let panels = DesktopPanels(control: control, theme: theme)
         let stopKey = GlobalHotKey { [weak control] in control?.stop() }
         panels.hasStopShortcut = { [weak stopKey] in stopKey?.isRegistered == true }
-        windows.protectedWindows = { [weak panels] in [panels?.question, panels?.note, settings()].compactMap { $0 } }
-        windows.outline = { [weak panels] in panels?.outline }
-        adapter = AxonDesktopAdapter { [weak control] action, caller throws(DesktopError) in
+        windows.protectedWindows = { [weak panels] in [panels?.question, panels?.note].compactMap { $0 } + protected() }
+        windows.hiddenWindows = { [weak panels] in [panels?.question, panels?.note, panels?.outline].compactMap { $0 } + secret() }
+        panels.onQuestion = { [weak windows, weak panels] in if let panels { windows?.appeared(panels.question) } }
+        adapter = AxonDesktopAdapter { [weak control] action, caller, limit throws(DesktopError) in
             guard let control else { throw .cancelled }
-            return try await control.perform(action, for: caller)
+            return try await control.perform(action, for: caller, within: limit)
         }
-        (self.control, self.panels, self.stopKey) = (control, panels, stopKey)
+        (self.control, self.windows, self.panels, self.stopKey) = (control, windows, panels, stopKey)
     }
+
+    /// One of the `secret` windows is there, or shows a secret from now on. A picture that is being taken is thrown away.
+    func secretAppeared(in window: NSWindow) { windows.appeared(window) }
 
     func apply(_ config: NekoxConfig) {
         control.setEnabled(config.desktopControl)

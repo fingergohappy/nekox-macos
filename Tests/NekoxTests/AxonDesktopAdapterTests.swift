@@ -41,6 +41,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
         init(isNew: Bool = true) { self.isNew = isNew }
         var connections: [Connection] { lock.withLock { all } }
         func update() { lock.withLock { isNew = true } }
+        func forget() { lock.withLock { all = [] } }
         func isSupported() async throws -> Bool { lock.withLock { isNew } }
         func connect() async throws -> any AxonDesktopConnection {
             let connection = Connection()
@@ -50,13 +51,15 @@ final class AxonDesktopAdapterTests: XCTestCase {
     }
 
     private var performed: [(action: DesktopAction, caller: DesktopCaller)] = []
+    private var limits: [Duration?] = []
     private var cancelled = 0
     private let delays = AxonDesktopAdapter.Delays(first: .milliseconds(5), longest: .milliseconds(20))
 
     /// Scripts take for ever, everything else is done at once.
     private func makeAdapter() -> AxonDesktopAdapter {
-        AxonDesktopAdapter(delays: delays) { [unowned self] action, caller throws(DesktopError) in
+        AxonDesktopAdapter(delays: delays) { [unowned self] action, caller, limit throws(DesktopError) in
             performed.append((action, caller))
+            limits.append(limit)
             if case .script = action {
                 do { try await Task.sleep(for: .seconds(60)) } catch {
                     cancelled += 1
@@ -109,6 +112,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
         XCTAssertEqual(results["b"]?["error"] as? [String: String], ["code": "denied", "message": "no"])
         XCTAssertEqual((results["c"]?["error"] as? [String: String])?["code"], "invalid")
         XCTAssertEqual((results["d"]?["error"] as? [String: String])?["code"], "invalid")
+        XCTAssertEqual(limits, [.seconds(60), .seconds(60)])
         XCTAssertEqual(performed.first?.caller, DesktopCaller(id: "ffl:p-1", name: "docs", machine: "ffl", provider: "claude"))
     }
 
@@ -214,6 +218,54 @@ final class AxonDesktopAdapterTests: XCTestCase {
         XCTAssertNotNil(try result(10 * 1024 * 1024)?["error"])
     }
 
+    func testACallThatGoesOnDoesNotKeepTheConnection() async throws {
+        let release = AsyncStream<Void>.makeStream()
+        let adapter = AxonDesktopAdapter(delays: delays) { _, _, _ throws(DesktopError) in
+            // Like an app that does not answer: it does not listen to a stop.
+            await Task.detached { for await _ in release.stream {} }.value
+            return .done
+        }
+        let link = Link()
+        weak var gone: Connection?
+        try await {
+            let connection = try await connected(adapter, link)
+            gone = connection
+            connection.receive(invoke("a", "windows"))
+        }()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNotNil(gone)
+        adapter.stop()
+        link.forget()
+        await wait("to be let go") { gone == nil }
+        release.continuation.finish()
+    }
+
+    /// The number of a file that is closed can go to another one, which a thread that still reads would then read from.
+    func testAClosedSocketKeepsItsNumberUntilNobodyUsesIt() throws {
+        var pair: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        defer { Darwin.close(pair[1]) }
+        var socket: AxonRawFD? = AxonRawFD(fd: pair[0])
+        let ended = expectation(description: "the reader comes back")
+        Thread.detachNewThread { [socket] in
+            do {
+                _ = try socket?.readExact(1)
+                XCTFail("Expected the end")
+            } catch {}
+            ended.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        socket?.close()
+        XCTAssertNotEqual(fcntl(pair[0], F_GETFD), -1)
+        XCTAssertEqual(socket?.currentFD(), -1)
+        var byte: UInt8 = 0
+        XCTAssertEqual(recv(pair[1], &byte, 1, 0), 0, "the other side sees the end at once")
+        wait(for: [ended], timeout: 2)
+        socket = nil
+        for _ in 0 ..< 100 where fcntl(pair[0], F_GETFD) != -1 { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertEqual(fcntl(pair[0], F_GETFD), -1)
+    }
+
     /// With a real socket, against a small daemon that speaks the protocol.
     func testOverAUnixSocket() async throws {
         let server = """
@@ -239,7 +291,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
             return a & 15, (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big")
         def send(c, op, data):
             n = len(data)
-            c.sendall(bytes([op]) + (bytes([n]) if n < 126 else b"\\x7e" + struct.pack(">H", n)) + data)
+            c.sendall(bytes([op]) + (bytes([n]) if n < 126 else b"\\x7e" + struct.pack(">H", n) if n < 65536 else b"\\x7f" + struct.pack(">Q", n)) + data)
         c, _ = srv.accept(); assert head(c).startswith("GET /v1/health ")
         body = json.dumps({"ok": True, "adapterCapabilities": ["desktop"]}).encode()
         c.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n" % len(body) + body); c.close()
@@ -255,6 +307,13 @@ final class AxonDesktopAdapterTests: XCTestCase {
         send(c, 0x01, call[:50]); send(c, 0x80, call[50:])
         op, data = read(c); result = json.loads(data)["result"]
         print(result["id"], len(base64.b64decode(result["value"]["data"])), flush=True)
+        send(c, 0x81, call.replace(b"big", b"second") + b" " * (6 << 20))
+        op, data = read(c); print(json.loads(data)["result"]["id"], flush=True)
+        try:
+            for i in range(4): send(c, 0x01 if i == 0 else 0x00, b" " * (4 << 20))
+            left = c.recv(1)
+        except OSError: left = b""
+        print("closed" if left == b"" else "open", flush=True)
         c.close()
         """
         let folder = URL(fileURLWithPath: "/tmp/nx-desk-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -269,7 +328,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
         defer { if daemon.isRunning { daemon.terminate() } }
         for _ in 0 ..< 200 where !FileManager.default.fileExists(atPath: path) { try await Task.sleep(for: .milliseconds(20)) }
 
-        let adapter = AxonDesktopAdapter { _, _ throws(DesktopError) in
+        let adapter = AxonDesktopAdapter { _, _, _ throws(DesktopError) in
             .image(DesktopImage(data: Data(count: 3_000_000), width: 1, height: 1, scale: 1))
         }
         adapter.start(AxonDesktopSocket(path: path))
@@ -277,6 +336,6 @@ final class AxonDesktopAdapterTests: XCTestCase {
         adapter.stop()
         XCTAssertFalse(daemon.isRunning)
         XCTAssertEqual(daemon.terminationStatus, 0)
-        XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "big 3000000\n")
+        XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "big 3000000\nsecond\nclosed\n")
     }
 }

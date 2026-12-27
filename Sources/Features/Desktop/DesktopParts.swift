@@ -16,6 +16,7 @@ protocol DesktopSystem {
     /// The window that a click there would reach.
     func window(at point: CGPoint) -> (id: CGWindowID, pid: pid_t)?
     func owner(of window: CGWindowID) -> pid_t?
+    func title(of window: CGWindowID) -> String?
     /// The one of the app that is in front of its others.
     func frontWindow(of pid: pid_t) -> CGWindowID?
     func isOnDisplay(_ point: CGPoint) -> Bool
@@ -28,19 +29,27 @@ protocol DesktopOwnWindows {
     var pid: pid_t { get }
     /// Those that no agent may operate.
     var protected: Set<CGWindowID> { get }
+    /// A menu would act on one of these.
+    var isProtectedBehindMenus: Bool { get }
+    /// The settings of Nekox.
+    func isOwnFile(_ file: URL) -> Bool
     /// One of these has the keyboard.
     var isProtectedKey: Bool { get }
     /// A window of Nekox has the keyboard. A panel can, while another app is in front.
     var hasKeyboard: Bool { get }
+    /// Also when a menu would act on it.
     var isTerminalFocused: Bool { get }
     func isTerminal(at point: CGPoint) -> Bool
-    /// Not for the eyes of an agent.
+    /// What desktop control itself shows, and windows with secrets. Not for the eyes of an agent.
     var leftOutOfScreenshots: [CGWindowID] { get }
+    /// Every time that one of these came up, also when it is gone again.
+    var appearances: [CGWindowID] { get }
 }
 
 struct DesktopFocus: Equatable, Sendable {
     var element: DesktopElementFacts?
     var defaultLabels: [String] = []
+    var highlighted: [String] = []
 }
 
 /// The controls on the screen.
@@ -48,24 +57,28 @@ protocol DesktopElements: Sendable {
     func tree(of pid: pid_t, window: CGWindowID?, depth: Int?) async throws -> DesktopTree
     /// Throws `stale` when the element is gone or is not the same any more.
     func facts(of element: DesktopElementID) async throws -> DesktopElementFacts
-    func press(_ element: DesktopElementID, action: String?) async throws
-    func set(_ element: DesktopElementID, text: String) async throws
+    func press(_ element: DesktopElementID, action: String?, pass: DesktopPass) async throws
+    func set(_ element: DesktopElementID, text: String, pass: DesktopPass) async throws
     func element(at point: CGPoint, in pid: pid_t) async -> DesktopElementFacts?
     func focus(in pid: pid_t) async -> DesktopFocus
+    /// As if that element had the keyboard.
+    func focus(on element: DesktopElementID) async throws -> DesktopFocus
+    /// Empty when no dialog is in front.
+    func dialogButtons(in pid: pid_t) async -> [String]
     func forget() async
 }
 
 protocol DesktopScreen: Sendable {
     func windows(front: pid_t?) async throws -> [DesktopWindow]
-    func capture(_ shot: DesktopShot, front: pid_t?, without hidden: [CGWindowID]) async throws -> DesktopImage
+    func capture(_ shot: DesktopShot, without hidden: [CGWindowID]) async throws -> DesktopImage
 }
 
-/// Mouse and keyboard.
+/// Mouse and keyboard. Every event that begins something needs the pass.
 protocol DesktopInput: Sendable {
-    func click(_ point: CGPoint, button: DesktopMouseButton, count: Int) async throws
-    func scroll(_ point: CGPoint, dx: Double, dy: Double) async throws
-    func type(_ text: String) async throws
-    func press(_ key: DesktopKey) async throws
+    func click(_ point: CGPoint, button: DesktopMouseButton, count: Int, pass: DesktopPass) async throws
+    func scroll(_ point: CGPoint, dx: Double, dy: Double, pass: DesktopPass) async throws
+    func type(_ text: String, pass: DesktopPass) async throws
+    func press(_ key: DesktopKey, pass: DesktopPass) async throws
 }
 
 struct DesktopLocated: Equatable, Sendable {
@@ -77,7 +90,7 @@ struct DesktopLocated: Equatable, Sendable {
 
 protocol DesktopLauncher: Sendable {
     @MainActor func locate(_ opening: DesktopOpening) throws -> DesktopLocated
-    func open(_ located: DesktopLocated) async throws
-    func runShortcut(_ name: String, input: String?) async throws -> String
-    func runScript(_ source: String) async throws -> String
+    func open(_ located: DesktopLocated, pass: DesktopPass) async throws
+    func runShortcut(_ name: String, input: String?, pass: DesktopPass) async throws -> String
+    func runScript(_ source: String, pass: DesktopPass) async throws -> String
 }

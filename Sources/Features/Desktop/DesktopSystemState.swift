@@ -53,6 +53,11 @@ struct DesktopMac: DesktopSystem {
         return list?.first?[kCGWindowOwnerPID] as? pid_t
     }
 
+    func title(of window: CGWindowID) -> String? {
+        let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[CFString: Any]]
+        return list?.first?[kCGWindowName] as? String
+    }
+
     func frontWindow(of pid: pid_t) -> CGWindowID? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
         return DesktopScreenshots.windows(from: list, front: pid) { _ in "" }.first(where: \.isFront)?.windowId
@@ -68,11 +73,13 @@ struct DesktopMac: DesktopSystem {
 
 @MainActor
 final class DesktopNekoxWindows: DesktopOwnWindows {
-    /// Panels of desktop control, and the settings while they show its page.
+    /// Where the user allows and stops, and where Nekox is told what to run.
     var protectedWindows: () -> [NSWindow] = { [] }
-    var outline: () -> NSWindow? = { nil }
+    /// What no agent sees.
+    var hiddenWindows: () -> [NSWindow] = { [] }
 
     let pid = ProcessInfo.processInfo.processIdentifier
+    private(set) var appearances: [CGWindowID] = []
 
     var protected: Set<CGWindowID> {
         Set(protectedWindows().filter(\.isVisible).compactMap { CGWindowID(exactly: $0.windowNumber) })
@@ -81,7 +88,24 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
     var isProtectedKey: Bool { NSApp.keyWindow.map { key in protectedWindows().contains { $0 === key } } ?? false }
     var hasKeyboard: Bool { NSApp.keyWindow != nil }
 
-    var isTerminalFocused: Bool { Self.isInTerminal(NSApp.keyWindow?.firstResponder as? NSView) }
+    // While another app is in front, no window has the keyboard, and it is hard to say which one a menu would take.
+
+    var isTerminalFocused: Bool {
+        let windows = NSApp.keyWindow.map { [$0] } ?? NSApp.windows.filter(\.isVisible)
+        return windows.contains { Self.isInTerminal($0.firstResponder as? NSView) }
+    }
+
+    var isProtectedBehindMenus: Bool {
+        NSApp.keyWindow == nil ? protectedWindows().contains { $0.isVisible && $0.canBecomeKey } : isProtectedKey
+    }
+
+    func isOwnFile(_ file: URL) -> Bool { Self.isConfig(file.path) }
+
+    /// By the path that is really used, and without a difference that the disk does not make.
+    static func isConfig(_ path: String, _ config: URL = ConfigStore.defaultConfigPath()) -> Bool {
+        func resolved(_ file: URL) -> String { file.resolvingSymlinksInPath().path.lowercased() }
+        return resolved(URL(fileURLWithPath: (path as NSString).expandingTildeInPath)) == resolved(config)
+    }
 
     func isTerminal(at point: CGPoint) -> Bool {
         let place = DesktopGeometry.appKit(point)
@@ -100,5 +124,8 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
         return false
     }
 
-    var leftOutOfScreenshots: [CGWindowID] { outline().flatMap { CGWindowID(exactly: $0.windowNumber) }.map { [$0] } ?? [] }
+    /// Has to be said for every window in `hiddenWindows`, right when it is there or shows something secret.
+    func appeared(_ window: NSWindow) { appearances.append(CGWindowID(exactly: window.windowNumber) ?? 0) }
+
+    var leftOutOfScreenshots: [CGWindowID] { hiddenWindows().compactMap { CGWindowID(exactly: $0.windowNumber) }.filter { $0 != 0 } }
 }
