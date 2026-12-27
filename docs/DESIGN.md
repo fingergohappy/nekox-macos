@@ -98,6 +98,8 @@ flowchart LR
 | **固化 tmux Tab**（正体标题 + host 标签） | 侧栏按 `Enter` / `l` / `t` 固化 | 独立 `AppTerminalView` + 专属 SSH/tmux viewer PTY | **同机不同窗口 + 跨主机全部 0ms 瞬切**；`⌘W` 仅关闭本地查看器并 detach（单分屏与多分屏均不杀远端 pane/进程；关闭当前分屏用 `⌃⌥Q`，杀进程树用 `K`） |
 | **本机原生终端 Tab**（`⌘T`，无 tmux） | `⌘T` 或点顶栏 `+` | 直连本机 login shell（如 `/bin/zsh -l`），支持 `⌃⌥V` / `⌃⌥S` 原生分屏树 | 满血 Ghostty 体验；`⌘W` 干净结束本地 shell 进程 |
 
+**剪贴板**：在终端里拖选，松手即复制（`copy-on-select`）。程序用 OSC 52 写剪贴板，只有它所在的窗格有键盘焦点时才生效，不弹确认；读剪贴板一律拒绝。
+
 - **资源上限与 GPU 省电**：所有非前台 Tab 立即设 `setSurfaceVisible(false)`（仅暂停 Metal 绘制，保留滚动缓冲与连接）。固化 tmux Tab 软上限 `12` 个，超限时按 LRU 回收最久未访问的非本地/非活跃 Surface（Tab 元数据保留，下次切回透明重连）。
 - **主推流式后端 `tmux -CC`**：统一通过 `TerminalBackendProtocol` 抽象，远端 SSH 默认支持 **`tmux -CC`（Control Mode）**（详见 **6.5 节**），自动对 `tmux < 3.1` / Mosh / `control_mode = false` 回退为 grouped `_nx_` PTY 后端。
 

@@ -523,6 +523,8 @@ public enum ThemePresets {
         builder.withCustom("adjust-cell-height", "12%")
         builder.withCustom("scrollback-limit", "2000000")
         builder.withCustom("copy-on-select", "clipboard")
+        // Nobody is asked: `NekoxClipboardConfirmation` decides. With "allow", panes in the background could write too.
+        builder.withCustom("clipboard-write", "ask")
         builder.withCustom("link-url", "true")
         builder.withCustom("image-storage-limit", "64000000")
     }

@@ -266,7 +266,7 @@ extension LocalTerminalSlot:
     }
 
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
-        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
+        NekoxClipboardConfirmation.handle(request, for: terminalView)
     }
 }
 
@@ -306,12 +306,25 @@ public enum NekoxClipboardConfirmation {
         )
     }
 
-    public static func handle(_ request: TerminalClipboardConfirmationRequest, in window: NSWindow?) {
-        // Strictly keep OSC 52 clipboard read/write confirmation requests denied.
-        guard request.kind == .paste else {
+    /// A program may set the clipboard (OSC 52) only while the user is in its pane. Agents that take the mouse copy that way.
+    static func mayWriteClipboard(_ terminal: NSView) -> Bool {
+        guard let window = terminal.window, window.isKeyWindow, let focused = window.firstResponder as? NSView else { return false }
+        return focused.isDescendant(of: terminal)
+    }
+
+    static func handle(_ request: TerminalClipboardConfirmationRequest, for terminal: NSView) {
+        switch request.kind {
+        case .paste:
+            break
+        case .osc52Write:
+            request.respond(allow: mayWriteClipboard(terminal))
+            return
+        // No program reads the clipboard.
+        case .osc52Read:
             request.respond(allow: false)
             return
         }
+        let window = terminal.window
 
         if let presenter = pastePresenterForTesting {
             presenter(request.contents, window) { allow in

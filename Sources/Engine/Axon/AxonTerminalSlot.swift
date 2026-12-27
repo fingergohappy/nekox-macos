@@ -1514,6 +1514,6 @@ extension AxonTerminalSlot:
     }
 
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
-        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
+        NekoxClipboardConfirmation.handle(request, for: terminalView)
     }
 }
