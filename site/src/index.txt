@@ -1,0 +1,2 @@
+⟦Nekox：Vibe, everywhere. 专为键盘流打造的 macOS 原生 ADE¦Nekox: Vibe, everywhere. A native macOS ADE built for the keyboard⟧
+⟦把几台机器上的 Claude Code、Codex、Antigravity 和 Pi 放进一个窗口，用 vim 键位切换，离开电脑用手机接着管。机器之间走 Tailscale，没有中间服务器。免费，MIT 开源。¦Claude Code, Codex, Antigravity and Pi from all your machines in one window, with vim keys, and on your iPhone when you leave the desk. The machines talk over Tailscale, with no server in between. Free and open source under MIT.⟧

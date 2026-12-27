@@ -1,740 +1,310 @@
 <!DOCTYPE html>
-<html lang="zh-Hans" data-theme="dark">
+<html lang="zh-Hans" data-root="">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nekox — 从桌面到口袋的多机 Coding Agent 原生指挥台</title>
-  <meta name="description" content="Nekox 统一管理多台机器上的 Claude Code、Codex、AGY、Pi 与终端会话。基于开源 Rust 守护进程 Axon 与 libghostty 原生渲染，纯自托管 P2P 直连。Axon 与 macOS 端永久免费，iOS 端现已上架 App Store。" />
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="Nekox — 多机 Coding Agent，从桌面到口袋的原生指挥台" />
-  <meta property="og:description" content="Axon 开源 P2P Mesh + Nekox macOS (libghostty, 免费) + Nekox iOS (App Store)。零云中转，Tailscale 直连。" />
-  <link rel="icon" type="image/png" href="assets/nekox-icon.png" />
-  <link rel="apple-touch-icon" href="assets/nekox-icon.png" />
-  <link rel="preload" href="assets/fonts/JetBrainsMono-Regular.ttf" as="font" type="font/ttf" crossorigin />
-  <link rel="stylesheet" href="styles.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nekox：Vibe, everywhere. 专为键盘流打造的 macOS 原生 ADE</title>
+<meta name="description" content="把几台机器上的 Claude Code、Codex、Antigravity 和 Pi 放进一个窗口，用 vim 键位切换，离开电脑用手机接着管。机器之间走 Tailscale，没有中间服务器。免费，MIT 开源。">
+<link rel="canonical" href="https://fingergohappy.github.io/nekox-macos/">
+<link rel="alternate" hreflang="zh" href="https://fingergohappy.github.io/nekox-macos/">
+<link rel="alternate" hreflang="en" href="https://fingergohappy.github.io/nekox-macos/en/">
+<link rel="alternate" hreflang="x-default" href="https://fingergohappy.github.io/nekox-macos/en/">
+<meta property="og:title" content="Nekox：Vibe, everywhere. 专为键盘流打造的 macOS 原生 ADE">
+<meta property="og:description" content="把几台机器上的 Claude Code、Codex、Antigravity 和 Pi 放进一个窗口，用 vim 键位切换，离开电脑用手机接着管。机器之间走 Tailscale，没有中间服务器。免费，MIT 开源。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fingergohappy.github.io/nekox-macos/">
+<meta property="og:image" content="https://fingergohappy.github.io/nekox-macos/assets/card-zh.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2fe99a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e2426" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="assets/nekox-icon.png">
+<link rel="preload" href="assets/fonts/ChironGoRound-heading.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add("js")</script>
+<link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="flow.css">
+<noscript><style>.ghost { display: none; } .scene [data-on$="-"] { opacity: 1; transform: none; }</style></noscript>
 </head>
-<body>
-  <a href="#main-content" class="skip-link" data-i18n="a11y.skip">跳至正文</a>
-  <div class="ambient-bg" aria-hidden="true"></div>
+<body class="page-index">
+<a class="skip" href="#home">跳到正文</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="neko" viewBox="0 0 400 300" overflow="visible"><defs><linearGradient id="fur" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a3e42"/><stop offset=".45" stop-color="#1d1f22"/><stop offset="1" stop-color="#121314"/></linearGradient></defs><path d="M38 300C16 200 24 96 52 24c5-13 17-15 26-6l64 62c38-11 78-11 116 0l64-62c9-9 21-7 26 6 28 72 36 176 14 276z" fill="url(#fur)"/><path d="M62 44c-14 40-20 84-20 128" fill="none" stroke="#6b7177" stroke-width="3" stroke-linecap="round" opacity=".7"/><path d="M74 52l44 42c-22 10-38 24-50 42-2-30 0-58 6-84zM326 52l-44 42c22 10 38 24 50 42 2-30 0-58-6-84z" fill="#0d1112" opacity=".55"/><g class="eyes" fill="none" stroke="#2fe99a" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"><g class="open"><path d="M112 128l40 28-40 28M172 196h48"/><circle cx="276" cy="154" r="17" fill="#2fe99a" stroke="none"/></g></g></symbol></svg>
 
-  <!-- Sticky Glass Navbar -->
-  <header class="navbar">
-    <div class="container nav-inner">
-      <a href="#top" class="brand" aria-label="Nekox 首页">
-        <img src="assets/nekox-icon.png" alt="Nekox 图标" class="brand-icon" width="32" height="32" />
-        <span class="brand-name">Nekox</span>
-      </a>
+<main class="rail" id="rail">
+<section class="win w1 glow" id="home">
+  <div>
+    <p class="eye">Nekox，专为键盘流<br class="thin">打造的 macOS 原生 ADE</p>
+    <h1>Vibe, <br class="thin">everywhere.</h1>
+  </div>
+  <div class="doors">
+    <p class="pill">macOS <a href="#get">下载</a></p>
+    <p class="repos"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38l-.01-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg><a href="https://github.com/fingergohappy/nekox-macos">Nekox</a><a href="https://github.com/fingergohappy/axon">Axon</a></p>
+  </div>
+  <div class="shot"><i class="neko" aria-hidden="true"><svg viewBox="0 0 400 300"><use href="#neko"/></svg></i>
+    <video id="film" muted loop playsinline preload="metadata" width="1920" height="1088" poster="assets/app/film-zh.jpg" aria-label="Nekox 录屏：按 Tab 跳到等待确认的 agent，回车允许，再用 j、k 往下选，看派单关系，搜索所有机器">
+      <source src="assets/app/film-zh.mp4" type="video/mp4">
+      <source src="assets/app/film-zh.webm" type="video/webm">
+    </video>
+    <button type="button" class="hold" id="hold" aria-label="暂停或播放录屏"><svg class="no" viewBox="0 0 16 16"><path d="M3 1h4v14H3zM9 1h4v14H9z"/></svg><svg class="go" viewBox="0 0 16 16"><path d="M3 1l11 7-11 7z"/></svg></button>
+    <div class="pocket" id="pocket"><img src="assets/app/phone-ask-zh.webp" width="804" height="1748" alt="iPhone 上的 Nekox：同一个请求，电脑上允许，手机上同时更新"><img src="assets/app/phone-done-zh.webp" width="804" height="1748" alt=""></div>
+  </div>
+</section>
 
-      <nav class="nav-links" aria-label="主导航">
-        <a href="#features" data-i18n="nav.features">特性</a>
-        <a href="#workflow" data-i18n="nav.workflow">工作流</a>
-        <a href="#architecture" data-i18n="nav.arch">架构</a>
-        <a href="#quickstart" data-i18n="nav.quickstart">快速开始</a>
-        <a href="#pricing" data-i18n="nav.pricing">获取</a>
-      </nav>
+<section class="win w2 mist" id="keys">
+  <div>
+    <p class="eye">键盘流</p>
+    <h2>手不离键，<br>纵享丝滑。</h2>
+  </div>
+  <div class="reel"><video id="reel" muted loop playsinline preload="metadata" width="1600" height="1056" poster="assets/app/keys-zh.jpg" aria-label="Nekox 录屏：按 j 往下看各个 agent，按 Tab 直接进入等待确认的 agent，回车允许；再按 Option 加 h 回到侧边栏，按 Tab 去下一个">
+    <source src="assets/app/keys-zh.mp4" type="video/mp4">
+    <source src="assets/app/keys-zh.webm" type="video/webm">
+  </video></div>
+  <div>
+    <div class="caps"><kbd class="wide" data-cap="Tab">Tab</kbd><kbd data-cap="alt">⌥</kbd><kbd data-cap="enter">↵</kbd><button type="button" data-k="h" data-cap="h" aria-label="h，上一屏">h</button><button type="button" data-k="j" data-cap="j" aria-label="j，下一屏">j</button><button type="button" data-k="k" data-cap="k" aria-label="k，上一屏">k</button><button type="button" data-k="l" data-cap="l" aria-label="l，下一屏">l</button></div>
+    <p class="more"><a href="keys.html">全部快捷键</a></p>
+  </div>
+  <script defer src="reach.js"></script>
+</section>
 
-      <div class="nav-actions">
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="切换深浅色主题" title="切换深浅色主题">
-          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-          </svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
-          </svg>
-        </button>
+<section class="win w3 glow" id="ios">
+  <div>
+  <div>
+    <p class="eye">无缝接力，语音指挥</p>
+    <h2>放下键盘，<br>照样指点江山。</h2>
+  </div>
+  <div class="facts"><p>远程审批，实时对话</p><p>Gemini Live，动口不动手</p><p>消息免打扰</p></div>
+  <p class="fine">iOS App 国区备案中，<a href="https://github.com/fingergohappy/nekox-macos/issues">申请邀请码</a></p>
+  </div>
+  <div class="duo"><img src="assets/app/phone-ask-zh.webp" width="804" height="1748" alt="iPhone 上的 Nekox：agent 要跑测试，下方有拒绝和允许两个按钮"><img src="assets/app/phone-live-zh.webp" width="804" height="1748" alt="用 Gemini Live 问进度，它回答登录页做完了，订单导出还有两处要改"></div>
+</section>
 
-        <button id="langToggle" class="pill-btn" type="button" aria-label="切换语言">EN</button>
+<section class="win w4 coal" id="background">
+  <div>
+  <div>
+    <p class="eye">后台运行</p>
+    <h2>人走，<br>任务不停。</h2>
+  </div>
+  <div class="facts"><p>轻量后台进程，<br class="thin">macOS / iOS 双端同步</p><p>电脑重启，旧任务继续</p></div>
+  </div>
+  <div class="stay" id="jobs"><img class="ghost" src="assets/app/film-zh.jpg" width="1920" height="1088" alt=""></div>
+</section>
 
-        <a href="https://apps.apple.com/app/id6849102298" target="_blank" rel="noopener" class="btn btn-primary btn-sm nav-cta" data-i18n="nav.cta">App Store 下载</a>
+<section class="win w5 mist" id="mesh">
+  <div class="top">
+  <div>
+    <p class="eye">Tailscale 互联</p>
+    <h2>机器再多，<br class="thin">如同一台。</h2>
+  </div>
+  <div class="facts"><p>agent 跨机器通信</p><p>去中心化，保护隐私</p></div>
+  </div>
+  <div class="map" id="map"><div class="scene" id="scene" role="img" aria-label="上面是 Nekox，下面是 macOS、Linux 和树莓派三台机器，每台里有一个 axon。在 Nekox 里让 claude 安排 codex review 代码、agy 检查树莓派。agy 请求执行命令，iPhone 上批准后报告运行正常；codex review 完成，Nekox 显示发现 2 个问题">
+  <div class="nx" data-node="nx">
+    <div class="nx-side">
+      <div class="nx-title"><i></i><i></i><i></i><b>Nekox</b></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macbook<small>本机</small></h5><p class="sel"><em class="logo"><img src="assets/providers/claude.png" alt=""></em>claude<span class="lamp"><u class="spin" data-on="2.9-6.4 17.2-18"></u><u class="dot good" data-on="18.7-"></u></span></p></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.500h.01M7 16.500h.01"/></svg>devbox<small>ssh</small></h5><p><em class="logo"><img src="assets/providers/codex.png" alt=""></em>review 代码<span class="lamp"><u class="spin" data-on="5.3-16"></u><u class="dot good" data-on="16-"></u></span></p></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.500V6M15 2.500V6M9 18v3.500M15 18v3.500M2.5 9H6M2.5 15H6M18 9h3.500M18 15h3.5"/></svg>raspi<small>ssh</small></h5><p><em class="logo"><img src="assets/providers/agy.png" alt=""></em>树莓派巡检<span class="lamp"><u class="spin" data-on="6.4-7.6 12.7-14.2"></u><u class="dot ask" data-on="7.6-12.7"></u><u class="dot good" data-on="14.2-"></u></span></p></div>
+    </div>
+    <div class="nx-main">
+      <div class="nx-tab"><span><em class="logo"><img src="assets/providers/claude.png" alt=""></em>claude</span></div>
+      <div class="term">
+        <p class="you rise" data-on="2-">让 codex review 代码，agy 看下树莓派</p>
+        <div class="tasks">
+          <p class="rise" data-on="5.3-"><b>codex</b><small>Linux</small><span class="lamp"><u data-on="5.3-16"><u class="spin on"></u>正在 review</u><u class="warn" data-on="16-">发现 2 个问题</u></span></p>
+          <p class="rise" data-on="6.4-"><b>agy</b><small>树莓派</small><span class="lamp"><u data-on="6.4-7.6 12.7-15.5"><u class="spin on"></u>正在检查</u><u class="warn" data-on="7.6-12.7">等待批准</u><u class="fine-now" data-on="15.5-">运行正常</u></span></p>
+        </div>
+        <div class="found rise" data-on="18.7-"><h4>codex review 完成，发现 2 个问题</h4><p><code>export.go:41</code>分页没有上限</p><p><code>export.go:73</code>时区不一致</p></div>
+      </div>
+      <div class="nx-in"><span class="type" data-text="让 codex review 代码，agy 看下树莓派"></span></div>
+    </div>
+  </div>
 
-        <button id="mobileMenuBtn" class="icon-btn mobile-only" type="button" aria-label="展开导航菜单" aria-expanded="false" aria-controls="mobileNav">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 7h16M4 12h16M4 17h16"></path>
-          </svg>
-        </button>
+  <div class="mc" data-node="mac"><h4><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macOS</h4><p><em class="logo"><img src="assets/providers/claude.png" alt=""></em><b>claude</b><span class="lamp"><u data-on="2.9-6.4"><u class="spin on"></u>正在安排</u><u data-on="6.4-17.2">等待回报</u><u data-on="17.2-18.7"><u class="spin on"></u>正在汇总</u><u class="fine-now" data-on="18.7-">已完成</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+  <div class="mc" data-node="linux"><h4><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.500h.01M7 16.500h.01"/></svg>Linux</h4><p><em class="logo"><img src="assets/providers/codex.png" alt=""></em><b>codex</b><span class="lamp"><u data-on="5.3-16"><u class="spin on"></u>正在 review</u><u class="fine-now" data-on="16-">已完成</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+  <div class="mc" data-node="pi"><h4><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.500V6M15 2.500V6M9 18v3.500M15 18v3.500M2.5 9H6M2.5 15H6M18 9h3.500M18 15h3.5"/></svg>树莓派</h4><p><em class="logo"><img src="assets/providers/agy.png" alt=""></em><b>agy</b><span class="lamp"><u data-on="6.4-7.6 12.7-14.2"><u class="spin on"></u>正在检查</u><u class="warn" data-on="7.6-12.7">等待批准</u><u class="fine-now" data-on="14.2-">已完成</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+
+  <i class="veil" data-on="8.1-13"></i>
+  <div class="ph" data-node="ph" data-on="8.1-13">
+    <div class="ph-top"><b>9:41</b><i></i><svg viewBox="0 0 54 14"><path d="M1 13V9M5 13V7M9 13V4M13 13V1" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><rect x="25" y="1.5" width="24" height="11" rx="3.4" fill="none" stroke="#8b9296"/><rect x="27" y="3.5" width="17" height="7" rx="1.8" fill="#fff"/></svg></div>
+    <div class="ph-head"><em class="logo"><img src="assets/providers/agy.png" alt=""></em><b>树莓派巡检</b><span class="lamp"><u class="spin" data-on="6.4-7.6 12.7-14.2"></u><u class="dot ask" data-on="7.6-12.7"></u><u class="dot good" data-on="14.2-"></u></span><small>raspi · agy</small></div>
+    <div class="ph-chat">
+      <p class="old"><b>agy</b>昨晚的备份已完成。</p>
+      <p class="mine rise" data-on="6.4-">看下树莓派运行情况</p>
+      <div class="ask-card rise" data-on="9.6-">
+        <h4><svg viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5.2-3.4 9-8 11-4.6-2-8-5.8-8-11V5z" fill="#ff9f0a"/><path d="M12 7v6M12 16.200v.2" stroke="#1a1408" stroke-width="2.4" stroke-linecap="round"/></svg>查看运行中的服务</h4>
+        <code>docker ps</code>
+        <div class="choice"><span class="both" data-on="9.6-11.5"><s>拒绝</s><s class="yes" data-tap="11.1">允许执行</s></span><span class="allowed" data-on="11.5-">已允许</span></div>
       </div>
     </div>
+    <div class="ph-bar"><i>+</i><span>发消息</span></div>
+  </div>
 
-    <div id="mobileNav" class="mobile-nav" hidden>
-      <a href="#features" data-i18n="nav.features">特性</a>
-      <a href="#workflow" data-i18n="nav.workflow">工作流</a>
-      <a href="#architecture" data-i18n="nav.arch">架构</a>
-      <a href="#quickstart" data-i18n="nav.quickstart">快速开始</a>
-      <a href="#pricing" data-i18n="nav.pricing">获取</a>
-      <a href="https://apps.apple.com/app/id6849102298" target="_blank" rel="noopener" class="btn btn-primary btn-sm" data-i18n="nav.cta">App Store 下载</a>
+  <svg class="beams" id="beams"></svg>
+  <span class="say you" data-way="nx mac" data-t="2.1-2.9">新任务</span>
+  <span class="say" data-way="mac linux" data-t="4.2-5.3"><img src="assets/providers/claude.png" alt="">review 代码</span>
+  <span class="say" data-way="mac pi" data-t="4.9-6.4"><img src="assets/providers/claude.png" alt="">看下运行情况</span>
+  <span class="say" data-way="pi ph" data-t="8.6-9.5"><img src="assets/providers/agy.png" alt="">请求执行</span>
+  <span class="say you" data-way="ph pi" data-t="11.8-12.7">允许</span>
+  <span class="say" data-way="pi mac" data-t="14.2-15.5"><img src="assets/providers/agy.png" alt="">运行正常</span>
+  <span class="say" data-way="linux mac" data-t="16-17.2"><img src="assets/providers/codex.png" alt="">发现 2 个问题</span>
+  <span class="say" data-way="mac nx" data-t="18-18.7"><img src="assets/providers/claude.png" alt="">已完成</span>
+</div></div>
+</section>
+
+<section class="win w6 glow" id="skill">
+  <div class="top">
+  <div>
+    <p class="eye">各家 CLI，原生协作<span class="cli"><img src="assets/providers/claude.png" alt="claude"><img src="assets/providers/codex.png" alt="codex"><img src="assets/providers/agy.png" alt="agy"><img src="assets/providers/pi.png" alt="pi"></span></p>
+    <div class="stack"><h2 class="alt on" data-tab="dispatch">互不等待，<br class="thin">消息自达。</h2><h2 class="alt" data-tab="crew">一句话，<br class="thin">派出一支队伍。</h2></div>
+  </div>
+  <p class="more"><a href="skills.html">更多 skill</a></p>
+  </div>
+  <div class="tabbed">
+    <div class="tabs2" id="tabs2"><button type="button" data-show="dispatch" aria-pressed="true"><b>dispatch / reply</b>无阻塞通信</button><button type="button" data-show="crew" aria-pressed="false"><b>crew / lead</b>蜂群模式</button></div>
+    <div class="stack">
+      <div class="alt on panel" data-tab="dispatch"><div class="talk" role="img" aria-label="claude 用 axon 给 Linux 上的 codex 和树莓派上的 agy 派任务，自己接着写代码。两边做完，回报也由 axon 送进 claude 的窗口，谁也没有停下来等谁">
+  <svg class="ties"></svg>
+  <div class="desk a" data-busy="0.3-99"><header><img src="assets/providers/claude.png" alt=""><b>claude</b><small>macOS</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p data-t="0.3"><i>Edited</i> export.go</p><p class="cmd" data-t="1">axon dispatch codex <b>"review 代码"</b></p><p class="cmd" data-t="2.4">axon dispatch agy <b>"检查树莓派"</b></p><p data-t="4.2"><i>Edited</i> handler.go</p><p data-t="5.4"><i>Ran</i> go build ./...</p><p data-t="6.8"><i>Edited</i> export_test.go</p><p data-t="8.4"><i>Ran</i> go test ./export</p><p class="in" data-t="10"><b><em>DONE:</em> 运行正常</b><small>axon channel read mac/5e1c…</small></p><p class="cmd" data-t="11">axon dispatch agy <b>"看下日志"</b></p><p class="in" data-t="11.9"><b><em>DONE:</em> 发现 2 个问题</b><small>axon channel read mac/91b0…</small></p><p data-t="12.8"><i>Edited</i> export.go:41</p><p data-t="13.6"><i>Edited</i> export.go:73</p><p class="cmd" data-t="14.5">axon dispatch codex <b>"再看一遍"</b></p><p data-t="16"><i>Ran</i> go test ./...</p><p data-t="17.4"><i>Edited</i> README.md</p><p class="in" data-t="18.7"><b><em>DONE:</em> 日志没有异常</b><small>axon channel read mac/c37d…</small></p><p class="in" data-t="22.1"><b><em>DONE:</em> 没有问题了</b><small>axon channel read mac/91b0…</small></p></div></div></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="desk b" data-busy="3.8-9.2 17.3-19.5"><header><img src="assets/providers/codex.png" alt=""><b>codex</b><small>Linux</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="3.8"><small>[axon] dispatch=7c1e… from=mac:p-4af3…</small><b>review 代码</b></p><p data-t="4.8"><i>Read</i> export.go</p><p data-t="6.2"><i>Ran</i> git diff main</p><p class="cmd" data-t="9">axon reply … <b>"DONE: 发现 2 个问题"</b></p><p class="in" data-t="17.3"><small>[axon] dispatch=e2a9… from=mac:p-4af3…</small><b>再看一遍</b></p><p data-t="18.3"><i>Read</i> export.go</p><p class="cmd" data-t="19.3">axon reply … <b>"DONE: 没有问题了"</b></p></div></div></div>
+  <div class="desk c" data-busy="5.2-7.4 13.8-16.1"><header><img src="assets/providers/agy.png" alt=""><b>agy</b><small>树莓派</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="5.2"><small>[axon] dispatch=b84d… from=mac:p-4af3…</small><b>检查树莓派</b></p><p data-t="6.1"><i>Ran</i> docker ps</p><p class="cmd" data-t="7.2">axon reply … <b>"DONE: 运行正常"</b></p><p class="in" data-t="13.8"><small>[axon] dispatch=0f6b… from=mac:p-4af3…</small><b>看下日志</b></p><p data-t="14.8"><i>Ran</i> journalctl -n 50</p><p class="cmd" data-t="15.9">axon reply … <b>"DONE: 日志没有异常"</b></p></div></div></div>
+  <b class="tag" data-tag="out">dispatch</b><b class="tag" data-tag="back">reply</b>
+  <span class="slip" data-at="1.2" data-to="b"><img src="assets/providers/claude.png" alt="">review 代码</span>
+  <span class="slip" data-at="2.6" data-to="c"><img src="assets/providers/claude.png" alt="">检查树莓派</span>
+  <span class="slip" data-at="7.4" data-from="c"><img src="assets/providers/agy.png" alt="">运行正常</span>
+  <span class="slip" data-at="9.3" data-from="b"><img src="assets/providers/codex.png" alt="">发现 2 个问题</span>
+  <span class="slip" data-at="11.2" data-to="c"><img src="assets/providers/claude.png" alt="">看下日志</span>
+  <span class="slip" data-at="14.7" data-to="b"><img src="assets/providers/claude.png" alt="">再看一遍</span>
+  <span class="slip" data-at="16.1" data-from="c"><img src="assets/providers/agy.png" alt="">日志没有异常</span>
+  <span class="slip" data-at="19.5" data-from="b"><img src="assets/providers/codex.png" alt="">没有问题了</span>
+</div></div>
+      <div class="alt panel" data-tab="crew"><div class="hive" role="img" aria-label="一句话交给 claude，它先用 axon 新建四个窗口，启动 codex、agy、pi 和另一个 claude，再给每个派一件任务，收齐回报后显示全部完成">
+  <svg class="ties"></svg>
+  <div class="desk boss"><header><img src="assets/providers/claude.png" alt=""><b>claude</b><small>lead</small></header>
+    <p class="ask">把订单导出做完</p>
+    <div class="log"><div><p class="cmd" data-t="3">axon new --cmd <b>codex</b></p><p class="cmd" data-t="4.9">axon new --cmd <b>agy</b></p><p class="cmd" data-t="6.8">axon new --cmd <b>pi</b></p><p class="cmd" data-t="8.7">axon new --cmd <b>claude</b></p><p class="cmd" data-t="11.6">axon dispatch codex <b>"写接口"</b></p><p class="cmd" data-t="13.2">axon dispatch agy <b>"补测试"</b></p><p class="cmd" data-t="14.8">axon dispatch pi <b>"更新文档"</b></p><p class="cmd" data-t="16.4">axon dispatch claude <b>"做页面"</b></p><p class="in" data-t="23.2"><b><em>DONE:</em> 测试全部通过</b></p><p class="in" data-t="24.1"><b><em>DONE:</em> 接口写好了</b></p><p class="in" data-t="25.9"><b><em>DONE:</em> 文档已更新</b></p><p class="in" data-t="27"><b><em>DONE:</em> 页面做好了</b></p></div></div>
+    <p class="now"><span data-now="plan"><u class="spin"></u>拆分任务</span><span data-now="make"><u class="spin"></u>新建 agent</span><span data-now="send"><u class="spin"></u>派发任务</span><span data-now="wait"><u class="spin"></u>等待回报</span><span data-now="done">全部完成</span></p></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="slot m0"><b>+</b>新建窗口</div>
+  <div class="mate m0" data-new="3" data-send="11.6" data-ready="21.5"><img src="assets/providers/codex.png" alt=""><b>codex</b><span class="idle">等待任务</span><span class="duty">写接口</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m1"><b>+</b>新建窗口</div>
+  <div class="mate m1" data-new="4.9" data-send="13.2" data-ready="20.6"><img src="assets/providers/agy.png" alt=""><b>agy</b><span class="idle">等待任务</span><span class="duty">补测试</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m2"><b>+</b>新建窗口</div>
+  <div class="mate m2" data-new="6.8" data-send="14.8" data-ready="23.3"><img src="assets/providers/pi.png" alt=""><b>pi</b><span class="idle">等待任务</span><span class="duty">更新文档</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m3"><b>+</b>新建窗口</div>
+  <div class="mate m3" data-new="8.7" data-send="16.4" data-ready="24.4"><img src="assets/providers/claude.png" alt=""><b>claude</b><span class="idle">等待任务</span><span class="duty">做页面</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <span class="slip make">+ codex</span><span class="slip task"><img src="assets/providers/claude.png" alt="">写接口</span><span class="slip back"><img src="assets/providers/codex.png" alt="">DONE</span>
+  <span class="slip make">+ agy</span><span class="slip task"><img src="assets/providers/claude.png" alt="">补测试</span><span class="slip back"><img src="assets/providers/agy.png" alt="">DONE</span>
+  <span class="slip make">+ pi</span><span class="slip task"><img src="assets/providers/claude.png" alt="">更新文档</span><span class="slip back"><img src="assets/providers/pi.png" alt="">DONE</span>
+  <span class="slip make">+ claude</span><span class="slip task"><img src="assets/providers/claude.png" alt="">做页面</span><span class="slip back"><img src="assets/providers/claude.png" alt="">DONE</span>
+</div></div>
     </div>
-  </header>
+  </div>
+</section>
 
-  <main id="main-content">
-    <!-- Hero Section -->
-    <section id="top" class="hero">
-      <div class="container">
-        <div class="hero-copy">
-          <div class="eyebrow-pill">
-            <span class="pulse-dot" aria-hidden="true"></span>
-            <span data-i18n="hero.eyebrow">Axon P2P Mesh · libghostty macOS · iOS 已上架 App Store</span>
-          </div>
-
-          <h1 class="hero-title" data-i18n="hero.title">多机 Coding Agent，从桌面到口袋的原生指挥台</h1>
-
-          <p class="hero-sub" data-i18n="hero.sub">
-            在一个原生工作台中统一管理多台机器上的 Claude Code、Codex、AGY、Pi 与终端会话。纯自托管 P2P 直连，<strong>Axon 与 macOS 端永久免费，iOS 端现已上架 App Store</strong>。
-          </p>
-
-          <div class="hero-actions">
-            <a href="https://apps.apple.com/app/id6849102298" target="_blank" rel="noopener" class="btn btn-primary btn-lg">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
-                <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.67-.81 1.13-1.94 1-3.08-.97.04-2.16.65-2.85 1.46-.61.71-1.15 1.87-1 2.98 1.09.08 2.18-.55 2.85-1.36z"></path>
-              </svg>
-              <span data-i18n="hero.cta.ios">前往 App Store 下载 iOS</span>
-            </a>
-            <a href="https://github.com/fingergohappy/nekox-macos/releases" target="_blank" rel="noopener" class="btn btn-secondary btn-lg">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="7 10 12 15 17 10"></polyline>
-                <line x1="12" y1="15" x2="12" y2="3"></line>
-              </svg>
-              <span data-i18n="hero.cta.mac">免费下载 macOS 版</span>
-            </a>
-            <a href="https://github.com/fingergohappy/axon" target="_blank" rel="noopener" class="btn-link">
-              <span data-i18n="hero.cta.axon">Axon 开源仓库</span>
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-                <polyline points="12 5 19 12 12 19"></polyline>
-              </svg>
-            </a>
-          </div>
-        </div>
-
-        <!-- Dual-Device Interactive Showcase -->
-        <div class="showcase-stage">
-          <!-- macOS Nekox Window (Crisp Dark authentic layout) -->
-          <div class="mac-window" aria-label="Nekox macOS 交互演示窗口">
-            <div class="mac-titlebar">
-              <div class="traffic-lights" aria-hidden="true">
-                <span class="tl tl-red"></span>
-                <span class="tl tl-yellow"></span>
-                <span class="tl tl-green"></span>
-              </div>
-              <div class="mac-titlebar-center">
-                <span class="mono-xs">Nekox — fedora · mini · mbp</span>
-              </div>
-              <div class="mac-titlebar-right">
-                <span class="kbd-hint">⌥H</span>
-                <span class="kbd-hint">⌘G</span>
-              </div>
-            </div>
-
-            <div class="mac-body">
-              <aside class="mac-sidebar">
-                <div class="filter-pills" role="group" aria-label="状态筛选演示">
-                  <span class="fp active" data-i18n="mock.filter.all">全部</span>
-                  <span class="fp fp-wait"><span data-i18n="mock.filter.wait">等待</span> <span class="fp-cnt" id="mockWaitCnt">1</span></span>
-                  <span class="fp"><span data-i18n="mock.filter.run">运行</span> <span class="fp-cnt" id="mockRunCnt">2</span></span>
-                </div>
-
-                <div class="sb-section-label sb-pinned">
-                  <span>★ PINNED</span>
-                  <span class="mono-xs">2</span>
-                </div>
-
-                <div class="agent-list" role="tablist" aria-label="演示 Agent 会话">
-                  <button class="agent-row active" type="button" role="tab" aria-selected="true" data-agent="claude">
-                    <span class="status-dot dot-wait" id="claudeRowDot" aria-hidden="true"></span>
-                    <span class="agent-meta">
-                      <span class="agent-name">api-server · 部署切流</span>
-                      <span class="agent-sub" id="claudeRowSub" data-i18n="mock.claude.sub">待审批 · deploy.sh --env prod</span>
-                    </span>
-                    <span class="badge-wait" id="claudeRowBadge" data-i18n="mock.state.wait">审批</span>
-                  </button>
-
-                  <button class="agent-row" type="button" role="tab" aria-selected="false" data-agent="agy">
-                    <span class="status-dot dot-run" aria-hidden="true"></span>
-                    <span class="agent-meta">
-                      <span class="agent-name">Nekox · 侧边栏手势</span>
-                      <span class="agent-sub" data-i18n="mock.agy.sub">运行中 · swift test</span>
-                    </span>
-                    <span class="row-host-tag">mini</span>
-                  </button>
-
-                  <div class="sb-section-label sb-hosts">
-                    <span>HOSTS · ALL TERMINALS</span>
-                    <span class="mono-xs">3</span>
-                  </div>
-
-                  <div class="sb-host-row">
-                    <span class="sb-host-dot"></span>
-                    <span class="sb-host-name">fedora</span>
-                    <span class="sb-host-tag">QUIC 8ms</span>
-                  </div>
-
-                  <button class="agent-row agent-child" type="button" role="tab" aria-selected="false" data-agent="worker">
-                    <span class="worker-icon" aria-hidden="true">
-                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 2">
-                        <rect x="2" y="2" width="12" height="12" rx="3"></rect>
-                      </svg>
-                    </span>
-                    <span class="agent-meta">
-                      <span class="agent-name">w-8f2a · diff 审查</span>
-                      <span class="agent-sub" data-i18n="mock.worker.sub">无头 Worker · stream-json</span>
-                    </span>
-                  </button>
-
-                  <div class="sb-host-row">
-                    <span class="sb-host-dot"></span>
-                    <span class="sb-host-name">mbp</span>
-                    <span class="sb-host-tag">ssh 6ms</span>
-                  </div>
-
-                  <button class="agent-row agent-child" type="button" role="tab" aria-selected="false" data-agent="codex">
-                    <span class="status-dot dot-done" aria-hidden="true"></span>
-                    <span class="agent-meta">
-                      <span class="agent-name">axon · QUIC 压测</span>
-                      <span class="agent-sub" data-i18n="mock.codex.sub">已完成 · 42 tests passed</span>
-                    </span>
-                  </button>
-                </div>
-
-                <div class="sidebar-footer-bar">
-                  <span class="conn-indicator">
-                    <span class="pulse-dot sm" aria-hidden="true"></span>
-                    <span>Axon Mesh · QUIC 8ms</span>
-                  </span>
-                  <span class="kbd-hint">Space</span>
-                </div>
-              </aside>
-
-              <div class="mac-terminal">
-                <div class="term-tabs">
-                  <span class="term-tab active" id="mockTermTab">fedora:p-a1b2 · claude</span>
-                  <span class="term-backend" id="mockTermBackend">libghostty · native</span>
-                </div>
-                <div class="term-screen" id="mockTermScreen" aria-live="polite"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Overlapping Real iPhone Nekox iOS Screenshots -->
-          <div class="iphone-frame iphone-real" id="iphoneFrame" aria-label="Nekox iOS 真实应用截图交互演示">
-            <div class="iphone-real-screen">
-              <div class="ios-real-statusbar" aria-hidden="true">
-                <span>9:41</span>
-                <span class="ios-real-icons">
-                  <svg width="12" height="8" viewBox="0 0 13 9" fill="currentColor"><rect x="0" y="6" width="2" height="3" rx="0.6"/><rect x="3.2" y="4.2" width="2" height="4.8" rx="0.6"/><rect x="6.4" y="2.2" width="2" height="6.8" rx="0.6"/><rect x="9.6" y="0" width="2" height="9" rx="0.6"/></svg>
-                  <svg width="11" height="8" viewBox="0 0 12 9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M1 3a7.8 7.8 0 0 1 10 0M3 5.2a4.8 4.8 0 0 1 6 0M5.2 7.3a1.6 1.6 0 0 1 1.6 0"/></svg>
-                  <svg width="17" height="8" viewBox="0 0 18 9" fill="none"><rect x="0.6" y="0.8" width="14.5" height="7.4" rx="2" stroke="currentColor" stroke-opacity="0.55" stroke-width="1"/><rect x="2" y="2.1" width="11.7" height="4.8" rx="1" fill="#34D399"/><path d="M16.2 3v3" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.2" stroke-linecap="round"/></svg>
-                </span>
-              </div>
-              <div class="ios-real-di" aria-hidden="true"></div>
-
-              <img class="ios-real-img" id="iosImgRun" src="assets/ios-real-running.png" alt="Nekox iOS 实时运行状态" loading="eager" />
-              <img class="ios-real-img active" id="iosImgPending" src="assets/ios-real-pending.png" alt="Nekox iOS 远程审批卡片" loading="eager" />
-              <img class="ios-real-img" id="iosImgApproved" src="assets/ios-real-approved.png" alt="Nekox iOS 已批准状态" loading="eager" />
-              <img class="ios-real-img" id="iosImgDone" src="assets/ios-real-done.png" alt="Nekox iOS 任务同步完成" loading="eager" />
-
-              <!-- Interactive clickable hotspots mapped onto the real Deny/Allow buttons -->
-              <div class="ios-real-hotspots" id="iosCardActions">
-                <button class="ios-hotspot ios-hs-deny" id="denyBtn" type="button" aria-label="拒绝执行"></button>
-                <button class="ios-hotspot ios-hs-allow" id="approveBtn" type="button" aria-label="允许执行">
-                  <span class="tap-ripple" id="approveRipple" aria-hidden="true"></span>
-                </button>
-              </div>
-            </div>
-
-            <div class="ios-real-caption" id="iosCardResult">
-              <span class="ios-cap-dot" id="iosCapDot" aria-hidden="true"></span>
-              <span id="iosCapText" data-i18n="phone.cap.pending">实机截图 · 点击屏幕 Allow / Deny 体验</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Hero Story Controls -->
-        <div class="demo-controls" aria-label="演示动画控制">
-          <button id="demoPlayToggle" class="demo-toggle-btn" type="button" aria-label="暂停或播放演示">
-            <svg class="icon-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
-              <rect x="6" y="4" width="4" height="16" rx="1"></rect>
-              <rect x="14" y="4" width="4" height="16" rx="1"></rect>
-            </svg>
-            <svg class="icon-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
-              <polygon points="6 4 20 12 6 20 6 4"></polygon>
-            </svg>
-          </button>
-          <div class="step-pills" role="group" aria-label="演示章节">
-            <button class="step-pill active" type="button" data-step="0">
-              <span data-i18n="demo.s0">1. 实时执行</span>
-              <span class="step-progress" aria-hidden="true"><span></span></span>
-            </button>
-            <button class="step-pill" type="button" data-step="1">
-              <span data-i18n="demo.s1">2. 触发审批</span>
-              <span class="step-progress" aria-hidden="true"><span></span></span>
-            </button>
-            <button class="step-pill" type="button" data-step="2">
-              <span data-i18n="demo.s2">3. iPhone 批准</span>
-              <span class="step-progress" aria-hidden="true"><span></span></span>
-            </button>
-            <button class="step-pill" type="button" data-step="3">
-              <span data-i18n="demo.s3">4. 同步完成</span>
-              <span class="step-progress" aria-hidden="true"><span></span></span>
-            </button>
-          </div>
-        </div>
+<section class="win w7 coal" id="tools">
+  <div>
+    <p class="eye">实用功能</p>
+    <h2>不切窗口，<br>全部搞定。</h2>
+  </div>
+  <div class="t-list" id="t-list"><button type="button" data-show="pic" aria-pressed="true"><i>图片</i><b>截图直接送到眼前</b><s></s></button><button type="button" data-show="paste" aria-pressed="false"><i>跨机贴图</i><b>本机复制，远程粘贴</b><s></s></button><button type="button" data-show="doc" aria-pressed="false"><i>Markdown</i><b>方案打开就能读</b><s></s></button><button type="button" data-show="note" aria-pressed="false"><i>批注</i><b>划一下，它就改</b><s></s></button><button type="button" data-show="find" aria-pressed="false"><i>搜索</i><b>所有机器，一搜即达</b><s></s></button></div>
+  <div class="t-box"><div class="app" id="app" data-ch="pic" role="img" aria-label="Nekox 窗口里的五段演示：agent 发来登录页截图，点开放大；把本机的截图粘贴给 devbox 上的 Codex，它看图改好乱码；按住 Command 点文件名，打开 Markdown 方案；划出一句话写批注，发给 agent，原文随即改好；搜索 export，在所有机器的结果里选一条，直接跳到那个 agent">
+  <div class="t-win">
+    <div class="t-side"><div class="t-title"><u></u><u></u><u></u><b>Nekox</b></div><div class="t-sel"></div>
+      <h5><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macbook<small>本机</small></h5><p data-row="login"><em class="t-logo"><img src="assets/providers/claude.png" alt=""></em><b>登录页</b><span class="t-lamp"><u class="t-dot"></u></span></p><p data-row="plan"><em class="t-logo"><img src="assets/providers/claude.png" alt=""></em><b>订单导出</b><span class="t-lamp"><u class="t-dot"></u><u class="spin"></u></span></p>
+      <h5><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/></svg>devbox<small>ssh</small></h5><p data-row="export"><em class="t-logo"><img src="assets/providers/codex.png" alt=""></em><b>导出接口</b><span class="t-lamp"><u class="t-dot"></u><u class="spin"></u></span></p><p data-row="review"><em class="t-logo"><img src="assets/providers/agy.png" alt=""></em><b>review 接口</b><span class="t-lamp"><u class="t-dot"></u></span></p>
+      <h5><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>raspi<small>ssh</small></h5><p data-row="pi"><em class="t-logo"><img src="assets/providers/agy.png" alt=""></em><b>夜间备份</b><span class="t-lamp"><u class="t-dot"></u></span></p></div>
+    <div class="t-main">
+      <div class="t-tabs"><span data-in="pic"><em class="t-logo"><img src="assets/providers/claude.png" alt=""></em>登录页</span><span data-in="paste"><em class="t-logo"><img src="assets/providers/codex.png" alt=""></em>导出接口</span><span data-in="doc note find"><em class="t-logo"><img src="assets/providers/claude.png" alt=""></em>订单导出</span><span class="t-went"><em class="t-logo"><img src="assets/providers/agy.png" alt=""></em>夜间备份</span></div>
+      <div class="t-panes">
+        <div class="t-pane" data-in="pic"><p class="you" data-t="pic .5">登录页按新稿改，改完截图给我看</p><p data-t="pic 1.3"><i>Update</i>(src/pages/Login.tsx)</p><p class="res" data-t="pic 1.3">新增 64 行，删除 31 行</p><pre class="cut" data-t="pic 1.5">- &lt;form className="login"&gt;</pre><pre class="add" data-t="pic 1.5">+ &lt;form className="card card--login"&gt;
++   &lt;Logo size={40} /&gt;</pre><p data-t="pic 2.4"><i>Bash</i>(pnpm test login)</p><p class="res" data-t="pic 2.4">18 passed (1.9s)</p><p data-t="pic 3.3"><i>Bash</i>(axon send login-page.png)</p><p class="res" data-t="pic 3.3">已发送</p><p class="says" data-t="pic 5">改好了，截图发给你了。</p></div>
+        <div class="t-pane" data-in="paste"><p><i>Edited</i> internal/order/export.go (+132 -8)</p><p class="says">导出接口写好了，测试通过。</p><p class="you" data-t="paste 7.2"><b>[Image #1]</b> 打开全是乱码，看下</p><p data-t="paste 8.4"><i>Edited</i> internal/order/export.go (+1 -0)</p><pre class="add" data-t="paste 8.4">+ w.Write([]byte("\xEF\xBB\xBF"))</pre><p data-t="paste 9.5"><i>Ran</i> go test ./internal/order</p><p class="res" data-t="paste 9.5">ok&nbsp; internal/order&nbsp; 0.8s</p><p class="says" data-t="paste 10.6">表格软件认错了编码，已加上标记，重新导出就好。</p></div>
+        <div class="t-pane" data-in="doc note find"><p class="you" data-t="doc .5">订单导出怎么做，先写个方案</p><p data-t="doc 1.3"><i>Write</i>(docs/export.md)</p><p class="res" data-t="doc 1.3">写入 86 行</p><p class="says" data-t="doc 2.1">方案写好了：<a>docs/export.md</a></p></div>
+        <div class="t-pane t-went"><p class="you" data-t="">每晚备份 export 目录</p><p data-t=""><i>Bash</i>(rsync -a export/ /mnt/backup/)</p><p class="res" data-t="">1,284 个文件</p><p class="says" data-t="">export 目录已备份，共 3.2 GB</p></div>
       </div>
-    </section>
-
-    <!-- Trust & Metrics Strip -->
-    <section class="metrics-strip" aria-label="核心指标">
-      <div class="container metrics-grid">
-        <div class="metric-card">
-          <div class="metric-value">100%</div>
-          <div class="metric-label" data-i18n="m1.label">自托管零云中转</div>
-          <div class="metric-note" data-i18n="m1.note">Tailscale / 局域网直连</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-value">3–6 MB</div>
-          <div class="metric-label" data-i18n="m2.label">Rust Axon 常驻内存</div>
-          <div class="metric-note" data-i18n="m2.note">单二进制 · 零单点 P2P</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-value">485+</div>
-          <div class="metric-label" data-i18n="m3.label">内置 Ghostty 主题</div>
-          <div class="metric-note" data-i18n="m3.note">12 套精选 + 独立浅深配对</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-value" data-i18n="m4.val">免费 / 上架</div>
-          <div class="metric-label" data-i18n="m4.label">macOS 与 Axon 永久免费</div>
-          <div class="metric-note" data-i18n="m4.note">iOS 端已上架 App Store</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Promo Sync Demo GIF / MP4 -->
-    <section id="sync-demo" class="section promo-media-section">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow" data-i18n="media.eyebrow">SYNC DEMO</span>
-          <h2 data-i18n="media.title">Mac ⇄ iPhone 实时消息同步演示</h2>
-          <p data-i18n="media.sub">可以直接保存下方高清 GIF 动图或 MP4 视频，拿去发 X / V2EX / 即刻 / GitHub README。</p>
-        </div>
-
-        <div class="media-card">
-          <video class="media-video" src="assets/nekox-sync-demo.mp4?v=2" autoplay muted loop playsinline controls preload="metadata" aria-label="Nekox Mac 与 iPhone 实时同步演示视频"></video>
-          <div class="media-bar">
-            <span class="mono-xs" data-i18n="media.meta">1280×720 · 15 fps · 10 秒无缝循环（真实 iOS App + macOS 实景渲染）</span>
-            <div class="media-actions">
-              <a class="btn btn-primary btn-sm" href="assets/nekox-sync-demo.gif?v=2" download="nekox-sync-demo.gif" data-i18n="media.dl.gif">下载 GIF 动图</a>
-              <a class="btn btn-secondary btn-sm" href="assets/nekox-sync-demo.mp4?v=2" download="nekox-sync-demo.mp4" data-i18n="media.dl.mp4">下载 MP4 视频</a>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive Workflow Section -->
-    <section id="workflow" class="section">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow" data-i18n="wf.eyebrow">WORKFLOW</span>
-          <h2 data-i18n="wf.title">工位上全力输出，离开桌也能掌控全局</h2>
-          <p data-i18n="wf.sub">三端协同围绕同一个 Axon Mesh：桌面看全貌、手机处理审批与追问、无头 Worker 并发跑后台。</p>
-        </div>
-
-        <div class="tab-bar" role="tablist" aria-label="工作流阶段">
-          <button class="wf-tab active" type="button" role="tab" aria-selected="true" data-wf="desktop" data-i18n="wf.tab.desktop">桌面主力 · macOS</button>
-          <button class="wf-tab" type="button" role="tab" aria-selected="false" data-wf="mobile" data-i18n="wf.tab.mobile">离开工位 · iOS</button>
-          <button class="wf-tab" type="button" role="tab" aria-selected="false" data-wf="headless" data-i18n="wf.tab.headless">后台自治 · Axon Worker</button>
-        </div>
-
-        <div class="wf-panel" id="wfPanel" role="tabpanel">
-          <div class="wf-copy">
-            <h3 id="wfTitle"></h3>
-            <p id="wfDesc"></p>
-            <ul class="check-list" id="wfList"></ul>
-          </div>
-          <div class="wf-visual" id="wfVisual">
-            <div class="wf-scene-bar" id="wfSceneBar" role="group" aria-label="演示场景"></div>
-            <div class="wf-stage" id="wfStage"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Feature Bento Grid -->
-    <section id="features" class="section section-alt">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow" data-i18n="feat.eyebrow">FEATURES</span>
-          <h2 data-i18n="feat.title">为高频多 Agent 开发者打磨的每一处细节</h2>
-          <p data-i18n="feat.sub">没有臃肿浏览器壳，全原生 SwiftUI / AppKit + libghostty + Rust。</p>
-        </div>
-
-        <div class="bento-grid">
-          <article class="bento-card bento-wide">
-            <div class="card-icon">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="4 17 10 11 4 5"></polyline>
-                <line x1="12" y1="19" x2="20" y2="19"></line>
-              </svg>
-            </div>
-            <h3 data-i18n="f1.title">libghostty GPU 渲染与跨机并排分屏</h3>
-            <p data-i18n="f1.desc">丝滑渲染原生标签页、左右/上下分屏与跨主机/跨后端并排分屏。按 ⌥Space 可在任何应用上滑出与主窗口等宽的临时终端。</p>
-            <div class="keycap-row">
-              <span class="kbd-hint">⌃⌥V</span>
-              <span class="kbd-hint">⌃⌥S</span>
-              <span class="kbd-hint">⌃⌥P</span>
-              <span class="kbd-hint">⌥Space</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="card-icon icon-rose">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-              </svg>
-            </div>
-            <h3 data-i18n="f2.title">4 档状态与审批强穿透</h3>
-            <p data-i18n="f2.desc">待确认 / 未读 / 运行 / 空闲一目了然。即使子 Agent 被折叠，只要进入 waiting 状态也会强制穿透进红点提醒与系统通知。</p>
-            <div class="keycap-row">
-              <span class="kbd-hint">Space</span>
-              <span class="kbd-hint">Tab</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="card-icon icon-sky">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="6" cy="6" r="3"></circle>
-                <circle cx="18" cy="6" r="3"></circle>
-                <circle cx="12" cy="18" r="3"></circle>
-                <path d="M8.5 7.5 11 15.5M15.5 7.5 13 15.5"></path>
-              </svg>
-            </div>
-            <h3 data-i18n="f3.title">子 Agent 折叠与派单关系画板</h3>
-            <p data-i18n="f3.desc">派生子 Agent 与无头 Worker 自动归组在父行下方，虚线绘制跨机派单链路，一键跳入目标会话或查看步骤流水。</p>
-            <div class="keycap-row">
-              <span class="kbd-hint">⌘G</span>
-              <span class="kbd-hint">d</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="card-icon icon-green">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="7"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
-            </div>
-            <h3 data-i18n="f4.title">跨节点全局搜索与历史续聊</h3>
-            <p data-i18n="f4.desc">同时检索所有主机的实时屏幕、元数据与各家原生 JSONL 对话历史，找到旧会话即可一键续聊或切换持久化。</p>
-            <div class="keycap-row">
-              <span class="kbd-hint">⇧⌘F</span>
-              <span class="kbd-hint">⇧⌘H</span>
-              <span class="kbd-hint">⇧⌘P</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="card-icon icon-amber">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="6" y="2" width="12" height="20" rx="3"></rect>
-                <line x1="10" y1="18" x2="14" y2="18"></line>
-              </svg>
-            </div>
-            <h3 data-i18n="f5.title">iOS 原生灵动岛、语音与 Diff</h3>
-            <p data-i18n="f5.desc">锁屏实时追踪运行数与审批提醒，支持实时语音听写与 Gemini Live 语音对话、双向图片传输、代码 Diff 与完整终端视图。</p>
-          </article>
-
-          <article class="bento-card bento-wide">
-            <div class="card-icon icon-green">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-                <path d="m9 12 2 2 4-4"></path>
-              </svg>
-            </div>
-            <h3 data-i18n="f6.title">纯自托管隐私边界 · 零第三方云中转</h3>
-            <p data-i18n="f6.desc">所有控制面与终端流只在你自己的机器间通过 HTTPS / WSS / QUIC + HMAC 传输，可搭配 Tailscale 组网。不存你的源代码，不上传对话内容，也不劫持 OAuth 凭据——全程运行未修改的官方 CLI。</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Architecture Topology Section -->
-    <section id="architecture" class="section">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow" data-i18n="arch.eyebrow">ARCHITECTURE</span>
-          <h2 data-i18n="arch.title">去中心化对等 Mesh，重启也不中断 Agent</h2>
-          <p data-i18n="arch.sub">没有中心 Hub 单点，谁运行会话谁就是真相源；任意节点离线，其余机器照常直连。</p>
-        </div>
-
-        <div class="arch-diagram" aria-label="Axon 4 节点 P2P Mesh 拓扑图">
-          <div class="mesh-hub-badge">
-            <span class="pulse-dot sm" aria-hidden="true"></span>
-            <span data-i18n="arch.mesh.label">Axon P2P Mesh · Tailscale QUIC / WSS + HMAC · 零中心单点</span>
-          </div>
-
-          <div class="mesh-stage">
-            <!-- Full-mesh SVG links behind the 4 machine cards -->
-            <svg class="mesh-svg" viewBox="0 0 1000 380" preserveAspectRatio="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="meshGradA" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stop-color="#22c55e" stop-opacity="0.82" />
-                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.82" />
-                </linearGradient>
-                <linearGradient id="meshGradB" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.78" />
-                  <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.78" />
-                </linearGradient>
-              </defs>
-              <!-- Outer quad links -->
-              <line x1="220" y1="80" x2="780" y2="80" stroke="url(#meshGradA)" stroke-width="2.2" stroke-dasharray="6 6" class="mesh-line" />
-              <line x1="220" y1="300" x2="780" y2="300" stroke="url(#meshGradA)" stroke-width="2.2" stroke-dasharray="6 6" class="mesh-line mesh-delay-1" />
-              <line x1="220" y1="80" x2="220" y2="300" stroke="url(#meshGradB)" stroke-width="2.2" stroke-dasharray="6 6" class="mesh-line mesh-delay-2" />
-              <line x1="780" y1="80" x2="780" y2="300" stroke="url(#meshGradB)" stroke-width="2.2" stroke-dasharray="6 6" class="mesh-line mesh-delay-1" />
-              <!-- Diagonal full-mesh links -->
-              <line x1="220" y1="80" x2="780" y2="300" stroke="rgba(56,189,248,0.58)" stroke-width="1.8" stroke-dasharray="5 6" class="mesh-line mesh-delay-2" />
-              <line x1="780" y1="80" x2="220" y2="300" stroke="rgba(34,197,94,0.58)" stroke-width="1.8" stroke-dasharray="5 6" class="mesh-line" />
-              <!-- Animated glowing packets -->
-              <circle r="4.5" fill="#22c55e" class="mesh-orb">
-                <animateMotion dur="3.4s" repeatCount="indefinite" path="M220,80 L780,80 L780,300 L220,300 Z" />
-              </circle>
-              <circle r="4" fill="#38bdf8" class="mesh-orb">
-                <animateMotion dur="4.2s" repeatCount="indefinite" path="M780,80 L220,300 L780,300 L220,80 Z" />
-              </circle>
-              <circle r="3.8" fill="#a78bfa" class="mesh-orb">
-                <animateMotion dur="2.9s" repeatCount="indefinite" path="M220,80 L780,300" />
-              </circle>
-            </svg>
-
-            <div class="mesh-grid">
-              <div class="arch-node arch-node-peer">
-                <div class="arch-node-head">
-                  <span class="status-dot dot-done" aria-hidden="true"></span>
-                  <strong>fedora-dev</strong>
-                  <span class="arch-tag">Linux x86_64</span>
-                </div>
-                <div class="arch-node-ip mono-xs">100.64.0.10 · QUIC 8ms</div>
-                <div class="mono-xs">axon daemon + axon-shim</div>
-                <div class="arch-chips"><span>claude</span><span>codex</span><span>w-*</span></div>
-              </div>
-
-              <div class="arch-node arch-node-center">
-                <div class="arch-node-head">
-                  <span class="status-dot dot-run" aria-hidden="true"></span>
-                  <strong>mac-mini</strong>
-                  <span class="arch-tag">macOS arm64</span>
-                </div>
-                <div class="arch-node-ip mono-xs">100.64.0.21 · local 1ms</div>
-                <div class="mono-xs">axon daemon + axon-shim</div>
-                <div class="arch-chips"><span>agy</span><span>claude</span><span>pi</span></div>
-              </div>
-
-              <div class="arch-node arch-node-peer">
-                <div class="arch-node-head">
-                  <span class="status-dot dot-done" aria-hidden="true"></span>
-                  <strong>macbook-pro</strong>
-                  <span class="arch-tag">macOS arm64</span>
-                </div>
-                <div class="arch-node-ip mono-xs">100.64.0.14 · ssh 6ms</div>
-                <div class="mono-xs">axon daemon + tmux -C</div>
-                <div class="arch-chips"><span>shell</span><span>ssh</span><span>agy</span></div>
-              </div>
-
-              <div class="arch-node arch-node-peer">
-                <div class="arch-node-head">
-                  <span class="status-dot dot-done" aria-hidden="true"></span>
-                  <strong>rpi / cloud</strong>
-                  <span class="arch-tag">Linux arm64</span>
-                </div>
-                <div class="arch-node-ip mono-xs">100.64.0.88 · DERP 24ms</div>
-                <div class="mono-xs">axon daemon + edge node</div>
-                <div class="arch-chips"><span>ops</span><span>cron</span><span>tor</span></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Axon Capabilities Bus -->
-          <div class="arch-bus" role="list" aria-label="Axon 共享能力总线">
-            <span class="bus-chip" role="listitem" data-i18n="arch.b1">跨机派单 dispatch</span>
-            <span class="bus-chip" role="listitem" data-i18n="arch.b2">无头 Worker w-*</span>
-            <span class="bus-chip" role="listitem" data-i18n="arch.b3">全局搜索 grep</span>
-            <span class="bus-chip" role="listitem" data-i18n="arch.b4">历史续聊 history</span>
-            <span class="bus-chip" role="listitem" data-i18n="arch.b5">重启不断线 axon-shim</span>
-          </div>
-
-          <div class="arch-down-links" aria-hidden="true">
-            <span class="mono-xs">Unix Socket · /v1/ws/term · Live Events · Push</span>
-          </div>
-
-          <div class="arch-clients">
-            <div class="arch-client">
-              <img src="assets/nekox-icon.png" alt="Nekox macOS" width="28" height="28" />
-              <div>
-                <strong>Nekox for macOS</strong>
-                <div class="mono-xs" data-i18n="arch.c1">libghostty 原生桌面工作台 · 免费</div>
-              </div>
-            </div>
-            <div class="arch-client arch-client-accent">
-              <img src="assets/nekox-icon.png" alt="Nekox iOS" width="28" height="28" />
-              <div>
-                <strong>Nekox for iOS</strong>
-                <div class="mono-xs" data-i18n="arch.c2">随身审批 / 语音 / 灵动岛 · App Store</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="arch-pillars">
-          <div class="pillar">
-            <h4 data-i18n="arch.p1.t">无中心单点</h4>
-            <p data-i18n="arch.p1.d">每台机器运行完全对等的 Rust daemon，任意一台离线都不影响其他节点互访与派单。</p>
-          </div>
-          <div class="pillar">
-            <h4 data-i18n="arch.p2.t">daemon 重启不断线</h4>
-            <p data-i18n="arch.p2.d">每个 PTY pane 由独立极薄的 axon-shim 保活，升级或重启主进程绝不打断正在跑的 Agent。</p>
-          </div>
-          <div class="pillar">
-            <h4 data-i18n="arch.p3.t">与现有 tmux 隔离</h4>
-            <p data-i18n="arch.p3.d">严格只托管 Axon 自己创建的会话，绝不篡改或接管你在 tmux 里手动维护的窗口。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Quick Start Section -->
-    <section id="quickstart" class="section section-alt">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow" data-i18n="qs.eyebrow">QUICK START</span>
-          <h2 data-i18n="qs.title">三分钟搭好你的跨机工作台</h2>
-          <p data-i18n="qs.sub">零复杂数据库部署，单二进制自举，扫个码就能连上 iPhone。</p>
-        </div>
-
-        <div class="code-window">
-          <div class="code-header">
-            <div class="traffic-lights sm" aria-hidden="true">
-              <span class="tl tl-red"></span>
-              <span class="tl tl-yellow"></span>
-              <span class="tl tl-green"></span>
-            </div>
-            <div class="code-tabs" role="tablist" aria-label="安装步骤">
-              <button class="code-tab active" type="button" role="tab" aria-selected="true" data-code="axon" data-i18n="qs.tab.axon">1. 安装 Axon</button>
-              <button class="code-tab" type="button" role="tab" aria-selected="false" data-code="mac" data-i18n="qs.tab.mac">2. 安装 macOS 端</button>
-              <button class="code-tab" type="button" role="tab" aria-selected="false" data-code="ios" data-i18n="qs.tab.ios">3. 配对 iOS 端</button>
-            </div>
-            <button id="copyCodeBtn" class="copy-btn" type="button" data-i18n="qs.copy">复制</button>
-          </div>
-          <pre class="code-body" id="codePanel"></pre>
-        </div>
-      </div>
-    </section>
-
-    <!-- Editions / Pricing -->
-    <section id="pricing" class="section">
-      <div class="container">
-        <div class="section-head">
-          <span class="eyebrow" data-i18n="price.eyebrow">EDITIONS</span>
-          <h2 data-i18n="price.title">桌面与底座永久免费，移动端随时伴你出发</h2>
-          <p data-i18n="price.sub">先在 Mac 上免费用起来，需要离开工位随身掌控时，再打开 iPhone。</p>
-        </div>
-
-        <div class="pricing-grid">
-          <article class="price-card">
-            <div class="price-tier" data-i18n="p1.tier">Axon 后端引擎</div>
-            <div class="price-amount" data-i18n="p1.price">开源免费</div>
-            <div class="price-tag">MIT License · Rust</div>
-            <p class="price-desc" data-i18n="p1.desc">部署在你的 Linux / macOS / 树莓派 / WSL2 上的去中心化守护进程。</p>
-            <ul>
-              <li data-i18n="p1.l1">零单点 P2P Mesh（HTTPS / WSS / QUIC）</li>
-              <li data-i18n="p1.l2">axon-shim 独立 PTY 保活，升级不中断</li>
-              <li data-i18n="p1.l3">跨机派单总线与无头 Worker</li>
-              <li data-i18n="p1.l4">空载仅约 3–6 MB 内存占用</li>
-            </ul>
-            <a href="https://github.com/fingergohappy/axon" target="_blank" rel="noopener" class="btn btn-secondary btn-full" data-i18n="p1.cta">查看 Axon GitHub</a>
-          </article>
-
-          <article class="price-card">
-            <div class="price-tier" data-i18n="p2.tier">Nekox for macOS</div>
-            <div class="price-amount" data-i18n="p2.price">永久免费</div>
-            <div class="price-tag">macOS 14+ · arm64 / x86_64</div>
-            <p class="price-desc" data-i18n="p2.desc">基于 libghostty 的原生桌面多主机终端与 Agent 工作台。</p>
-            <ul>
-              <li data-i18n="p2.l1">GPU 加速终端与跨机并排分屏</li>
-              <li data-i18n="p2.l2">4 档状态筛选与派单关系画板 (⌘G)</li>
-              <li data-i18n="p2.l3">全局 ⌥Space 滑出临时终端 &amp; 复制模式</li>
-              <li data-i18n="p2.l4">485+ 主题与中文输入法免疫快捷键</li>
-            </ul>
-            <a href="https://github.com/fingergohappy/nekox-macos/releases" target="_blank" rel="noopener" class="btn btn-secondary btn-full" data-i18n="p2.cta">下载 macOS DMG</a>
-          </article>
-
-          <article class="price-card featured">
-            <div class="featured-badge" data-i18n="p3.badge">已上架 App Store</div>
-            <div class="price-tier" data-i18n="p3.tier">Nekox for iOS</div>
-            <div class="price-amount" data-i18n="p3.price">App Store</div>
-            <div class="price-tag">iOS 18+ · Native SwiftUI</div>
-            <p class="price-desc" data-i18n="p3.desc">离开工位时的随身指挥台：推送、审批、语音、看图与完整终端一应俱全。</p>
-            <ul>
-              <li data-i18n="p3.l1">灵动岛 Live Activity 实时进度</li>
-              <li data-i18n="p3.l2">远程审批确认与即时通知直达</li>
-              <li data-i18n="p3.l3">语音听写与 Gemini Live 实时对话</li>
-              <li data-i18n="p3.l4">双向图片、代码 Diff 与扫码配对</li>
-            </ul>
-            <a href="https://apps.apple.com/app/id6849102298" target="_blank" rel="noopener" class="btn btn-primary btn-full" data-i18n="p3.cta">前往 App Store 下载</a>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- FAQ -->
-    <section id="faq" class="section section-alt">
-      <div class="container faq-wrap">
-        <div class="section-head">
-          <span class="eyebrow">FAQ</span>
-          <h2 data-i18n="faq.title">常见问题</h2>
-        </div>
-
-        <div class="faq-list">
-          <details class="faq-item" open>
-            <summary data-i18n="faq.q1">代码和对话会经过第三方云服务器吗？</summary>
-            <p data-i18n="faq.a1">不会。Axon 部署在你自己的机器上，macOS 和 iOS 客户端通过局域网或你的私有 Tailscale 网络直接连接 daemon，全程无第三方云中转。</p>
-          </details>
-          <details class="faq-item">
-            <summary data-i18n="faq.q2">支持哪些 Coding Agent 和系统？</summary>
-            <p data-i18n="faq.a2">自动识别 Claude Code、Codex、AGY、Pi、OpenCode 与普通 Shell。Axon 支持 macOS、Linux（Fedora / Debian / Ubuntu / 树莓派）以及 WSL2。</p>
-          </details>
-          <details class="faq-item">
-            <summary data-i18n="faq.q3">必须有公网 IP 或自己买云服务器吗？</summary>
-            <p data-i18n="faq.a3">不需要。推荐配合免费的 Tailscale 组网，Mac、Linux 开发机和 iPhone 之间即可加密直连。</p>
-          </details>
-          <details class="faq-item">
-            <summary data-i18n="faq.q4">macOS 端和 iOS 端怎么收费？</summary>
-            <p data-i18n="faq.a4">Axon 开源底座与 Nekox for macOS 桌面工作台均免费提供；Nekox for iOS 已上架 App Store，具体价格与订阅/解锁项以 App Store 页面为准。</p>
-          </details>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
-        <img src="assets/nekox-icon.png" alt="Nekox" width="28" height="28" class="brand-icon" />
-        <div>
-          <strong>Nekox</strong>
-          <p data-i18n="footer.tag">原生 macOS / iOS 工作台 + 开源 Rust Axon Mesh。</p>
-        </div>
-      </div>
-
-      <div class="footer-links">
-        <a href="https://apps.apple.com/app/id6849102298" target="_blank" rel="noopener">App Store</a>
-        <a href="https://github.com/fingergohappy/nekox-macos" target="_blank" rel="noopener">macOS GitHub</a>
-        <a href="https://github.com/fingergohappy/nekox-macos/releases" target="_blank" rel="noopener" data-i18n="footer.releases">Releases</a>
-        <a href="https://github.com/fingergohappy/axon" target="_blank" rel="noopener">Axon (MIT)</a>
-      </div>
+      <div class="t-in"><span class="t-put"><b>[Image #1]</b><span>打开全是乱码，看下</span></span><u></u></div>
     </div>
-  </footer>
+  </div>
+  <div class="t-shade" data-in="find"></div>
+  <div class="t-shot" data-in="pic"><div class="t-login"><div><u></u><b>欢迎回来</b><small>邮箱</small><s></s><small>密码</small><s></s><em>登录</em></div></div><p>login-page.png<small>刚刚</small></p></div>
+  <div class="t-clip" data-in="paste"><table><tr><th>璁㈠崟鍙�</th><th>瀹㈡埛</th><th>鍩庡競</th></tr><tr><td>A1042</td><td>鐜嬪皬鏄�</td><td>涓婃捣</td></tr><tr><td>A1043</td><td>鏉庨潤</td><td>鎴愰兘</td></tr><tr><td>A1044</td><td>闄堟櫒</td><td>鏉�宸�</td></tr></table><p>截图<small>macbook</small></p></div>
+  <div class="t-doc" data-in="doc note">
+    <div class="t-bar"><u></u><u></u><u></u><span>export.md</span></div>
+    <div class="t-body"><div class="t-view"><div class="t-page">
+      <h3>订单导出方案</h3>
+      <p>导出走后台，做完发下载链接。<mark class="t-mark"><span class="t-swap"><s>10 万行</s><b>5 万行</b></span>以内直接流式返回</mark>。文件名带上导出时间。</p>
+      <div class="t-room"><div class="t-field"><span class="t-type">改成 5 万行，上次 8 万行就超时了</span><i></i><kbd>↵</kbd></div></div>
+      <svg class="t-chart" viewBox="0 0 640 170"><g class="line"><path d="M112 85h48M330 85h20V38h40M330 85h20v47h40M500 132h30"/><path d="M155 80l6 5-6 5M385 33l6 5-6 5M385 127l6 5-6 5M525 127l6 5-6 5"/></g><g class="box"><rect x="2" y="64" width="110" height="42"/><path d="M160 85l85-62 85 62-85 62z"/><rect x="391" y="17" width="110" height="42"/><rect x="391" y="111" width="110" height="42"/><rect x="531" y="111" width="107" height="42"/></g><g class="word"><text x="57" y="90">提交</text><text x="245" y="90" class="old">超过 10 万行？</text><text x="245" y="90" class="new">超过 5 万行？</text><text x="446" y="43">流式返回</text><text x="446" y="137">排队</text><text x="584" y="137">发下载链接</text><text x="366" y="31" class="small">否</text><text x="366" y="150" class="small">是</text></g></svg>
+      <h4>耗时</h4>
+      <table><tr><th>行数</th><th>耗时</th><th>内存</th></tr><tr><td>1,000</td><td>0.4 s</td><td>18 MB</td></tr><tr><td>48,213</td><td>6.1 s</td><td>21 MB</td></tr><tr><td>1,200,000</td><td>142 s</td><td>24 MB</td></tr></table>
+      <h4>接口</h4>
+      <pre><i>func</i> (s *Service) <b>Export</b>(ctx context.Context) <i>error</i> {
+    rows, err := s.repo.StreamOrders(ctx, s.filter)
+    <i>if</i> err != <i>nil</i> {
+        <i>return</i> err
+    }
+    <i>return</i> s.csv.Write(rows)
+}</pre>
+      <h4>上线步骤</h4>
+      <p>先开给内部账号，观察一天，再全部放开。</p>
+    </div></div>
+    <div class="t-notes"><h5>批注<small>1</small></h5><div class="t-note"><q>10 万行以内直接流式返回</q><p><span class="t-state"><u></u><u></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>改成 5 万行，上次 8 万行就超时了</p></div></div></div>
+    <div class="t-foot"><small>macbook&nbsp; ~/api/docs/export.md</small><span><em class="t-logo"><img src="assets/providers/claude.png" alt=""></em>订单导出</span><b class="t-send"><s>发送 1</s><em>已发送</em></b></div>
+  </div>
+  <div class="t-find" data-in="find">
+    <div class="t-ask"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="t-type">export</span><i></i><small>全部节点</small></div>
+    <div class="t-hits"><div class="t-pick"></div><div class="t-hit"><p><em>屏幕</em><b>review 接口</b><small>devbox / api</small></p><p>2. <mark>export</mark>.go:73 用了本地时区</p></div><div class="t-hit"><p><em>屏幕</em><b>导出接口</b><small>devbox / api</small></p><p>Edited internal/order/<mark>export</mark>.go</p></div><div class="t-hit"><p><em>对话</em><b>订单导出</b><small>macbook / api</small></p><p>方案写好了：docs/<mark>export</mark>.md</p></div><div class="t-hit"><p><em>对话</em><b>夜间备份</b><small>raspi / ops</small></p><p><mark>export</mark> 目录已备份，共 3.2 GB</p></div></div>
+    <div class="t-looks"><div class="t-look"><h5>review 接口<small>devbox / api</small></h5><p>看完了，两处要改：</p><p>1. export.go:41 没有分页上限</p><p>2. <mark>export</mark>.go:73 用了本地时区</p></div><div class="t-look"><h5>导出接口<small>devbox / api</small></h5><p>Read internal/order/repo.go</p><p>Edited internal/order/<mark>export</mark>.go</p><p>+132 −8</p><p>Ran go test ./internal/order</p></div><div class="t-look"><h5>订单导出<small>macbook / api</small></h5><p>订单导出怎么做，先写个方案</p><p>方案写好了：docs/<mark>export</mark>.md</p></div><div class="t-look"><h5>夜间备份<small>raspi / ops</small></h5><p>每晚备份 export 目录</p><p>rsync -a export/ /mnt/backup/</p><p>1,284 个文件</p><p><mark>export</mark> 目录已备份，共 3.2 GB</p></div></div>
+  </div>
+  <div class="t-keys"></div><u class="t-tap"></u><svg class="t-cur" viewBox="0 0 24 24"><path d="M5 2.5v17l4.6-4.2 2.9 6.6 3-1.3-2.9-6.5 6.200-.6z"/></svg>
+</div></div>
+  <script defer src="scene.js"></script>
+  <script defer src="tools.js"></script>
+</section>
+<section class="win w8" id="native">
+  <div class="half mist">
+  <div class="drop"><img src="assets/app/quick-zh.webp" width="1280" height="600" alt="从屏幕顶部滑下来的临时终端"></div>
+  <div>
+    <p class="eye">macOS 原生</p>
+    <h2>生来就是<br>Mac 的样子。</h2>
+  </div>
+  </div>
+  <div class="half coal">
+  <div class="logos"><div><img src="assets/providers/claude.png" width="84" height="84" alt="">claude</div><div><img src="assets/providers/codex.png" width="84" height="84" alt="">codex</div><div><img src="assets/providers/agy.png" width="84" height="84" alt="">agy</div><div><img src="assets/providers/pi.png" width="84" height="84" alt="">pi</div></div>
+  <div>
+    <p class="eye">CLI 0 侵入</p>
+    <h2>官方什么样，<br>就是什么样。</h2>
+  </div>
+  </div>
+</section>
 
-  <script src="app.js"></script>
+<section class="win w9 glow" id="get">
+  <div>
+  <div>
+    <p class="eye">两步装好</p>
+    <h2>现在就上手。</h2>
+  </div>
+  <ol class="steps">
+    <li><h3>Nekox</h3><p>Mac 应用</p>
+      <div class="gets"><a href="https://github.com/fingergohappy/nekox-macos/releases/download/v0.2.0/Nekox-v0.2.0-macos-arm64.dmg">Apple</a><a href="https://github.com/fingergohappy/nekox-macos/releases/download/v0.2.0/Nekox-v0.2.0-macos-x86_64.dmg">Intel</a></div></li>
+    <li id="engine"><h3>Axon</h3><p>后台引擎，每台机器都要装</p>
+      <div class="shell"><code id="cmd">curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh</code><button type="button" id="copy">复制</button></div></li>
+  </ol>
+  <p class="more"><a href="https://github.com/fingergohappy/nekox-macos/blob/main/README.zh-CN.md#下载安装">安装说明</a></p>
+  <p class="fine">终端由 <a href="https://github.com/ghostty-org/ghostty">Ghostty</a> 驱动，感谢。MIT 开源。<br>Claude、Codex 等名称和标志归各自公司所有。</p>
+  </div>
+  <i class="neko" aria-hidden="true"><svg viewBox="0 0 400 300"><use href="#neko"/></svg></i>
+</section>
+</main>
+
+<nav class="dock" aria-label="页面导航">
+  <button type="button" data-k="h" aria-label="上一屏">h</button>
+  <div class="tabs" id="tabs"><a class="who" href="#home"><img src="assets/nekox-icon.png" alt="" width="26" height="26"><span>首页</span></a><a href="#keys"><span>键盘</span></a><a href="#ios"><span>手机</span></a><a href="#background"><span>后台</span></a><a href="#mesh"><span>多机</span></a><a href="#skill"><span>协作</span></a><a href="#tools"><span>功能</span></a><a href="#native"><span>原生</span></a><a href="#get"><span>下载</span></a></div>
+  <button type="button" data-k="l" aria-label="下一屏">l</button>
+  <a class="hub" href="https://github.com/fingergohappy/nekox-macos">GitHub</a>
+  <a href="en/" id="lang" hreflang="en" lang="en">English</a>
+</nav>
+<script src="common.js"></script>
+<script src="flow.js"></script>
+<script src="index.js"></script>
 </body>
 </html>

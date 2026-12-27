@@ -1,0 +1,56 @@
+%header%
+
+<main id="main">
+<section class="paper intro">
+  <h1>⟦各家 CLI，原生协作¦Every CLI, natively together⟧</h1>
+  <p>⟦Claude Code、Codex、agy 和 pi 可以混着用。协作靠各家 CLI 自己的 skill、命令行和 hook，不加中间协议。直接说要做什么，agent 会选用合适的 skill。¦Mix Claude Code, Codex, agy and pi as you like. They work together through the skills, the command line and the hooks each CLI already has, with no protocol in between. Say what you want done, and the agent picks the skill.⟧</p>
+  <p><a href="⟦https://github.com/fingergohappy/nekox-macos/blob/main/README.zh-CN.md#安装-skill¦https://github.com/fingergohappy/nekox-macos#install-the-skills⟧">⟦安装方法¦How to install them⟧</a></p>
+</section>
+
+<section class="dark" id="dispatch">
+  <div class="skill-head"><h2 class="mono">dispatch / reply</h2><p>⟦无阻塞通信¦Non-blocking messages⟧</p></div>
+  %flow%
+  <dl class="facts4">
+    <div><dt>⟦派完接着干¦Send and carry on⟧</dt><dd>⟦任务送到对方窗口就算派完，派单的 agent 不用等，也不用反复去看。¦The task goes to the window of the other agent. The sender does not wait for it, and does not keep looking.⟧</dd></div>
+    <div><dt>⟦回报自己到¦The answer comes by itself⟧</dt><dd>⟦对方做完，结果直接送进派单 agent 的对话。¦When the work is done, the result goes straight into the conversation of the sender.⟧</dd></div>
+    <div><dt>⟦跨机器一样用¦The same on every machine⟧</dt><dd>⟦同一台 Mac 或另一台 Linux，派法相同。¦On the same Mac or on a Linux server, it works alike.⟧</dd></div>
+    <div><dt>⟦对方在忙就排队¦It queues when the other is busy⟧</dt><dd>⟦对方空下来再送达，不会打断正在输入的内容。¦It is delivered when the other is free, and never into the middle of what is being typed.⟧</dd></div>
+    <div><dt>⟦停住了会提醒¦You hear when it stalls⟧</dt><dd>⟦对方没回报就停下、卡在确认或退出，派单的 agent 会收到通知。¦If the other stops without an answer, waits for approval or quits, the sender is told.⟧</dd></div>
+    <div><dt>⟦来往都有记录¦Everything is on record⟧</dt><dd>⟦任务、追问和回报写在同一份 Markdown 文档里。¦Task, questions and report stand in one Markdown document.⟧</dd></div>
+  </dl>
+  <ul class="quotes"><li>⟦「让 Linux 上的 codex review 代码」¦“Have codex on Linux review the code”⟧</li><li>⟦「派给另一个窗口的 claude」¦“Hand this to claude in the other window”⟧</li></ul>
+</section>
+
+<section class="glow-bg" id="crew">
+  <div class="skill-head"><h2 class="mono">crew / lead</h2><p>⟦蜂群模式¦Swarm mode⟧</p></div>
+  <div class="stage">%hive%</div>
+  <div class="two">
+    <article><h3>⟦crew，分头干活¦crew works side by side⟧</h3>
+      <p>⟦一次开几个 agent，可以是不同的 CLI 和模型。¦Opens several agents at once, with different CLIs and models if you like.⟧</p>
+      <dl class="shapes">
+        <div><dt>⟦委派¦Delegate⟧</dt><dd>⟦一个 agent 做一件事¦One agent, one job⟧</dd></div>
+        <div><dt>⟦拆分¦Split⟧</dt><dd>⟦一件事拆开，每个 agent 做一块，各用各的 worktree¦One job in pieces, each agent in its own worktree⟧</dd></div>
+        <div><dt>⟦同题¦Duplicate⟧</dt><dd>⟦同一道难题各做一遍，再比较¦The same hard problem several times, to compare⟧</dd></div>
+        <div><dt>review</dt><dd>⟦同一份改动，每个 agent 只看一个角度¦The same change, one angle for each agent⟧</dd></div>
+      </dl>
+      <ul class="quotes"><li>⟦「起几个 agent 分头审」¦“Start a few agents to review this”⟧</li><li>⟦「让 pi 也做一遍」¦“Let pi do it as well”⟧</li></ul>
+    </article>
+    <article><h3>⟦lead，负责总控¦lead keeps the overview⟧</h3>
+      <p>⟦你只和它说话。它一个任务开一个 agent，交代清楚再派出去，跟进度，看回报。要你决定的事，它来问你。¦You talk to lead only. It opens one agent for each task, briefs it, follows the work and reads the reports. What is yours to decide, it asks you.⟧</p>
+      <img src="%root%assets/app/team-%short%.webp" width="1197" height="598" loading="lazy" alt="⟦派单图：谁派了谁，做到哪一步¦The dispatch graph: who has sent whom, and how far they are⟧">
+      <ul class="quotes"><li>⟦「开个窗口去修登录过期」¦“Open a window and fix the expired login”⟧</li><li>⟦「看下派出去的做完没有」¦“Is the work you sent out done?”⟧</li></ul>
+    </article>
+  </div>
+</section>
+
+<section class="paper" id="more">
+  <h2>⟦更多 skill¦More skills⟧</h2>
+  <div class="three">
+    <article><h3 class="mono">axon</h3><p>⟦把截图送到你眼前，开窗口、分屏，搜索所有机器，恢复旧对话。¦Shows you screenshots, opens windows and splits, searches every machine and brings old sessions back.⟧</p><ul class="quotes"><li>⟦「给我看看截图」¦“Show me the screenshot”⟧</li><li>⟦「在 Linux 上开个窗口」¦“Open a window on Linux”⟧</li></ul></article>
+    <article><h3 class="mono">axon-name</h3><p>⟦按正在做的事给窗口起名，在侧边栏里一眼认出来。¦Names the window after the work in it, so you find it in the sidebar.⟧</p><ul class="quotes"><li>⟦「给窗口起个名」¦“Give this window a name”⟧</li></ul></article>
+    <article><h3 class="mono">ui-test-lead</h3><p>⟦带一个 agent 在真实浏览器里做 UI 测试，逐条核对结果，追查每个缺陷。¦Leads an agent that tests the UI in a real browser, checks every result and traces every defect.⟧</p><ul class="quotes"><li>⟦「让它测一下登录」¦“Have the login tested”⟧</li></ul></article>
+  </div>
+</section>
+</main>
+
+%footer%

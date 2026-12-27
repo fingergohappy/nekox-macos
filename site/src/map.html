@@ -1,0 +1,52 @@
+<div class="map" id="map"><div class="scene" id="scene" role="img" aria-label="⟦上面是 Nekox，下面是 macOS、Linux 和树莓派三台机器，每台里有一个 axon。在 Nekox 里让 claude 安排 codex review 代码、agy 检查树莓派。agy 请求执行命令，iPhone 上批准后报告运行正常；codex review 完成，Nekox 显示发现 2 个问题¦Nekox at the top, and below it a Mac, a Linux server and a Raspberry Pi, with an axon in each. In Nekox, claude is asked to have codex review the code and agy check the Raspberry Pi. agy asks to run a command, an iPhone allows it, and all is well there. codex finishes its review, and Nekox lists the 2 problems it found⟧">
+  <div class="nx" data-node="nx">
+    <div class="nx-side">
+      <div class="nx-title"><i></i><i></i><i></i><b>Nekox</b></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macbook<small>⟦本机¦local⟧</small></h5><p class="sel"><em class="logo"><img src="%root%assets/providers/claude.png" alt=""></em>claude<span class="lamp"><u class="spin" data-on="2.9-6.4 17.2-18"></u><u class="dot good" data-on="18.7-"></u></span></p></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.500h.01M7 16.500h.01"/></svg>devbox<small>ssh</small></h5><p><em class="logo"><img src="%root%assets/providers/codex.png" alt=""></em>⟦review 代码¦Code review⟧<span class="lamp"><u class="spin" data-on="5.3-16"></u><u class="dot good" data-on="16-"></u></span></p></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.500V6M15 2.500V6M9 18v3.500M15 18v3.500M2.5 9H6M2.5 15H6M18 9h3.500M18 15h3.5"/></svg>raspi<small>ssh</small></h5><p><em class="logo"><img src="%root%assets/providers/agy.png" alt=""></em>⟦树莓派巡检¦Pi check-up⟧<span class="lamp"><u class="spin" data-on="6.4-7.6 12.7-14.2"></u><u class="dot ask" data-on="7.6-12.7"></u><u class="dot good" data-on="14.2-"></u></span></p></div>
+    </div>
+    <div class="nx-main">
+      <div class="nx-tab"><span><em class="logo"><img src="%root%assets/providers/claude.png" alt=""></em>claude</span></div>
+      <div class="term">
+        <p class="you rise" data-on="2-">⟦让 codex review 代码，agy 看下树莓派¦Have codex review the code, and agy check the Pi⟧</p>
+        <div class="tasks">
+          <p class="rise" data-on="5.3-"><b>codex</b><small>Linux</small><span class="lamp"><u data-on="5.3-16"><u class="spin on"></u>⟦正在 review¦Reviewing⟧</u><u class="warn" data-on="16-">⟦发现 2 个问题¦2 problems⟧</u></span></p>
+          <p class="rise" data-on="6.4-"><b>agy</b><small>⟦树莓派¦Raspberry Pi⟧</small><span class="lamp"><u data-on="6.4-7.6 12.7-15.5"><u class="spin on"></u>⟦正在检查¦Checking⟧</u><u class="warn" data-on="7.6-12.7">⟦等待批准¦Needs approval⟧</u><u class="fine-now" data-on="15.5-">⟦运行正常¦All good⟧</u></span></p>
+        </div>
+        <div class="found rise" data-on="18.7-"><h4>⟦codex review 完成，发现 2 个问题¦codex has finished: 2 problems found⟧</h4><p><code>export.go:41</code>⟦分页没有上限¦No limit on the page size⟧</p><p><code>export.go:73</code>⟦时区不一致¦Time zones do not match⟧</p></div>
+      </div>
+      <div class="nx-in"><span class="type" data-text="⟦让 codex review 代码，agy 看下树莓派¦Have codex review the code, and agy check the Pi⟧"></span></div>
+    </div>
+  </div>
+
+  <div class="mc" data-node="mac"><h4><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macOS</h4><p><em class="logo"><img src="%root%assets/providers/claude.png" alt=""></em><b>claude</b><span class="lamp"><u data-on="2.9-6.4"><u class="spin on"></u>⟦正在安排¦Planning⟧</u><u data-on="6.4-17.2">⟦等待回报¦Waiting⟧</u><u data-on="17.2-18.7"><u class="spin on"></u>⟦正在汇总¦Summing up⟧</u><u class="fine-now" data-on="18.7-">⟦已完成¦Done⟧</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+  <div class="mc" data-node="linux"><h4><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.500h.01M7 16.500h.01"/></svg>Linux</h4><p><em class="logo"><img src="%root%assets/providers/codex.png" alt=""></em><b>codex</b><span class="lamp"><u data-on="5.3-16"><u class="spin on"></u>⟦正在 review¦Reviewing⟧</u><u class="fine-now" data-on="16-">⟦已完成¦Done⟧</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+  <div class="mc" data-node="pi"><h4><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.500V6M15 2.500V6M9 18v3.500M15 18v3.500M2.5 9H6M2.5 15H6M18 9h3.500M18 15h3.5"/></svg>⟦树莓派¦Raspberry Pi⟧</h4><p><em class="logo"><img src="%root%assets/providers/agy.png" alt=""></em><b>agy</b><span class="lamp"><u data-on="6.4-7.6 12.7-14.2"><u class="spin on"></u>⟦正在检查¦Checking⟧</u><u class="warn" data-on="7.6-12.7">⟦等待批准¦Needs approval⟧</u><u class="fine-now" data-on="14.2-">⟦已完成¦Done⟧</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+
+  <i class="veil" data-on="8.1-13"></i>
+  <div class="ph" data-node="ph" data-on="8.1-13">
+    <div class="ph-top"><b>9:41</b><i></i><svg viewBox="0 0 54 14"><path d="M1 13V9M5 13V7M9 13V4M13 13V1" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><rect x="25" y="1.5" width="24" height="11" rx="3.4" fill="none" stroke="#8b9296"/><rect x="27" y="3.5" width="17" height="7" rx="1.8" fill="#fff"/></svg></div>
+    <div class="ph-head"><em class="logo"><img src="%root%assets/providers/agy.png" alt=""></em><b>⟦树莓派巡检¦Pi check-up⟧</b><span class="lamp"><u class="spin" data-on="6.4-7.6 12.7-14.2"></u><u class="dot ask" data-on="7.6-12.7"></u><u class="dot good" data-on="14.2-"></u></span><small>raspi · agy</small></div>
+    <div class="ph-chat">
+      <p class="old"><b>agy</b>⟦昨晚的备份已完成。¦Last night's backup is done.⟧</p>
+      <p class="mine rise" data-on="6.4-">⟦看下树莓派运行情况¦See how the Raspberry Pi is doing⟧</p>
+      <div class="ask-card rise" data-on="9.6-">
+        <h4><svg viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5.2-3.4 9-8 11-4.6-2-8-5.8-8-11V5z" fill="#ff9f0a"/><path d="M12 7v6M12 16.200v.2" stroke="#1a1408" stroke-width="2.4" stroke-linecap="round"/></svg>⟦查看运行中的服务¦List the services⟧</h4>
+        <code>docker ps</code>
+        <div class="choice"><span class="both" data-on="9.6-11.5"><s>⟦拒绝¦Deny⟧</s><s class="yes" data-tap="11.1">⟦允许执行¦Allow⟧</s></span><span class="allowed" data-on="11.5-">⟦已允许¦Allowed⟧</span></div>
+      </div>
+    </div>
+    <div class="ph-bar"><i>+</i><span>⟦发消息¦Message⟧</span></div>
+  </div>
+
+  <svg class="beams" id="beams"></svg>
+  <span class="say you" data-way="nx mac" data-t="2.1-2.9">⟦新任务¦New task⟧</span>
+  <span class="say" data-way="mac linux" data-t="4.2-5.3"><img src="%root%assets/providers/claude.png" alt="">⟦review 代码¦Review the code⟧</span>
+  <span class="say" data-way="mac pi" data-t="4.9-6.4"><img src="%root%assets/providers/claude.png" alt="">⟦看下运行情况¦Check the Pi⟧</span>
+  <span class="say" data-way="pi ph" data-t="8.6-9.5"><img src="%root%assets/providers/agy.png" alt="">⟦请求执行¦May I run this?⟧</span>
+  <span class="say you" data-way="ph pi" data-t="11.8-12.7">⟦允许¦Allow⟧</span>
+  <span class="say" data-way="pi mac" data-t="14.2-15.5"><img src="%root%assets/providers/agy.png" alt="">⟦运行正常¦All good⟧</span>
+  <span class="say" data-way="linux mac" data-t="16-17.2"><img src="%root%assets/providers/codex.png" alt="">⟦发现 2 个问题¦2 problems⟧</span>
+  <span class="say" data-way="mac nx" data-t="18-18.7"><img src="%root%assets/providers/claude.png" alt="">⟦已完成¦Done⟧</span>
+</div></div>
