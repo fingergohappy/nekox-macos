@@ -106,34 +106,32 @@ public final class TextPromptModel {
     public var subtitle: String {
         switch kind {
         case let .renameAgent(item):
-            "\(item.pane.hostLabel) · \(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID)（留空恢复默认名）"
+            "\(item.pane.hostLabel) · \(item.pane.session):\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID)"
         case let .renameSession(host, oldName, _):
-            "\(host.effectiveLabel) · 当前 session: \(oldName)"
+            "\(host.effectiveLabel) · \(oldName)"
         case let .renameWindow(item, host):
             "\(host.effectiveLabel) · \(item.pane.session):\(item.pane.windowIndex) \(item.pane.paneID)"
         case let .newWindow(host, sessionName, _, _):
-            "\(host.effectiveLabel) · 目标 session: \(sessionName)"
+            "\(host.effectiveLabel) · \(sessionName)"
         case let .newSession(host, _, _):
-            selectedBackend == .axon
-                ? L10n.s("\(host.effectiveLabel) · 创建新原生 Axon session", "\(host.effectiveLabel) · Create native Axon session")
-                : L10n.s("\(host.effectiveLabel) · 创建新 detached tmux session", "\(host.effectiveLabel) · Create detached tmux session")
+            host.effectiveLabel
         }
     }
 
     public var placeholder: String {
         switch kind {
-        case .renameAgent: "输入自定义显示名（支持中文，留空清除）"
-        case .renameSession: "输入新 session 名称"
-        case .renameWindow: "输入新 window 名称"
-        case .newWindow: "窗口名（默认 shell）"
-        case .newSession: "会话名（默认 work）"
+        case .renameAgent: L10n.s("留空用默认名", "Empty for the Default Name")
+        case .renameSession: L10n.s("名称", "Name")
+        case .renameWindow: L10n.s("名称", "Name")
+        case .newWindow: "shell"
+        case .newSession: "work"
         }
     }
 
     public var confirmLabel: String {
         switch kind {
-        case .renameAgent, .renameSession, .renameWindow: "保存"
-        case .newWindow, .newSession: "创建"
+        case .renameAgent, .renameSession, .renameWindow: L10n.s("保存", "Save")
+        case .newWindow, .newSession: L10n.s("创建", "Create")
         }
     }
 
@@ -147,9 +145,6 @@ public struct TextPromptOverlayView: View {
     public let palette: NekoxThemePalette
     public let onConfirm: () -> Void
     public let onCancel: () -> Void
-
-    @Namespace private var backendPickerNS
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         model: TextPromptModel,
@@ -179,41 +174,18 @@ public struct TextPromptOverlayView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onCancel) {
-            OverlayGlassCard(palette: palette, cornerRadius: 16) {
+            OverlayGlassCard(palette: palette) {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 11) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13))
-                                .frame(width: 34, height: 34)
-                            Image(systemName: iconSymbol)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 10) {
+                        OverlayIconTile(systemName: iconSymbol, palette: palette)
+                        VStack(alignment: .leading, spacing: 1.5) {
                             HStack(spacing: 6) {
                                 Text(model.title)
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(palette.textPrimary.swiftUIColor)
 
                                 if isNewSessionSingleBackend {
-                                    Text(model.selectedBackend.label)
-                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(
-                                            model.selectedBackend == .axon
-                                                ? palette.borderFocusSidebar.swiftUIColor
-                                                : palette.textMuted.swiftUIColor
-                                        )
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1.5)
-                                        .background(
-                                            Capsule(style: .continuous)
-                                                .fill(
-                                                    model.selectedBackend == .axon
-                                                        ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.12)
-                                                        : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
-                                                )
-                                        )
+                                    OverlayBadge(model.selectedBackend.label, palette: palette)
                                 }
                             }
 
@@ -227,56 +199,12 @@ public struct TextPromptOverlayView: View {
                     }
 
                     if showsBackendPicker {
-                        HStack(spacing: 4) {
-                            ForEach(model.availableBackends, id: \.self) { backend in
-                                let isActive = model.selectedBackend == backend
-                                let isAxon = backend == .axon
-                                Button {
-                                    model.selectedBackend = backend
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: isAxon ? "bolt.horizontal.fill" : "terminal")
-                                            .font(.system(size: 10, weight: .semibold))
-                                        Text(backend.label)
-                                            .font(.system(size: 11.5, weight: isActive ? .bold : .medium, design: .monospaced))
-                                    }
-                                    .foregroundStyle(
-                                        isActive
-                                            ? (isAxon ? palette.borderFocusSidebar.swiftUIColor : palette.textPrimary.swiftUIColor)
-                                            : palette.textSecondary.swiftUIColor
-                                    )
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 28)
-                                    .background(
-                                        Group {
-                                            if isActive {
-                                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                                    .fill(
-                                                        isAxon
-                                                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.14)
-                                                            : (palette.isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.95))
-                                                    )
-                                                    .matchedGeometryEffect(id: "sessionBackendPill", in: backendPickerNS)
-                                            } else {
-                                                Color.clear
-                                            }
-                                        }
-                                    )
-                                    .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.14), value: model.selectedBackend)
-                        .padding(3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.05))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(palette.isDark ? 0.08 : 0.05), lineWidth: 0.5)
-                        )
+                        OverlayChoice(
+                            titles: model.availableBackends.map(\.label),
+                            icons: model.availableBackends.map { $0 == .axon ? "bolt.horizontal.fill" : "terminal" },
+                            selected: model.availableBackends.firstIndex(of: model.selectedBackend) ?? 0,
+                            palette: palette
+                        ) { model.selectedBackend = model.availableBackends[$0] }
                     }
 
                     OverlayTextField(
@@ -289,76 +217,35 @@ public struct TextPromptOverlayView: View {
                     )
                     .padding(.horizontal, 11)
                     .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.05))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                            .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(0.45), lineWidth: 1)
-                    )
+                    .overlayField(isFocused: true, palette: palette)
 
                     if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
                         Text(errorMessage)
                             .font(.system(size: 11))
                             .foregroundStyle(palette.stateDanger.swiftUIColor)
-                            .lineLimit(2)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
                     }
 
-                    HStack(spacing: 8) {
-                        Text(
-                            showsBackendPicker
-                                ? L10n.s("Tab 切换类型 · Esc 取消 · ↵ \(model.confirmLabel)", "Tab Switch · Esc Cancel · ↵ Confirm")
-                                : L10n.s("Esc 取消 · ↵ \(model.confirmLabel)", "Esc Cancel · ↵ Confirm")
-                        )
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-
-                        Spacer(minLength: 0)
-
-                        Button(action: onCancel) {
-                            Text(L10n.s("取消", "Cancel"))
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(palette.textPrimary.swiftUIColor)
-                                .padding(.horizontal, 14)
-                                .frame(height: 28)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.065))
-                                )
+                    HStack(spacing: 9) {
+                        if showsBackendPicker {
+                            OverlayHint("Tab", L10n.s("切换", "Switch"), palette: palette)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(model.isSubmitting)
-
-                        Button(action: {
+                        Spacer(minLength: 0)
+                        OverlayButton(title: L10n.s("取消", "Cancel"), key: "Esc", palette: palette, action: onCancel)
+                        OverlayButton(title: model.confirmLabel, key: "↵", isPrimary: true, isBusy: model.isSubmitting, palette: palette) {
                             NSApp.keyWindow?.makeFirstResponder(nil)
                             onConfirm()
-                        }) {
-                            HStack(spacing: 5) {
-                                if model.isSubmitting {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                }
-                                Text(model.isSubmitting ? L10n.s("处理中…", "Working…") : model.confirmLabel)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                            }
-                            .foregroundStyle(palette.borderFocusSidebar.relativeLuminance > 0.30 ? Color.black : Color.white)
-                            .padding(.horizontal, 14)
-                            .frame(height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(palette.borderFocusSidebar.swiftUIColor)
-                            )
                         }
-                        .buttonStyle(.plain)
-                        .disabled(model.isSubmitting)
                     }
+                    .disabled(model.isSubmitting)
                 }
                 .padding(18)
             }
             .frame(maxWidth: 400)
             .padding(.horizontal, 24)
-            .padding(.top, 96)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
         }
     }
 

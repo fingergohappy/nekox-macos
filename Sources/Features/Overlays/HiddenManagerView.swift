@@ -153,14 +153,13 @@ public struct HiddenManagerView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     header
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
                     quickAddStrip
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
                     rulesList
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
                     footer
                 }
             }
@@ -171,48 +170,43 @@ public struct HiddenManagerView: View {
 
     private var header: some View {
         HStack {
-            Text("隐藏规则管理")
-                .font(.system(size: 14, weight: .bold))
+            Text(L10n.s("隐藏规则", "Hidden Rules"))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
-            Text("\(model.rules.count) 条规则")
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(palette.bgElevated.swiftUIColor)
-                )
+            if !model.rules.isEmpty {
+                OverlayBadge("\(model.rules.count)", palette: palette)
+            }
 
             Spacer()
 
             Button(action: onClearAll) {
                 HStack(spacing: 4) {
                     OverlayKeycap("C", palette: palette, tint: palette.stateDanger.swiftUIColor)
-                    Text("清空")
+                    Text(L10n.s("清空", "Clear"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.stateDanger.swiftUIColor)
                 }
             }
             .buttonStyle(.plain)
             .disabled(model.rules.isEmpty)
+            .opacity(model.rules.isEmpty ? 0 : 1)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 12)
     }
 
     private var quickAddStrip: some View {
         HStack(spacing: 6) {
-            Text("从当前项添加")
+            Text(L10n.s("隐藏当前的", "Hide This"))
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .fixedSize()
 
-            quickAddChip(key: "1", kind: .pane, label: "Pane")
-            quickAddChip(key: "2", kind: .session, label: "Session")
-            quickAddChip(key: "3", kind: .host, label: "Host")
-            quickAddChip(key: "4", kind: .provider, label: "Provider")
+            quickAddChip(key: "1", kind: .pane)
+            quickAddChip(key: "2", kind: .session)
+            quickAddChip(key: "3", kind: .host)
+            quickAddChip(key: "4", kind: .provider)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
@@ -220,15 +214,17 @@ public struct HiddenManagerView: View {
         .background(palette.bgHeader.swiftUIColor.opacity(0.45))
     }
 
-    private func quickAddChip(key: String, kind: HiddenRuleKind, label: String) -> some View {
+    private func quickAddChip(key: String, kind: HiddenRuleKind) -> some View {
         let enabled = model.quickAddContext.value(for: kind) != nil
         return Button {
             onQuickAdd(kind)
         } label: {
             HStack(spacing: 4) {
                 OverlayKeycap(key, palette: palette)
-                Text(label)
+                Text(title(of: kind))
                     .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundStyle(enabled ? palette.textPrimary.swiftUIColor : palette.textMuted.swiftUIColor)
             }
             .padding(.horizontal, 6)
@@ -247,20 +243,16 @@ public struct HiddenManagerView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
                 if model.rules.isEmpty {
-                    Text("暂无隐藏规则 · 在侧栏按 h 可快速隐藏当前项")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+                    OverlayEmptyText(L10n.s("没有隐藏规则", "No Hidden Rules"), palette: palette)
                 } else {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(model.rules.enumerated()), id: \.element) { index, rule in
                             let isSelected = index == model.selectedIndex
                             HStack(spacing: 8) {
-                                Text("[\(rule.kind.rawValue)]")
-                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(ruleTint(rule.kind))
-                                    .frame(width: 76, alignment: .leading)
+                                Text(title(of: rule.kind))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+                                    .frame(width: 64, alignment: .leading)
 
                                 Text(rule.value)
                                     .font(.system(size: 12, design: .monospaced))
@@ -275,27 +267,16 @@ public struct HiddenManagerView: View {
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                                        .foregroundStyle(palette.textSecondary.swiftUIColor)
                                         .padding(4)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .help(L10n.s("删除", "Delete"))
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(isSelected ? palette.bgSelected.swiftUIColor : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected
-                                            ? palette.borderFocusSidebar.swiftUIColor.opacity(0.38)
-                                            : Color.clear,
-                                        lineWidth: 1
-                                    )
-                            )
-                            .contentShape(Rectangle())
+                            .overlayRow(isSelected: isSelected, palette: palette)
                             .onTapGesture {
                                 model.selectedIndex = index
                             }
@@ -314,35 +295,19 @@ public struct HiddenManagerView: View {
         }
     }
 
-    private func ruleTint(_ kind: HiddenRuleKind) -> Color {
+    private func title(of kind: HiddenRuleKind) -> String {
         switch kind {
-        case .pane: palette.stateWaiting.swiftUIColor
-        case .session: palette.borderFocusSidebar.swiftUIColor
-        case .host: palette.stateRunning.swiftUIColor
-        case .provider: palette.stateDone.swiftUIColor
+        case .pane: "Pane"
+        case .session: "Session"
+        case .host: L10n.s("主机", "Host")
+        case .provider: L10n.s("类型", "Kind")
         }
     }
 
     private var footer: some View {
-        HStack(spacing: 10) {
-            footerHint("j/k", "移动")
-            footerHint("d/↵", "删除")
-            footerHint("1-4", "添加")
-            footerHint("C", "清空")
-            Spacer(minLength: 8)
-            footerHint("Esc", "关闭")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
-    }
-
-    private func footerHint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
-            OverlayKeycap(key, palette: palette)
-            Text(label)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-        }
+        OverlayFooter(hints: (model.rules.isEmpty ? [] : [
+            .init("j/k", L10n.s("移动", "Move")),
+            .init("d/↵", L10n.s("删除", "Delete")),
+        ]) + [.init("1–4", L10n.s("添加", "Add"))], palette: palette)
     }
 }

@@ -231,27 +231,32 @@ public struct SessionHistoryOverlayView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     inputBar
                     filterBar
                     statusBanners
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
-                    HStack(spacing: 0) {
+                    OverlayDivider(palette: palette)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            sessionList
+                                .frame(width: 356)
+                            palette.borderSubtle.swiftUIColor.frame(width: 0.5)
+                            detailPane
+                                .frame(minWidth: 260, idealWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+                        }
                         sessionList
-                            .frame(width: 356)
-                        Divider().overlay(palette.borderSubtle.swiftUIColor)
-                        detailPane
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .frame(idealWidth: 240)
                     }
-                    .frame(height: 416)
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    .frame(minHeight: 160, maxHeight: 416)
                     footerBar
                 }
             }
             .frame(maxWidth: 840)
             .padding(.horizontal, 24)
-            .padding(.top, 38)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
+            .padding(.bottom, 24)
         }
     }
 
@@ -274,9 +279,9 @@ public struct SessionHistoryOverlayView: View {
                     get: { model.query },
                     set: { model.updateQuery($0) }
                 ),
-                placeholder: L10n.s("搜索历史 Agent 对话（留空浏览最新记录）…", "Search historical agent sessions (empty to browse latest)…"),
+                placeholder: L10n.s("搜索历史会话", "Search Session History"),
                 palette: palette,
-                font: .systemFont(ofSize: 14.5, weight: .medium),
+                font: .systemFont(ofSize: 14, weight: .medium),
                 focusTrigger: model.focusTrigger,
                 onTextChange: { model.updateQuery($0) }
             )
@@ -294,7 +299,7 @@ public struct SessionHistoryOverlayView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
     }
 
     private var filterBar: some View {
@@ -392,6 +397,8 @@ public struct SessionHistoryOverlayView: View {
         } label: {
             Text(title)
                 .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundStyle(
                     isSelected
                         ? palette.borderFocusSidebar.swiftUIColor
@@ -433,10 +440,10 @@ public struct SessionHistoryOverlayView: View {
             banner(
                 icon: "exclamationmark.triangle.fill",
                 color: palette.stateWaiting.swiftUIColor,
-                text: L10n.s("未连接 Axon 后台服务，无法查询跨节点历史会话", "Axon daemon is not connected; session history is unavailable")
+                text: L10n.s("未连接 Axon", "Axon Is Not Connected")
             )
         } else if let error = model.errorMessage, !error.isEmpty {
-            banner(icon: "xmark.octagon.fill", color: .red, text: error)
+            banner(icon: "xmark.octagon.fill", color: palette.stateDanger.swiftUIColor, text: error)
         } else if let notice = model.noticeMessage, !notice.isEmpty {
             banner(icon: "info.circle.fill", color: palette.borderFocusSidebar.swiftUIColor, text: notice)
         }
@@ -457,7 +464,7 @@ public struct SessionHistoryOverlayView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "scissors")
                             .font(.system(size: 9.5, weight: .semibold))
-                        Text(L10n.s("已截断最新部分结果，可按关键词或节点筛选", "Results truncated — filter by keyword or host"))
+                        Text(L10n.s("只显示最新的一部分", "Only the latest are shown"))
                             .font(.system(size: 10, weight: .medium))
                     }
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
@@ -492,23 +499,14 @@ public struct SessionHistoryOverlayView: View {
                 if model.sessions.isEmpty && model.isLoading {
                     VStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(L10n.s("正在扫描各节点历史对话…", "Scanning session logs across nodes…"))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
+                        Text(L10n.s("正在读取…", "Loading…"))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.textSecondary.swiftUIColor)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
                 } else if model.sessions.isEmpty && model.hasLoaded && model.errorMessage == nil {
-                    VStack(spacing: 7) {
-                        Image(systemName: "tray")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.75))
-                        Text(L10n.s("没有匹配的历史会话", "No matching history sessions"))
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
+                    OverlayEmptyText(L10n.s("没有历史会话", "No Sessions"), palette: palette)
                 } else {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(model.sessions.enumerated()), id: \.offset) { index, session in
@@ -516,7 +514,7 @@ public struct SessionHistoryOverlayView: View {
                                 .id(index)
                         }
                     }
-                    .padding(9)
+                    .padding(10)
                 }
             }
             .onChange(of: model.selectedIndex) {
@@ -547,30 +545,21 @@ public struct SessionHistoryOverlayView: View {
                 Spacer(minLength: 4)
 
                 if live {
-                    Text(L10n.s("在线", "Live"))
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(palette.stateRunning.swiftUIColor)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(palette.stateRunning.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
-                        )
-                        .fixedSize()
+                    OverlayBadge(L10n.s("在线", "Live"), palette: palette, tint: palette.stateRunning)
                 }
             }
 
             HStack(spacing: 6) {
                 Text(metaText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let ts = OverlayTimestamp.short(session.updatedAt) {
                     Text(ts)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
                         .fixedSize()
                 }
             }
@@ -584,20 +573,7 @@ public struct SessionHistoryOverlayView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? palette.bgSelected.swiftUIColor : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.45)
-                        : Color.clear,
-                    lineWidth: 1
-                )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlayRow(isSelected: isSelected, palette: palette)
         .onTapGesture(count: 2) {
             model.select(index: index)
             onResume(session)
@@ -623,12 +599,12 @@ public struct SessionHistoryOverlayView: View {
                         if let ts = OverlayTimestamp.short(session.updatedAt) {
                             Text(ts)
                                 .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(palette.textMuted.swiftUIColor)
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
                         }
                     }
 
                     Text(session.displayTitle)
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary.swiftUIColor)
                         .lineLimit(2)
 
@@ -641,7 +617,7 @@ public struct SessionHistoryOverlayView: View {
                     HStack(spacing: 6) {
                         Text(session.resumeCommand)
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(isCmdValid ? palette.textMuted.swiftUIColor : .red)
+                            .foregroundStyle((isCmdValid ? palette.textSecondary : palette.stateDanger).swiftUIColor)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .padding(.horizontal, 7)
@@ -655,7 +631,7 @@ public struct SessionHistoryOverlayView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
 
-                Divider().overlay(palette.borderSubtle.swiftUIColor.opacity(0.6))
+                OverlayDivider(palette: palette)
 
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -677,10 +653,7 @@ public struct SessionHistoryOverlayView: View {
                         }
 
                         if session.lastMessages.isEmpty {
-                            Text(L10n.s("暂无可预览的对话消息", "No message preview available"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.textMuted.swiftUIColor)
-                                .padding(.vertical, 12)
+                            OverlayEmptyText(L10n.s("没有对话内容", "No Messages"), palette: palette)
                         } else {
                             ForEach(Array(session.lastMessages.enumerated()), id: \.offset) { _, msg in
                                 messageBubble(msg)
@@ -690,73 +663,23 @@ public struct SessionHistoryOverlayView: View {
                     .padding(12)
                 }
 
-                Divider().overlay(palette.borderSubtle.swiftUIColor.opacity(0.6))
+                OverlayDivider(palette: palette)
 
                 HStack(spacing: 8) {
                     if live {
-                        Button {
-                            onJumpActive(session)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(palette.stateRunning.swiftUIColor)
-                                    .frame(width: 6, height: 6)
-                                Text(L10n.s("在线 · 跳转", "Jump to Live"))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                OverlayKeycap("⌘↵", palette: palette)
-                            }
-                            .foregroundStyle(palette.textPrimary.swiftUIColor)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(palette.bgElevated.swiftUIColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(palette.stateRunning.swiftUIColor.opacity(0.45), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        OverlayButton(title: L10n.s("跳到窗口", "Go to Window"), key: "⌘↵", palette: palette) { onJumpActive(session) }
                     }
-
-                    Spacer()
-
-                    Button {
+                    Spacer(minLength: 0)
+                    OverlayButton(title: L10n.s("继续对话", "Resume"), key: "↵", isPrimary: true, isBusy: model.isResuming, palette: palette) {
                         onResume(session)
-                    } label: {
-                        HStack(spacing: 6) {
-                            if model.isResuming {
-                                ProgressView().controlSize(.mini)
-                            }
-                            Text(L10n.s("继续对话", "Resume in New Window"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                            OverlayKeycap("↵", palette: palette, tint: .white)
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(isCmdValid ? palette.borderFocusSidebar.swiftUIColor : palette.textMuted.swiftUIColor)
-                        )
                     }
-                    .buttonStyle(.plain)
                     .disabled(model.isResuming || !isCmdValid)
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.vertical, 10)
             }
         } else {
-            VStack(spacing: 8) {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.6))
-                Text(L10n.s("选择一条历史会话预览最后几轮对话", "Select a session to preview recent messages"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Color.clear
         }
     }
 
@@ -771,13 +694,13 @@ public struct SessionHistoryOverlayView: View {
                 Spacer()
                 if let ts = OverlayTimestamp.short(msg.timestamp) {
                     Text(ts)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
                 }
             }
             Text(msg.text)
                 .font(.system(size: 11.2))
-                .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.92))
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -808,13 +731,7 @@ public struct SessionHistoryOverlayView: View {
     }
 
     private func providerColor(_ provider: AxonHistoryProvider) -> Color {
-        switch provider {
-        case .claude: Color(red: 0.85, green: 0.47, blue: 0.34)
-        case .codex: palette.stateRunning.swiftUIColor
-        case .agy: palette.borderFocusSidebar.swiftUIColor
-        case .pi: Color(red: 0.62, green: 0.45, blue: 0.88)
-        case .opencode: palette.stateWaiting.swiftUIColor
-        }
+        (SidebarIconKind(rawValue: provider.rawValue) ?? .shell).foregroundColor(in: palette)
     }
 
     private func highlightedSnippet(_ session: AxonHistorySession) -> AttributedString {
@@ -827,40 +744,10 @@ public struct SessionHistoryOverlayView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                OverlayKeycap("↑/↓", palette: palette)
-                Text(L10n.s("选择", "Select"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            HStack(spacing: 4) {
-                OverlayKeycap("↵", palette: palette)
-                Text(L10n.s("新窗口续聊", "Resume"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            HStack(spacing: 4) {
-                OverlayKeycap("⌘↵", palette: palette)
-                Text(L10n.s("跳转在线", "Jump Live"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            Spacer(minLength: 8)
-            if model.hasLoaded {
-                Text(L10n.s("\(model.sessions.count) 条会话", "\(model.sessions.count) sessions"))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
-            }
-            HStack(spacing: 4) {
-                OverlayKeycap("Esc", palette: palette)
-                Text(L10n.s("关闭", "Close"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+        OverlayFooter(hints: [
+            .init("↵", L10n.s("继续对话", "Resume")),
+            .init("⌘↵", L10n.s("跳到窗口", "Go to Window")),
+            .init("↑↓", L10n.s("选择", "Select")),
+        ], palette: palette)
     }
 }

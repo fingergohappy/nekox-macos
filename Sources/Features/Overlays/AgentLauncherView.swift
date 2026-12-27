@@ -204,22 +204,22 @@ public struct AgentLauncherView: View {
     public let onDeleteTemplate: (AgentTemplate) -> Void
     public let onOpenPresetSettings: () -> Void
     public let onDismiss: () -> Void
+    @State private var rowsHeight: CGFloat = 420
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 16) {
+            OverlayGlassCard(palette: palette) {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    Divider()
-                        .opacity(palette.isDark ? 0.25 : 0.45)
+                    OverlayDivider(palette: palette)
 
                     ScrollViewReader { proxy in
                         ScrollView(.vertical, showsIndicators: model.entries.count > 10) {
                             VStack(alignment: .leading, spacing: 3) { rows }
                                 .padding(8)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
                         }
-                        .frame(maxHeight: 420)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxHeight: min(rowsHeight, 420))
                         .onChange(of: model.selectedIndex) {
                             if model.entries.indices.contains(model.selectedIndex) {
                                 proxy.scrollTo(model.entries[model.selectedIndex].id)
@@ -235,14 +235,13 @@ public struct AgentLauncherView: View {
                             .padding(.bottom, 8)
                     }
 
-                    Divider()
-                        .opacity(palette.isDark ? 0.22 : 0.4)
                     footer
                 }
             }
             .frame(maxWidth: 460)
             .padding(.horizontal, 24)
-            .padding(.top, 78)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
         }
     }
 
@@ -271,7 +270,7 @@ public struct AgentLauncherView: View {
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(palette.textMuted.swiftUIColor)
+            .foregroundStyle(palette.textSecondary.swiftUIColor)
             .padding(.horizontal, 10)
             .padding(.top, 5)
             .padding(.bottom, 1)
@@ -287,19 +286,13 @@ public struct AgentLauncherView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13))
-                    .frame(width: 28, height: 28)
-                Image(systemName: "sparkles")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-            }
+            OverlayIconTile(systemName: "sparkles", palette: palette)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(L10n.s("在 \(model.host.effectiveLabel) 新开窗口", "New Window on \(model.host.effectiveLabel)"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
+                    .lineLimit(1)
                 HStack(spacing: 5) {
                     Text("\(model.sessionName) · \(AgentTemplatePlace.abbreviated(model.cwd))")
                         .font(.system(size: 10.5, design: .monospaced))
@@ -307,15 +300,7 @@ public struct AgentLauncherView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if !model.isAxon {
-                        Text("tmux")
-                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.05))
-                            )
+                        OverlayBadge("tmux", palette: palette)
                     }
                 }
             }
@@ -337,6 +322,7 @@ public struct AgentLauncherView: View {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                .fixedSize()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
                 .background(
@@ -372,23 +358,16 @@ public struct AgentLauncherView: View {
         } label: {
             HStack(spacing: 10) {
                 if index < 9 {
-                    Text(model.templates == .loading ? "·" : "\(index + 1)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(isSelected ? palette.borderFocusSidebar.swiftUIColor : palette.textMuted.swiftUIColor)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.06))
-                        )
+                    OverlayKeycap(model.templates == .loading ? "·" : "\(index + 1)", palette: palette)
                 }
 
                 ProviderIconView(kind: AgentLauncherModel.iconKind(for: command), palette: palette)
-                    .frame(width: 16, height: 16)
 
                 Text(name)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary.swiftUIColor)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .layoutPriority(1)
 
                 Text(command.isEmpty ? L10n.s("默认 shell", "default shell") : command)
@@ -398,9 +377,10 @@ public struct AgentLauncherView: View {
                     .padding(.vertical, 1.5)
                     .background(
                         RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.055))
+                            .fill(palette.veil(dark: 0.09, light: 0.055))
                     )
                     .lineLimit(1)
+                    .frame(minWidth: 60, alignment: .leading)
 
                 Spacer(minLength: 4)
 
@@ -408,15 +388,8 @@ public struct AgentLauncherView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.26 : 0.14)
-                            : Color.clear
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlayRow(isSelected: isSelected, palette: palette)
+            .opacity(isEnabled ? 1 : 0.5)
         }
         .buttonStyle(.plain)
         .disabled(model.isSubmitting || !isEnabled)
@@ -446,13 +419,13 @@ public struct AgentLauncherView: View {
             } else if !isEnabled, model.isOnline {
                 Text(L10n.s("先选一个窗口", "Choose a window first"))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
             }
         case let .preset(preset):
             if !preset.cwd.isEmpty {
                 Text(preset.cwd)
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
                     .truncationMode(.head)
             }
@@ -460,33 +433,13 @@ public struct AgentLauncherView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            hint("1–9", L10n.s("启动", "Start"))
-            if model.canEditTemplates {
-                hint("n", L10n.s("新建", "New"))
-                hint("e", L10n.s("编辑", "Edit"))
-                hint("d", L10n.s("删除", "Delete"))
-            } else {
-                hint("j/k", L10n.s("选择", "Select"))
-                hint("↵", L10n.s("启动", "Start"))
-            }
-            hint("Esc", L10n.s("取消", "Cancel"))
-            Spacer()
-            if model.isSubmitting {
-                ProgressView()
-                    .controlSize(.mini)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-    }
-
-    private func hint(_ key: String, _ text: String) -> some View {
-        HStack(spacing: 4) {
-            OverlayKeycap(key, palette: palette)
-            Text(text)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-        }
+        OverlayFooter(hints: [
+            .init("↵", L10n.s("启动", "Start")),
+            .init("1–9", L10n.s("直接启动", "Start Directly")),
+        ] + (model.canEditTemplates ? [
+            .init("n", L10n.s("新建", "New")),
+            .init("e", L10n.s("编辑", "Edit")),
+            .init("d", L10n.s("删除", "Delete")),
+        ] : [.init("j/k", L10n.s("选择", "Select"))]), palette: palette)
     }
 }

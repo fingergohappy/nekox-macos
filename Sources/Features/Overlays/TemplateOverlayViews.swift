@@ -159,8 +159,7 @@ public struct TemplateStartView: View {
 
     public var body: some View {
         TemplateCard(palette: palette, width: 440, onDismiss: onDismiss) {
-            ProviderIconView(kind: AgentLauncherModel.iconKind(for: model.template.command), palette: palette)
-                .frame(width: 16, height: 16)
+            ProviderIconView(kind: AgentLauncherModel.iconKind(for: model.template.command), palette: palette, compact: true)
         } title: {
             TemplateCardTitle(title: model.template.name, subtitle: model.placeLabel, palette: palette)
         } content: {
@@ -192,7 +191,6 @@ public struct TemplateStartView: View {
             }
             TemplateError(message: model.errorMessage, palette: palette)
             TemplateButtons(
-                hint: L10n.s("Esc 返回 · ↵ 启动", "Esc Back · ↵ Start"),
                 cancel: L10n.s("返回", "Back"),
                 confirm: L10n.s("启动", "Start"),
                 isSubmitting: model.isSubmitting,
@@ -241,7 +239,7 @@ public struct TemplateFormView: View {
             let host = model.launcher.host.effectiveLabel
             TemplateCardTitle(
                 title: model.original == nil ? L10n.s("新建模板", "New Template") : L10n.s("编辑模板", "Edit Template"),
-                subtitle: L10n.s("保存在 \(host)，只在 \(host) 上显示", "Saved on \(host), only shown there"),
+                subtitle: host,
                 palette: palette
             )
         } content: {
@@ -260,18 +258,20 @@ public struct TemplateFormView: View {
             TemplateRow(label: L10n.s("位置", "Place"), palette: palette) {
                 VStack(alignment: .leading, spacing: 5) {
                     placePicker
-                    Text(placeHint)
-                        .font(.system(size: 10.5, design: model.placeOption == .follow ? .default : .monospaced))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    if let place = model.placeOption.place {
+                        Text(place.label)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary.swiftUIColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
             }
             TemplateError(message: model.errorMessage, palette: palette)
             TemplateButtons(
                 hint: model.field == .place
-                    ? L10n.s("←/→ 选择 · Esc 取消 · ↵ 保存", "←/→ Choose · Esc Cancel · ↵ Save")
-                    : L10n.s("Tab 下一项 · Esc 取消 · ↵ 保存", "Tab Next · Esc Cancel · ↵ Save"),
+                    ? ("←→", L10n.s("选择", "Choose"))
+                    : ("Tab", L10n.s("下一项", "Next")),
                 cancel: L10n.s("取消", "Cancel"),
                 confirm: L10n.s("保存", "Save"),
                 isSubmitting: model.isSubmitting,
@@ -312,7 +312,7 @@ public struct TemplateFormView: View {
         let params = TemplateText.params(in: model.prompt)
         HStack(spacing: 4) {
             if params.isEmpty {
-                Text(L10n.s("写 {pr} 这样的花括号，启动时会先问；不写就直接启动", "Braces such as {pr} are asked for at the start"))
+                Text(L10n.s("花括号里的内容启动时会问，例如 {pr}", "Asks for what is in braces, such as {pr}"))
             } else {
                 Text(L10n.s("启动时会先问", "Asks for"))
                 ForEach(params, id: \.self) { name in
@@ -328,50 +328,14 @@ public struct TemplateFormView: View {
         .lineLimit(1)
     }
 
-    private var placeHint: String {
-        if let place = model.placeOption.place { return place.label }
-        return model.launcher.here == nil
-            ? L10n.s("想固定位置，先把光标移到那个窗口再打开这里", "To fix the place, open this with the cursor on a window")
-            : L10n.s("开在光标所在窗口的 session 和目录", "Opens in the session and directory of the cursor")
-    }
-
     private var placePicker: some View {
-        HStack(spacing: 4) {
-            ForEach(Array(model.placeOptions.enumerated()), id: \.offset) { index, option in
-                let isActive = model.placeIndex == index
-                Button {
-                    model.placeIndex = index
-                    model.field = .place
-                    onFieldChange()
-                } label: {
-                    Text(option.title)
-                        .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                        .foregroundStyle(
-                            isActive ? palette.borderFocusSidebar.swiftUIColor : palette.textSecondary.swiftUIColor
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                .fill(isActive ? Color.white.opacity(palette.isDark ? 0.14 : 0.95) : .clear)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
+        OverlayChoice(
+            titles: model.placeOptions.map(\.title), selected: model.placeIndex, isFocused: model.field == .place, palette: palette
+        ) { index in
+            model.placeIndex = index
+            model.field = .place
+            onFieldChange()
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .strokeBorder(
-                    palette.borderFocusSidebar.swiftUIColor.opacity(model.field == .place ? 0.5 : 0),
-                    lineWidth: 1
-                )
-        )
     }
 }
 
@@ -387,7 +351,7 @@ private struct TemplateCard<Icon: View, Title: View, Content: View>: View {
 
     var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 16) {
+            OverlayGlassCard(palette: palette) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 10) {
                         icon()
@@ -401,8 +365,7 @@ private struct TemplateCard<Icon: View, Title: View, Content: View>: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
-                    Divider()
-                        .opacity(palette.isDark ? 0.25 : 0.45)
+                    OverlayDivider(palette: palette)
                     VStack(alignment: .leading, spacing: 12) { content() }
                         .padding(.horizontal, 18)
                         .padding(.vertical, 16)
@@ -410,7 +373,8 @@ private struct TemplateCard<Icon: View, Title: View, Content: View>: View {
             }
             .frame(maxWidth: width)
             .padding(.horizontal, 24)
-            .padding(.top, 78)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
         }
     }
 }
@@ -478,18 +442,7 @@ private struct TemplateField: View {
         )
         .padding(.horizontal, 11)
         .padding(.vertical, 7.5)
-        .background(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .fill(
-                    isFocused && !palette.isDark
-                        ? Color.white
-                        : Color.primary.opacity(palette.isDark ? 0.09 : 0.05)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(isFocused ? 0.5 : 0), lineWidth: 1)
-        )
+        .overlayField(isFocused: isFocused, palette: palette)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
     }
@@ -504,7 +457,7 @@ private struct TemplateChip: ViewModifier {
             .padding(.vertical, 1.5)
             .background(
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.055))
+                    .fill(palette.veil(dark: 0.09, light: 0.055))
             )
     }
 }
@@ -524,7 +477,7 @@ private struct TemplateError: View {
 }
 
 private struct TemplateButtons: View {
-    let hint: String
+    var hint: (key: String, label: String)?
     let cancel: String
     let confirm: String
     let isSubmitting: Bool
@@ -533,38 +486,12 @@ private struct TemplateButtons: View {
     let onConfirm: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(hint)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+        HStack(spacing: 9) {
+            if let hint { OverlayHint(hint.key, hint.label, palette: palette) }
             Spacer(minLength: 0)
-            Button(action: onCancel) {
-                Text(cancel)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.textPrimary.swiftUIColor)
-                    .padding(.horizontal, 14)
-                    .frame(height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.065))
-                    )
-            }
-            Button(action: onConfirm) {
-                HStack(spacing: 5) {
-                    if isSubmitting { ProgressView().controlSize(.mini) }
-                    Text(confirm)
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
-                .foregroundStyle(palette.borderFocusSidebar.relativeLuminance > 0.30 ? Color.black : Color.white)
-                .padding(.horizontal, 14)
-                .frame(height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(palette.borderFocusSidebar.swiftUIColor)
-                )
-            }
+            OverlayButton(title: cancel, key: "Esc", palette: palette, action: onCancel)
+            OverlayButton(title: confirm, key: "↵", isPrimary: true, isBusy: isSubmitting, palette: palette, action: onConfirm)
         }
-        .buttonStyle(.plain)
         .disabled(isSubmitting)
     }
 }

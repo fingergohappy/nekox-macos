@@ -84,8 +84,9 @@ struct WorkerStepsOverlay: View {
             OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     header
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
                     list
+                    OverlayFooter(hints: [.init("j/k", L10n.s("滚动", "Scroll"))], palette: palette)
                 }
             }
             .frame(maxWidth: 860, maxHeight: 620)
@@ -96,20 +97,18 @@ struct WorkerStepsOverlay: View {
     private var header: some View {
         HStack(spacing: 9) {
             ProviderIconView(kind: SidebarIconKind.resolve(for: model.item), palette: palette)
-                .frame(width: 16, height: 16)
             Text(model.item.displayName)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
             Text("\(model.item.pane.hostLabel) · \(model.item.dirName)")
                 .font(.system(size: 11.5))
-                .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.75))
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
             Spacer()
             AgentStatusGlyph(state: model.item.state, palette: palette, size: 13)
-            OverlayKeycap("Esc", palette: palette)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 11)
     }
 
@@ -133,10 +132,10 @@ struct WorkerStepsOverlay: View {
                     }
                     if let error = model.errorMessage {
                         message(error)
-                    } else if model.steps.isEmpty, !model.isLoading {
-                        Text(L10n.s("还没有步骤", "No steps yet"))
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
+                    } else if model.steps.isEmpty {
+                        OverlayEmptyText(
+                            model.isLoading ? L10n.s("正在读取…", "Loading…") : L10n.s("还没有步骤", "No Steps Yet"), palette: palette
+                        )
                     }
                 }
                 .padding(16)

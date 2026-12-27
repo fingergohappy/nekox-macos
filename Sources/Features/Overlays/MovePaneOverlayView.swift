@@ -128,18 +128,18 @@ public struct MovePaneOverlayView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     inputBar
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
                     resultsList
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
                     footerBar
                 }
             }
             .frame(maxWidth: 480)
             .padding(.horizontal, 24)
-            .padding(.top, 52)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
         }
     }
 
@@ -170,11 +170,7 @@ public struct MovePaneOverlayView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
                 if model.results.isEmpty {
-                    Text(L10n.s("没有匹配的窗口", "No matching windows"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+                    OverlayEmptyText(L10n.s("没有匹配项", "No Matches"), palette: palette)
                 } else {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(model.results.enumerated()), id: \.element.id) { index, destination in
@@ -205,21 +201,19 @@ public struct MovePaneOverlayView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
+                .truncationMode(.middle)
                 .layoutPriority(1)
             Text(destination.detail)
                 .font(.system(size: 10.5))
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .frame(minWidth: destination.detail.isEmpty ? 0 : 48, alignment: .leading)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? palette.bgSelected.swiftUIColor : Color.clear)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlayRow(isSelected: isSelected, palette: palette)
         .onTapGesture {
             model.selectedIndex = index
             onConfirm(destination)
@@ -227,23 +221,9 @@ public struct MovePaneOverlayView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 10) {
-            hint("↵", L10n.s("移动", "Move"))
-            hint("↑↓", L10n.s("选择", "Select"))
-            Spacer(minLength: 8)
-            hint("Esc", L10n.s("关闭", "Close"))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
-    }
-
-    private func hint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
-            OverlayKeycap(key, palette: palette)
-            Text(label)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-        }
+        OverlayFooter(hints: [
+            .init("↵", L10n.s("移动", "Move")),
+            .init("↑↓", L10n.s("选择", "Select")),
+        ], palette: palette)
     }
 }

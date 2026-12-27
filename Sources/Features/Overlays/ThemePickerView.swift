@@ -223,6 +223,8 @@ public struct ThemePickerView: View {
     public let onApply: () -> Void
     public let onCancel: () -> Void
 
+    @State private var gridWidth: CGFloat = 740
+
     private let gridColumns = [
         GridItem(.flexible(), spacing: 10),
         GridItem(.flexible(), spacing: 10),
@@ -248,14 +250,14 @@ public struct ThemePickerView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onCancel) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     headerBar
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
 
                     if model.isSearching {
                         searchBar
-                        Divider().overlay(palette.borderSubtle.swiftUIColor)
+                        OverlayDivider(palette: palette)
                         communityList
                     } else {
                         presetGrid
@@ -270,51 +272,44 @@ public struct ThemePickerView: View {
                             .padding(.bottom, 8)
                     }
 
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
                     footerBar
                 }
             }
             .frame(maxWidth: 740)
-            .padding(.horizontal, 24)
+            .padding(24)
         }
     }
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            OverlayKeycap("T", palette: palette)
+            OverlayIconTile(systemName: "paintpalette", palette: palette)
 
-            Text("切换配色主题")
-                .font(.system(size: 14, weight: .bold))
+            Text(L10n.s("切换主题", "Change Theme"))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
-            Text("（含 \(model.presets.count) 个精选预设 + GhosttyTheme \(model.communityThemes.count) 套扩展）")
-                .font(.system(size: 11.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 8)
-
-            Text("实时预览")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.10))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderFocusSidebar.swiftUIColor.opacity(0.35), lineWidth: 1)
-                )
-                .fixedSize()
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
     }
 
+    /// Scrolls only where the window is too low for all of them.
     private var presetGrid: some View {
+        ViewThatFits(in: .vertical) {
+            presetCards
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) { presetCards }
+                    .onChange(of: model.selectedPresetIndex, initial: true) {
+                        if model.presets.indices.contains(model.selectedPresetIndex) {
+                            proxy.scrollTo(model.presets[model.selectedPresetIndex].id)
+                        }
+                    }
+            }
+        }
+    }
+
+    private var presetCards: some View {
         LazyVGrid(columns: gridColumns, spacing: 10) {
             ForEach(Array(model.presets.enumerated()), id: \.element.id) { index, preset in
                 let isSelected = index == model.selectedPresetIndex
@@ -334,6 +329,7 @@ public struct ThemePickerView: View {
             }
         }
         .padding(14)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
     }
 
     private func presetCard(
@@ -342,8 +338,9 @@ public struct ThemePickerView: View {
         isOriginal: Bool,
         onTap: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+        let isNarrow = gridWidth < 560
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: isNarrow ? 7 : 3) {
                 HStack(spacing: 5) {
                     if isSelected || isOriginal {
                         Image(systemName: "checkmark")
@@ -360,19 +357,23 @@ public struct ThemePickerView: View {
                         .lineLimit(1)
                 }
 
-                Text(isSelected ? "当前预览 · \(preset.subtitle)" : preset.subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(
-                        isSelected
-                            ? palette.borderFocusSidebar.swiftUIColor.opacity(0.92)
-                            : palette.textMuted.swiftUIColor
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if isNarrow {
+                    swatchStrip(preset.swatches)
+                } else {
+                    Text(preset.localizedSubtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(
+                            isSelected
+                                ? palette.borderFocusSidebar.swiftUIColor
+                                : palette.textSecondary.swiftUIColor
+                        )
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            swatchStrip(preset.swatches)
+            if !isNarrow { swatchStrip(preset.swatches) }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -399,35 +400,26 @@ public struct ThemePickerView: View {
 
     private var searchBar: some View {
         HStack(spacing: 9) {
-            Text("/")
-                .font(.system(size: 15, weight: .bold, design: .monospaced))
-                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(palette.textMuted.swiftUIColor)
 
             OverlayTextField(
                 text: Binding(
                     get: { model.searchQuery },
                     set: { model.updateSearchQuery($0) }
                 ),
-                placeholder: "检索全部 \(model.communityThemes.count) 套 GhosttyTheme 社区配色…",
+                placeholder: L10n.s("搜索主题", "Search Themes"),
                 palette: palette,
-                font: .systemFont(ofSize: 13.5, weight: .medium),
+                font: .systemFont(ofSize: 14, weight: .medium),
                 focusTrigger: model.focusTrigger,
                 onTextChange: { model.updateSearchQuery($0) }
             )
-            .frame(height: 20)
+            .frame(height: 22)
 
-            Text("\(model.filteredCommunity.count) / \(model.communityThemes.count)")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(palette.bgElevated.swiftUIColor)
-                )
-                .fixedSize()
+            OverlayBadge("\(model.filteredCommunity.count)", palette: palette)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }
 
@@ -435,13 +427,9 @@ public struct ThemePickerView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
                 if model.filteredCommunity.isEmpty {
-                    Text("没有匹配的 GhosttyTheme 主题")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 48)
+                    OverlayEmptyText(L10n.s("没有匹配项", "No Matches"), palette: palette)
                 } else {
-                    LazyVStack(spacing: 5) {
+                    LazyVStack(spacing: 4) {
                         ForEach(Array(model.filteredCommunity.enumerated()), id: \.element.id) { index, definition in
                             let derived = NekoxThemePalette.fromGhosttyTheme(definition)
                             let isSelected = index == model.selectedCommunityIndex
@@ -462,10 +450,10 @@ public struct ThemePickerView: View {
                             .id(index)
                         }
                     }
-                    .padding(12)
+                    .padding(10)
                 }
             }
-            .frame(height: 360)
+            .frame(minHeight: 120, maxHeight: 360)
             .onChange(of: model.selectedCommunityIndex) {
                 guard model.selectedCommunityIndex >= 0,
                       model.selectedCommunityIndex < model.filteredCommunity.count
@@ -504,16 +492,7 @@ public struct ThemePickerView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            Text(definition.isDark ? "深" : "浅")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(palette.bgElevated.swiftUIColor)
-                )
-                .fixedSize()
+            OverlayBadge(definition.isDark ? L10n.s("深色", "Dark") : L10n.s("浅色", "Light"), palette: palette)
 
             Spacer(minLength: 8)
 
@@ -521,20 +500,7 @@ public struct ThemePickerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? palette.bgSelected.swiftUIColor : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : Color.clear,
-                    lineWidth: 1.2
-                )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlayRow(isSelected: isSelected, palette: palette)
         .onTapGesture(perform: onTap)
     }
 
@@ -546,12 +512,7 @@ public struct ThemePickerView: View {
                     .frame(width: 13, height: 13)
                     .overlay(
                         RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                            .strokeBorder(
-                                palette.isDark
-                                    ? Color.white.opacity(0.18)
-                                    : Color.black.opacity(0.14),
-                                lineWidth: 0.75
-                            )
+                            .strokeBorder(palette.veil(0.18), lineWidth: 0.75)
                     )
             }
         }
@@ -559,64 +520,14 @@ public struct ThemePickerView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 12) {
-            if model.isSearching {
-                HStack(spacing: 4) {
-                    OverlayKeycap("↑/↓", palette: palette)
-                    Text("实时预览")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                }
-                HStack(spacing: 4) {
-                    OverlayKeycap("↵", palette: palette)
-                    Text("写入 config.toml")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                }
-                Button(action: onToggleSearch) {
-                    HStack(spacing: 4) {
-                        OverlayKeycap("Tab", palette: palette)
-                        Text("返回 \(model.presets.count) 预设")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    }
-                }
-                .buttonStyle(.plain)
-            } else {
-                HStack(spacing: 4) {
-                    OverlayKeycap("h/j/k/l", palette: palette)
-                    Text("实时预览")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                }
-                HStack(spacing: 4) {
-                    OverlayKeycap("↵", palette: palette)
-                    Text("写入 config.toml")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                }
-                Button(action: onToggleSearch) {
-                    HStack(spacing: 4) {
-                        OverlayKeycap("/", palette: palette)
-                        Text("搜 \(model.communityThemes.count) 套 GhosttyTheme")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 4) {
-                OverlayKeycap("Esc", palette: palette)
-                Text("取消还原")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+        OverlayFooter(hints: model.isSearching ? [
+            .init("↵", L10n.s("应用", "Apply")),
+            .init("↑↓", L10n.s("预览", "Preview")),
+            .init("Tab", L10n.s("返回精选", "Back to Presets"), action: onToggleSearch),
+        ] : [
+            .init("↵", L10n.s("应用", "Apply")),
+            .init("h/j/k/l", L10n.s("预览", "Preview")),
+            .init("/", L10n.s("搜索更多主题", "Search More Themes"), action: onToggleSearch),
+        ], palette: palette)
     }
 }

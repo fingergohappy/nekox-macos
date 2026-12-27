@@ -97,20 +97,20 @@ public struct PullPaneOverlayView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     headerBar
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
                     inputBar
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
                     resultsList
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
                     footerBar
                 }
             }
             .frame(maxWidth: 560)
             .padding(.horizontal, 24)
-            .padding(.top, 52)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
         }
     }
 
@@ -120,9 +120,10 @@ public struct PullPaneOverlayView: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
 
-            Text(L10n.s("拉入 Pane 到当前窗口", "Pull Pane into Current Window"))
-                .font(.system(size: 12.5, weight: .bold))
+            Text(L10n.s("拉入当前窗口", "Pull into This Window"))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
+                .lineLimit(1)
 
             Spacer(minLength: 8)
 
@@ -144,7 +145,8 @@ public struct PullPaneOverlayView: View {
         } label: {
             Text(directionLabel(pos))
                 .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
-                .foregroundStyle(isActive ? Color.white : palette.textSecondary.swiftUIColor)
+                .foregroundStyle((isActive ? palette.textOnAccent : palette.textSecondary).swiftUIColor)
+                .fixedSize()
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3.5)
                 .background(
@@ -183,16 +185,7 @@ public struct PullPaneOverlayView: View {
             )
             .frame(height: 22)
 
-            Text("\(model.results.count)")
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(palette.bgElevated.swiftUIColor)
-                )
-                .fixedSize()
+            OverlayBadge("\(model.results.count)", palette: palette)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -202,11 +195,10 @@ public struct PullPaneOverlayView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
                 if model.results.isEmpty {
-                    Text(L10n.s("没有可拉入的 Pane", "No panes available to pull"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+                    OverlayEmptyText(
+                        model.query.isEmpty ? L10n.s("没有可拉入的 Pane", "No Panes to Pull") : L10n.s("没有匹配项", "No Matches"),
+                        palette: palette
+                    )
                 } else {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(model.results.enumerated()), id: \.element.id) { index, result in
@@ -233,6 +225,7 @@ public struct PullPaneOverlayView: View {
         let isSelected = index == model.selectedIndex
         let title = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         let host = item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel
+        let window = item.pane.windowName == title ? "" : item.pane.windowName
 
         return HStack(spacing: 9) {
             AgentStatusGlyph(state: item.state, palette: palette, size: 12)
@@ -262,7 +255,7 @@ public struct PullPaneOverlayView: View {
                     }
                 }
 
-                Text("\(host) / \(item.pane.session)\(item.pane.windowName.isEmpty ? "" : " · \(item.pane.windowName)")")
+                Text("\(host) / \(item.pane.session)\(window.isEmpty ? "" : " · \(window)")")
                     .font(.system(size: 10.5))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
@@ -273,26 +266,13 @@ public struct PullPaneOverlayView: View {
             if !item.isAxonBacked {
                 Text(item.pane.paneID)
                     .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .fixedSize()
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? palette.bgSelected.swiftUIColor : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.42)
-                        : Color.clear,
-                    lineWidth: 1
-                )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlayRow(isSelected: isSelected, palette: palette)
         .onTapGesture {
             model.selectedIndex = index
             onConfirm(item, model.position)
@@ -312,35 +292,10 @@ public struct PullPaneOverlayView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                OverlayKeycap("↵", palette: palette)
-                Text(L10n.s("拉入", "Pull"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            HStack(spacing: 4) {
-                OverlayKeycap("Tab", palette: palette)
-                Text(L10n.s("切方向", "Direction"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            HStack(spacing: 4) {
-                OverlayKeycap("⌘←/→/↑/↓", palette: palette)
-                Text(L10n.s("一步落地", "Dock Now"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            Spacer(minLength: 8)
-            HStack(spacing: 4) {
-                OverlayKeycap("Esc", palette: palette)
-                Text(L10n.s("关闭", "Close"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+        OverlayFooter(hints: [
+            .init("↵", L10n.s("拉入", "Pull")),
+            .init("Tab", L10n.s("切换方向", "Direction")),
+            .init("⌘←→↑↓", L10n.s("拉到这一边", "Pull to That Side")),
+        ], palette: palette)
     }
 }

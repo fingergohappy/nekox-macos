@@ -292,64 +292,53 @@ public struct SearchPaletteView: View {
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     inputBar
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    OverlayDivider(palette: palette)
                     resultsList
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
                     footerBar
                 }
             }
             .frame(maxWidth: 540)
             .padding(.horizontal, 24)
-            .padding(.top, 52)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
         }
     }
 
     private var inputBar: some View {
         HStack(spacing: 9) {
-            Text("/")
-                .font(.system(size: 16, weight: .bold, design: .monospaced))
-                .foregroundStyle(palette.stateWaiting.swiftUIColor)
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(palette.textMuted.swiftUIColor)
 
             OverlayTextField(
                 text: Binding(
                     get: { model.query },
                     set: { model.updateQuery($0) }
                 ),
-                placeholder: model.showBareShells ? "搜索 Agent / 普通终端 / 主机 / session…" : "搜索 Agent / 主机 / session…",
+                placeholder: model.showBareShells
+                    ? L10n.s("跳转到 Agent、终端或主机", "Jump to an Agent, Terminal or Host")
+                    : L10n.s("跳转到 Agent 或主机", "Jump to an Agent or Host"),
                 palette: palette,
-                font: .systemFont(ofSize: 14.5, weight: .medium),
+                font: .systemFont(ofSize: 14, weight: .medium),
                 focusTrigger: model.focusTrigger,
                 onTextChange: { model.updateQuery($0) }
             )
             .frame(height: 22)
 
-            Text("\(model.showBareShells ? "AGENT + 终端" : "仅 AGENT") · \(model.results.count) 匹配")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(palette.bgElevated.swiftUIColor)
-                )
-                .fixedSize()
+            OverlayBadge("\(model.results.count)", palette: palette)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
     }
 
     private var resultsList: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
                 if model.results.isEmpty {
-                    Text("没有匹配项")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+                    OverlayEmptyText(L10n.s("没有匹配项", "No Matches"), palette: palette)
                 } else {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(model.results.enumerated()), id: \.element.id) { index, result in
@@ -401,7 +390,7 @@ public struct SearchPaletteView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(
                         item.state == .waiting && !projected.isHidden
-                            ? palette.stateWaiting.swiftUIColor
+                            ? palette.stateDanger.swiftUIColor
                             : palette.textSecondary.swiftUIColor
                     )
                     .lineLimit(1)
@@ -415,26 +404,13 @@ public struct SearchPaletteView: View {
             } else {
                 Text("\(item.pane.windowIndex).\(item.pane.paneIndex) \(item.pane.paneID)")
                     .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .fixedSize()
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? palette.bgSelected.swiftUIColor : Color.clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? palette.borderFocusSidebar.swiftUIColor.opacity(0.42)
-                        : Color.clear,
-                    lineWidth: 1
-                )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlayRow(isSelected: isSelected, palette: palette)
         .onTapGesture {
             model.selectedIndex = index
             onSelectItem(item)
@@ -461,7 +437,7 @@ public struct SearchPaletteView: View {
             return "\(prefix) · \(cleanSummary)"
         }
         if isHidden {
-            return "\(prefix) · \(item.provider.isAgent ? item.provider.rawValue : "普通终端") (H 偷看)"
+            return "\(prefix) · \(item.provider.isAgent ? item.provider.rawValue : L10n.s("普通终端", "Shell"))"
         }
         if !item.pane.fgCommand.isEmpty {
             return "\(prefix) · \(item.pane.fgCommand)"
@@ -470,57 +446,12 @@ public struct SearchPaletteView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                OverlayKeycap("↑/↓", palette: palette)
-                Text("选择")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            HStack(spacing: 4) {
-                OverlayKeycap("↵", palette: palette)
-                Text("打开独立 Tab")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            HStack(spacing: 4) {
-                OverlayKeycap("Tab", palette: palette)
-                Text("下一待办")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-            if let onOpenGlobalSearch {
-                Button(action: onOpenGlobalSearch) {
-                    HStack(spacing: 4) {
-                        OverlayKeycap("⇧⌘F", palette: palette, tint: palette.borderFocusSidebar.swiftUIColor)
-                        Text("全局搜索")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            if let onOpenSessionHistory {
-                Button(action: onOpenSessionHistory) {
-                    HStack(spacing: 4) {
-                        OverlayKeycap("⇧⌘H", palette: palette, tint: palette.borderFocusSidebar.swiftUIColor)
-                        Text("历史续聊")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer(minLength: 8)
-            HStack(spacing: 4) {
-                OverlayKeycap("Esc", palette: palette)
-                Text("关闭")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+        OverlayFooter(hints: [
+            .init("↵", L10n.s("打开", "Open")),
+            .init("Tab", L10n.s("下一个待办", "Next To Do")),
+            onOpenGlobalSearch.map { .init("⇧⌘F", L10n.s("全局搜索", "Global Search"), action: $0) },
+            onOpenSessionHistory.map { .init("⇧⌘H", L10n.s("历史会话", "History"), action: $0) },
+            .init("↑↓", L10n.s("选择", "Select")),
+        ].compactMap { $0 }, palette: palette)
     }
 }

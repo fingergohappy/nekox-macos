@@ -394,12 +394,12 @@ public struct DispatchGraphOverlayView: View {
     public var body: some View {
         let snap = model.snapshot
         OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
-                    header(nodeCount: snap.nodes.count, edgeCount: snap.edges.count)
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    header(nodeCount: snap.nodes.count)
+                    OverlayDivider(palette: palette)
                     legendBar
-                    Divider().overlay(palette.borderSubtle.swiftUIColor.opacity(0.6))
+                    OverlayDivider(palette: palette)
 
                     if snap.nodes.isEmpty {
                         emptyState
@@ -409,7 +409,6 @@ public struct DispatchGraphOverlayView: View {
                         graphCanvas(snapshot: snap)
                     }
 
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
                     footer
                 }
             }
@@ -418,33 +417,26 @@ public struct DispatchGraphOverlayView: View {
         }
     }
 
-    private func header(nodeCount: Int, edgeCount: Int) -> some View {
+    private func header(nodeCount: Int) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
+            OverlayIconTile(systemName: "point.3.connected.trianglepath.dotted", palette: palette)
+
+            Text(L10n.s("派单关系", "Dispatch Graph"))
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-
-            Text(L10n.s("Agent 派单关系画板", "Agent Dispatch Graph"))
-                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
+                .lineLimit(1)
 
-            Text("\(nodeCount) · \(edgeCount)")
-                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.06))
-                )
+            if nodeCount > 0 {
+                OverlayBadge("\(nodeCount)", palette: palette)
+            }
 
             Spacer()
 
             if model.rootFocusKey != nil {
                 togglePill(
                     label: model.scopeToFocus
-                        ? L10n.s("当前相关", "Focused")
-                        : L10n.s("全局图谱", "All"),
+                        ? L10n.s("当前相关", "Related")
+                        : L10n.s("所有 Agent", "All Agents"),
                     active: model.scopeToFocus
                 ) {
                     model.scopeToFocus.toggle()
@@ -455,7 +447,7 @@ public struct DispatchGraphOverlayView: View {
             togglePill(
                 label: model.onlyActive
                     ? L10n.s("仅进行中", "Active Only")
-                    : L10n.s("全部记录", "All Edges"),
+                    : L10n.s("全部记录", "All Records"),
                 active: model.onlyActive
             ) {
                 model.onlyActive.toggle()
@@ -469,24 +461,21 @@ public struct DispatchGraphOverlayView: View {
                     .frame(width: 24, height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.05))
+                            .fill(palette.veil(dark: 0.09, light: 0.05))
                     )
             }
             .buttonStyle(.plain)
             .help(L10n.s("刷新派单关系 (r)", "Refresh Dispatches (r)"))
-
-            Button(action: onDismiss) {
-                OverlayKeycap("Esc", palette: palette)
-            }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 11)
     }
 
     private func togglePill(label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
+                .lineLimit(1)
+                .fixedSize()
                 .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                 .foregroundStyle(
                     active
@@ -500,7 +489,7 @@ public struct DispatchGraphOverlayView: View {
                         .fill(
                             active
                                 ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13)
-                                : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                                : palette.veil(dark: 0.08, light: 0.05)
                         )
                 )
         }
@@ -529,23 +518,24 @@ public struct DispatchGraphOverlayView: View {
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
             }
             Spacer()
-            statusLegendDot(color: palette.stateDanger.swiftUIColor, label: L10n.s("待确认", "Confirm"))
-            statusLegendDot(color: palette.stateRunning.swiftUIColor, label: L10n.s("运行", "Working"))
-            statusLegendDot(color: palette.stateDone.swiftUIColor, label: L10n.s("未读", "Unread"))
+            statusLegendDot(.waiting)
+            statusLegendDot(.running)
+            statusLegendDot(.done)
             if model.isLoading {
                 ProgressView()
                     .controlSize(.mini)
             }
         }
-        .padding(.horizontal, 16)
+        .lineLimit(1)
+        .padding(.horizontal, 14)
         .padding(.vertical, 7)
     }
 
-    private func statusLegendDot(color: Color, label: String) -> some View {
+    private func statusLegendDot(_ state: AgentState) -> some View {
         HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(label)
-                .font(.system(size: 10))
+            Circle().fill(palette.color(of: state).swiftUIColor).frame(width: 6, height: 6)
+            Text(state.title)
+                .font(.system(size: 10.5))
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
         }
     }
@@ -669,14 +659,9 @@ public struct DispatchGraphOverlayView: View {
         return HStack(spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(palette.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.82))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(palette.isDark ? 0.12 : 0.06), lineWidth: 0.5)
-                    )
+                    .fill(palette.veil(dark: 0.08, light: 0.05))
                 if let item = node.item {
-                    ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette)
-                        .frame(width: 15, height: 15)
+                    ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette, compact: true)
                 } else {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.system(size: 11, weight: .medium))
@@ -689,7 +674,7 @@ public struct DispatchGraphOverlayView: View {
                 HStack(spacing: 4) {
                     Text(node.displayName)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(node.isLive ? palette.textPrimary.swiftUIColor : palette.textMuted.swiftUIColor)
+                        .foregroundStyle((node.isLive ? palette.textPrimary : palette.textSecondary).swiftUIColor)
                         .lineLimit(1)
                     if node.isSpawnedChild {
                         Text(L10n.s("子", "child"))
@@ -715,8 +700,8 @@ public struct DispatchGraphOverlayView: View {
                         .lineLimit(1)
                     if !node.isLive {
                         Text(L10n.s("已关闭", "closed"))
-                            .font(.system(size: 9))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.textSecondary.swiftUIColor)
                     }
                 }
 
@@ -726,7 +711,7 @@ public struct DispatchGraphOverlayView: View {
                         .foregroundStyle(
                             node.state == .waiting
                                 ? palette.stateDanger.swiftUIColor
-                                : palette.textMuted.swiftUIColor
+                                : palette.textSecondary.swiftUIColor
                         )
                         .lineLimit(1)
                 }
@@ -743,7 +728,7 @@ public struct DispatchGraphOverlayView: View {
                         .frame(width: 22, height: 22)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.05))
+                                .fill(palette.veil(dark: 0.08, light: 0.05))
                         )
                 }
                 .buttonStyle(.plain)
@@ -753,11 +738,7 @@ public struct DispatchGraphOverlayView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(
-            shape.fill(
-                palette.isDark
-                    ? Color.white.opacity(isSelected ? 0.14 : 0.075)
-                    : Color.white.opacity(isSelected ? 0.90 : 0.72)
-            )
+            shape.fill((isSelected ? palette.bgSelected : palette.isDark ? palette.bgElevated : palette.bgTerminal).swiftUIColor)
         )
         .overlay(
             shape.strokeBorder(
@@ -784,9 +765,9 @@ public struct DispatchGraphOverlayView: View {
         VStack(spacing: 14) {
             nodeCard(node, isSelected: true)
                 .frame(width: DispatchGraphLayout.nodeWidth, height: DispatchGraphLayout.nodeHeight)
-            Text(L10n.s("该 Agent 暂无派生子 Agent 或派单记录", "No spawned children or dispatch edges for this agent yet"))
-                .font(.system(size: 12))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+            Text(L10n.s("还没有派单", "No Dispatches Yet"))
+                .font(.system(size: 12.5))
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
         }
         .frame(maxWidth: .infinity, minHeight: 240)
         .padding(24)
@@ -797,17 +778,9 @@ public struct DispatchGraphOverlayView: View {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(palette.textMuted.swiftUIColor)
-            Text(L10n.s("暂无 Agent 派单关系", "No Agent Dispatch Edges Yet"))
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
-            Text(L10n.s(
-                "通过 Axon 子 Agent 派生（axon new/run）或跨窗口派单（axon dispatch）发起协作后，关系图会在此实时展示。",
-                "Spawn child agents or send cross-pane dispatches via Axon to see the live graph here."
-            ))
-            .font(.system(size: 11.5))
-            .foregroundStyle(palette.textMuted.swiftUIColor)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 420)
+            Text(L10n.s("还没有派单", "No Dispatches Yet"))
+                .font(.system(size: 12.5))
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
             if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
                 Text(errorMessage)
                     .font(.system(size: 10.5))
@@ -819,25 +792,11 @@ public struct DispatchGraphOverlayView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            hint("h/j/k/l", L10n.s("移动", "Move"))
-            hint("↵", L10n.s("跳转", "Jump"))
-            hint("v", L10n.s("拉入分屏", "Pull Split"))
-            hint("r", L10n.s("刷新", "Refresh"))
-            Spacer()
-            hint("Esc", L10n.s("关闭", "Close"))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
-    }
-
-    private func hint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
-            OverlayKeycap(key, palette: palette)
-            Text(label)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-        }
+        OverlayFooter(hints: [
+            .init("↵", L10n.s("打开", "Open")),
+            .init("h/j/k/l", L10n.s("移动", "Move")),
+            .init("v", L10n.s("拉入当前窗口", "Pull into This Window")),
+            .init("r", L10n.s("刷新", "Refresh")),
+        ], palette: palette)
     }
 }

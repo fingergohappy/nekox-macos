@@ -108,7 +108,7 @@ struct DocumentPickerView: View {
 
     var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     HStack(spacing: 9) {
                         Image(systemName: "doc.text.magnifyingglass")
@@ -124,35 +124,40 @@ struct DocumentPickerView: View {
                         if model.isLoading { ProgressView().controlSize(.small) }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
+                    .padding(.vertical, 10)
+                    OverlayDivider(palette: palette)
                     list
+                    OverlayFooter(hints: [
+                        .init("↵", L10n.s("打开", "Open")),
+                        .init("↑↓", L10n.s("选择", "Select")),
+                    ], palette: palette)
                 }
             }
             .frame(maxWidth: 560)
             .padding(.horizontal, 24)
-            .padding(.top, 52)
+            .padding(.top, OverlayMetrics.top)
+            .padding(.bottom, OverlayMetrics.bottom)
         }
     }
 
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                if model.results.isEmpty, !model.isLoading {
-                    Text(model.problem?.message ?? L10n.s("没有 Markdown 文档", "No Markdown documents"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
+                if model.results.isEmpty {
+                    OverlayEmptyText(
+                        model.isLoading ? L10n.s("正在读取…", "Loading…")
+                            : model.problem?.message ?? L10n.s("没有 Markdown 文档", "No Markdown Documents"),
+                        palette: palette
+                    )
                 }
-                LazyVStack(spacing: 2) {
+                LazyVStack(spacing: 4) {
                     ForEach(Array(model.results.enumerated()), id: \.element.id) { index, entry in
                         row(entry, isSelected: index == model.selectedIndex)
                             .id(entry.id)
                             .onTapGesture { onOpen(entry) }
                     }
                 }
-                .padding(8)
+                .padding(model.results.isEmpty ? 0 : 10)
             }
             .frame(maxHeight: 380)
             .fixedSize(horizontal: false, vertical: model.results.count < 8)
@@ -174,21 +179,20 @@ struct DocumentPickerView: View {
                 .layoutPriority(1)
             Text(entry.folder)
                 .font(.system(size: 11))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.head)
+                .frame(minWidth: entry.folder.isEmpty ? 0 : 48, alignment: .leading)
             Spacer(minLength: 8)
-            Text(entry.date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+            // `Text(_:format:)` takes the locale of the system instead.
+            Text(entry.date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow).locale(L10n.shared.locale)))
                 .font(.system(size: 10.5).monospacedDigit())
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .fixedSize()
         }
         .padding(.horizontal, 10)
         .frame(height: 32)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isSelected ? palette.bgSelected.swiftUIColor : .clear)
-        )
-        .contentShape(Rectangle())
+        .overlayRow(isSelected: isSelected, palette: palette)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
