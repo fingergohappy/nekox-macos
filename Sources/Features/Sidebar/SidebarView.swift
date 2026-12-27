@@ -118,7 +118,6 @@ public struct SidebarView: View {
     public let navModel: SidebarNavigationModel
     public let chromeState: SidebarChromeState
 
-    @Namespace private var primaryFilterNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public let onSelectRow: (String) -> Void
@@ -216,49 +215,60 @@ public struct SidebarView: View {
 
     public var body: some View {
         let projection = appState.projection
-        let baseScoped = projection.allItems.filter {
+        let shownItems = projection.allItems.filter {
             (appState.showBareShells || $0.provider.isAgent)
-                && appState.backendFilter.matches($0)
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
                 && (!appState.hiddenState(of: $0).hidden || appState.peekHidden)
         }
-        let countedAgents = baseScoped.filter {
+        let backendItems = shownItems.filter(appState.backendFilter.matches)
+        let countedAgents = backendItems.count {
             !$0.isChild(in: projection.parentKeys) || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
         }
         let tabItems = appState.tabItems
-        let hasWaitingFoldedChild = baseScoped.contains {
+        let hasWaitingFoldedChild = backendItems.contains {
             $0.isChild(in: projection.parentKeys) && !appState.showChildAgents && $0.isWaitingForConfirmation
         }
-        let backendScopedItems = projection.allItems.filter {
-            (appState.showBareShells || $0.provider.isAgent)
-                && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
-                && (!appState.hiddenState(of: $0).hidden || appState.peekHidden)
-        }
-        let axonCount = backendScopedItems.filter(\.isAxonBacked).count
-        let tmuxCount = backendScopedItems.count - axonCount
+        let axonCount = shownItems.count(where: \.isAxonBacked)
         let showBackendStrip = appState.config.isAxonConfigured || axonCount > 0 || appState.backendFilter != .all
         let showDispatchGraphButton = showBackendStrip || !appState.dispatchEdges.isEmpty || !projection.childSummaries.isEmpty
-        let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
 
         VStack(spacing: 0) {
             SidebarHeader(chromeState: chromeState, isMuted: appState.notificationsMuted, onToggleMute: onToggleMute)
             HStack(spacing: 6) {
                 SidebarSearchTrigger(palette: palette, action: onOpenSearch)
                 if showDispatchGraphButton {
-                    dispatchGraphButton(hasWaitingChild: hasWaitingFoldedChild)
+                    SidebarDispatchGraphButton(palette: palette, hasWaitingChild: hasWaitingFoldedChild, onOpen: onOpenDispatchGraph)
                 }
-                filterMenu(showsBackends: showBackendStrip, axonCount: axonCount, tmuxCount: tmuxCount)
+                SidebarFilterMenu(
+                    palette: palette,
+                    filter: appState.filter,
+                    backendFilter: appState.backendFilter,
+                    showsBareShells: appState.showBareShells,
+                    backendCounts: showBackendStrip ? .init(axon: axonCount, tmux: shownItems.count - axonCount) : nil,
+                    onFilterChange: onFilterChange,
+                    onBackendFilterChange: onBackendFilterChange,
+                    onToggleBareShells: onToggleBareShells
+                )
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
-            filterStrip(
-                totalCount: countedAgents.count,
-                todoCount: tabItems.todo.count,
-                workingCount: tabItems.working.count,
-                hiddenCount: hiddenBadgeCount,
-                isWaiting: tabItems.todo.contains { $0.item.isWaitingForConfirmation }
-            )
-            .padding(.bottom, 4)
+            VStack(alignment: .leading, spacing: 6) {
+                SidebarTabBar(
+                    palette: palette,
+                    filter: appState.filter,
+                    totalCount: countedAgents,
+                    todoCount: tabItems.todo.count,
+                    workingCount: tabItems.working.count,
+                    isWaiting: tabItems.todo.contains { $0.item.isWaitingForConfirmation },
+                    onFilterChange: onFilterChange
+                )
+                if !appState.hostFilter.isEmpty || appState.peekHidden || appState.showChildAgents {
+                    filterChips(hiddenCount: max(projection.hiddenItemCount, appState.hiddenStore.count))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
             treeScrollView(projection: projection)
             SidebarFooter(
                 palette: palette,
@@ -273,312 +283,39 @@ public struct SidebarView: View {
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    // MARK: - 3-Tab Filter Strip + Search-Row Backend Menu
-
-    /// What kind of row and which backend the list has. Seldom changed, so it takes no room of its own.
-    private func filterMenu(showsBackends: Bool, axonCount: Int, tmuxCount: Int) -> some View {
-        let isShellOnly = appState.filter == .shells
-        let backendLabel: String? = switch appState.backendFilter {
-        case .all: nil
-        case .axon: "AXON"
-        case .tmux: "tmux"
-        }
-        let labels = [isShellOnly ? "Shell" : nil, backendLabel].compactMap(\.self)
-
-        return Menu {
-            menuChoice(L10n.s("Agent 和 Shell", "Agents and Shells"), isOn: !isShellOnly && appState.showBareShells) {
-                showKind(bareShells: true)
-            }
-            menuChoice(L10n.s("仅 Agent", "Agents Only"), isOn: !isShellOnly && !appState.showBareShells) {
-                showKind(bareShells: false)
-            }
-            menuChoice(L10n.s("仅 Shell", "Shells Only"), isOn: isShellOnly) {
-                onFilterChange(.shells)
-            }
-            if showsBackends {
-                Divider()
-                menuChoice(
-                    L10n.s("全部来源 (\(axonCount + tmuxCount))", "All Backends (\(axonCount + tmuxCount))"),
-                    isOn: appState.backendFilter == .all
-                ) { onBackendFilterChange(.all) }
-                menuChoice(L10n.s("仅 AXON (\(axonCount))", "AXON Only (\(axonCount))"), isOn: appState.backendFilter == .axon) {
-                    onBackendFilterChange(.axon)
-                }
-                menuChoice(L10n.s("仅 tmux (\(tmuxCount))", "tmux Only (\(tmuxCount))"), isOn: appState.backendFilter == .tmux) {
-                    onBackendFilterChange(.tmux)
-                }
-            }
-        } label: {
-            filterMenuLabel(label: labels.isEmpty ? nil : labels.joined(separator: " · "))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(L10n.s("筛选", "Filter"))
-    }
-
-    private func menuChoice(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title)
-                if isOn { Image(systemName: "checkmark") }
-            }
-        }
-    }
-
-    private func showKind(bareShells: Bool) {
-        if appState.showBareShells != bareShells { onToggleBareShells() }
-        if appState.filter == .shells { onFilterChange(.all) }
-    }
-
-    private func dispatchGraphButton(hasWaitingChild: Bool) -> some View {
-        Button {
-            onOpenDispatchGraph(nil)
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(
-                        hasWaitingChild
-                            ? palette.stateDanger.swiftUIColor
-                            : palette.textSecondary.swiftUIColor.opacity(0.85)
-                    )
-                    .frame(width: 28, height: 28)
-                    .background(
-                        SidebarFrostedChromeBackground(
-                            palette: palette,
-                            cornerRadius: 8,
-                            isHovered: false
-                        )
-                    )
-                if hasWaitingChild {
-                    Circle()
-                        .fill(palette.stateDanger.swiftUIColor)
-                        .frame(width: 6, height: 6)
-                        .offset(x: -3, y: 3)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .help(L10n.s("派单关系 (⌘G / d)", "Dispatch Graph (⌘G / d)"))
-    }
-
-    private func filterStrip(totalCount: Int, todoCount: Int, workingCount: Int, hiddenCount: Int, isWaiting: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            tabBar(totalCount: totalCount, todoCount: todoCount, workingCount: workingCount, isWaiting: isWaiting)
-
-            if !appState.hostFilter.isEmpty || appState.peekHidden || appState.showChildAgents {
-                HStack(spacing: 5) {
-                    if appState.peekHidden {
-                        Button(action: onTogglePeekHidden) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "eye")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                Text(L10n.s("显示隐藏项", "Showing Hidden") + (hiddenCount > 0 ? " · \(hiddenCount)" : ""))
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.11))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if appState.showChildAgents {
-                        Button(action: onToggleShowChildAgents) {
-                            HStack(spacing: 3.5) {
-                                Text(L10n.s("↳ 显示子 Agent", "↳ Showing Child Agents"))
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if !appState.hostFilter.isEmpty {
-                        let matchedHost = appState.config.hosts.first(where: { $0.id == appState.hostFilter })
-                        let hostLabel = matchedHost?.effectiveLabel ?? appState.hostFilter
-                        let hostSymbol = matchedHost.map { HostIconStyle.resolve(for: $0).symbolName } ?? "pc"
-                        Button(action: onCycleHostFilter) {
-                            HStack(spacing: 4) {
-                                Image(systemName: hostSymbol)
-                                    .font(.system(size: 9.5, weight: .medium))
-                                Text(hostLabel)
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 2)
-        .padding(.bottom, 2)
-    }
-
-    private func tabBar(totalCount: Int, todoCount: Int, workingCount: Int, isWaiting: Bool) -> some View {
-        let trackShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return ViewThatFits(in: .horizontal) {
-            // The numbers go before a name is cut off.
-            ForEach([true, false], id: \.self) { showsCounts in
-                HStack(spacing: 0) {
-                    tabButton(L10n.s("全部", "All"), key: "a", filter: .all, count: showsCounts ? totalCount : 0)
-                    segmentDivider
-                    tabButton(
-                        L10n.s("待办", "To Do"), key: "b", filter: .todo, count: showsCounts ? todoCount : 0, hasDot: isWaiting
-                    )
-                    segmentDivider
-                    tabButton(L10n.s("工作中", "Working"), key: "w", filter: .working, count: showsCounts ? workingCount : 0)
-                }
-            }
-        }
-        .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: appState.filter)
-        .padding(2)
-        .frame(maxWidth: .infinity)
-        .frame(height: 26)
-        .background(
-            trackShape.fill(
-                palette.isDark
-                    ? palette.veil(0.065)
-                    : palette.veil(0.048)
-            )
-        )
-        .overlay(
-            trackShape.strokeBorder(
-                palette.isDark
-                    ? palette.veil(0.07)
-                    : palette.veil(0.04),
-                lineWidth: 0.5
-            )
-        )
-    }
-
-    private var segmentDivider: some View {
-        Rectangle()
-            .fill(palette.veil(dark: 0.14, light: 0.11))
-            .frame(width: 0.5, height: 10)
-    }
-
-    private func tabButton(
-        _ label: String, key: String, filter: SidebarFilter, count: Int, hasDot: Bool = false
-    ) -> some View {
-        let thumbShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        let active = appState.filter == filter
-        return Button {
-            onFilterChange(filter)
-        } label: {
-            HStack(spacing: 4) {
-                if hasDot {
-                    Circle()
-                        .fill(palette.stateDanger.swiftUIColor)
-                        .frame(width: 6, height: 6)
-                }
-                Text(label)
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor.opacity(0.85))
-                        .contentTransition(.numericText())
-                }
-            }
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 3)
-                .frame(maxWidth: .infinity)
-                .frame(height: 22)
-                .contentShape(thumbShape)
-                .background {
-                    if active {
-                        thumbShape
-                            .fill(
-                                palette.isDark
-                                    ? palette.veil(0.14)
-                                    : palette.bgTerminal.swiftUIColor
-                            )
-                            .overlay(
-                                thumbShape.strokeBorder(
-                                    palette.isDark
-                                        ? palette.veil(0.12)
-                                        : palette.veil(0.05),
-                                    lineWidth: 0.5
-                                )
-                            )
-                            .shadow(
-                                color: Color.black.opacity(palette.isDark ? 0.22 : 0.065),
-                                radius: 2,
-                                x: 0,
-                                y: 0.75
-                            )
-                            .matchedGeometryEffect(id: "tabThumb", in: primaryFilterNS)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .help("\(label) (\(key))")
-        .accessibilityLabel(count > 0 ? "\(label) \(count)" : label)
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    private func filterMenuLabel(label: String?) -> some View {
-        let isFiltered = label != nil
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return HStack(spacing: 3.5) {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 10.5, weight: isFiltered ? .semibold : .medium))
-            if let label {
-                Text(label)
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(1)
-            }
-        }
-        .foregroundStyle(
-            isFiltered
-                ? palette.borderFocusSidebar.swiftUIColor
-                : palette.textSecondary.swiftUIColor.opacity(0.85)
-        )
-        .padding(.horizontal, isFiltered ? 7 : 0)
-        .frame(minWidth: 28, minHeight: 28, maxHeight: 28)
-        .background {
-            if isFiltered {
-                shape.fill(
-                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.24 : 0.13)
-                )
-            } else {
-                SidebarFrostedChromeBackground(
-                    palette: palette,
-                    cornerRadius: 8,
-                    isHovered: false
+    private func filterChips(hiddenCount: Int) -> some View {
+        HStack(spacing: 5) {
+            if appState.peekHidden {
+                SidebarFilterChip(
+                    icon: "eye",
+                    iconWeight: .semibold,
+                    title: L10n.s("显示隐藏项", "Showing Hidden") + (hiddenCount > 0 ? " · \(hiddenCount)" : ""),
+                    color: palette.readable(palette.stateWaiting).swiftUIColor,
+                    fill: palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.16 : 0.11),
+                    action: onTogglePeekHidden
                 )
             }
-        }
-        .overlay {
-            if isFiltered {
-                shape.strokeBorder(
-                    palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.52 : 0.34),
-                    lineWidth: 0.75
+            if appState.showChildAgents {
+                SidebarFilterChip(
+                    icon: nil,
+                    title: L10n.s("↳ 显示子 Agent", "↳ Showing Child Agents"),
+                    color: palette.borderFocusSidebar.swiftUIColor,
+                    fill: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11),
+                    action: onToggleShowChildAgents
                 )
             }
+            if !appState.hostFilter.isEmpty {
+                let host = appState.config.hosts.first { $0.id == appState.hostFilter }
+                SidebarFilterChip(
+                    icon: host.map { HostIconStyle.resolve(for: $0).symbolName } ?? "pc",
+                    title: host?.effectiveLabel ?? appState.hostFilter,
+                    color: palette.textSecondary.swiftUIColor,
+                    fill: palette.textPrimary.swiftUIColor.opacity(palette.isDark ? 0.08 : 0.06),
+                    action: onCycleHostFilter
+                )
+            }
+            Spacer(minLength: 0)
         }
-        .contentShape(shape)
     }
 
     // MARK: - Main Scroll Tree (Airy Native Source List on Liquid Glass)
