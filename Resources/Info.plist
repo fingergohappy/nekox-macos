@@ -28,6 +28,8 @@
 	<string>Agents that you allow run AppleScript to operate other apps.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Nekox listens while a voice conversation is open.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

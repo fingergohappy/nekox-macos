@@ -1,4 +1,5 @@
 import Carbon.HIToolbox
+import Foundation
 
 /// One shortcut that works in every app. Unlike an event monitor it needs no permission.
 @MainActor
@@ -6,14 +7,21 @@ final class GlobalHotKey {
     /// Only used on the main thread, also by `deinit`.
     private nonisolated(unsafe) var hotKey: EventHotKeyRef?
     private nonisolated(unsafe) var handler: EventHandlerRef?
+    private static let signature: OSType = 0x4E4B_4F58
+    private static var lastID: UInt32 = 0
+    /// Every handler hears about every hot key of the app.
     private let id: EventHotKeyID
     /// The latest one asked for, also when another app has it.
     private(set) var shortcut: KeyShortcut?
+    /// When the key went down or up, in seconds since the start of the system.
+    private(set) var eventTime: TimeInterval = 0
     private let action: () -> Void
+    private let onRelease: () -> Void
 
-    /// Each one in the app has its own `id`.
-    init(id: UInt32 = 1, action: @escaping () -> Void) {
-        self.id = EventHotKeyID(signature: 0x4E4B_4F58, id: id)
+    init(onRelease: @escaping () -> Void = {}, action: @escaping () -> Void) {
+        Self.lastID += 1
+        id = EventHotKeyID(signature: Self.signature, id: Self.lastID)
+        self.onRelease = onRelease
         self.action = action
     }
 
@@ -27,20 +35,22 @@ final class GlobalHotKey {
     func register(_ shortcut: KeyShortcut) -> Bool {
         unregister()
         self.shortcut = shortcut
-        var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let events = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
         let status = InstallEventHandler(GetEventDispatcherTarget(), { _, event, context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
-            let hotKey = Unmanaged<GlobalHotKey>.fromOpaque(context).takeUnretainedValue()
             var id = EventHotKeyID()
-            guard GetEventParameter(
+            guard let event, let context, GetEventParameter(
                 event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                 MemoryLayout<EventHotKeyID>.size, nil, &id
-            ) == noErr, id.signature == hotKey.id.signature, id.id == hotKey.id.id else {
+            ) == noErr else {
                 return OSStatus(eventNotHandledErr)
             }
-            MainActor.assumeIsolated { hotKey.action() }
-            return noErr
-        }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), &handler)
+            let isPress = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            let hotKey = Unmanaged<GlobalHotKey>.fromOpaque(context).takeUnretainedValue()
+            let time = GetEventTime(event)
+            return MainActor.assumeIsolated { hotKey.take(id, isPress: isPress, time: time) } ? noErr : OSStatus(eventNotHandledErr)
+        }, events.count, events, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard status == noErr else { return false }
         guard RegisterEventHotKey(
             UInt32(shortcut.keyCode), Self.carbonModifiers(of: shortcut), id, GetEventDispatcherTarget(), 0, &hotKey
@@ -48,6 +58,14 @@ final class GlobalHotKey {
             unregister()
             return false
         }
+        return true
+    }
+
+    /// False if the event is for another one.
+    func take(_ id: EventHotKeyID, isPress: Bool, time: TimeInterval = 0) -> Bool {
+        guard id.signature == self.id.signature, id.id == self.id.id else { return false }
+        eventTime = time
+        isPress ? action() : onRelease()
         return true
     }
 

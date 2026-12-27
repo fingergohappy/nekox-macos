@@ -809,6 +809,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    /// Nil until the app has started, so not in tests.
+    private(set) var voice: VoiceCoordinator?
+
+    func startVoice() {
+        let voice = VoiceCoordinator(
+            appState: appState, theme: themeRegistry,
+            select: { [weak self] in self?.activateAndSelectItem(key: $0) },
+            onTaken: { [weak self] shortcut in
+                self?.showNote(
+                    title: L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
+                    body: L10n.s("语音可以在设置里换一个快捷键", "Choose another shortcut for the voice in the settings")
+                )
+            }
+        )
+        self.voice = voice
+        activeFocusRouter?.isVoiceAvailable = { [weak voice] in voice?.isAvailable ?? false }
+        appState.onAxonConnected = { [weak voice] in voice?.axonConnected() }
+        voice.start()
+    }
+
     /// Lets agents operate this Mac, if the user has turned that on.
     func startDesktopControl() {
         let center = desktopCenter ?? DesktopCenter(theme: themeRegistry) { [weak self] in
@@ -1644,6 +1664,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.cancelPendingPreview()
         desktopPresenceReporter.stopAndRevoke()
         quickTerminalHotKey?.unregister()
+        voice?.shutdown()
         desktopCenter?.shutdown()
         loadedQuickTerminal?.shutdown()
         loadedDocuments?.close()
@@ -2164,6 +2185,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 config: appState.config,
                 activeSelection: themeRegistry.selection
             )
+            model.voice = voice
             let controller = SettingsWindowController(
                 model: model,
                 onSelectTheme: { [weak self, weak model] selection in
@@ -2335,6 +2357,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeFocusRouter?.shortcutRegistry = shortcutRegistry
         onShortcutsDidChange?(shortcutRegistry)
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
+        voice?.settingsChanged()
         desktopCenter?.apply(current)
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         sidebarNav.sync(with: appState.projection)
@@ -2765,6 +2788,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 HelpOverlayView(
                     palette: palette,
                     shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty,
+                    showsVoice: voice?.isAvailable ?? false,
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
@@ -3739,6 +3763,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             enterCopyMode()
         case .toggleQuickTerminal:
             quickTerminal.toggle()
+        case .toggleVoice:
+            voice?.toggle(byKey: true)
         case .pageUp:
             scrollActivePane(up: true)
         case .pageDown:

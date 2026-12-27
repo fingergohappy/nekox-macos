@@ -75,6 +75,7 @@ public enum FocusAction: Equatable, Sendable {
     case copyActivePaneID
     case enterCopyMode
     case toggleQuickTerminal
+    case toggleVoice
     case pageUp
     case pageDown
     case toggleActivePersist
@@ -208,6 +209,8 @@ public final class FocusRouter {
     public var zone: FocusZone
     public var shortcutRegistry: ShortcutRegistry
     public weak var targetWindow: NSWindow?
+    /// Without a voice its key is one like any other.
+    var isVoiceAvailable: () -> Bool = { false }
     public var terminalKeyInterceptor: (@MainActor (KeyEventSnapshot) -> Bool)?
 
     private nonisolated(unsafe) var eventMonitor: Any?
@@ -239,7 +242,9 @@ public final class FocusRouter {
                 return event
             }
             let snapshot = KeyEventSnapshot(event: event)
-            if let action = Self.route(snapshot, zone: self.zone, shortcuts: self.shortcutRegistry) {
+            if let action = Self.route(snapshot, zone: self.zone, shortcuts: self.shortcutRegistry),
+               action != .toggleVoice || self.isVoiceAvailable()
+            {
                 self.onAction(action)
                 return nil
             }
@@ -358,6 +363,8 @@ public final class FocusRouter {
             if keyCode == kVK_Space { return .toggleQuickTerminal }
             return nil
         }
+
+        if mods == [.option, .shift], keyCode == kVK_Space { return .toggleVoice }
 
         // Ctrl+Option+<key> (tmux/vim-aligned split controls)
         if mods == [.control, .option] {

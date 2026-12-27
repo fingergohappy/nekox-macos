@@ -18,7 +18,7 @@ final class DesktopCenter {
             input: DesktopEvents(), launcher: DesktopApps()
         ))
         let panels = DesktopPanels(control: control, theme: theme)
-        let stopKey = GlobalHotKey(id: 2) { [weak control] in control?.stop() }
+        let stopKey = GlobalHotKey { [weak control] in control?.stop() }
         panels.hasStopShortcut = { [weak stopKey] in stopKey?.isRegistered == true }
         windows.protectedWindows = { [weak panels] in [panels?.question, panels?.note, settings()].compactMap { $0 } }
         windows.outline = { [weak panels] in panels?.outline }

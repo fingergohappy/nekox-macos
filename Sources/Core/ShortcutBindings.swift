@@ -63,6 +63,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case copyPaneID = "copy_pane_id"
     case togglePersist = "toggle_persist"
     case quickTerminal = "quick_terminal"
+    case voice
     case openSettings = "open_settings"
 
     public var id: String { rawValue }
@@ -104,6 +105,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyPaneID: "复制当前 Pane ID"
         case .togglePersist: "切换 Agent 持久化"
         case .quickTerminal: "临时终端，开在当前机器上（任何应用中可用）"
+        case .voice: "语音，按住说话（任何应用中可用）"
         case .openSettings: "打开设置"
         }
     }
@@ -146,6 +148,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
         case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
         case .quickTerminal: L10n.s("临时终端，开在当前机器上（任何应用中可用）", "Quick Terminal on the current host (from any app)")
+        case .voice: L10n.s("语音，按住说话（任何应用中可用）", "Voice, hold to talk (from any app)")
         case .openSettings: L10n.s("打开设置", "Open Settings")
         }
     }
@@ -160,7 +163,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
              .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
              .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .pageUp, .pageDown, .copyMode, .copyPaneID, .togglePersist:
             .tabsSplits
-        case .quickTerminal, .openSettings:
+        case .quickTerminal, .voice, .openSettings:
             .app
         }
     }
@@ -237,6 +240,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_P), command: true, shift: true)
         case .quickTerminal:
             KeyShortcut(keyCode: UInt16(kVK_Space), option: true)
+        case .voice:
+            KeyShortcut(keyCode: UInt16(kVK_Space), option: true, shift: true)
         case .openSettings:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Comma), command: true)
         }
@@ -279,6 +284,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .copyPaneID: .copyActivePaneID
         case .togglePersist: .toggleActivePersist
         case .quickTerminal: .toggleQuickTerminal
+        case .voice: .toggleVoice
         case .openSettings: .openSettings
         }
     }
@@ -618,8 +624,9 @@ public struct ShortcutRegistry: Sendable, Equatable {
         overrides[action] != nil
     }
 
-    public func conflictingAction(for shortcut: KeyShortcut, excluding: ShortcutActionID) -> ShortcutActionID? {
-        for action in ShortcutActionID.allCases where action != excluding {
+    /// `isVoiceAvailable`: a shortcut that does not exist for the user takes no keys.
+    public func conflictingAction(for shortcut: KeyShortcut, excluding: ShortcutActionID, isVoiceAvailable: Bool = true) -> ShortcutActionID? {
+        for action in ShortcutActionID.allCases where action != excluding && (action != .voice || isVoiceAvailable) {
             if binding(for: action) == shortcut {
                 return action
             }

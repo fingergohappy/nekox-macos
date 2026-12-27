@@ -189,6 +189,7 @@ control_mode = true
 | `⌃⌥Z` | Zoom / unzoom focused split pane |
 | `⌘U` / `⌘D` | Page up / down in the terminal (full-screen programs such as Claude Code and Codex get PageUp / PageDown) |
 | `⌥Space` | Quick terminal on the host of the agent in view, one per host. Drops down from the top of the screen, as wide as the terminal area, from any app |
+| `⌥⇧Space` | Voice, from any app: press to start or end a conversation, hold to talk. Needs a Gemini key in Axon |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
 | `⌘Y` | Copy current pane ID |
 | `c` · `n` / `N` · `⌘↵` | In the document window: write a note on the selected text, or on the paragraph · next / previous note · send them all to the agent that wrote the document. With a note selected, `e` edits and `x` deletes it, and `⌘Z` brings it back; `a` changes the agent, `b` hides the list |
