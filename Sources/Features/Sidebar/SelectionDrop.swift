@@ -292,7 +292,7 @@ final class SelectionDropView: NSView {
 
 struct SelectionDrop: NSViewRepresentable {
     let navModel: SidebarNavigationModel
-    let isDark: Bool
+    let palette: NekoxThemePalette
     let isEnabled: () -> Bool
 
     func makeNSView(context _: Context) -> SelectionDropView {
@@ -302,7 +302,7 @@ struct SelectionDrop: NSViewRepresentable {
     func updateNSView(_ view: SelectionDropView, context _: Context) {
         view.navModel = navModel
         view.isEnabled = isEnabled
-        view.color = isDark ? NSColor(white: 1, alpha: 0.13) : NSColor(white: 0, alpha: 0.085)
+        view.color = palette.textPrimary.nsColor.withAlphaComponent(palette.isDark ? 0.13 : 0.085)
         navModel.selectionDrop = view
     }
 }

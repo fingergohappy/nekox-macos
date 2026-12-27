@@ -338,7 +338,7 @@ public struct SidebarView: View {
         }.count
 
         VStack(spacing: 0) {
-            header(attentionCount: queueCount, hiddenCount: hiddenBadgeCount)
+            header
             HStack(spacing: 6) {
                 SidebarSearchTrigger(palette: palette, action: onOpenSearch)
                 if showDispatchGraphButton {
@@ -352,6 +352,7 @@ public struct SidebarView: View {
                 totalCount: countedAgents.count,
                 todoCount: tabItems.todo.count,
                 workingCount: tabItems.working.count,
+                hiddenCount: hiddenBadgeCount,
                 isWaiting: tabItems.todo.contains { $0.item.isWaitingForConfirmation }
             )
             .padding(.bottom, 4)
@@ -365,7 +366,7 @@ public struct SidebarView: View {
 
     // MARK: - Header (42pt aligned with traffic lights & tab bar)
 
-    private func header(attentionCount: Int, hiddenCount: Int) -> some View {
+    private var header: some View {
         ZStack {
             SidebarWindowDragArea()
 
@@ -387,7 +388,7 @@ public struct SidebarView: View {
                         Button(action: onToggleMute) {
                             Image(systemName: "bell.slash.fill")
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.textMuted.swiftUIColor)
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
                                 .frame(width: 20, height: 20)
                                 .contentShape(Rectangle())
                         }
@@ -396,7 +397,7 @@ public struct SidebarView: View {
                     }
 
                     if isThemePickerOpen {
-                        Text(L10n.s("主题", "THEME"))
+                        Text(L10n.s("主题", "Theme"))
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                             .tracking(0.45)
                             .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
@@ -407,21 +408,6 @@ public struct SidebarView: View {
                                     .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
                             )
                             .fixedSize()
-                    } else if appState.peekHidden {
-                        Button(action: onTogglePeekHidden) {
-                            Text(hiddenCount > 0 ? "\(L10n.s("偷看", "PEEK")) · \(hiddenCount)" : L10n.s("偷看", "PEEK"))
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .tracking(0.4)
-                                .foregroundStyle(palette.stateWaiting.swiftUIColor)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.12))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize()
                     }
                 }
             }
@@ -517,10 +503,10 @@ public struct SidebarView: View {
             }
         }
         .buttonStyle(.plain)
-        .help(L10n.s("Agent 派单关系画板 (⌘G / d)", "Agent Dispatch Graph (⌘G / d)"))
+        .help(L10n.s("派单关系 (⌘G / d)", "Dispatch Graph (⌘G / d)"))
     }
 
-    private func filterStrip(totalCount: Int, todoCount: Int, workingCount: Int, isWaiting: Bool) -> some View {
+    private func filterStrip(totalCount: Int, todoCount: Int, workingCount: Int, hiddenCount: Int, isWaiting: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             tabBar(totalCount: totalCount, todoCount: todoCount, workingCount: workingCount, isWaiting: isWaiting)
 
@@ -531,7 +517,7 @@ public struct SidebarView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "eye")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                Text(L10n.s("显示隐藏项", "Showing Hidden"))
+                                Text(L10n.s("显示隐藏项", "Showing Hidden") + (hiddenCount > 0 ? " · \(hiddenCount)" : ""))
                                     .font(.system(size: 10, weight: .medium))
                             }
                             .foregroundStyle(palette.stateWaiting.swiftUIColor)
@@ -547,7 +533,7 @@ public struct SidebarView: View {
                     if appState.showChildAgents {
                         Button(action: onToggleShowChildAgents) {
                             HStack(spacing: 3.5) {
-                                Text(L10n.s("↳ 展开子 Agent", "↳ Showing Children"))
+                                Text(L10n.s("↳ 显示子 Agent", "↳ Showing Child Agents"))
                                     .font(.system(size: 10, weight: .medium))
                             }
                             .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
@@ -613,15 +599,15 @@ public struct SidebarView: View {
         .background(
             trackShape.fill(
                 palette.isDark
-                    ? Color.white.opacity(0.065)
-                    : Color.black.opacity(0.048)
+                    ? palette.veil(0.065)
+                    : palette.veil(0.048)
             )
         )
         .overlay(
             trackShape.strokeBorder(
                 palette.isDark
-                    ? Color.white.opacity(0.07)
-                    : Color.black.opacity(0.04),
+                    ? palette.veil(0.07)
+                    : palette.veil(0.04),
                 lineWidth: 0.5
             )
         )
@@ -629,7 +615,7 @@ public struct SidebarView: View {
 
     private var segmentDivider: some View {
         Rectangle()
-            .fill(Color.primary.opacity(palette.isDark ? 0.14 : 0.11))
+            .fill(palette.veil(dark: 0.14, light: 0.11))
             .frame(width: 0.5, height: 10)
     }
 
@@ -668,14 +654,14 @@ public struct SidebarView: View {
                         thumbShape
                             .fill(
                                 palette.isDark
-                                    ? Color.white.opacity(0.14)
-                                    : Color.white
+                                    ? palette.veil(0.14)
+                                    : palette.bgTerminal.swiftUIColor
                             )
                             .overlay(
                                 thumbShape.strokeBorder(
                                     palette.isDark
-                                        ? Color.white.opacity(0.12)
-                                        : Color.black.opacity(0.05),
+                                        ? palette.veil(0.12)
+                                        : palette.veil(0.05),
                                     lineWidth: 0.5
                                 )
                             )
@@ -745,7 +731,7 @@ public struct SidebarView: View {
     private func topSections(projection: SidebarProjection) -> some View {
         if !projection.pinnedItems.isEmpty {
             sectionHeader(
-                title: L10n.s("置顶", "PINNED"),
+                title: L10n.s("置顶", "Pinned"),
                 icon: "pin.fill",
                 meta: "\(projection.pinnedItems.count(where: { $0.depth == 0 }))",
                 color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
@@ -762,11 +748,19 @@ public struct SidebarView: View {
         if appState.filter == .todo {
             ForEach(Self.todoGroups(projection.activeItems), id: \.state) { group in
                 let color = statusSectionColor(group.state)
-                sectionHeader(title: statusSectionTitle(group.state), meta: "\(group.items.count)", color: color, topPadding: 6)
+                sectionHeader(title: group.state.title, meta: "\(group.items.count)", color: color, topPadding: 6)
                 rowCard(group.items, idPrefix: "active", tint: color)
             }
         } else if !projection.activeItems.isEmpty {
             rowCard(projection.activeItems, idPrefix: "active", tint: palette.stateRunning.swiftUIColor)
+        }
+
+        if projection.activeItems.isEmpty, !projection.allItems.isEmpty {
+            switch appState.filter {
+            case .todo: OverlayEmptyText(L10n.s("没有待办", "Nothing to Do"), palette: palette)
+            case .working: OverlayEmptyText(L10n.s("没有工作中的 Agent", "No Agents Working"), palette: palette)
+            default: EmptyView()
+            }
         }
     }
 
@@ -785,7 +779,7 @@ public struct SidebarView: View {
                 if !projection.statusGroups.isEmpty {
                     ForEach(Array(projection.statusGroups.enumerated()), id: \.element.id) { index, group in
                         sectionHeader(
-                            title: statusSectionTitle(group.state),
+                            title: group.state.title,
                             meta: "\(group.items.count)",
                             color: statusSectionColor(group.state),
                             topPadding: index == 0 && projection.pinnedItems.isEmpty ? 6 : 12
@@ -829,11 +823,7 @@ public struct SidebarView: View {
                 }
 
                 if projection.allItems.isEmpty && projection.hostGroups.isEmpty {
-                    Text(L10n.s("正在发现 tmux 会话…", "Discovering tmux sessions…"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 18)
+                    OverlayEmptyText(L10n.s("正在读取…", "Loading…"), palette: palette)
                 }
             }
             .padding(.horizontal, 8)
@@ -841,7 +831,7 @@ public struct SidebarView: View {
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay {
-                SelectionDrop(navModel: navModel, isDark: palette.isDark) { [chromeState] in
+                SelectionDrop(navModel: navModel, palette: palette) { [chromeState] in
                     chromeState.focusZone == .sidebar && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 }
                 .allowsHitTesting(false)
@@ -974,7 +964,7 @@ public struct SidebarView: View {
         Button {
             contextActions.onOpenDispatchGraph(item)
         } label: {
-            Label(L10n.s("查看派单关系图 (d)", "View Dispatch Graph (d)"), systemImage: "point.3.connected.trianglepath.dotted")
+            Label(L10n.s("派单关系 (d)", "Dispatch Graph (d)"), systemImage: "point.3.connected.trianglepath.dotted")
         }
 
         Divider()
@@ -1154,8 +1144,8 @@ public struct SidebarView: View {
             rowBlocks(block.parts, depth: ownDepth, in: projection, isSidebarFocused: isSidebarFocused)
                 .padding(.leading, gutter)
                 .background {
-                    shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.035))
-                        .overlay(shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.18 : 0.13), lineWidth: 0.8))
+                    shape.fill(palette.veil(dark: 0.06, light: 0.035))
+                        .overlay(shape.strokeBorder(palette.veil(dark: 0.18, light: 0.13), lineWidth: 0.8))
                         .overlay(alignment: .leading) {
                             Image(systemName: "rectangle.split.2x1")
                                 .font(.system(size: 10, weight: .medium))
@@ -1207,17 +1197,10 @@ public struct SidebarView: View {
 
     private func insetRowDivider(leading: CGFloat) -> some View {
         Rectangle()
-            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.075))
+            .fill(palette.veil(dark: 0.10, light: 0.075))
             .frame(height: 0.5)
             .padding(.leading, leading)
             .padding(.trailing, 8)
-    }
-
-    private var dividerLine: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(palette.isDark ? 0.16 : 0.13))
-            .frame(height: 1)
-            .padding(.horizontal, 4)
     }
 
     private func sectionHeader(
@@ -1246,7 +1229,7 @@ public struct SidebarView: View {
                     .padding(.vertical, 1)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
+                            .fill(palette.veil(dark: 0.10, light: 0.065))
                     )
             }
         }
@@ -1255,66 +1238,36 @@ public struct SidebarView: View {
         .padding(.bottom, 3)
     }
 
-    private func statusSectionTitle(_ state: AgentState) -> String {
-        switch state {
-        case .waiting: L10n.s("待处理", "WAITING")
-        case .running: L10n.s("工作中", "RUNNING")
-        case .done: L10n.s("未读", "UNREAD")
-        case .idle: L10n.s("空闲", "IDLE")
-        }
-    }
-
     private func statusSectionColor(_ state: AgentState) -> Color {
-        switch state {
-        case .waiting: palette.stateDanger.swiftUIColor
-        case .running: palette.stateRunning.swiftUIColor
-        case .done: palette.stateDone.swiftUIColor
-        case .idle: palette.textMuted.swiftUIColor
-        }
+        (state == .idle ? palette.textSecondary : palette.color(of: state)).swiftUIColor
     }
 
     // MARK: - Footer (28pt)
 
     private func footer(projection: SidebarProjection, runCount: Int) -> some View {
         let onlineHostCount = appState.snapshots.filter(\.online).count
-        let statusText: String = {
-            if appState.peekHidden {
-                return "Peek Hidden · H"
-            }
-            if runCount > 0 {
-                return "\(onlineHostCount) hosts · \(runCount) running"
-            }
-            return "\(onlineHostCount) hosts · \(projection.allItems.count) panes"
-        }()
+        let hosts = L10n.s("\(onlineHostCount) 台主机", onlineHostCount == 1 ? "1 host" : "\(onlineHostCount) hosts")
+        let paneCount = projection.allItems.count
+        let detail = runCount > 0
+            ? L10n.s("\(runCount) 个工作中", "\(runCount) working")
+            : L10n.s("\(paneCount) 个 Pane", paneCount == 1 ? "1 pane" : "\(paneCount) panes")
 
         return HStack(spacing: 6) {
             Circle()
                 .fill(onlineHostCount > 0 ? palette.stateDone.swiftUIColor : palette.textMuted.swiftUIColor)
                 .frame(width: 5.5, height: 5.5)
 
-            Text(statusText)
+            Text("\(hosts) · \(detail)")
                 .font(.system(size: 10.5, weight: .regular))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
 
             Spacer(minLength: 4)
 
-            if appState.notificationsMuted {
-                Button(action: onToggleMute) {
-                    Image(systemName: "bell.slash")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(L10n.s("已静音（按 M 恢复）", "Muted (press M to unmute)"))
-            }
-
             Button(action: onOpenHelp) {
                 Image(systemName: "questionmark.circle")
                     .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.85))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
             }
@@ -1340,7 +1293,7 @@ private struct SidebarSearchTrigger: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(isHovered ? 0.95 : 0.78))
 
-                Text(L10n.s("搜索 Agent 或终端…", "Search agents or terminals…"))
+                Text(L10n.s("搜索 Agent 或终端", "Search Agents or Terminals"))
                     .font(.system(size: 11.5, weight: .regular))
                     .foregroundStyle(palette.textMuted.swiftUIColor.opacity(isHovered ? 0.92 : 0.76))
                     .lineLimit(1)
@@ -1354,7 +1307,7 @@ private struct SidebarSearchTrigger: View {
                     .padding(.vertical, 1.5)
                     .background(
                         RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.09 : 0.055))
+                            .fill(palette.veil(dark: 0.09, light: 0.055))
                     )
             }
             .padding(.horizontal, 9)
@@ -1391,8 +1344,8 @@ private struct SidebarFrostedCardBackground: View {
                 shape.fill(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color.white.opacity(0.08), Color.white.opacity(0.02)]
-                            : [Color.white.opacity(0.28), Color.white.opacity(0.14)],
+                            ? [palette.veil(0.08), palette.veil(0.02)]
+                            : [palette.bgTerminal.swiftUIColor.opacity(0.28), palette.bgTerminal.swiftUIColor.opacity(0.14)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -1407,11 +1360,11 @@ private struct SidebarFrostedCardBackground: View {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color.white.opacity(0.26), Color.white.opacity(0.08), Color.black.opacity(0.30)]
+                            ? [palette.veil(0.26), palette.veil(0.08), Color.black.opacity(0.30)]
                             : [
-                                Color.white.opacity(0.92),
-                                Color.white.opacity(0.38),
-                                (accentTint ?? Color.black).opacity(accentTint != nil ? 0.22 : 0.08),
+                                palette.bgTerminal.swiftUIColor.opacity(0.92),
+                                palette.bgTerminal.swiftUIColor.opacity(0.38),
+                                (accentTint ?? palette.textPrimary.swiftUIColor).opacity(accentTint != nil ? 0.22 : 0.08),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -1448,12 +1401,12 @@ private struct SidebarFrostedChromeBackground: View {
                     LinearGradient(
                         colors: palette.isDark
                             ? [
-                                Color.white.opacity(isHovered ? 0.13 : 0.09),
-                                Color.white.opacity(isHovered ? 0.06 : 0.03),
+                                palette.veil(isHovered ? 0.13 : 0.09),
+                                palette.veil(isHovered ? 0.06 : 0.03),
                             ]
                             : [
-                                Color.white.opacity(isHovered ? 0.54 : 0.42),
-                                Color.white.opacity(isHovered ? 0.34 : 0.24),
+                                palette.bgTerminal.swiftUIColor.opacity(isHovered ? 0.54 : 0.42),
+                                palette.bgTerminal.swiftUIColor.opacity(isHovered ? 0.34 : 0.24),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -1464,8 +1417,8 @@ private struct SidebarFrostedChromeBackground: View {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color.white.opacity(0.22), Color.white.opacity(0.08)]
-                            : [Color.white.opacity(0.88), Color.black.opacity(0.065)],
+                            ? [palette.veil(0.22), palette.veil(0.08)]
+                            : [palette.bgTerminal.swiftUIColor.opacity(0.88), palette.veil(0.065)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
@@ -1550,18 +1503,12 @@ private enum HostIconStyle {
 
     func tintColor(palette: NekoxThemePalette) -> Color {
         switch self {
-        case .macMini:
-            palette.borderFocusSidebar.swiftUIColor
-        case .macStudio:
-            Color(red: 0.36, green: 0.39, blue: 0.88)
-        case .laptop:
-            Color(red: 0.08, green: 0.56, blue: 0.62)
-        case .desktop:
-            Color(red: 0.20, green: 0.45, blue: 0.85)
-        case .linuxServer:
-            Color(red: 0.48, green: 0.35, blue: 0.86)
-        case .remoteServer:
-            Color(red: 0.16, green: 0.58, blue: 0.48)
+        case .macMini: palette.borderFocusSidebar.swiftUIColor
+        case .macStudio: palette.ansi(5)
+        case .laptop: palette.ansi(6)
+        case .desktop: palette.ansi(4)
+        case .linuxServer: palette.ansi(3)
+        case .remoteServer: palette.ansi(2)
         }
     }
 }
@@ -1586,7 +1533,7 @@ private struct SidebarHostRow: View {
 
     var body: some View {
         let hostTag: String = {
-            if host.host.local { return "local" }
+            if host.host.local { return L10n.s("本机", "local") }
             if host.host.effectiveTransport == NekoxConfig.transportMosh { return "mosh" }
             return "ssh"
         }()
@@ -1633,7 +1580,7 @@ private struct SidebarHostRow: View {
                     .overlay(
                         Circle()
                             .strokeBorder(
-                                palette.isDark ? Color(white: 0.14) : Color.white,
+                                palette.bgSidebar.swiftUIColor,
                                 lineWidth: 1.0
                             )
                     )
@@ -1649,7 +1596,7 @@ private struct SidebarHostRow: View {
             if sidebarWidth >= 245 {
                 Text(hostTag)
                     .font(.system(size: 9.5, weight: .regular))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .fixedSize()
             }
 
@@ -1662,7 +1609,7 @@ private struct SidebarHostRow: View {
                     .frame(width: 18, height: 18)
                     .background(
                         RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
+                            .fill(palette.veil(dark: 0.10, light: 0.07))
                     )
             }
             .buttonStyle(.plain)
@@ -1676,12 +1623,12 @@ private struct SidebarHostRow: View {
             } else if host.totalItemCount > 0 {
                 Text("\(host.totalItemCount)")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.84))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .fixedSize()
             } else if host.seen && !host.online {
-                Text("offline")
+                Text(L10n.s("离线", "Offline"))
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(palette.stateDanger.swiftUIColor.opacity(0.80))
+                    .foregroundStyle(palette.stateDanger.swiftUIColor)
                     .fixedSize()
             }
 
@@ -1754,7 +1701,7 @@ private struct SidebarSessionRow: View {
             if showsHost {
                 Text("\(session.hostLabel) ›")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
                     .fixedSize()
             }
@@ -1795,7 +1742,7 @@ private struct SidebarSessionRow: View {
                     .frame(width: 17, height: 17)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.07))
+                            .fill(palette.veil(dark: 0.10, light: 0.07))
                     )
             }
             .buttonStyle(.plain)
@@ -1809,7 +1756,7 @@ private struct SidebarSessionRow: View {
             } else {
                 Text("\(session.items.count)")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .fixedSize()
             }
         }

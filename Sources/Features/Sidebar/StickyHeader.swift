@@ -48,10 +48,10 @@ struct StickyHeader<Content: View>: View {
     /// Opaque: the rows pass below it.
     private var backing: some View {
         Rectangle()
-            .fill(palette.bgSidebar.blended(with: ThemeColorHex("#FFFFFF"), ratio: palette.isDark ? 0.13 : 0).swiftUIColor)
+            .fill(palette.bgSidebar.blended(with: palette.textPrimary, ratio: palette.isDark ? 0.13 : 0).swiftUIColor)
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(Color.primary.opacity(palette.isDark ? 0.16 : 0.11))
+                    .fill(palette.veil(dark: 0.16, light: 0.11))
                     .frame(height: 0.5)
             }
     }
