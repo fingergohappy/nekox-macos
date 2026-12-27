@@ -6,12 +6,14 @@ final class GlobalHotKey {
     /// Only used on the main thread, also by `deinit`.
     private nonisolated(unsafe) var hotKey: EventHotKeyRef?
     private nonisolated(unsafe) var handler: EventHandlerRef?
-    private nonisolated static let id = EventHotKeyID(signature: 0x4E4B_4F58, id: 1)
+    private let id: EventHotKeyID
     /// The latest one asked for, also when another app has it.
     private(set) var shortcut: KeyShortcut?
     private let action: () -> Void
 
-    init(action: @escaping () -> Void) {
+    /// Each one in the app has its own `id`.
+    init(id: UInt32 = 1, action: @escaping () -> Void) {
+        self.id = EventHotKeyID(signature: 0x4E4B_4F58, id: id)
         self.action = action
     }
 
@@ -27,20 +29,21 @@ final class GlobalHotKey {
         self.shortcut = shortcut
         var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let status = InstallEventHandler(GetEventDispatcherTarget(), { _, event, context in
+            guard let context else { return OSStatus(eventNotHandledErr) }
+            let hotKey = Unmanaged<GlobalHotKey>.fromOpaque(context).takeUnretainedValue()
             var id = EventHotKeyID()
-            guard let context, GetEventParameter(
+            guard GetEventParameter(
                 event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                 MemoryLayout<EventHotKeyID>.size, nil, &id
-            ) == noErr, id.signature == GlobalHotKey.id.signature, id.id == GlobalHotKey.id.id else {
+            ) == noErr, id.signature == hotKey.id.signature, id.id == hotKey.id.id else {
                 return OSStatus(eventNotHandledErr)
             }
-            let hotKey = Unmanaged<GlobalHotKey>.fromOpaque(context).takeUnretainedValue()
             MainActor.assumeIsolated { hotKey.action() }
             return noErr
         }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard status == noErr else { return false }
         guard RegisterEventHotKey(
-            UInt32(shortcut.keyCode), Self.carbonModifiers(of: shortcut), Self.id, GetEventDispatcherTarget(), 0, &hotKey
+            UInt32(shortcut.keyCode), Self.carbonModifiers(of: shortcut), id, GetEventDispatcherTarget(), 0, &hotKey
         ) == noErr else {
             unregister()
             return false

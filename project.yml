@@ -57,6 +57,7 @@ targets:
         NSPrincipalClass: NSApplication
         NSHighResolutionCapable: true
         NSSupportsAutomaticGraphicsSwitching: true
+        NSAppleEventsUsageDescription: "Agents that you allow run AppleScript to operate other apps."
     dependencies:
       - package: libghostty-spm
         product: GhosttyTerminal

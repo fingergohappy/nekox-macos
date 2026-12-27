@@ -219,6 +219,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return QuickTerminalHost(id: "", name: appState.resolveLocalAxonHostID() ?? "")
     }
     private var quickTerminalHotKey: GlobalHotKey?
+    private var desktopCenter: DesktopCenter?
     /// Where the user stepped with "next" or "previous". They may only be on their way to another one.
     private var steppedKey: String?
     private var isProgrammaticResize = false
@@ -806,6 +807,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             title: L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
             body: L10n.s("临时终端可以在设置里换一个快捷键", "Choose another shortcut for the quick terminal in the settings")
         )
+    }
+
+    /// Lets agents operate this Mac, if the user has turned that on.
+    func startDesktopControl() {
+        let center = desktopCenter ?? DesktopCenter(theme: themeRegistry) { [weak self] in
+            self?.settingsViewModel?.selectedTab == .desktop ? self?.settingsWindowController?.window : nil
+        }
+        desktopCenter = center
+        center.apply(appState.config)
     }
 
     private func showNote(title: String, body: String) {
@@ -1634,6 +1644,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.cancelPendingPreview()
         desktopPresenceReporter.stopAndRevoke()
         quickTerminalHotKey?.unregister()
+        desktopCenter?.shutdown()
         loadedQuickTerminal?.shutdown()
         loadedDocuments?.close()
         loadedDocuments?.drafts.finish()
@@ -2248,6 +2259,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         if let model = settingsViewModel {
             model.configLoadError = configLoadError
+            model.desktop = desktopCenter?.control
             model.sync(config: appState.config, activeSelection: themeRegistry.selection)
             model.selectedTab = initialTab
             model.statusMessage = nil
@@ -2323,6 +2335,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeFocusRouter?.shortcutRegistry = shortcutRegistry
         onShortcutsDidChange?(shortcutRegistry)
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
+        desktopCenter?.apply(current)
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         sidebarNav.sync(with: appState.projection)
         if AxonEndpoint.fromConfig(previous) != AxonEndpoint.fromConfig(current) {

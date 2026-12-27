@@ -11,6 +11,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case presets
     case hosts
     case phone
+    case desktop
 
     public var id: String { rawValue }
 
@@ -23,6 +24,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .presets: L10n.s("Agent 预设", "Agent Presets")
         case .hosts: L10n.s("主机", "Hosts")
         case .phone: L10n.s("手机", "Phone")
+        case .desktop: L10n.s("桌面控制", "Desktop Control")
         }
     }
 
@@ -34,6 +36,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .presets: "sparkles"
         case .hosts: "server.rack"
         case .phone: "iphone"
+        case .desktop: "cursorarrow.rays"
         }
     }
 }
@@ -125,6 +128,7 @@ public final class SettingsViewModel {
     public var statusMessage: String?
     public var errorMessage: String?
     public weak var settingsWindow: NSWindow?
+    var desktop: DesktopControl?
 
     private let allCommunityThemes: [GhosttyThemeDefinition]
 
@@ -625,6 +629,10 @@ public struct SettingsView: View {
                 hostsSections
             case .phone:
                 phoneSections
+            case .desktop:
+                DesktopSettingsSections(isOn: model.config.desktopControl, control: model.desktop, palette: chrome) { isOn in
+                    onUpdateConfig { $0.desktopControl = isOn }
+                }
             }
         }
         .formStyle(.grouped)

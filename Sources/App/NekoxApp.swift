@@ -116,6 +116,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
         controller.showMainWindow(startPolling: true)
         controller.registerQuickTerminalHotKey()
+        controller.startDesktopControl()
 
         if NSClassFromString("XCTestCase") == nil, (configLoadError != nil || hiddenLoadError != nil) {
             var details: [String] = []
