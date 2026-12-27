@@ -100,6 +100,8 @@ flowchart LR
 
 **剪贴板**：在终端里拖选，松手即复制（`copy-on-select`）。程序用 OSC 52 写剪贴板，只有它所在的窗格有键盘焦点时才生效，不弹确认；读剪贴板一律拒绝。
 
+**链接**：按住 `⌘` 时链接有下划线和手形，点击在本机打开（只限 `http`、`https`、`mailto`；Markdown 在文档窗口打开）。程序占用鼠标时也一样，这次点击不发给程序。`Shift` 加鼠标始终用于选择文字，程序不能要走。
+
 - **资源上限与 GPU 省电**：所有非前台 Tab 立即设 `setSurfaceVisible(false)`（仅暂停 Metal 绘制，保留滚动缓冲与连接）。固化 tmux Tab 软上限 `12` 个，超限时按 LRU 回收最久未访问的非本地/非活跃 Surface（Tab 元数据保留，下次切回透明重连）。
 - **主推流式后端 `tmux -CC`**：统一通过 `TerminalBackendProtocol` 抽象，远端 SSH 默认支持 **`tmux -CC`（Control Mode）**（详见 **6.5 节**），自动对 `tmux < 3.1` / Mosh / `control_mode = false` 回退为 grouped `_nx_` PTY 后端。
 

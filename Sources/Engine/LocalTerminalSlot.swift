@@ -62,7 +62,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         self.launchConfig = launchConfig
         self.title = initialTitle
         self.workingDirectory = launchConfig.workingDirectory
-        self.terminalView = TerminalView(frame: .zero)
+        self.terminalView = LinkTerminalView(frame: .zero)
         super.init()
 
         terminalView.delegate = self
@@ -226,8 +226,7 @@ extension LocalTerminalSlot:
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
-    TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate,
+    TerminalLinkDelegate,
     TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate
 {
@@ -253,16 +252,12 @@ extension LocalTerminalSlot:
         onExit?(0)
     }
 
-    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: true)
+    public func linkAction(for link: String) -> (() -> Void)? {
+        NekoxURLOpener.action(for: link, allowLocalFileReveal: true)
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         self.scrollbar = scrollbar
-    }
-
-    public func terminalDidUpdateHoverLink(_ url: String?) {
-        onHoverLinkChange?(url)
     }
 
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
@@ -380,18 +375,21 @@ public enum NekoxURLOpener {
         return ["http", "https", "mailto"].contains(scheme)
     }
 
+    /// Tests put their own here.
+    @MainActor static var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    /// What opens the address, or nil if it is of a kind that is not opened.
+    @MainActor
+    static func action(for rawURL: String, allowLocalFileReveal: Bool = false) -> (() -> Void)? {
+        guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        if isAllowedExternalURL(rawURL) { return { open(url) } }
+        // Reveal in Finder instead of launching potentially executable files/scripts.
+        guard allowLocalFileReveal, url.scheme?.lowercased() == "file" else { return nil }
+        return { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
     @MainActor
     public static func openIfSupported(_ rawURL: String, allowLocalFileReveal: Bool = false) {
-        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased()
-        else { return }
-        if ["http", "https", "mailto"].contains(scheme) {
-            NSWorkspace.shared.open(url)
-        } else if allowLocalFileReveal && scheme == "file" {
-            // Reveal in Finder instead of launching potentially executable files/scripts.
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
+        action(for: rawURL, allowLocalFileReveal: allowLocalFileReveal)?()
     }
 }

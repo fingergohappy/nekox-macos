@@ -105,7 +105,7 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
         self.controlDir = controlDir
         self.scriptRunner = scriptRunner
         self.loadingFallbackSeconds = max(0.05, loadingFallbackSeconds)
-        self.terminalView = terminalView ?? TerminalView(frame: .zero)
+        self.terminalView = terminalView ?? LinkTerminalView(frame: .zero)
         super.init()
 
         self.terminalView.delegate = self
@@ -391,8 +391,7 @@ extension TmuxTerminalSlot:
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
-    TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate,
+    TerminalLinkDelegate,
     TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate
 {
@@ -420,16 +419,12 @@ extension TmuxTerminalSlot:
         onExit?(0)
     }
 
-    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        NekoxURLOpener.openIfSupported(url)
+    public func linkAction(for link: String) -> (() -> Void)? {
+        NekoxURLOpener.action(for: link)
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         self.scrollbar = scrollbar
-    }
-
-    public func terminalDidUpdateHoverLink(_ url: String?) {
-        onHoverLinkChange?(url)
     }
 
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {

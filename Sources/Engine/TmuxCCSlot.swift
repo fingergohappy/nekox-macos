@@ -338,7 +338,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         self.hostConfigOverride = hostConfig
         self.controlDir = controlDir
         self.scriptRunner = scriptRunner
-        self.terminalView = TerminalView(frame: .zero)
+        self.terminalView = LinkTerminalView(frame: .zero)
         super.init()
 
         if let vp = initialViewport, vp.columns > 1, vp.rows > 1 {
@@ -950,8 +950,7 @@ extension TmuxCCSlot:
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
-    TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate,
+    TerminalLinkDelegate,
     TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate
 {
@@ -978,16 +977,12 @@ extension TmuxCCSlot:
         onExit?(0)
     }
 
-    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        NekoxURLOpener.openIfSupported(url)
+    public func linkAction(for link: String) -> (() -> Void)? {
+        NekoxURLOpener.action(for: link)
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         self.scrollbar = scrollbar
-    }
-
-    public func terminalDidUpdateHoverLink(_ url: String?) {
-        onHoverLinkChange?(url)
     }
 
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
