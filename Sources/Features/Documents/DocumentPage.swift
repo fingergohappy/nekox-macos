@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 /// The files of the viewer inside the app and the pictures of the documents, and nothing else.
-private final class ViewerFiles: NSObject, WKURLSchemeHandler {
+final class ViewerFiles: NSObject, WKURLSchemeHandler {
     static let scheme = "nekox-doc"
     static let index = URL(string: "nekox-doc://app/index.html")!
     static let folder = Bundle.main.resourceURL!.appendingPathComponent("DocumentViewer", isDirectory: true)

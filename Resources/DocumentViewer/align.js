@@ -47,57 +47,120 @@ globalThis.nekoxAlign = (() => {
 
   const rawOf = (doc, from, to) => doc.raw.slice(doc.at[from], doc.at[to - 1] + 1);
 
+  // MARK: What a place is known by
+
+  const tail = (doc, index) => doc.units[index]?.text.slice(-CONTEXT) ?? '';
+  const head = (doc, index) => doc.units[index]?.text.slice(0, CONTEXT) ?? '';
+  /// The first in a sorted list that is not less than `value`.
+  function firstFrom(sorted, value, of = (v) => v) {
+    let low = 0, high = sorted.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (of(sorted[middle]) < value) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  /// Everywhere that these very units are, in order, and by what is around them. Many notes ask for the same.
+  function copiesOf(doc, units) {
+    doc.copies ??= new Map();
+    const key = units.join('\n');
+    let found = doc.copies.get(key);
+    if (found) return found;
+    found = { all: [], byBefore: new Map(), byAfter: new Map(), byBoth: new Map() };
+    for (const index of doc.byText.get(units[0]) ?? []) {
+      if (!units.every((text, i) => doc.units[index + i]?.text === text)) continue;
+      const before = tail(doc, index - 1), after = head(doc, index + units.length);
+      found.all.push(index);
+      push(found.byBefore, before, index);
+      push(found.byAfter, after, index);
+      push(found.byBoth, `${before}\n${after}`, index);
+    }
+    doc.copies.set(key, found);
+    return found;
+  }
+
+  /// Everywhere that a unit ending with `before` is followed by one starting with `after`, with neither of them in between.
+  /// The start and the end of the document are no neighbours: anything can be added there.
+  function pairsOf(doc, before, after) {
+    if (!before || !after) return [];
+    doc.pairs ??= new Map();
+    const key = `${before}\n${after}`;
+    let found = doc.pairs.get(key);
+    if (found) return found;
+    found = [];
+    const starts = doc.byEnd.get(before) ?? [], ends = doc.byStart.get(after) ?? [];
+    // Only the shorter list is gone through.
+    if (starts.length <= ends.length) {
+      starts.forEach((p, i) => {
+        const q = ends[firstFrom(ends, p + 1)];
+        if (q !== undefined && !(starts[i + 1] < q)) found.push([p, q]);
+      });
+    } else {
+      ends.forEach((q, i) => {
+        const p = starts[firstFrom(starts, q) - 1];
+        if (p !== undefined && !(ends[i - 1] > p)) found.push([p, q]);
+      });
+    }
+    doc.pairs.set(key, found);
+    return found;
+  }
+
   /// What is needed to find this place again.
   function capture(doc, from, to) {
     const first = unitAt(doc, from), last = unitAt(doc, to - 1);
+    const before = tail(doc, first - 1), after = head(doc, last + 1);
+    const copies = copiesOf(doc, doc.units.slice(first, last + 1).map((u) => u.text));
+    const pairs = pairsOf(doc, before, after);
+    const pair = firstFrom(pairs, first - 1, ([p]) => p);
+    const isPair = pairs[pair]?.[0] === first - 1 && pairs[pair][1] === last + 1;
     return {
       quote: rawOf(doc, from, to),
       units: doc.units.slice(first, last + 1).map((u) => doc.raw.slice(u.rawFrom, u.rawTo).trim()),
       offset: from - doc.units[first].from,
       length: to - from,
-      before: doc.units[first - 1]?.text.slice(-CONTEXT) ?? '',
-      after: doc.units[last + 1]?.text.slice(0, CONTEXT) ?? '',
+      before,
+      after,
       place: from,
+      // Which one it is of those that say the same, and whether its neighbours tell it from the others.
+      copy: firstFrom(copies.all, first),
+      copies: copies.all.length,
+      isOwn: copies.byBoth.get(`${before}\n${after}`)?.length === 1,
+      // Which one its neighbours are of those that are the same. None if they do not say where it is.
+      pair,
+      pairs: isPair ? pairs.length : 0,
     };
   }
 
   // MARK: Finding
 
-  const endsBefore = (doc, index, text) => (text ? index > 0 && doc.units[index - 1].text.endsWith(text) : index === 0);
-  const startsAt = (doc, index, text) => (text ? index < doc.units.length && doc.units[index].text.startsWith(text) : index === doc.units.length);
   const region = (doc, first, last) => ({ first, last, from: doc.units[first].from, to: doc.units[last].to });
 
-  /// The very same units. `score` counts the neighbours that are still the same too.
+  function nearest(doc, sorted, place) {
+    const i = firstFrom(sorted, place, (index) => doc.units[index].from);
+    const [a, b] = [sorted[i - 1], sorted[i]];
+    if (a === undefined || b === undefined) return a ?? b;
+    return place - doc.units[a].from <= doc.units[b].from - place ? a : b;
+  }
+
+  /// The very same units: the index of the first, null if they are nowhere, or -1 if some are there and nobody can say whether
+  /// they are these or others with the same text.
   function same(doc, anchor, units) {
-    let best = null;
-    for (const index of doc.byText.get(units[0]) ?? []) {
-      if (!units.every((text, i) => doc.units[index + i]?.text === text)) continue;
-      const score = Number(endsBefore(doc, index, anchor.before)) + Number(startsAt(doc, index + units.length, anchor.after));
-      const distance = Math.abs(doc.units[index].from + anchor.offset - anchor.place);
-      if (!best || score > best.score || (score === best.score && distance < best.distance)) {
-        best = { ...region(doc, index, index + units.length - 1), score, distance };
-      }
-    }
-    return best;
+    const { all, byBefore, byAfter, byBoth } = copiesOf(doc, units);
+    if (!all.length) return null;
+    const both = byBoth.get(`${anchor.before}\n${anchor.after}`) ?? [];
+    const { copy = 0, copies = 1, isOwn = true } = anchor;
+    if (isOwn && both.length === 1) return both[0];
+    if (all.length === copies) return all[copy];
+    if (all.length < copies) return -1;
+    const place = anchor.place - anchor.offset;
+    if (both.length) return nearest(doc, both, place);
+    const near = [byBefore, byAfter].map((map, i) => nearest(doc, map.get(i ? anchor.after : anchor.before) ?? [], place)).filter((i) => i !== undefined);
+    return nearest(doc, near.length ? near.sort((a, b) => a - b) : all, place);
   }
 
-  /// What is between the same neighbours now. `empty` if they are next to each other.
-  function between(doc, anchor, count) {
-    const starts = anchor.before ? doc.byEnd.get(anchor.before) ?? [] : [-1];
-    const ends = anchor.after ? doc.byStart.get(anchor.after) ?? [] : [doc.units.length];
-    let best = null;
-    for (const p of starts) {
-      const q = ends.find((q) => q > p);
-      if (q === undefined || q - p - 1 > count + 8) continue;
-      const distance = Math.abs((doc.units[p]?.to ?? 0) + anchor.offset - anchor.place);
-      if (!best || distance < best.distance) best = { p, q, distance };
-    }
-    if (!best) return null;
-    return best.q === best.p + 1 ? { empty: true } : region(doc, best.p + 1, best.q - 1);
-  }
-
-  const grams = (text) => {
-    const size = text.length < 6 ? 2 : 3;
+  const gramsIn = (text, size) => {
     const all = new Set();
     for (let i = 0; i + size <= text.length; i++) all.add(text.slice(i, i + size));
     return all;
@@ -120,45 +183,54 @@ globalThis.nekoxAlign = (() => {
     return map;
   }
 
-  /// The unit that has most of this text, if that is at least half of it.
-  function similar(doc, text, place) {
-    if (text.length < 4) return null;
-    const own = [...grams(text)];
-    const map = gramsOf(doc, own[0].length);
-    // Those that are everywhere say little and take the most time.
-    const rare = own.map((gram) => map.get(gram)).filter(Boolean).sort((a, b) => a.length - b.length).slice(0, 32);
-    const counts = new Map();
-    for (const all of rare) if (all.length < 400) for (const index of all) counts.set(index, (counts.get(index) ?? 0) + 1);
-    const distance = (index) => Math.abs(doc.units[index].from - place);
-    return [...counts].sort(([a, m], [b, n]) => n - m || distance(a) - distance(b)).slice(0, 5)
-      .map(([index]) => ({ index, kept: keptLength(text, doc.units[index].text) }))
-      .filter(({ kept }) => kept >= text.length / 2)
-      .reduce((best, next) => (!best || next.kept > best.kept ? next : best), null);
-  }
-
-  /// How much of the text is still there, in pieces of some length. Any long English text has all the short ones.
-  function keptLength(old, next) {
-    const least = Math.min(6, Math.max(3, old.length >> 1));
-    let kept = 0;
-    for (let i = 0; i + least <= old.length;) {
-      let size = least;
-      if (!next.includes(old.slice(i, i + size))) { i++; continue; }
-      while (i + size < old.length && next.includes(old.slice(i, i + size + 1))) size++;
-      kept += size;
-      i += size;
+  /// How much of the text is in pieces that are in `pieces` too. Any long English text has all the short ones.
+  function keptIn(text, pieces, size) {
+    let kept = 0, end = 0;
+    for (let i = 0; i + size <= text.length; i++) {
+      if (!pieces.has(text.slice(i, i + size))) continue;
+      kept += i + size - Math.max(end, i);
+      end = i + size;
     }
     return kept;
   }
+  function keptLength(doc, text, index) {
+    const size = Math.min(6, Math.max(3, text.length >> 1));
+    const unit = doc.units[index];
+    unit.pieces ??= new Map();
+    if (!unit.pieces.has(size)) unit.pieces.set(size, gramsIn(unit.text, size));
+    return keptIn(text, unit.pieces.get(size), size);
+  }
+
+  /// The unit that this text has become: with most of it, and not much longer than it. `isOther` says which ones are something
+  /// else for sure.
+  function similar(doc, text, place, share, isOther) {
+    if (text.length < 4) return null;
+    const size = text.length < 6 ? 2 : 3;
+    const map = gramsOf(doc, size);
+    // Those that are everywhere say little and take the most time.
+    const rare = [...gramsIn(text, size)].map((gram) => map.get(gram)).filter(Boolean).sort((a, b) => a.length - b.length).slice(0, 32);
+    const counts = new Map();
+    for (const all of rare) if (all.length < 400) for (const index of all) counts.set(index, (counts.get(index) ?? 0) + 1);
+    const distance = (index) => Math.abs(doc.units[index].from - place);
+    return [...counts].filter(([index]) => !isOther(index)).sort(([a, m], [b, n]) => n - m || distance(a) - distance(b)).slice(0, 5)
+      .filter(([, count], _, [[, most]]) => count * 2 >= most)
+      .map(([index]) => ({ index, kept: keptLength(doc, text, index) }))
+      .filter(({ index, kept }) => kept >= text.length * share && kept * 3 >= doc.units[index].text.length)
+      .reduce((best, next) => (!best || next.kept > best.kept ? next : best), null);
+  }
 
   /// The place with most of these units, whatever is around it.
-  function alike(doc, anchor, units) {
+  function alike(doc, anchor, units, known) {
     const total = units.reduce((sum, text) => sum + text.length, 0);
+    const isOther = (index) => {
+      const { text } = doc.units[index];
+      return known?.has(text) || tail(doc, index) === anchor.before || head(doc, index) === anchor.after;
+    };
     let first = Infinity, last = -1, kept = 0, place = anchor.place - anchor.offset;
     for (const text of units) {
       const exact = text.length >= 8 && doc.byText.get(text);
-      const index = exact
-        ? exact.reduce((a, b) => (Math.abs(doc.units[b].from - place) < Math.abs(doc.units[a].from - place) ? b : a))
-        : similar(doc, text, place)?.index;
+      // Without the version before, one that only looks like it can have been there all the time.
+      const index = exact ? nearest(doc, exact, place) : similar(doc, text, place, known ? 0.5 : 0.75, isOther)?.index;
       if (index !== undefined) {
         kept += text.length;
         first = Math.min(first, index);
@@ -169,32 +241,60 @@ globalThis.nekoxAlign = (() => {
     return kept * 2 >= total && last - first < 2 * units.length + 8 ? region(doc, first, last) : null;
   }
 
-  /// `kind` is "same", "changed" or "gone".
-  function locate(doc, anchor) {
-    const units = anchor.units.map(strip);
-    const exact = same(doc, anchor, units);
-    if (exact?.score > 0) return { kind: 'same', ...exact };
-    const inside = between(doc, anchor, units.length);
-    // Another one can say the same, and this one be changed.
-    if (inside && !inside.empty && !(exact && exact.first >= inside.first && exact.last <= inside.last)) return { kind: 'changed', ...inside };
-    if (exact) return { kind: 'same', ...exact };
-    const other = alike(doc, anchor, units);
-    return other ? { kind: 'changed', ...other } : { kind: 'gone' };
+  /// All of the units are still there, only with something new between them.
+  function spread(doc, anchor, units, found) {
+    let index = found.first, first = null;
+    for (const text of units) {
+      while (index <= found.last && doc.units[index].text !== text) index++;
+      if (index > found.last) return null;
+      first ??= index++;
+    }
+    const lead = units.slice(0, -1).reduce((sum, text) => sum + text.length, 0);
+    const last = doc.units.findLastIndex((u, i) => i <= found.last && u.text === units.at(-1));
+    return { from: doc.units[first].from + anchor.offset, to: doc.units[last].from + anchor.offset + anchor.length - lead };
   }
 
-  /// The quoted text itself, in this part of the document or in all of it.
+  /// `kind` is "same", "changed" or "gone". Better gone than somewhere else: "same" and "changed" need a reason.
+  /// `before` has the texts of all units in the version where the note was seen last, if that is known. Without it, one that
+  /// was lost already is only found by its very text: what looks like it now did so then.
+  function locate(doc, anchor, before, wasLost = false) {
+    const units = anchor.units.map(strip);
+    const index = same(doc, anchor, units);
+    if (index === -1) return { kind: 'gone' };
+    if (index !== null) {
+      const from = doc.units[index].from + anchor.offset;
+      return { kind: 'same', from, to: from + anchor.length };
+    }
+    // It says something only if the note was right there then.
+    const known = before && units.every((text) => before.has(text)) ? before : null;
+    if (wasLost && !known) return { kind: 'gone' };
+    const { pair = 0, pairs = 1 } = anchor;
+    const all = pairsOf(doc, anchor.before, anchor.after);
+    let found = null;
+    if (pairs && all.length === pairs) {
+      const [p, q] = all[pair];
+      const inside = doc.units.slice(p + 1, q);
+      // The neighbours have come together, or something else from the document is between them.
+      if (inside.every(({ text }) => known?.has(text) && !units.includes(text))) return { kind: 'gone' };
+      if (inside.length <= units.length + 8) found = region(doc, p + 1, q - 1);
+    }
+    found ??= alike(doc, anchor, units, known);
+    if (!found) return { kind: 'gone' };
+    const place = units.length > 1 && spread(doc, anchor, units, found);
+    if (place) return { kind: 'same', ...place };
+    // Each of them is still in the document, word for word, only not together. That is not an answer to the note.
+    return units.every((text) => doc.byText.has(text)) ? { kind: 'gone' } : { kind: 'changed', ...found };
+  }
+
+  /// The quoted text itself, in this part of the document.
   function quoted(doc, anchor, within) {
     const quote = strip(anchor.quote);
-    const [from, to] = within ? [within.from, within.to] : [0, doc.text.length];
-    const wanted = within ? within.from + anchor.offset : anchor.place;
-    let best = null, count = 0;
-    for (let i = doc.text.indexOf(quote, from); i >= 0 && i + quote.length <= to; i = doc.text.indexOf(quote, i + 1)) {
-      count++;
-      if (best === null || Math.abs(i - wanted) < Math.abs(best - wanted)) best = i;
+    const text = doc.text.slice(within.from, within.to);
+    let best = null;
+    for (let i = text.indexOf(quote); i >= 0; i = text.indexOf(quote, i + 1)) {
+      if (best === null || Math.abs(i - anchor.offset) < Math.abs(best - anchor.offset)) best = i;
     }
-    // A short word that is all over the document says nothing.
-    if (best === null || (!within && (quote.length < 4 || (quote.length < 12 && count > 1)))) return null;
-    return { from: best, to: best + quote.length };
+    return best === null ? null : { from: within.from + best, to: within.from + best + quote.length };
   }
 
   // MARK: What is new
@@ -203,6 +303,13 @@ globalThis.nekoxAlign = (() => {
 
   /// The places in `next`, a region of the document, that are not in the old units.
   function changes(doc, old, next) {
+    doc.changes ??= new Map();
+    const key = `${next.from} ${next.to}\n${old.join('\n')}`;
+    let found = doc.changes.get(key);
+    if (!found) doc.changes.set(key, found = compare(doc, old, next));
+    return found;
+  }
+  function compare(doc, old, next) {
     const a = tokens(old.join('\n'));
     const b = tokens(rawOf(doc, next.from, next.to));
     let start = 0;
@@ -211,7 +318,15 @@ globalThis.nekoxAlign = (() => {
     while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
     const isKept = b.map((_, i) => i < start || i >= b.length - end);
     const m = a.length - start - end, n = b.length - start - end;
-    if (m && n && m * n <= 4_000_000) {
+    if (m && n && m * n > 250_000) {
+      // Too much for that. What is in longer pieces of the old text is not new.
+      const size = 8;
+      const pieces = gramsIn(a.slice(start, a.length - end).join(''), size);
+      const text = b.slice(start, b.length - end).join('');
+      const isOld = new Uint8Array(text.length);
+      for (let i = 0; i + size <= text.length; i++) if (pieces.has(text.slice(i, i + size))) isOld.fill(1, i, i + size);
+      for (let j = start, at = 0; j < b.length - end; at += b[j++].length) isKept[j] = isOld[at] === 1 && isOld[at + b[j].length - 1] === 1;
+    } else if (m && n) {
       const width = n + 1;
       const lengths = new Uint16Array((m + 1) * width);
       for (let i = m - 1; i >= 0; i--) {
@@ -254,38 +369,33 @@ globalThis.nekoxAlign = (() => {
 
   // MARK: Notes
 
-  const moved = (anchor, found) => ({ from: found.from + anchor.offset, to: found.from + anchor.offset + anchor.length });
-
   /// Where the note is in this version of the document, and what has become of it. What it returns replaces what the note had.
   ///
   /// `phase`: "draft" is not sent, and nothing but the user ends it. "pending" may be sent, so what it was made from has to
   /// stay. "sent" is done once its text has changed. A done one is open again if the old text comes back.
-  function follow(doc, note) {
+  function follow(doc, note, before = null) {
     const { phase, anchor } = note;
     const at = ({ from, to }, more) => ({ phase, isLost: false, anchor, now: null, from, to, changes: [], ...more });
-    const lost = { phase, isLost: true, anchor, now: null, from: null, to: null, changes: [] };
-    if (!doc.units.length) return { ...lost, phase, isLost: phase !== 'done', now: note.now ?? null };
+    const lost = { phase, isLost: phase !== 'done', anchor, now: note.now ?? null, from: null, to: null, changes: [] };
+    if (!doc.units.length) return lost;
 
     if (phase === 'done') {
-      const now = note.now;
-      const done = (found) => at(found, { now: capture(doc, found.from, found.to), changes: changes(doc, anchor.units, found) });
-      const still = now && same(doc, now, now.units.map(strip));
-      if (still) return done(still);
+      // As long as the old text is there, nothing is done.
       const old = same(doc, anchor, anchor.units.map(strip));
-      if (old && old.score > 0) return at(moved(anchor, old), { phase: 'sent' });
-      const next = now && locate(doc, now);
-      return next && next.kind !== 'gone' ? done(next) : { ...lost, isLost: false, now };
+      if (old !== null && old !== -1) {
+        const from = doc.units[old].from + anchor.offset;
+        return at({ from, to: from + anchor.length }, { phase: 'sent' });
+      }
+      const next = note.now ? locate(doc, note.now, before) : { kind: 'gone' };
+      return next.kind === 'gone' ? lost : at(next, { now: capture(doc, next.from, next.to), changes: changes(doc, anchor.units, next) });
     }
 
-    const found = locate(doc, anchor);
-    if (found.kind === 'same') {
-      const place = moved(anchor, found);
-      return at(place, phase === 'pending' ? {} : { anchor: capture(doc, place.from, place.to) });
-    }
+    const found = locate(doc, anchor, before, note.isLost);
     if (found.kind === 'changed' && phase === 'sent') {
       return at(found, { phase: 'done', now: capture(doc, found.from, found.to), changes: changes(doc, anchor.units, found) });
     }
-    const place = (found.kind === 'changed' && quoted(doc, anchor, found)) || quoted(doc, anchor);
+    // A note that is not sent stays with its words.
+    const place = found.kind === 'same' ? found : found.kind === 'changed' ? quoted(doc, anchor, found) : null;
     if (!place) return lost;
     return at(place, phase === 'pending' ? {} : { anchor: capture(doc, place.from, place.to) });
   }
