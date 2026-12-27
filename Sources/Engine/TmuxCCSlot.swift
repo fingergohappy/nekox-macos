@@ -286,6 +286,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
     private let ioBridge = CCSlotIOBridge()
     private var memorySession: InMemoryTerminalSession?
+    private var output: TerminalOutput? { (terminalView as? LinkTerminalView)?.output }
     private var activeKey: CCSessionKey?
     private var activeConnection: TmuxCCConnection?
     private var activeToken: PaneSubscriptionToken?
@@ -435,7 +436,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                     return
                 }
             }
-            memorySession?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+            output?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
             if retained {
                 await subscribe(on: conn, key: targetKey, item: item, expectedEpoch: expectedEpoch, bridgeEpoch: bridgeEpoch, ownsAcquireHold: true)
             } else {
@@ -453,7 +454,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 await sessionManager.releaseSubscriber(for: oldKey, token: oldToken)
                 guard !didTerminate, switchEpoch == expectedEpoch else { return }
             }
-            memorySession?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+            output?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
             await attachControlMode(to: item, expectedEpoch: expectedEpoch, bridgeEpoch: bridgeEpoch)
         }
     }
@@ -464,7 +465,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let newTitle = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         target = item
         if sameKey && wasAgent && !item.provider.isAgent {
-            memorySession?.receive(AxonTerminalSlot.keyboardProtocolResetBytes)
+            output?.receive(AxonTerminalSlot.keyboardProtocolResetBytes)
         }
         if !newTitle.isEmpty && newTitle != title {
             title = newTitle
@@ -651,6 +652,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         activeToken = nil
         activeConnection = nil
         memorySession = nil
+        (terminalView as? LinkTerminalView)?.output = nil
         ioBridge.clearTarget()
         ioBridge.resetFilter()
         setConnectionState(.disconnected)
@@ -699,6 +701,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             }
         )
         self.memorySession = session
+        (terminalView as? LinkTerminalView)?.output = TerminalOutput(session)
         terminalView.configuration = TerminalSurfaceOptions(
             backend: .inMemory(session),
             workingDirectory: nil,
@@ -740,7 +743,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             }
             return
         }
-        let session = memorySession
+        let output = output
         let paneID = item.pane.paneID
         guard ioBridge.bindTargetAndFlushPending(connection: conn, paneID: paneID, expectedEpoch: bridgeEpoch) else {
             if ownsAcquireHold {
@@ -763,10 +766,10 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 paneID: paneID,
                 hydrate: true,
                 initialViewport: initialViewport,
-                onOutput: { [weak session, bridge] data in
+                onOutput: { [weak output, bridge] data in
                     guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
                     bridge.recordOutput()
-                    session?.receive(data)
+                    output?.receive(data)
                 },
                 onPauseChange: { [weak self, bridge] paused in
                     guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
@@ -870,6 +873,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         activeToken = nil
         activeConnection = nil
         memorySession = nil
+        (terminalView as? LinkTerminalView)?.output = nil
         ioBridge.clearTarget()
         ioBridge.resetFilter()
         setConnectionState(.disconnected)

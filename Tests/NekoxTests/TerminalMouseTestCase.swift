@@ -105,6 +105,28 @@ class TerminalMouseTestCase: XCTestCase {
         class_addMethod(AppTerminalView.self, #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "c@:@")
     }
 
+    /// What the terminal shows, as it is in the window. Nil as long as it has drawn nothing.
+    func picture(of view: NSView) -> CGImage? {
+        func surface(in layer: CALayer) -> IOSurface? {
+            if let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() { return (contents as! IOSurface) }
+            return layer.sublayers?.lazy.compactMap(surface).first
+        }
+        guard let surface = view.layer.flatMap(surface) else { return nil }
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let bytes = Data(bytes: surface.baseAddress, count: surface.bytesPerRow * surface.height)
+        return CGDataProvider(data: bytes as CFData).flatMap {
+            CGImage(
+                width: surface.width, height: surface.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: surface.bytesPerRow,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                provider: $0, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            )
+        }
+    }
+
+    func pixels(of view: NSView) -> Data? { picture(of: view)?.dataProvider?.data as Data? }
+
     func wait(_ what: String, until done: @escaping () -> Bool) async throws {
         for _ in 0 ..< 400 {
             if done() { return }

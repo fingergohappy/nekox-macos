@@ -113,11 +113,14 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
             }
         )
 
+        let output = TerminalOutput(memorySession)
+        (terminalView as? LinkTerminalView)?.output = output
+
         let process = PTYProcess(
             config: launchConfig,
             onOutput: { [outputTracker] data in
                 outputTracker.recordOutput()
-                memorySession.receive(data)
+                output.receive(data)
             },
             onExit: { [weak self] exitCode, runtimeMs in
                 let safeExit = exitCode >= 0 ? UInt32(exitCode) : 1
@@ -311,7 +314,7 @@ public enum NekoxClipboardConfirmation {
     }
 
     /// A card over the terminals can leave them the keyboard focus, but the user is not in them.
-    private static func isCovered(_ terminal: NSView) -> Bool {
+    static func isCovered(_ terminal: NSView) -> Bool {
         (terminal.window?.windowController as? MainWindowController)?.isShowingOverlay == true
     }
 

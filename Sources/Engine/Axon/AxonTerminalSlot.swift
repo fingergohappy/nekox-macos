@@ -475,7 +475,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         if !sameKey {
             discardHeldOutput()
-            memorySession?.receive(Self.paneSwitchModeResetBytes)
+            interactiveTerminalView.output?.receive(Self.paneSwitchModeResetBytes)
         }
 
         setLoading(true)
@@ -784,6 +784,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let streamID = leaseMachine.activeStreamID
         transport = nil
         memorySession = nil
+        interactiveTerminalView.output = nil
         serverViewportSize = nil
         lastRequestedServerSize = nil
         pendingReclaim = nil
@@ -851,6 +852,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             }
         )
         self.memorySession = session
+        interactiveTerminalView.output = TerminalOutput(session)
         terminalView.configuration = TerminalSurfaceOptions(
             backend: .inMemory(session),
             workingDirectory: nil,
@@ -1201,7 +1203,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard let held = heldOutput else { return }
         heldOutput = nil
         for bytes in held.parts {
-            memorySession?.receive(bytes)
+            interactiveTerminalView.output?.receive(bytes)
         }
         setLoading(false)
     }
@@ -1209,7 +1211,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Writes to the terminal, after anything that is still held.
     private func receiveInOrder(_ bytes: Data) {
         guard heldOutput != nil else {
-            memorySession?.receive(bytes)
+            interactiveTerminalView.output?.receive(bytes)
             return
         }
         let waited = waitsForSelection

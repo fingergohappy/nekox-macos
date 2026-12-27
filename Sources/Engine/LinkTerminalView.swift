@@ -205,13 +205,38 @@ class LinkTerminalView: TerminalView {
         onMouseUp?()
     }
 
-    // MARK: Losing the keyboard or the window
+    // MARK: Getting and losing the keyboard or the window
+
+    /// What the program writes goes through here. The cursor is there only while the user is.
+    var output: TerminalOutput? {
+        didSet { output?.showCursor(showsCursor) }
+    }
+
+    private(set) var showsCursor = false
+
+    /// Also when a card comes or goes: the terminal below can keep the keyboard focus.
+    func updateCursor() { showCursor(ifFocused: isFocused) }
+
+    private func showCursor(ifFocused isFocused: Bool) {
+        showsCursor = isFocused && window?.isKeyWindow == true && !NekoxClipboardConfirmation.isCovered(self)
+        output?.showCursor(showsCursor)
+    }
+
+    @objc private func windowBecameKey(_: Notification) { updateCursor() }
+
+    override func becomeFirstResponder() -> Bool {
+        let isFocused = super.becomeFirstResponder()
+        // The window does not know it yet.
+        showCursor(ifFocused: isFocused)
+        return isFocused
+    }
 
     private var isFocused: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) == true }
 
     override func resignFirstResponder() -> Bool {
         if window?.isKeyWindow == true { NekoxClipboardConfirmation.didLeave(self) }
         endPress()
+        showCursor(ifFocused: false)
         return super.resignFirstResponder()
     }
 
@@ -227,7 +252,9 @@ class LinkTerminalView: TerminalView {
         // This takes away all observers of the window that the view has, so ours come after it.
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+        updateCursor()
         guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(leave), name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(leave), name: NSApplication.didResignActiveNotification, object: nil)
     }
@@ -235,6 +262,7 @@ class LinkTerminalView: TerminalView {
     @objc private func leave(_ notification: Notification) {
         if notification.name == NSWindow.didResignKeyNotification, isFocused { NekoxClipboardConfirmation.didLeave(self) }
         endPress()
+        updateCursor()
         // ⌘ goes up elsewhere.
         if hoverLink != nil || hasLentShift {
             sendMousePos(x: -1, y: -1)

@@ -287,11 +287,14 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
             }
         )
 
+        let output = TerminalOutput(memorySession)
+        (terminalView as? LinkTerminalView)?.output = output
+
         let process = PTYProcess(
             config: launchConfig,
             onOutput: { [weak self] data in
                 guard box.isActive else { return }
-                memorySession.receive(data)
+                output.receive(data)
                 if !data.isEmpty, box.markFirstOutput() {
                     Task { @MainActor [weak self] in
                         guard let self, !self.didTerminate, self.attachmentGeneration == gen else { return }
