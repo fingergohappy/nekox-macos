@@ -32,8 +32,8 @@ struct InputSources {
     }
 }
 
-/// Commands are Latin letters. Outside of Insert, the input method makes way for the keyboard, and comes back with Insert or
-/// when the user goes elsewhere.
+/// Commands are Latin letters. While they are expected, the input method makes way for the keyboard. It comes back for text
+/// and when the user goes elsewhere.
 @MainActor
 final class InputMethodSwitch {
     private let sources: InputSources

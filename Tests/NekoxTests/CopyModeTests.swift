@@ -187,6 +187,43 @@ final class CopyModeTests: XCTestCase {
     }
 
     @MainActor
+    func testTheInputMethodMakesWayForCopyMode() {
+        final class KeyWindow: NSWindow {
+            var key = true
+            override var isKeyWindow: Bool { key }
+        }
+        var source = "pinyin"
+        let view = CopyModeView(
+            frame: NSRect(x: 0, y: 0, width: 400, height: 200),
+            rows: CopyScreenParser.rows(ansi: "hello 世界", columns: 40),
+            screenRows: 10, cell: NSSize(width: 8, height: 16), padding: .zero,
+            inputSources: InputSources(current: { source }, latin: { source == "abc" ? nil : "abc" }, select: { source = $0; return true }),
+            palette: { ThemePresets.crispDark }
+        )
+        let window = KeyWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(view)
+        defer { window.close() }
+        view.takeFocus()
+        XCTAssertEqual(source, "abc")
+
+        view.perform(.character("/"))
+        XCTAssertEqual(source, "pinyin", "the search may be for Chinese")
+        view.finishSearch("世")
+        XCTAssertEqual(source, "abc")
+
+        window.key = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertEqual(source, "pinyin", "another window is in front")
+        window.key = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertEqual(source, "abc")
+
+        view.removeFromSuperview()
+        XCTAssertEqual(source, "pinyin", "back in the terminal")
+    }
+
+    @MainActor
     func testKeysWorkWithAChineseInputMethod() throws {
         let cases: [(code: Int, mods: NSEvent.ModifierFlags, typed: String, key: CopyKey)] = [
             (kVK_ANSI_4, .shift, "¥", .character("$")),

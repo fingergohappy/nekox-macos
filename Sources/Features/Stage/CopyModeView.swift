@@ -17,13 +17,16 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
     private var searchForward = true
     private var message: String?
     private var scrollRemainder: CGFloat = 0
+    private let inputMethod: InputMethodSwitch
+    private var takesKeys = false
 
     /// Gets the copied text, or nil when the user left without copying.
     var onFinish: ((String?) -> Void)?
 
-    init(frame: NSRect, rows: [CopyRow], screenRows: Int, cell: NSSize, padding: NSPoint, palette: @escaping @MainActor () -> NekoxThemePalette) {
+    init(frame: NSRect, rows: [CopyRow], screenRows: Int, cell: NSSize, padding: NSPoint, inputSources: InputSources = .system, palette: @escaping @MainActor () -> NekoxThemePalette) {
         self.cell = cell
         self.padding = padding
+        inputMethod = InputMethodSwitch(sources: inputSources)
         currentPalette = palette
         // The terminal can be zoomed, so take the font size from the cell width.
         let base = TerminalFont.faces(ofSize: 100)[0]
@@ -54,6 +57,30 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         refreshTheme()
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            guard let window else { continue }
+            NotificationCenter.default.addObserver(self, selector: #selector(updateInputMethod), name: name, object: window)
+        }
+        if window == nil { takesKeys = false }
+        updateInputMethod()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        takesKeys = true
+        updateInputMethod()
+        return true
+    }
+
+    /// Also when the search field takes over: what the user looks for may be Chinese.
+    override func resignFirstResponder() -> Bool {
+        takesKeys = false
+        updateInputMethod()
+        return true
+    }
+
+    @objc private func updateInputMethod() {
+        inputMethod.update(takesCommands: takesKeys && window?.isKeyWindow == true)
     }
 
     override func viewDidUnhide() {
