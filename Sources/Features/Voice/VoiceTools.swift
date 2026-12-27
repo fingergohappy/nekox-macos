@@ -5,24 +5,29 @@ import Observation
 struct VoiceAction: Sendable, Equatable, Identifiable {
     enum Kind: String, Sendable { case send, sendNow, interrupt, create, resume, allow, deny }
     enum Stage: Sendable, Equatable {
-        /// It can still be called off.
+        /// It is done in a moment, unless the user calls it off.
         case waiting
+        /// It is done once the user says so, or never.
+        case held
         case running
     }
 
-    /// The call that asked for it.
+    /// The call that asked for it, with its connection.
     let id: String
-    let kind: Kind
+    var kind: Kind
     let provider: String
     /// The session or the directory that it is for.
     let target: String
     let host: String
     /// All that will be sent or allowed.
     let text: String
+    /// What the user can choose from if it is held. Empty if there is only yes or no.
+    var choices: [Kind] = []
     var stage = Stage.waiting
 }
 
-/// The tools of the model. What changes something is shown first, checked again, and done at most once.
+/// The tools of the model. What changes something is shown first and checked again. If it is not certain that the user wants it
+/// now, it stays on the screen until the user decides. Nothing disappears on its own.
 @MainActor
 @Observable
 final class VoiceTools {
@@ -30,42 +35,43 @@ final class VoiceTools {
     private typealias Output = [String: String]
 
     private struct Plan {
-        let action: VoiceAction
+        var action: VoiceAction
         /// The same for the same request.
         let signature: String
-        /// The input that the user has to have followed with an answer.
-        let after: Int?
+        let isDoubtful: Bool
+        let connection: Int
         let check: @MainActor () async throws -> Void
-        let perform: @MainActor @Sendable () async throws(DocumentNotesError) -> Output
-    }
-
-    private struct Waiting {
-        let plan: Plan
-        let moment: VoiceMoment
+        let perform: @MainActor @Sendable (VoiceAction.Kind) async throws(DocumentNotesError) -> Output
     }
 
     static let previewSeconds = 2.0
     private static let providers = AxonHistoryProvider.allCases.map(\.rawValue)
+    private static let calledOff: Output = ["cancelled": "true", "note": "The user stopped this. Nothing was done. Do not try again unless the user asks for it."]
+    private static let onHold: Output = [
+        "waiting": "true",
+        "note": "Not done yet. The app shows it, and the user can confirm it there or say it once more. Do not try again on your own.",
+    ]
 
-    private(set) var action: VoiceAction?
+    /// Oldest first.
+    private var plans: [Plan] = []
     /// The tool that is at work.
     private(set) var running: String?
 
+    /// Told how something ended that the user has confirmed on the screen.
+    @ObservationIgnored var onConfirmed: (String) -> Void = { _ in }
     @ObservationIgnored private let workspace: any VoiceWorkspace
     @ObservationIgnored private let wait: @Sendable (Double) async throws -> Void
     @ObservationIgnored private let now: @MainActor () -> TimeInterval
-    @ObservationIgnored private var previewTask: Task<Void, any Error>?
-    /// What the user can still call off.
-    @ObservationIgnored private var waiting: Waiting?
-    @ObservationIgnored private var calledOffID: String?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var runningID: String?
     @ObservationIgnored private var ledger = VoiceLedger()
     @ObservationIgnored private var conversation = 0
-    /// What the model has been shown, by the id of the approval, and what the user had said until then.
-    @ObservationIgnored private var seenApprovals: [String: (approval: AxonOverview.Approval, input: Int)] = [:]
+    /// The first answer to each call that changes something.
+    @ObservationIgnored private var answers: [String: Output] = [:]
+    /// What the model has been shown, by the id of the approval, and when.
+    @ObservationIgnored private var seenApprovals: [String: (approval: AxonOverview.Approval, input: Int, turn: Int)] = [:]
     @ObservationIgnored private var foundHistory: [String: AxonHistorySession] = [:]
     @ObservationIgnored private var messageIDs: [String: (id: String, time: TimeInterval)] = [:]
-    @ObservationIgnored private var performing: [String: Task<Output, Never>] = [:]
 
     init(
         workspace: any VoiceWorkspace,
@@ -77,177 +83,210 @@ final class VoiceTools {
         self.now = now
     }
 
+    /// All that is not over. The user sees one of them.
+    var actions: [VoiceAction] { plans.map(\.action) }
+    /// What runs out comes first, and what waits for the user comes last.
+    var action: VoiceAction? {
+        let actions = actions
+        return actions.first { $0.stage == .waiting } ?? actions.first { $0.stage == .running } ?? actions.first
+    }
+
     /// For a new conversation: the model has seen nothing yet.
     func reset() {
         seenApprovals = [:]
         foundHistory = [:]
+        answers = [:]
         ledger.reset()
-        leave()
     }
 
-    /// The conversation is over. What has begun goes on, but it is not shown any more.
-    func leave() {
+    /// The conversation is over. What has begun goes on, but it is not shown any more. If it was not the user who has ended it,
+    /// what was not done stays on the screen.
+    func leave(byUser: Bool) {
         conversation += 1
-        (action, waiting, running, runningID, calledOffID) = (nil, nil, nil, nil, nil)
+        holdAll()
+        plans = byUser ? [] : plans.filter { $0.action.stage == .held }
+        (running, runningID) = (nil, nil)
     }
 
-    static func changesSomething(_ name: String) -> Bool {
+    nonisolated static func changesSomething(_ name: String) -> Bool {
         ["send_to_session", "send_now", "interrupt_session", "create_session", "resume_history_session", "resolve_approval"].contains(name)
     }
 
-    /// By the user, during the two seconds.
+    // MARK: - The user
+
+    /// What is on the screen is not to be done.
     func callOff() {
-        if let waiting { callOff(waiting, input: ledger.now.input) }
+        guard let action, action.stage != .running, let index = plans.firstIndex(where: { $0.action.id == action.id }) else { return }
+        ledger.stopped(plans.remove(at: index).signature, call: action.id)
+        if action.stage == .waiting { previewTask?.cancel() }
     }
 
-    /// The user has stopped all that was asked for, by speaking or writing instead. `isSaid` if those words are the present input.
-    func stopAll(isSaid: Bool, hitAction: Bool) {
-        let input = isSaid ? ledger.interrupted() : ledger.now.input
-        if let waiting { callOff(waiting, input: input) }
-        ledger.stopAll(input: input, hitAction: hitAction)
+    /// What is held is to be done. `kind` is the choice, if there is one.
+    func confirm(_ id: String, as kind: VoiceAction.Kind? = nil) {
+        guard let index = plans.firstIndex(where: { $0.action.id == id && $0.action.stage == .held }) else { return }
+        let action = plans[index].action
+        guard action.choices.isEmpty ? kind == nil : kind.map(action.choices.contains) == true else { return }
+        plans[index].action.kind = kind ?? action.kind
+        plans[index].action.stage = .running
+        let plan = plans[index], conversation = conversation
+        ledger.began(plan.signature, call: id, on: plan.connection)
+        Task {
+            let output: Output
+            do {
+                try await plan.check()
+                output = await perform(plan)
+            } catch {
+                output = ["error": Self.reason(error)]
+                over(plan)
+            }
+            if self.conversation == conversation {
+                onConfirmed("The user confirmed on the screen: \(Self.what(plan.action)). \(Self.line(output))")
+            }
+        }
     }
 
-    /// By the server, because the user has interrupted the model.
-    func withdraw(_ calls: [String]) {
-        if let waiting, calls.contains(waiting.plan.action.id) { callOff(waiting, input: ledger.interrupted()) }
-        ledger.withdrawn(calls)
+    /// The user has taken the word, so what was about to be done waits. `isCertain` is false if it can have been the app.
+    func userSpoke(isCertain: Bool = true) {
+        if isCertain { ledger.userSpoke() } else { ledger.turnEnded() }
+        holdAll()
     }
 
-    private func callOff(_ waiting: Waiting, input: Int) {
-        ledger.callOff(
-            waiting.plan.signature, call: waiting.plan.action.id, what: Self.what(waiting.plan.action, "stopped by the user, not done"),
-            at: waiting.moment, input: input, time: now()
-        )
-        calledOffID = waiting.plan.action.id
-        previewTask?.cancel()
-        // At once, as the check can take a while.
-        self.waiting = nil
-        action = nil
+    private func holdAll() {
+        for index in plans.indices where plans[index].action.stage == .waiting {
+            plans[index].action.stage = .held
+            previewTask?.cancel()
+        }
     }
 
-    // What the user says, and what the model gets to hear.
-    func userBegan() { ledger.userBegan() }
-    func userWasHeard() { ledger.userWasHeard() }
-    func connectionChanged() { ledger.connectionChanged() }
-    func arrival() -> VoiceMoment { ledger.arrival() }
-    func told(_ calls: [String]) { ledger.told(calls) }
-    var input: Int { ledger.now.input }
-    var settledInput: Int { ledger.settledInput }
+    // MARK: - What the ledger has to know
 
-    /// Cancelling the task stops an action that has not begun. One that has goes on to its end. `moment` is when the call came.
+    func wordsCame() { ledger.wordsCame() }
+    func turnEnded() { ledger.turnEnded() }
+    func saved() { ledger.saved() }
+    func connectionChanged() {
+        // The model may not know any more what it has seen.
+        seenApprovals = seenApprovals.filter { ledger.isSaved($0.value.turn) }
+        ledger.connectionChanged()
+    }
+
+    /// `pending` are the calls without an answer.
+    func arrival(pending: [(call: String, moment: VoiceMoment)] = []) -> VoiceMoment {
+        ledger.arrival(pending: Set(pending.map { Self.key($0.call, $0.moment.connection) }))
+    }
+
+    /// `calls` are those of the present connection that the server has taken back.
+    func withdraw(_ calls: [String]) { ledger.withdrawn(Set(calls.map { Self.key($0, ledger.connection) })) }
+    var input: Int { ledger.input }
+
+    /// Another connection can use the same ids.
+    private static func key(_ call: String, _ connection: Int) -> String { "\(connection)/\(call)" }
+
+    // MARK: - Calls
+
+    /// `moment` is when the call came.
     func run(_ call: RealtimeVoiceFunctionCall, at moment: VoiceMoment? = nil) async -> RealtimeVoiceToolResponse {
-        let moment = moment ?? ledger.arrival(), conversation = conversation
+        let moment = moment ?? arrival(), conversation = conversation
+        let id = Self.key(call.id, moment.connection)
         running = call.name
-        runningID = call.id
-        defer { if self.conversation == conversation, runningID == call.id { (running, runningID) = (nil, nil) } }
+        runningID = id
+        defer { if self.conversation == conversation, runningID == id { (running, runningID) = (nil, nil) } }
         var output: [String: Any]
         do {
-            try Task.checkCancellation()
-            output = if let plan = try await plan(call, at: moment) { try await carryOut(plan, at: moment) } else { try await read(call) }
-        } catch let refusal as Refusal {
-            output = ["error": refusal.reason]
-        } catch where error is CancellationError || Task.isCancelled {
-            output = VoiceLedger.calledOff
+            if !Self.changesSomething(call.name) {
+                output = try await read(call)
+            } else if let first = answers[id] {
+                output = first
+            } else {
+                output = try await act(plan(call, id: id, at: moment), at: moment, in: conversation)
+            }
         } catch {
-            output = ["error": AxonControlClient.extractServerErrorMessage(from: error)]
+            output = ["error": Self.reason(error)]
         }
+        if self.conversation == conversation, let output = output as? Output, Self.changesSomething(call.name) { answers[id] = output }
         return RealtimeVoiceToolResponse(callId: call.id, name: call.name, outputDictionary: output)
+    }
+
+    private static func reason(_ error: any Error) -> String {
+        (error as? Refusal)?.reason ?? AxonControlClient.extractServerErrorMessage(from: error)
+    }
+
+    private func act(_ plan: Plan, at moment: VoiceMoment, in conversation: Int) async throws -> Output {
+        guard self.conversation == conversation else { return Self.calledOff }
+        let id = plan.action.id
+        // The later request takes the place of the same one before it.
+        plans.removeAll { $0.signature == plan.signature && $0.action.stage == .held }
+        plans.append(plan)
+        guard !plan.isDoubtful, !ledger.isDoubtful(plan.signature, at: moment) else {
+            plans[plans.count - 1].action.stage = .held
+            return Self.onHold
+        }
+        let preview = Task { [wait] in _ = try? await wait(Self.previewSeconds) }
+        previewTask = preview
+        await preview.value
+        if let end = end(of: id) { return end }
+        do {
+            // Much can have changed since the model looked.
+            try await plan.check()
+        } catch {
+            if let end = end(of: id) { return end }
+            over(plan)
+            throw error
+        }
+        if let end = end(of: id) { return end }
+        return await perform(plan)
+    }
+
+    /// Nil as long as it can go on.
+    private func end(of id: String) -> Output? {
+        switch plans.first(where: { $0.action.id == id })?.action.stage {
+        case .waiting, .running: nil
+        case .held: Self.onHold
+        case nil: Self.calledOff
+        }
+    }
+
+    /// From here on it can't be taken back, so nothing cancels it.
+    private func perform(_ plan: Plan) async -> Output {
+        if let index = plans.firstIndex(where: { $0.action.id == plan.action.id }) { plans[index].action.stage = .running }
+        ledger.began(plan.signature, call: plan.action.id, on: plan.connection)
+        return await Task {
+            defer { over(plan) }
+            do throws(DocumentNotesError) {
+                return try await plan.perform(plan.action.kind)
+            } catch {
+                if case .unclear = error { return ["error": error.message, "note": "It may have happened. Look before doing it again."] }
+                return ["error": error.message]
+            }
+        }.value
+    }
+
+    private func over(_ plan: Plan) {
+        ledger.ended(plan.signature)
+        plans.removeAll { $0.action.id == plan.action.id }
+    }
+
+    /// One action, for the model.
+    private static func what(_ action: VoiceAction) -> String {
+        "\(action.kind.rawValue) \(action.target)" + (action.text.isEmpty ? "" : " \"\(clipped(action.text, 200))\"")
+    }
+
+    static func line(_ output: [String: Any]) -> String {
+        clipped(output.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", "), 600)
     }
 
     // MARK: - Actions
 
-    private func carryOut(_ plan: Plan, at moment: VoiceMoment) async throws -> Output {
-        let signature = plan.signature, id = plan.action.id, conversation = conversation
-        if let task = performing[signature] {
-            // Begun in an earlier conversation, or for a call that has lost its connection.
-            let output = await task.value
-            if Self.isSettled(output), self.conversation == conversation {
-                ledger.settle(signature, call: id, what: Self.what(plan.action, "done before"), output: output, at: moment, time: now())
-            }
-            return Self.again(output)
-        }
-        var after = plan.after
-        switch ledger.judge(signature, call: id, at: moment, time: now()) {
-        case let .known(output): return Self.again(output)
-        case let .refuse(reason): throw Refusal(reason: reason)
-        case let .go(input): after = [after, input].compactMap { $0 }.max()
-        }
-
-        try Task.checkCancellation()
-        calledOffID = nil
-        action = plan.action
-        waiting = Waiting(plan: plan, moment: moment)
-        // By now it can be that of a later conversation.
-        defer { if self.conversation == conversation, action?.id == id { (action, waiting) = (nil, nil) } }
-        let wait = wait
-        let preview = Task { try await wait(Self.previewSeconds) }
-        previewTask = preview
-        try await withTaskCancellationHandler { try await preview.value } onCancel: { preview.cancel() }
-        try stopIfCalledOff(id, conversation)
-        // Much can have changed since the model looked.
-        try await plan.check()
-        try stopIfCalledOff(id, conversation)
-        // By now the words are here, if it was more than a noise.
-        if let after, !ledger.hasHeard(after: after) { throw Refusal(reason: "It is not clear that the user has said so. Ask, and wait for the answer.") }
-
-        // From here on it can't be taken back, so nothing cancels it.
-        ledger.begin(at: moment)
-        waiting = nil
-        action?.stage = .running
-        let task = Task { @MainActor [plan] () -> Output in
-            @MainActor func settle(_ output: Output, _ end: String) -> Output {
-                // The model of a later conversation knows nothing of this one.
-                if self.conversation == conversation {
-                    self.ledger.settle(signature, call: id, what: Self.what(plan.action, end), output: output, at: moment, time: self.now())
-                }
-                return output
-            }
-            do throws(DocumentNotesError) {
-                return try await settle(plan.perform(), "done")
-            } catch {
-                switch error {
-                case .unclear: return settle(["error": error.message, "note": "It may have happened. Look before doing it again."], "may have happened")
-                default: return ["error": error.message]
-                }
-            }
-        }
-        performing[signature] = task
-        let output = await task.value
-        performing[signature] = nil
-        return output
-    }
-
-    private func stopIfCalledOff(_ id: String, _ conversation: Int) throws {
-        try Task.checkCancellation()
-        if calledOffID == id || self.conversation != conversation { throw CancellationError() }
-    }
-
-    /// Whether it was done, or may have been. If it was refused nothing has happened.
-    private static func isSettled(_ output: Output) -> Bool { output["error"] == nil || output["note"] != nil }
-
-    /// The answer to a repeated request.
-    private static func again(_ output: Output) -> Output {
-        isSettled(output) && output["cancelled"] == nil ? output.merging(["alreadyDone": "true"]) { $1 } : output
-    }
-
-    /// One action and its end, for the model.
-    private static func what(_ action: VoiceAction, _ end: String) -> String {
-        let text = action.text.isEmpty ? "" : " \"\(clipped(action.text, 200))\""
-        return "\(action.kind.rawValue) \(action.target)\(text) (\(end))"
-    }
-
-    /// Nil for a tool that only reads.
-    private func plan(_ call: RealtimeVoiceFunctionCall, at moment: VoiceMoment) async throws -> Plan? {
-        guard Self.changesSomething(call.name) else { return nil }
+    private func plan(_ call: RealtimeVoiceFunctionCall, id: String, at moment: VoiceMoment) async throws -> Plan {
         let args = call.argsDictionary()
         func plan(
-            _ kind: VoiceAction.Kind, _ target: (provider: String, name: String, host: String), _ text: String, key: [String], after: Int? = nil,
+            _ kind: VoiceAction.Kind, _ target: (provider: String, name: String, host: String), _ text: String, key: [String], choices: [VoiceAction.Kind] = [], isDoubtful: Bool = false,
             check: @escaping @MainActor () async throws -> Void,
-            perform: @escaping @MainActor @Sendable () async throws(DocumentNotesError) -> Output
+            perform: @escaping @MainActor @Sendable (VoiceAction.Kind) async throws(DocumentNotesError) -> Output
         ) -> Plan {
             Plan(
-                action: VoiceAction(id: call.id, kind: kind, provider: target.provider, target: target.name, host: target.host, text: text),
-                signature: ([kind.rawValue] + key).joined(separator: "\u{1f}"), after: after, check: check, perform: perform
+                action: VoiceAction(id: id, kind: kind, provider: target.provider, target: target.name, host: target.host, text: text, choices: choices),
+                signature: ([call.name] + key).joined(separator: "\u{1f}"), isDoubtful: isDoubtful, connection: moment.connection,
+                check: check, perform: perform
             )
         }
         let workspace = workspace
@@ -261,7 +300,7 @@ final class VoiceTools {
             // Not for ever: later on the same words are another message.
             let earlier = messageIDs[signature].flatMap { now() - $0.time < 600 ? $0.id : nil }
             let messageID = earlier ?? UUID().uuidString
-            return plan(.send, title(session), text, key: [session.id, text], check: { _ = try await self.present(session) }) { () async throws(DocumentNotesError) in
+            return plan(.send, title(session), text, key: [session.id, text], check: { _ = try await self.present(session) }) { _ async throws(DocumentNotesError) in
                 self.messageIDs[signature] = (messageID, self.now())
                 do throws(DocumentNotesError) {
                     let isDelivered = try await workspace.send(text, to: session.id, messageID: messageID)
@@ -281,15 +320,15 @@ final class VoiceTools {
                 guard wanted.isEmpty, session.supportsSendNow, session.isRunning else { throw Refusal(reason: "Nothing waits in the queue of this session.") }
                 return plan(.sendNow, title(session), "", key: [session.id], check: {
                     guard try await self.present(session).isRunning else { throw Refusal(reason: "The agent is not running any more.") }
-                }) { () async throws(DocumentNotesError) in
+                }) { _ async throws(DocumentNotesError) in
                     try await workspace.sendNow(sessionID: session.id, queueItemID: nil)
                     return ["result": "asked the agent to hurry with what it has"]
                 }
             }
-            // Without an id it is the same request, whatever is first in the queue by now.
-            return plan(.sendNow, title(session), item.text, key: wanted.isEmpty ? [session.id] : [session.id, wanted], check: {
+            // The same request with an id and without one, whatever is first in the queue by now.
+            return plan(.sendNow, title(session), item.text, key: [session.id], check: {
                 guard try await self.present(session).queue.contains(item) else { throw Refusal(reason: "This message is not in the queue any more.") }
-            }) { () async throws(DocumentNotesError) in
+            }) { _ async throws(DocumentNotesError) in
                 try await workspace.sendNow(sessionID: session.id, queueItemID: item.id)
                 return ["result": "sent"]
             }
@@ -301,7 +340,7 @@ final class VoiceTools {
                 guard try await self.present(session).isRunning else { throw Refusal(reason: "The agent is not running.") }
             }
             try await check()
-            return plan(.interrupt, title(session), "", key: [session.id], check: check) { () async throws(DocumentNotesError) in
+            return plan(.interrupt, title(session), "", key: [session.id], check: check) { _ async throws(DocumentNotesError) in
                 try await workspace.interrupt(sessionID: session.id)
                 return ["result": "interrupted"]
             }
@@ -318,7 +357,7 @@ final class VoiceTools {
                 }
             }
             try await check()
-            return plan(.create, (provider, title.isEmpty ? cwd : "\(title) · \(cwd)", host), prompt, key: [host, provider, cwd, prompt, title], check: check) { () async throws(DocumentNotesError) in
+            return plan(.create, (provider, title.isEmpty ? cwd : "\(title) · \(cwd)", host), prompt, key: [host, provider, cwd, prompt, title], check: check) { _ async throws(DocumentNotesError) in
                 let session = try await workspace.create(hostID: host, provider: provider, cwd: cwd, prompt: prompt, title: title)
                 return ["result": "created", "sessionId": session.id]
             }
@@ -335,41 +374,42 @@ final class VoiceTools {
                 }
             }
             try await check()
-            return plan(.resume, (found.provider.rawValue, found.displayTitle, found.hostId), found.cwd, key: [id], check: check) { () async throws(DocumentNotesError) in
+            return plan(.resume, (found.provider.rawValue, found.displayTitle, found.hostId), found.cwd, key: [id], check: check) { _ async throws(DocumentNotesError) in
                 _ = try await workspace.resume(found)
                 return ["result": "resumed. It shows up in list_sessions after a moment."]
             }
 
         case "resolve_approval":
-            let id = try Self.text(args, "permId")
+            let permission = try Self.text(args, "permId")
             guard let allow = args["allow"] as? Bool else { throw Refusal(reason: "allow must be true or false.") }
-            let session = try await session(args)
-            guard let (seen, input) = seenApprovals[id], seen.sessionId == session.id else {
-                throw Refusal(reason: "This approval has not been looked at. Call get_session_progress first and tell the user what it is about.")
+            let overview = try await workspace.overview()
+            let session = try Self.session(args, in: overview)
+            guard let approval = overview.approvals(of: session.id).first(where: { $0.permId == permission }) else {
+                throw Refusal(reason: "It is not waiting any more. Call get_session_progress again.")
             }
-            guard moment.input > input else {
-                throw Refusal(reason: "The user has not answered yet. Say what it is about, ask, and wait for the answer.")
-            }
-            let command = seen.command.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = command.isEmpty ? seen.summary.trimmingCharacters(in: .whitespacesAndNewlines) : command
-            guard !allow || Self.isAllVisible(text) else {
+            let command = approval.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = command.isEmpty ? approval.summary.trimmingCharacters(in: .whitespacesAndNewlines) : command
+            let isVisible = Self.isAllVisible(text)
+            guard !allow || isVisible else {
                 throw Refusal(reason: "This can't be allowed by voice, as the user could not see all of it. Show the session with focus_session and let the user answer there.")
             }
-            let check: @MainActor () async throws -> Void = {
-                guard try await workspace.overview().approvals(of: session.id).contains(seen) else {
-                    self.seenApprovals[id] = nil
-                    throw Refusal(reason: "It is not waiting any more, or has changed. Call get_session_progress again.")
+            // Only what the user says after hearing about it is an answer.
+            let isAnswered = seenApprovals[permission].map { $0.approval == approval && moment.input > $0.input } ?? false
+            return plan(
+                allow ? .allow : .deny, title(session), text, key: [permission], choices: isVisible ? [.allow, .deny] : [.deny], isDoubtful: !isAnswered,
+                check: {
+                    guard try await workspace.overview().approvals(of: session.id).contains(approval) else {
+                        throw Refusal(reason: "It is not waiting any more, or has changed. Call get_session_progress again.")
+                    }
                 }
-            }
-            try await check()
-            return plan(allow ? .allow : .deny, title(session), text, key: [id], after: input, check: check) { () async throws(DocumentNotesError) in
+            ) { kind async throws(DocumentNotesError) in
                 // However it ends, the model has to look again before the next answer.
-                self.seenApprovals[id] = nil
-                try await workspace.answer(seen, allow: allow)
-                return ["result": allow ? "allowed" : "denied"]
+                self.seenApprovals[permission] = nil
+                try await workspace.answer(approval, allow: kind == .allow)
+                return ["result": kind == .allow ? "allowed" : "denied"]
             }
 
-        default: return nil
+        default: throw Refusal(reason: "Unknown tool.")
         }
     }
 
@@ -397,7 +437,7 @@ final class VoiceTools {
             let messages = try await workspace.conversation(sessionID: session.id).filter { $0.isMessage || !$0.labels.isEmpty }.suffix(12)
             let approvals = overview.approvals(of: session.id)
             for approval in approvals where seenApprovals[approval.permId]?.approval != approval {
-                seenApprovals[approval.permId] = (approval, ledger.now.input)
+                seenApprovals[approval.permId] = (approval, ledger.input, ledger.turn)
             }
             var output = describe(session, in: overview)
             output["recent"] = messages.map { item -> [String: String] in

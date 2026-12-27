@@ -36,6 +36,8 @@ protocol VoiceAudio: AnyObject {
     func stopPlaying()
     func setMuted(_ muted: Bool)
     func setHeld(_ held: Bool)
+    /// Whether the user has begun to speak in the last `seconds`, also while nothing is sent.
+    func hasSpeech(since seconds: Double) -> Bool
     /// Gives back the microphone and the speaker at once.
     func stop()
 }
@@ -343,6 +345,8 @@ final class VoiceAudioIO: VoiceAudio {
             }
         }
     }
+
+    func hasSpeech(since seconds: Double) -> Bool { capture?.hasSpeech(since: seconds) ?? false }
 
     func setMuted(_ muted: Bool) {
         isMuted = muted

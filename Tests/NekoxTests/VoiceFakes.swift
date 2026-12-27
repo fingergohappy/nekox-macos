@@ -136,6 +136,8 @@ final class FakeVoiceAudio: VoiceAudio {
     }
     func setMuted(_ muted: Bool) { log.append(muted ? "mute" : "unmute") }
     func setHeld(_ held: Bool) { log.append(held ? "hold" : "let go") }
+    var hasSpeech = false
+    func hasSpeech(since _: Double) -> Bool { hasSpeech }
     func stop() {
         if isOpen { log.append("stop") }
         isOpen = false

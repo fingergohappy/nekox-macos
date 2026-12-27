@@ -22,8 +22,11 @@ struct VoiceBar: View {
         let caption = action == nil ? caption : ""
         VStack(alignment: .leading, spacing: 9) {
             if let action {
-                VoiceActionRow(action: action, palette: palette, accent: accent) { controller.tools.callOff() }
-                    .id(action.id)
+                VoiceActionRow(
+                    action: action, palette: palette, accent: accent,
+                    onConfirm: { controller.tools.confirm(action.id, as: $0) }, onCancel: { controller.tools.callOff() }
+                )
+                .id(action.id)
             } else {
                 HStack(spacing: 13) { row }
             }
@@ -203,11 +206,12 @@ struct VoiceBar: View {
 private struct VoiceKeycap: View {
     let text: String
     let palette: NekoxThemePalette
+    var color: Color?
 
     var body: some View {
         Text(verbatim: text)
             .font(.system(size: 12, weight: .medium, design: .monospaced))
-            .foregroundStyle(palette.textPrimary.swiftUIColor)
+            .foregroundStyle(color ?? palette.textPrimary.swiftUIColor)
             .padding(.horizontal, 7)
             .frame(minHeight: 22)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.veil(dark: 0.11, light: 0.08)))
@@ -247,7 +251,9 @@ struct VoiceActionText: View {
     var color = Color.primary
     var lines: Int? = VoiceTools.previewLines
 
-    private var verb: String {
+    private var verb: String { Self.verb(kind) }
+
+    static func verb(_ kind: VoiceAction.Kind) -> String {
         switch kind {
         case .send: ""
         case .sendNow: L10n.s("立即发送", "Send Now")
@@ -280,11 +286,12 @@ struct VoiceActionText: View {
     }
 }
 
-/// What will be done unless the user stops it.
+/// What will be done unless the user stops it, or only once the user says so.
 private struct VoiceActionRow: View {
     let action: VoiceAction
     let palette: NekoxThemePalette
     let accent: Color
+    let onConfirm: (VoiceAction.Kind?) -> Void
     let onCancel: () -> Void
     @State private var isRunningOut = false
 
@@ -306,24 +313,46 @@ private struct VoiceActionRow: View {
                         .foregroundStyle(palette.textSecondary.swiftUIColor)
                         .fixedSize()
                 }
-                VoiceActionText(kind: action.kind, text: action.text, verbColor: verbColor, color: palette.textSecondary.swiftUIColor)
+                VoiceActionText(kind: isAsking ? .send : action.kind, text: action.text, verbColor: color(of: action.kind), color: palette.textSecondary.swiftUIColor)
             }
             .voiceTextWidth(VoiceActionText.width, least: 180)
             .allowsHitTesting(false)
-            if action.stage == .waiting {
+            switch action.stage {
+            case .waiting:
                 ring
-                Button(action: onCancel) { VoiceKeycap(text: "Esc", palette: palette) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.s("取消", "Cancel"))
-            } else {
+                cancel
+            case .held:
+                HStack(spacing: 7) {
+                    if isAsking {
+                        ForEach(action.choices, id: \.self) { kind in
+                            Button { onConfirm(kind) } label: { VoiceKeycap(text: VoiceActionText.verb(kind), palette: palette, color: color(of: kind)) }
+                                .buttonStyle(.plain)
+                        }
+                    } else {
+                        Button { onConfirm(nil) } label: { VoiceKeycap(text: "↩", palette: palette) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.s("确认", "Confirm"))
+                    }
+                    cancel
+                }
+            case .running:
                 ProgressView().controlSize(.small).frame(width: 24)
             }
         }
         .frame(minHeight: 44)
     }
 
-    private var verbColor: Color {
-        let color = switch action.kind {
+    /// The user is the one who answers.
+    private var isAsking: Bool { action.stage == .held && !action.choices.isEmpty }
+
+    private var cancel: some View {
+        Button(action: onCancel) { VoiceKeycap(text: "Esc", palette: palette) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.s("取消", "Cancel"))
+    }
+
+    private func color(of kind: VoiceAction.Kind) -> Color {
+        let color = switch kind {
         case .allow: palette.stateDone
         case .deny, .interrupt: palette.stateDanger
         default: palette.borderFocusSidebar
@@ -379,7 +408,11 @@ private extension View {
 private struct VoiceDragArea: NSViewRepresentable {
     final class DragView: NSView {
         override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override func mouseDown(with event: NSEvent) {
+            // Only if it takes the keyboard now.
+            if window?.canBecomeKey == true { window?.makeKey() }
+            window?.performDrag(with: event)
+        }
     }
 
     func makeNSView(context _: Context) -> DragView { DragView() }

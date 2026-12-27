@@ -266,14 +266,16 @@ final class VoiceCoordinator {
     }
 
     private func update() {
-        let isShown = controller.phase != .idle
         let action = controller.tools.action
+        // What is held stays when the conversation ends by itself.
+        let isShown = controller.phase != .idle || action != nil
         // An action takes the place of the field, and then nothing would show where the letters go.
         let takesText = controller.takesText && controller.isActive && action == nil
-        let canCallOff = controller.isActive && action?.stage == .waiting
+        let isHeld = action?.stage == .held
+        let canCallOff = controller.isActive && (isHeld || action?.stage == .waiting)
         if isShown {
             panelIsLoaded = true
-            panel?.setTakesText(takesText)
+            panel?.setTakesKeyboard(text: takesText, held: isHeld)
             panel?.show()
         } else if panelIsLoaded {
             panel?.hide()

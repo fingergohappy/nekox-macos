@@ -17,8 +17,8 @@ final class VoiceToolsTests: XCTestCase {
     }
 
     private func say() {
-        tools.userBegan()
-        tools.userWasHeard()
+        tools.turnEnded()
+        tools.wordsCame()
     }
 
     /// Waits for two seconds that only end when they are cut off.
@@ -42,7 +42,8 @@ final class VoiceToolsTests: XCTestCase {
         workspace.state.pendingApprovals = [approval]
         let args: [String: Any] = ["sessionId": "s1", "permId": "p1", "allow": true]
         var output = await run("resolve_approval", args)
-        XCTAssertNotNil(output["error"])
+        XCTAssertNotNil(output["waiting"])
+        XCTAssertEqual(tools.action?.stage, .held)
         XCTAssertEqual(workspace.log, [])
 
         _ = await run("get_session_progress", ["sessionId": "s1"])
@@ -61,8 +62,7 @@ final class VoiceToolsTests: XCTestCase {
         let workspace = workspace
         let tools = VoiceTools(workspace: workspace, wait: { _ in await MainActor.run { workspace.state.pendingApprovals = [changed] } })
         _ = await tools.run(call("get_session_progress", ["sessionId": "s1"]))
-        tools.userBegan()
-        tools.userWasHeard()
+        tools.userSpoke()
         let output = await tools.run(call("resolve_approval", ["sessionId": "s1", "permId": "p1", "allow": true])).outputDictionary()
         XCTAssertNotNil(output["error"])
         XCTAssertEqual(workspace.log, [])
@@ -85,11 +85,11 @@ final class VoiceToolsTests: XCTestCase {
         XCTAssertEqual(workspace.log, [])
     }
 
-    func testCancellingStopsWhatHasNotBegun() async {
+    func testTheEndStopsWhatHasNotBegun() async {
         let tools = slowTools()
         let task = Task { await tools.run(call("interrupt_session", ["sessionId": "s1"])) }
         await waitUntil { tools.action != nil }
-        task.cancel()
+        tools.leave(byUser: true)
         let output = await task.value.outputDictionary()
         XCTAssertNotNil(output["cancelled"])
         XCTAssertEqual(workspace.log, [])
@@ -110,14 +110,15 @@ final class VoiceToolsTests: XCTestCase {
         await waitUntil { workspace.gate != nil }
         XCTAssertEqual(tools.action?.stage, .running)
         tools.callOff()
-        task.cancel()
+        tools.userSpoke()
+        XCTAssertEqual(tools.action?.stage, .running)
         workspace.holds = false
         workspace.gate?.resume()
         _ = await task.value
 
-        // The model never heard of it and asks again.
+        // The model asks again on its own.
         let output = await run("send_to_session", message)
-        XCTAssertEqual(output["alreadyDone"] as? String, "true")
+        XCTAssertNotNil(output["waiting"])
         XCTAssertEqual(workspace.log, ["send s1 go on"])
     }
 
@@ -126,7 +127,6 @@ final class VoiceToolsTests: XCTestCase {
         for id in ["a", "b"] {
             say()
             _ = await tools.run(call("send_to_session", message, id: id))
-            tools.told([id])
         }
         XCTAssertEqual(workspace.log.count, 2)
         XCTAssertEqual(Set(workspace.messageIDs).count, 2)
@@ -164,15 +164,13 @@ final class VoiceToolsTests: XCTestCase {
     func testAnUnclearMessageKeepsItsID() async {
         let message = ["sessionId": "s1", "message": "go on"]
         workspace.error = .unclear("timeout")
-        let output = await tools.run(call("send_to_session", message, id: "a")).outputDictionary()
+        let output = await run("send_to_session", message)
         XCTAssertNotNil(output["error"])
-        tools.told(["a"])
         workspace.error = nil
         _ = await run("send_to_session", message)
         XCTAssertEqual(workspace.messageIDs.count, 1, "the user has not asked for it again")
         say()
-        _ = await tools.run(call("send_to_session", message, id: "b"))
-        tools.told(["b"])
+        _ = await run("send_to_session", message)
         XCTAssertEqual(workspace.messageIDs.count, 2)
         XCTAssertEqual(Set(workspace.messageIDs).count, 1, "Axon has to see that it is the same")
 
@@ -187,6 +185,7 @@ final class VoiceToolsTests: XCTestCase {
         workspace.error = .unclear("timeout")
         _ = await run("send_to_session", message)
         time += 700
+        say()
         _ = await run("send_to_session", message)
         XCTAssertEqual(Set(workspace.messageIDs).count, 2, "by now it is another message")
     }
@@ -196,8 +195,10 @@ final class VoiceToolsTests: XCTestCase {
         workspace.error = .refused("no")
         _ = await run("send_to_session", message)
         workspace.error = nil
-        let output = await run("send_to_session", message)
-        XCTAssertNil(output["alreadyDone"])
+        var output = await run("send_to_session", message)
+        XCTAssertNotNil(output["waiting"], "by the user")
+        say()
+        output = await run("send_to_session", message)
         XCTAssertEqual(output["result"] as? String, "sent")
     }
 

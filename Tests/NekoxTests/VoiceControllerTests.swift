@@ -284,30 +284,31 @@ final class VoiceControllerTests: XCTestCase {
         transports[0].emit(send())
         await waitUntil { controller.tools.action != nil }
         transports[0].emit(.interrupted, .toolCallCancellation(["a"]))
-        await waitUntil { controller.tools.action == nil }
+        await waitUntil { controller.tools.action?.stage == .held }
         try? await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(transports[0].sent, [])
         XCTAssertEqual(workspace.log, [])
     }
 
-    func testAnInterruptionStopsAllActionsThatWait() async {
+    func testAnInterruptionHoldsAllActionsThatWait() async {
         let controller = makeController(preview: 30)
         await started(controller)
         transports[0].emit(send("a"), .toolCall([.init(id: "b", name: "list_sessions", argsJSON: Data("{}".utf8))]), send("c"))
         await waitUntil { controller.tools.action != nil }
         transports[0].emit(.interrupted)
         await waitUntil { transports[0].sent.count == 3 }
-        XCTAssertEqual(transports[0].sent, ["tool a cancelled,note", "tool b count,hosts,sessions", "tool c cancelled,note"])
+        XCTAssertEqual(transports[0].sent, ["tool a note,waiting", "tool b count,hosts,sessions", "tool c note,waiting"])
+        XCTAssertEqual(controller.tools.actions.count, 1, "both are the same")
         XCTAssertEqual(workspace.log, [])
     }
 
-    func testHoldingTheKeyStopsAnActionThatWaits() async {
+    func testHoldingTheKeyHoldsAnActionThatWaits() async {
         let controller = makeController(preview: 30)
         await started(controller)
         transports[0].emit(send())
         await waitUntil { controller.tools.action != nil }
         controller.setHeld(true)
-        await waitUntil { transports[0].sent == ["tool a cancelled,note"] }
+        await waitUntil { transports[0].sent == ["tool a note,waiting"] }
         XCTAssertEqual(workspace.log, [])
     }
 
@@ -344,6 +345,36 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(workspace.log, [])
     }
 
+    func testWhatTheUserDidNotCallOffOutlivesTheConversation() async throws {
+        // Nothing happens for a while.
+        var controller = makeController(idle: 0.3)
+        await started(controller)
+        transports[0].emit(send("a"), send("b"))
+        await waitUntil { controller.tools.action?.stage == .held }
+        await waitUntil { controller.isAtRest }
+        XCTAssertFalse(audio.isOpen)
+        XCTAssertEqual(controller.phase, .idle)
+        // The next conversation does not take it away either.
+        controller.start()
+        controller.tools.confirm(try XCTUnwrap(controller.tools.action?.id))
+        await waitUntil { controller.tools.action == nil }
+        XCTAssertEqual(workspace.log, ["send s1 go", "send s1 go"])
+        controller.end()
+
+        // The connection is gone for good during the two seconds.
+        controller = makeController(preview: 30)
+        transports = []
+        await started(controller)
+        transports[0].emit(send("c"))
+        await waitUntil { controller.tools.action?.stage == .waiting }
+        transports[0].emit(.serverError("quota"))
+        await waitUntil { controller.phase == .failed("quota") }
+        XCTAssertEqual(controller.tools.action?.stage, .held)
+        controller.end()
+        XCTAssertNil(controller.tools.action, "by the user")
+        XCTAssertEqual(workspace.log.count, 2)
+    }
+
     func testAnActionOfALostConnectionIsNotDoneTwice() async {
         let controller = makeController()
         await started(controller)
@@ -356,8 +387,8 @@ final class VoiceControllerTests: XCTestCase {
         transports[1].emit(.ready, send("b"))
         workspace.holds = false
         workspace.gate?.resume()
-        await waitUntil { !transports[1].sent.isEmpty }
-        XCTAssertEqual(transports[1].sent, ["tool b alreadyDone,result"])
+        await waitUntil { transports[1].sent.contains("tool b note,waiting") }
+        XCTAssertEqual(controller.tools.action?.stage, .held)
         XCTAssertEqual(workspace.log, ["send s1 go"])
     }
 
@@ -450,14 +481,34 @@ final class VoiceControllerTests: XCTestCase {
 
     // MARK: - Key
 
-    func testAShortPressStartsAndEnds() {
+    func testAShortPressStartsAndEnds() async {
         let controller = makeController()
-        let key = VoiceKey(controller: controller, holdDelay: 60)
+        let key = VoiceKey(controller: controller, holdDelay: 60, tail: 0.02)
         key.press()
         XCTAssertEqual(audio.log, ["start muted"])
         key.release()
         XCTAssertFalse(controller.isMuted)
         XCTAssertTrue(controller.isActive)
+        key.press()
+        key.release()
+        await waitUntil { !controller.isActive }
+        XCTAssertTrue(controller.isAtRest)
+    }
+
+    func testAShortWordIsNotAShortPress() async {
+        let controller = makeController()
+        await started(controller)
+        controller.setMuted(true)
+        let key = VoiceKey(controller: controller, holdDelay: 60, tail: 0.02)
+        audio.hasSpeech = true
+        key.press()
+        key.release()
+        XCTAssertTrue(controller.isHeld)
+        await waitUntil { !controller.isHeld }
+        XCTAssertTrue(controller.isActive)
+        XCTAssertEqual(audio.log.suffix(2), ["hold", "let go"])
+        // Without a microphone there is nothing to wait for.
+        audio.onEvent?(.microphone(.missing))
         key.press()
         key.release()
         XCTAssertFalse(controller.isActive)

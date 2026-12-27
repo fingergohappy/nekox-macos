@@ -114,6 +114,52 @@ final class VoiceCoordinatorTests: XCTestCase {
         }
     }
 
+    func testEscapeAndReturnForWhatIsHeld() async throws {
+        let voice = makeCoordinatorWithKeys()
+        voice.start()
+        await waitUntil { voice.isAvailable }
+        voice.toggle()
+        await waitUntil { transports.last?.config != nil }
+        let go = { (id: String) in RealtimeVoiceFunctionCall(id: id, name: "send_to_session", argsJSON: Data(#"{"sessionId":"s1","message":"go"}"#.utf8)) }
+        transports[0].emit(.ready, .toolCall([go("a"), go("b")]))
+        await waitUntil { voice.controller.tools.action?.stage == .held && escape != nil }
+        escape?.press()
+        XCTAssertNil(voice.controller.tools.action)
+        XCTAssertNil(escape)
+
+        transports[0].emit(.toolCall([go("c")]))
+        await waitUntil { voice.controller.tools.action?.stage == .held && escape != nil }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "voice-panel-tests"))
+        let panel = VoicePanel(controller: voice.controller, theme: ThemeRegistry(mode: .crispDark), defaults: defaults, onRetry: {}, onEnd: {})
+        XCTAssertFalse(panel.window.canBecomeKey)
+        panel.setTakesKeyboard(text: false, held: true)
+        XCTAssertTrue(panel.window.canBecomeKey)
+        XCTAssertFalse(panel.window.isKeyWindow, "not without a click")
+        func press(isRepeat: Bool) throws {
+            try panel.window.keyDown(with: XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: isRepeat, keyCode: 36
+            )))
+        }
+        try press(isRepeat: true)
+        XCTAssertEqual(voice.controller.tools.action?.stage, .held)
+        try press(isRepeat: false)
+        await waitUntil { workspace.log.count == 2 }
+        await settle()
+        XCTAssertNil(escape)
+
+        // It stays after the conversation, and Esc is free all the same.
+        transports[0].emit(.toolCall([go("d")]))
+        await waitUntil { voice.controller.tools.action?.stage == .held && escape != nil }
+        transports[0].emit(.serverError("quota"))
+        await waitUntil { !voice.controller.isActive }
+        XCTAssertNil(escape)
+        await settle()
+        XCTAssertNil(escape)
+        XCTAssertEqual(voice.controller.tools.action?.stage, .held)
+        voice.shutdown()
+    }
+
     func testWithoutAnAxonNothingIsAskedAndNothingWaits() async {
         settings = NekoxConfig()
         answer = .failure(URLError(.cannotConnectToHost))

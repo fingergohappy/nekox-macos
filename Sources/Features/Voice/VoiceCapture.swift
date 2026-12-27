@@ -198,6 +198,9 @@ final class VoiceCapture: @unchecked Sendable {
     private var isHalfDuplex = false
     private var feed = 0
     private var buffers = 0
+    private var frames = 0
+    /// The frame in which the user began to speak.
+    private var speechFrame: Int?
     /// Not on the queue, as that would come after all that still waits there.
     private let isOver = OSAllocatedUnfairLock(initialState: false)
 
@@ -222,6 +225,11 @@ final class VoiceCapture: @unchecked Sendable {
             return feed
         }
         return Feed(self, id: id, firstChannelOnly: voiceProcessing)
+    }
+
+    /// Whether the user has begun to speak in the last `seconds`, also while nothing is sent.
+    func hasSpeech(since seconds: Double) -> Bool {
+        queue.sync { speechFrame.map { Double(frames - $0) <= seconds * 50 } ?? false }
     }
 
     /// At once: what still waits on the queue is dropped.
@@ -259,18 +267,20 @@ final class VoiceCapture: @unchecked Sendable {
         levels(Self.levels(pcm, sampleRate: RealtimeVoiceAudioSpec.geminiLive.inputSampleRate).map { isListening ? $0 : 0 })
     }
 
-    private var isListening: Bool {
-        isHeld || !isMuted && !(isHalfDuplex && isPlaying)
-    }
+    private var hearsAnswer: Bool { isHalfDuplex && isPlaying }
+    private var isListening: Bool { isHeld || !isMuted && !hearsAnswer }
 
     private func take(_ frame: Data) {
+        frames += 1
+        let wasOpen = gate.isOpen
+        let hears = (isHeld || !hearsAnswer) && gate.hears(frame, hold: isHeld ? Self.leadFrames : Self.holdFrames)
+        if hears, !wasOpen, !hearsAnswer { speechFrame = frames }
         guard isListening else {
             if isSending { stop() }
             // The user speaks as soon as the key goes down, before it counts as held.
             remember(frame)
             return
         }
-        let hears = gate.hears(frame, hold: isHeld ? Self.leadFrames : Self.holdFrames)
         if hears { hasSpoken = true }
         if isHeld, hears || !hasSpoken {
             push(frame)

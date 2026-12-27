@@ -3,9 +3,20 @@ import Observation
 import SwiftUI
 
 final class VoicePanelWindow: NSPanel {
-    /// Only for typing. Otherwise the keyboard stays with the app in front.
+    /// Only for typing, and for an action that waits for the user. Otherwise the keyboard stays with the app in front.
     var takesKeyboard = false
+    var onReturn: () -> Void = {}
+    var onEscape: () -> Void = {}
     override var canBecomeKey: Bool { takesKeyboard }
+
+    /// Comes here if there is no field. A key that is still down from writing does not count.
+    override func keyDown(with event: NSEvent) {
+        switch event.charactersIgnoringModifiers {
+        case "\r", "\u{3}": if !event.isARepeat { onReturn() }
+        case "\u{1B}": onEscape()
+        default: super.keyDown(with: event)
+        }
+    }
 
     /// The menu with these belongs to the app in front, which can be another one.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -59,13 +70,14 @@ final class VoicePanel: NSObject, NSWindowDelegate {
 
     private static let positionKey = "voice.panel.position"
 
-    private let window = VoicePanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    let window = VoicePanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let model = Model()
     private let controller: VoiceController
     private let defaults: UserDefaults
     private var makeContent: () -> NSView = { NSView() }
     private var size = CGSize.zero
     private var isPlacing = false
+    private var takesText = false
     /// The window of this app that had the keyboard last.
     private weak var earlierKeyWindow: NSWindow?
     private var resignObserver: (any NSObjectProtocol)?
@@ -94,6 +106,10 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         window.animationBehavior = .none
         window.title = L10n.s("语音", "Voice")
         window.delegate = self
+        window.onReturn = { [weak controller] in
+            if let tools = controller?.tools, let action = tools.action { tools.confirm(action.id) }
+        }
+        window.onEscape = { [weak controller] in controller?.tools.callOff() }
         makeContent = { [weak self, model] in
             VoiceHostingView(rootView: AnyView(Content(
                 controller: controller, theme: theme, model: model, onRetry: onRetry, onEnd: onEnd,
@@ -135,17 +151,22 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         model.focusRequest = 0
     }
 
-    /// Whether the user can click into the field.
-    func setTakesText(_ takesText: Bool) {
-        window.takesKeyboard = takesText
-        guard !takesText, window.isKeyWindow else { return }
+    /// Whether the user can click into the field, or confirm what is held. It never takes the keyboard by itself for that: a
+    /// Return that is meant for another app must not confirm anything.
+    func setTakesKeyboard(text takesText: Bool, held isHeld: Bool) {
+        let hadText = self.takesText
+        self.takesText = takesText
+        window.takesKeyboard = takesText || isHeld
+        guard window.isKeyWindow else { return }
+        if takesText, !hadText { return focusField() }
+        guard !window.takesKeyboard else { return }
         leaveScreen()
         window.orderFrontRegardless()
     }
 
     /// Puts the cursor into the field.
     func focusField() {
-        guard isShown, window.takesKeyboard else { return }
+        guard isShown, takesText else { return }
         window.makeKey()
         model.focusRequest += 1
     }

@@ -191,6 +191,26 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     /// Whatever happens to the sound afterwards, the thread of the audio system does not wait for it.
+    func testAShortWordIsNoticedAlsoWhileMuted() throws {
+        let sent = Sent()
+        let capture = VoiceCapture(isMuted: true, send: sent.add, levels: { _ in })
+        let microphone = capture.begin(voiceProcessing: true)
+        try feed(microphone, capture, 0.0005, tenths: 5)
+        XCTAssertFalse(capture.hasSpeech(since: 1))
+        // The word is over before the key counts as held.
+        try feed(microphone, capture, 0.3, tenths: 2)
+        XCTAssertEqual(sent.take(), [])
+        capture.setHeld(true)
+        try feed(microphone, capture, 0.0005, tenths: 2)
+        XCTAssertTrue(capture.hasSpeech(since: 0.45))
+        XCTAssertFalse(capture.hasSpeech(since: 0.2), "it began earlier")
+        capture.setHeld(false)
+        XCTAssertFalse(capture.hasSpeech(since: 0.2))
+        let bytes = sent.take()
+        XCTAssertGreaterThanOrEqual(bytes.reduce(0, +), 6400 + 640, "all of it goes out")
+        XCTAssertEqual(bytes.last, 0)
+    }
+
     func testWhatStillWaitsAtTheEndIsDropped() throws {
         let sent = Sent()
         let gate = DispatchSemaphore(value: 0)
