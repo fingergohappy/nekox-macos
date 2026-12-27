@@ -26,6 +26,7 @@ public struct DocumentNote: Codable, Equatable, Identifiable, Sendable {
         public var place: Int
         /// Which one it is where the same text is there more than once. Not in notes from before that counted.
         public var copy, copies: Int?
+        public var counts: [Int]?
         public var isOwn: Bool?
         public var pair, pairs: Int?
     }

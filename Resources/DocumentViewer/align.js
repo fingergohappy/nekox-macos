@@ -126,6 +126,8 @@ globalThis.nekoxAlign = (() => {
       // Which one it is of those that say the same, and whether its neighbours tell it from the others.
       copy: firstFrom(copies.all, first),
       copies: copies.all.length,
+      // How often each of its units is in the document.
+      counts: doc.units.slice(first, last + 1).map((u) => doc.byText.get(u.text).length),
       isOwn: copies.byBoth.get(`${before}\n${after}`)?.length === 1,
       // Which one its neighbours are of those that are the same. None if they do not say where it is.
       pair,
@@ -201,6 +203,131 @@ globalThis.nekoxAlign = (() => {
     return keptIn(text, unit.pieces.get(size), size);
   }
 
+  // MARK: Two versions
+
+  /// What is needed of a version to compare a later one with it.
+  const versionOf = (doc) => doc.version ??= { byText: doc.byText, texts: doc.units.map((u) => u.text), raws: doc.units.map((u) => doc.raw.slice(u.rawFrom, u.rawTo)) };
+
+  /// What was changed in one go, between units that are in both versions: `old` is gone since, `next` is new. The gaps before the
+  /// first of them and behind the last one count too.
+  function gapsSince(doc, version) {
+    doc.gaps ??= new Map();
+    let gaps = doc.gaps.get(version);
+    if (gaps) return gaps;
+    // Those that are there once in both, as many as are still in the same order.
+    const pairs = [], ends = [], links = [];
+    for (const [text, [index, ...more]] of version.byText) {
+      const now = doc.byText.get(text);
+      if (!more.length && now?.length === 1) pairs.push([index, now[0]]);
+    }
+    pairs.forEach(([, now], i) => {
+      const at = firstFrom(ends, now, (k) => pairs[k][1]);
+      links[i] = ends[at - 1];
+      ends[at] = i;
+    });
+    const kept = [[version.texts.length, doc.units.length]];
+    for (let i = ends.at(-1); i !== undefined; i = links[i]) kept.unshift(pairs[i]);
+    let [a, b] = [-1, -1];
+    gaps = kept.map(([p, q]) => {
+      const gap = { from: a + 1, to: p, start: b + 1, stop: q, isBetween: a >= 0 && p < version.texts.length, heirs: null };
+      [a, b] = [p, q];
+      return gap;
+    });
+    doc.gaps.set(version, gaps);
+    return gaps;
+  }
+
+  /// The words of a text, and Chinese in pairs of two characters. Without marks, and without the small words that are everywhere.
+  function wordsOf(text) {
+    const found = [];
+    for (const [run] of text.matchAll(/[A-Za-z0-9_\u00C0-\u024F\u0370-\u052F]+|[^\sA-Za-z0-9_\u00C0-\u024F\u0370-\u052F\p{P}\p{S}]+/gu)) {
+      if (/^[A-Za-z0-9_\u00C0-\u024F\u0370-\u052F]/.test(run)) {
+        if (run.length > 3 || /\d/.test(run)) found.push([run.toLowerCase(), run.length]);
+      } else {
+        const letters = [...run];
+        letters.forEach((c, i) => found.push([c, 1, letters[i - 1] + c, c + letters[i + 1]]));
+        if (letters.length === 1) found.at(-1)[2] = found.at(-1)[3] = `${run} `;
+      }
+    }
+    const pieces = new Set(found.flatMap(([word, , before, after]) => before ? [before, after] : [word]));
+    return { found, pieces, length: found.reduce((sum, [, length]) => sum + length, 0) };
+  }
+  /// How many letters of `a` are in words that are in `b` too.
+  const shared = (a, b) => a.found.reduce((sum, [word, length, before, after]) => sum + ((before ? b.pieces.has(before) || b.pieces.has(after) : b.pieces.has(word)) ? length : 0), 0);
+
+  /// For each unit that is new in this gap the one that it was made from: the one that most of its words are from, and that has
+  /// most of its own words in there. By the index in the old version, with the share of that one that is still there. The index
+  /// is null if it could be more than one.
+  function heirsIn(doc, version, gap) {
+    if (gap.heirs) return gap.heirs;
+    const heirs = gap.heirs = new Map();
+    const old = [], next = [];
+    for (let i = gap.from; i < gap.to; i++) if ((doc.byText.get(version.texts[i])?.length ?? 0) < version.byText.get(version.texts[i]).length) old.push(i);
+    for (let i = gap.start; i < gap.stop; i++) if (!version.byText.has(doc.units[i].text)) next.push(i);
+    const size = old.reduce((sum, i) => sum + version.texts[i].length, 0) * next.length + next.reduce((sum, i) => sum + doc.units[i].text.length, 0) * old.length;
+    // Then it is another document.
+    if (size > 2_000_000) return heirs;
+    const words = old.map((i) => wordsOf(version.raws[i]));
+    next.forEach((index, n) => {
+      const own = wordsOf(rawOf(doc, doc.units[index].from, doc.units[index].to));
+      const scores = words.map((word) => shared(own, word)), shares = words.map((word) => shared(word, own) / (word.length || 1));
+      const most = Math.max(...scores), best = Math.max(...shares);
+      if (!(most > 0)) return;
+      let from = scores.indexOf(most);
+      if (scores.lastIndexOf(most) !== from || shares[from] < best) {
+        // Then the order has to say it.
+        if (old.length !== next.length || (scores[n] < most && shares[n] < best)) {
+          heirs.set(index, { from: null, share: 0 });
+          return;
+        }
+        from = n;
+      }
+      const share = shares[from];
+      const isInPlace = gap.isBetween && old.length === next.length && from === n;
+      if (share >= (isInPlace ? 0.2 : 0.5)) heirs.set(index, { from: old[from], share });
+    });
+    return heirs;
+  }
+
+  const gapAt = (gaps, key, index) => gaps[firstFrom(gaps, index, (gap) => gap[key])];
+  /// Whether the unit at `index` was made from another one than these, or may have been.
+  function isFromOther(doc, version, index, units) {
+    const heir = heirsIn(doc, version, gapAt(gapsSince(doc, version), 'stop', index)).get(index);
+    return heir ? !units.includes(version.texts[heir.from]) : false;
+  }
+
+  /// Where the units were in that version: the index of the first, or null if that is not clear.
+  function indexIn(version, anchor, units) {
+    const all = (version.byText.get(units[0]) ?? []).filter((index) => units.every((text, i) => version.texts[index + i] === text));
+    return all.length === (anchor.copies ?? 1) ? all[anchor.copy ?? 0] : all.length === 1 ? all[0] : null;
+  }
+
+  /// What has become of these units right where they were, however much longer it is.
+  function grown(doc, version, anchor, units) {
+    const index = indexIn(version, anchor, units);
+    if (index === null) return null;
+    const gaps = gapsSince(doc, version);
+    let first = Infinity, last = -1, isNew = false;
+    units.forEach((text, i) => {
+      const gap = gapAt(gaps, 'to', index + i);
+      let now;
+      if (gap.to === index + i) now = gap.stop;
+      else {
+        // One like it that is still there could be this one.
+        for (let k = gap.start; k < gap.stop; k++) if (doc.units[k].text === text) return;
+        const [best] = [...heirsIn(doc, version, gap)].filter(([, { from }]) => from === index + i).sort(([, a], [, b]) => b.share - a.share);
+        if (!best) return;
+        [now] = best;
+        isNew = true;
+      }
+      first = Math.min(first, now);
+      last = Math.max(last, now);
+    });
+    return isNew && last - first < 2 * units.length + 8 ? region(doc, first, last) : null;
+  }
+
+  // MARK: Without its neighbours
+
   /// The unit that this text has become: with most of it, and not much longer than it. `isOther` says which ones are something
   /// else for sure.
   function similar(doc, text, place, share, isOther) {
@@ -224,7 +351,8 @@ globalThis.nekoxAlign = (() => {
     const total = units.reduce((sum, text) => sum + text.length, 0);
     const isOther = (index) => {
       const { text } = doc.units[index];
-      return known?.has(text) || tail(doc, index) === anchor.before || head(doc, index) === anchor.after;
+      if (tail(doc, index) === anchor.before || head(doc, index) === anchor.after || known?.byText.has(text)) return true;
+      return known ? isFromOther(doc, known, index, units) : false;
     };
     let first = Infinity, last = -1, kept = 0, place = anchor.place - anchor.offset;
     for (const text of units) {
@@ -241,49 +369,52 @@ globalThis.nekoxAlign = (() => {
     return kept * 2 >= total && last - first < 2 * units.length + 8 ? region(doc, first, last) : null;
   }
 
-  /// All of the units are still there, only with something new between them.
+  /// All of the units are still there, each for itself, only with something new between them.
   function spread(doc, anchor, units, found) {
-    let index = found.first, first = null;
+    let index = found.first, first = null, last = null;
     for (const text of units) {
       while (index <= found.last && doc.units[index].text !== text) index++;
       if (index > found.last) return null;
-      first ??= index++;
+      last = index++;
+      first ??= last;
     }
     const lead = units.slice(0, -1).reduce((sum, text) => sum + text.length, 0);
-    const last = doc.units.findLastIndex((u, i) => i <= found.last && u.text === units.at(-1));
     return { from: doc.units[first].from + anchor.offset, to: doc.units[last].from + anchor.offset + anchor.length - lead };
   }
 
   /// `kind` is "same", "changed" or "gone". Better gone than somewhere else: "same" and "changed" need a reason.
-  /// `before` has the texts of all units in the version where the note was seen last, if that is known. Without it, one that
+  /// `before` is the version where the note was seen last, as from `versionOf`, if that is known. Without it, one that
   /// was lost already is only found by its very text: what looks like it now did so then.
   function locate(doc, anchor, before, wasLost = false) {
     const units = anchor.units.map(strip);
     const index = same(doc, anchor, units);
-    if (index === -1) return { kind: 'gone' };
-    if (index !== null) {
+    if (index !== null && index !== -1) {
       const from = doc.units[index].from + anchor.offset;
       return { kind: 'same', from, to: from + anchor.length };
     }
     // It says something only if the note was right there then.
-    const known = before && units.every((text) => before.has(text)) ? before : null;
+    const known = before && units.every((text) => before.byText.has(text)) ? before : null;
     if (wasLost && !known) return { kind: 'gone' };
-    const { pair = 0, pairs = 1 } = anchor;
+    const { pair = 0, pairs = 1, isOwn = true, counts = [] } = anchor;
+    // The same text is still somewhere. Only a place that there was once, and still is, says that it is not this one.
+    const isUnclear = index === -1;
     const all = pairsOf(doc, anchor.before, anchor.after);
     let found = null;
-    if (pairs && all.length === pairs) {
+    if (pairs && all.length === pairs && (!isUnclear || (isOwn && pairs === 1))) {
       const [p, q] = all[pair];
       const inside = doc.units.slice(p + 1, q);
       // The neighbours have come together, or something else from the document is between them.
-      if (inside.every(({ text }) => known?.has(text) && !units.includes(text))) return { kind: 'gone' };
+      if (inside.every(({ text }) => known?.byText.has(text) && !units.includes(text))) return { kind: 'gone' };
       if (inside.length <= units.length + 8) found = region(doc, p + 1, q - 1);
     }
-    found ??= alike(doc, anchor, units, known);
+    if (known) found ??= grown(doc, known, anchor, units);
+    if (!isUnclear) found ??= alike(doc, anchor, units, known);
     if (!found) return { kind: 'gone' };
-    const place = units.length > 1 && spread(doc, anchor, units, found);
+    const place = spread(doc, anchor, units, found);
     if (place) return { kind: 'same', ...place };
-    // Each of them is still in the document, word for word, only not together. That is not an answer to the note.
-    return units.every((text) => doc.byText.has(text)) ? { kind: 'gone' } : { kind: 'changed', ...found };
+    // Each of them is still in the document, word for word and as often as before, only not together. That is no answer to the
+    // note.
+    return units.every((text, i) => (doc.byText.get(text)?.length ?? 0) >= (counts[i] ?? 1)) ? { kind: 'gone' } : { kind: 'changed', ...found };
   }
 
   /// The quoted text itself, in this part of the document.
@@ -380,9 +511,12 @@ globalThis.nekoxAlign = (() => {
     if (!doc.units.length) return lost;
 
     if (phase === 'done') {
-      // As long as the old text is there, nothing is done.
-      const old = same(doc, anchor, anchor.units.map(strip));
-      if (old !== null && old !== -1) {
+      // As long as the old text is there, nothing is done. Unless it is another one with the same text.
+      const units = anchor.units.map(strip);
+      const old = same(doc, anchor, units);
+      const [own, ...others] = anchor.isOwn && anchor.copies > 1 && anchor.pairs === 1 ? pairsOf(doc, anchor.before, anchor.after) : [];
+      const isOther = own && !others.length && own[1] - own[0] > 1 && !spread(doc, anchor, units, { first: own[0] + 1, last: own[1] - 1 });
+      if (old !== null && old !== -1 && !isOther) {
         const from = doc.units[old].from + anchor.offset;
         return at({ from, to: from + anchor.length }, { phase: 'sent' });
       }
@@ -400,5 +534,5 @@ globalThis.nekoxAlign = (() => {
     return at(place, phase === 'pending' ? {} : { anchor: capture(doc, place.from, place.to) });
   }
 
-  return { read, capture, follow, unitAt, rawOf, strip };
+  return { read, versionOf, capture, follow, unitAt, rawOf, strip };
 })();

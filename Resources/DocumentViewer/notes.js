@@ -3,7 +3,7 @@
 nekox.notes = (() => {
   'use strict';
 
-  const { read, capture, follow, unitAt, strip } = nekoxAlign;
+  const { read, versionOf, capture, follow, unitAt, strip } = nekoxAlign;
   const { inside: { post, docs }, text: page } = nekox;
   const scroller = document.scrollingElement;
   const BLOCK = 'p,li,h1,h2,h3,h4,h5,h6,tr,pre,dt,dd,summary,figcaption,blockquote,div,section,article';
@@ -222,7 +222,7 @@ nekox.notes = (() => {
     const isFile = !isEditing(doc);
     const found = state.notes.map((note) => {
       const place = follow(model, note, seen.get(note.id));
-      if (isFile && place.from !== null) seen.set(note.id, model.byText);
+      if (isFile && place.from !== null) seen.set(note.id, versionOf(model));
       const [line, endLine] = place.from === null ? [null, null] : linesOf(doc, model, place);
       return { id: note.id, was: note.phase, line, endLine, ...place };
     });
@@ -461,7 +461,7 @@ nekox.notes = (() => {
   let count = 0;
   function aim(model, place) {
     writing.place = place;
-    writing.seen = model.byText;
+    writing.seen = versionOf(model);
     writing.anchor = capture(model, place.from, place.to);
     writing.lines = linesOf(writing.doc, model, place);
   }
