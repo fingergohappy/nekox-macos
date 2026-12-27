@@ -514,6 +514,19 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertFalse(controller.isActive)
     }
 
+    func testAShortPressDoesNotEndTheNextConversation() async {
+        let controller = makeController()
+        await started(controller)
+        let key = VoiceKey(controller: controller, holdDelay: 60, tail: 0.03)
+        key.press()
+        key.release()
+        controller.end()
+        controller.start()
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(controller.isActive)
+        controller.end()
+    }
+
     func testTheSoundThatStillComesAfterTheEndGoesNowhere() async {
         let controller = makeController()
         await started(controller)

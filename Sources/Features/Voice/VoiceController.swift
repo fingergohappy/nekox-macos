@@ -698,9 +698,11 @@ final class VoiceKey {
         } else {
             // One short word is as short as a press.
             controller.setHeld(true)
-            tailTask = Task { [weak self, tail] in
+            tailTask = Task { [weak self, tail, started = controller.startedAt] in
                 guard (try? await Task.sleep(for: .seconds(tail))) != nil, let self else { return }
                 tailTask = nil
+                // By now it can be another conversation.
+                guard controller.startedAt == started else { return }
                 if controller.hasSpeech(since: time - pressedAt + tail) { controller.setHeld(false) } else { controller.end() }
             }
         }
