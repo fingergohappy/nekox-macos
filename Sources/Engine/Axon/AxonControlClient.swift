@@ -273,7 +273,7 @@ public actor AxonControlClient {
         return respBody
     }
 
-    private func getJSON<T: Decodable>(
+    func getJSON<T: Decodable>(
         _ type: T.Type,
         pathAndQuery: String,
         timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds
@@ -282,7 +282,7 @@ public actor AxonControlClient {
         return try JSONDecoder().decode(type, from: data)
     }
 
-    private func sendJSON<Req: Encodable>(
+    func sendJSON<Req: Encodable>(
         method: String,
         pathAndQuery: String,
         body: Req,
