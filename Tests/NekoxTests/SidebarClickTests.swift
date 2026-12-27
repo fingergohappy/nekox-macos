@@ -447,10 +447,10 @@ final class SidebarClickTests: XCTestCase {
             return ProjectedItem(item: item, isUnread: true)
         }
         // The last one went on working.
-        let groups = SidebarView.todoGroups([row("a", .waiting), row("b", .idle), row("c", .done), row("d", .running)])
+        let groups = SidebarList.todoGroups([row("a", .waiting), row("b", .idle), row("c", .done), row("d", .running)])
         XCTAssertEqual(groups.map(\.state), [.waiting, .done])
         XCTAssertEqual(groups.map { $0.items.map(\.item.pane.session) }, [["a"], ["b", "c", "d"]])
-        XCTAssertTrue(SidebarView.todoGroups([]).isEmpty)
+        XCTAssertTrue(SidebarList.todoGroups([]).isEmpty)
     }
 
     func testStickyOffset() {

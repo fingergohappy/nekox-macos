@@ -53,7 +53,66 @@ enum HostIconStyle {
     }
 }
 
-struct SidebarHostRow: View {
+/// A host with its sessions.
+struct SidebarHostCard: View {
+    let host: HostGroup
+    let children: SidebarChildren
+    let navModel: SidebarNavigationModel
+    let chromeState: SidebarChromeState
+    let actions: SidebarRowActions
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let palette = chromeState.palette
+        let rowID = "host:\(host.id)"
+        VStack(alignment: .leading, spacing: 3) {
+            SelectableRow(selection: navModel.selection(of: rowID), chromeState: chromeState) { isSelected, isRaised in
+                SidebarHostRow(
+                    host: host,
+                    palette: chromeState.palette,
+                    showsTransport: chromeState.sidebarWidth >= 245,
+                    isSelected: isSelected,
+                    isRaised: isRaised,
+                    onClick: {
+                        actions.onSelectRow(rowID)
+                        actions.onToggleHost(host.id)
+                    },
+                    onNewSession: { actions.onNewSessionForHost(host.host) }
+                )
+            }
+            .modifier(RowPlace(rowID: rowID, navModel: navModel, chromeState: chromeState))
+            .id(rowID)
+
+            if !host.isCollapsed && !host.sessions.isEmpty {
+                Rectangle()
+                    .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.35 : 0.45))
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 4)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(host.sessions.enumerated()), id: \.element.id) { index, session in
+                        SidebarSessionGroup(
+                            session: session, children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                        )
+                        .padding(.top, index == 0 ? 1 : 5)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: host.sessions.map(\.isCollapsed))
+            }
+        }
+        .padding(6)
+        .background(
+            SidebarFrostedCardBackground(
+                palette: palette,
+                cornerRadius: 12
+            )
+        )
+    }
+}
+
+private struct SidebarHostRow: View {
     let host: HostGroup
     let palette: NekoxThemePalette
     let showsTransport: Bool

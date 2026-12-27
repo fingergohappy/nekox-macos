@@ -1,13 +1,5 @@
-import AppKit
-import Foundation
 import Observation
 import SwiftUI
-
-final class NonHitTestingAnchorView: NSView {
-    override func hitTest(_: NSPoint) -> NSView? {
-        nil
-    }
-}
 
 @MainActor
 @Observable
@@ -72,8 +64,6 @@ public struct SidebarView: View {
     public let navModel: SidebarNavigationModel
     public let chromeState: SidebarChromeState
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     public let onSelectRow: (String) -> Void
     /// Gets the row as well: an agent can have more than one.
     public let onCommitItem: (AgentItem, String) -> Void
@@ -98,19 +88,6 @@ public struct SidebarView: View {
 
     private var palette: NekoxThemePalette {
         chromeState.palette
-    }
-
-    private var rowActions: SidebarRowActions {
-        SidebarRowActions(
-            onSelectRow: onSelectRow,
-            onCommitItem: onCommitItem,
-            onToggleHost: onToggleHost,
-            onToggleSession: onToggleSession,
-            onNewSessionForHost: onNewSessionForHost,
-            onNewWindowForSession: onNewWindowForSession,
-            onToggleChildren: onToggleChildren,
-            context: contextActions
-        )
     }
 
     public init(
@@ -219,7 +196,23 @@ public struct SidebarView: View {
             .padding(.horizontal, 10)
             .padding(.top, 2)
             .padding(.bottom, 6)
-            treeScrollView(projection: projection)
+            SidebarList(
+                projection: projection,
+                filter: appState.filter,
+                foldedParents: appState.foldedParentKeys,
+                navModel: navModel,
+                chromeState: chromeState,
+                actions: SidebarRowActions(
+                    onSelectRow: onSelectRow,
+                    onCommitItem: onCommitItem,
+                    onToggleHost: onToggleHost,
+                    onToggleSession: onToggleSession,
+                    onNewSessionForHost: onNewSessionForHost,
+                    onNewWindowForSession: onNewWindowForSession,
+                    onToggleChildren: onToggleChildren,
+                    context: contextActions
+                )
+            )
             SidebarFooter(
                 palette: palette,
                 onlineHostCount: appState.snapshots.count(where: \.online),
@@ -266,343 +259,5 @@ public struct SidebarView: View {
             }
             Spacer(minLength: 0)
         }
-    }
-
-    // MARK: - Main Scroll Tree (Airy Native Source List on Liquid Glass)
-
-    /// What is pinned, or the list of a tab that has no tree.
-    @ViewBuilder
-    private func topSections(projection: SidebarProjection) -> some View {
-        if !projection.pinnedItems.isEmpty {
-            sectionHeader(
-                title: L10n.s("置顶", "Pinned"),
-                icon: "pin.fill",
-                meta: "\(projection.pinnedItems.count(where: { $0.depth == 0 }))",
-                color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
-                topPadding: 6
-            )
-            rowCard(
-                projection.pinnedItems,
-                idPrefix: "pin",
-                tint: palette.borderFocusSidebar.swiftUIColor,
-                children: children(in: projection)
-            )
-        }
-
-        if appState.filter == .todo {
-            ForEach(Self.todoGroups(projection.activeItems), id: \.state) { group in
-                let color = statusSectionColor(group.state)
-                sectionHeader(title: group.state.title, meta: "\(group.items.count)", color: color, topPadding: 6)
-                rowCard(group.items, idPrefix: "active", tint: palette.color(of: group.state).swiftUIColor)
-            }
-        } else if !projection.activeItems.isEmpty {
-            rowCard(projection.activeItems, idPrefix: "active", tint: palette.stateRunning.swiftUIColor)
-        }
-
-        if projection.activeItems.isEmpty, !projection.allItems.isEmpty {
-            switch appState.filter {
-            case .todo: OverlayEmptyText(L10n.s("没有待办", "Nothing to Do"), palette: palette)
-            case .working: OverlayEmptyText(L10n.s("没有工作中的 Agent", "No Agents Working"), palette: palette)
-            default: EmptyView()
-            }
-        }
-    }
-
-    /// The rows are in this order already.
-    static func todoGroups(_ items: [ProjectedItem]) -> [(state: AgentState, items: [ProjectedItem])] {
-        [AgentState.waiting, .done].compactMap { state in
-            let rows = items.filter { $0.item.isWaitingForConfirmation == (state == .waiting) }
-            return rows.isEmpty ? nil : (state, rows)
-        }
-    }
-
-    private func treeScrollView(projection: SidebarProjection) -> some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 3) {
-                topSections(projection: projection)
-                if !projection.statusGroups.isEmpty {
-                    ForEach(Array(projection.statusGroups.enumerated()), id: \.element.id) { index, group in
-                        sectionHeader(
-                            title: group.state.title,
-                            meta: "\(group.items.count)",
-                            color: statusSectionColor(group.state),
-                            topPadding: index == 0 && projection.pinnedItems.isEmpty ? 6 : 12
-                        )
-                        ForEach(group.items) { projected in
-                            SidebarItemRow(
-                                rowID: "sitem:\(projected.id)", projected: projected, children: children(in: projection),
-                                navModel: navModel, chromeState: chromeState, actions: rowActions
-                            )
-                        }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(projection.hostGroups) { host in
-                            hostCard(host, in: projection)
-                        }
-                    }
-                    .padding(.top, projection.pinnedItems.isEmpty ? 0 : 7)
-                }
-
-                if projection.allItems.isEmpty && projection.hostGroups.isEmpty {
-                    OverlayEmptyText(L10n.s("正在读取…", "Loading…"), palette: palette)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 2)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .coordinateSpace(.named(RowPlace.list))
-            // Elsewhere the row draws it.
-            .onChange(of: chromeState.focusZone == .sidebar) { _, isFocused in if !isFocused { navModel.landSelection() } }
-            .overlay {
-                SelectionDrop(navModel: navModel, palette: palette) { [chromeState] in
-                    chromeState.focusZone == .sidebar && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                }
-                .allowsHitTesting(false)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func hostCard(_ host: HostGroup, in projection: SidebarProjection) -> some View {
-        let rowID = "host:\(host.id)"
-        return VStack(alignment: .leading, spacing: 3) {
-            SelectableRow(selection: navModel.selection(of: rowID), chromeState: chromeState) { isSelected, isRaised in
-                SidebarHostRow(
-                    host: host,
-                    palette: palette,
-                    showsTransport: chromeState.sidebarWidth >= 245,
-                    isSelected: isSelected,
-                    isRaised: isRaised,
-                    onClick: {
-                        onSelectRow(rowID)
-                        onToggleHost(host.id)
-                    },
-                    onNewSession: { onNewSessionForHost(host.host) }
-                )
-            }
-            .modifier(RowPlace(rowID: rowID, navModel: navModel, chromeState: chromeState))
-            .id(rowID)
-
-            if !host.isCollapsed && !host.sessions.isEmpty {
-                Rectangle()
-                    .fill(palette.borderSubtle.swiftUIColor.opacity(palette.isDark ? 0.35 : 0.45))
-                    .frame(height: 0.5)
-                    .padding(.horizontal, 4)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(host.sessions.enumerated()), id: \.element.id) { index, session in
-                        sessionGroup(session, in: projection)
-                            .padding(.top, index == 0 ? 1 : 5)
-                    }
-                }
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: host.sessions.map(\.isCollapsed))
-            }
-        }
-        .padding(6)
-        .background(
-            SidebarFrostedCardBackground(
-                palette: palette,
-                cornerRadius: 12
-            )
-        )
-    }
-
-    private func sessionGroup(_ session: SessionGroup, in projection: SidebarProjection) -> some View {
-        let rowID = "session:\(session.id)"
-        return VStack(alignment: .leading, spacing: 2) {
-            StickyHeader(
-                group: rowID,
-                bleed: EdgeInsets(top: 0, leading: 5, bottom: 2, trailing: 5),
-                isCollapsed: session.isCollapsed,
-                isSelected: { navModel.selectedRowID == rowID },
-                onCover: { navModel.headerCover[rowID] = $0 > 0 ? $0 : nil },
-                palette: palette
-            ) { isStuck in
-                SelectableRow(selection: navModel.selection(of: rowID), chromeState: chromeState) { isSelected, isRaised in
-                    SidebarSessionRow(
-                        session: session,
-                        showsHost: isStuck,
-                        palette: palette,
-                        isSelected: isSelected,
-                        isRaised: isRaised,
-                        onClick: {
-                            onSelectRow(rowID)
-                            onToggleSession(session.id)
-                        },
-                        onNewWindow: { onNewWindowForSession(session) }
-                    )
-                    .contextMenu {
-                        sessionContextMenu(for: session)
-                    }
-                }
-                .frame(height: StickyHeaderMetrics.height)
-            }
-            .modifier(RowPlace(rowID: rowID, navModel: navModel, chromeState: chromeState))
-            .id(rowID)
-            .zIndex(1)
-
-            if !session.isCollapsed && !session.items.isEmpty {
-                rowBlocks(SidebarRowBlock.blocks(of: session.items), depth: 0, in: projection)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .coordinateSpace(.named(rowID))
-    }
-
-    @ViewBuilder
-    private func sessionContextMenu(for session: SessionGroup) -> some View {
-        Button {
-            onNewWindowForSession(session)
-        } label: {
-            Label(L10n.s("新建 Agent / 窗口…", "New Agent / Window…"), systemImage: "plus.square")
-        }
-        Button {
-            contextActions.onRenameSession(session)
-        } label: {
-            Label(L10n.s("重命名 Session…", "Rename Session…"), systemImage: "pencil")
-        }
-        Button {
-            contextActions.onCopySessionID(session)
-        } label: {
-            Label(L10n.s("复制 Session ID", "Copy Session ID"), systemImage: "doc.on.doc")
-        }
-
-        Divider()
-
-        Button {
-            onToggleSession(session.id)
-        } label: {
-            Label(
-                session.isCollapsed ? L10n.s("展开", "Expand") : L10n.s("折叠", "Collapse"),
-                systemImage: session.isCollapsed ? "chevron.down" : "chevron.right"
-            )
-        }
-    }
-
-    /// The rows of a section that is not part of the tree, in a card of their own.
-    private func rowCard(
-        _ items: [ProjectedItem],
-        idPrefix: String,
-        tint: Color,
-        children: SidebarChildren = SidebarChildren()
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { idx, projected in
-                let rowID = "\(idPrefix):\(projected.id)"
-                SidebarItemRow(
-                    rowID: rowID, projected: projected, children: children, navModel: navModel, chromeState: chromeState, actions: rowActions
-                )
-
-                if idx + 1 < items.count {
-                    SidebarRowDivider(
-                        above: navModel.selection(of: rowID), below: navModel.selection(of: "\(idPrefix):\(items[idx + 1].id)"),
-                        leading: 38, palette: palette
-                    )
-                }
-            }
-        }
-        .padding(4)
-        .background(
-            SidebarFrostedCardBackground(
-                palette: palette,
-                cornerRadius: 12,
-                accentTint: tint
-            )
-        )
-    }
-
-    /// `depth` is the one of the box around the rows. It is already indented.
-    private func rowBlocks(_ blocks: [SidebarRowBlock], depth: Int, in projection: SidebarProjection) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                if block.isSplit {
-                    splitBox(block, depth: depth, in: projection)
-                        .padding(.top, index > 0 ? 3 : 0)
-                        .padding(.bottom, index + 1 < blocks.count ? 3 : 0)
-                } else {
-                    let row = block.rows[0]
-                    let rowID = "item:\(row.id)"
-                    SidebarItemRow(
-                        rowID: rowID, projected: row, treeIndent: row.indentLevel - depth, children: children(in: projection),
-                        navModel: navModel, chromeState: chromeState, actions: rowActions
-                    )
-                    if index + 1 < blocks.count, !blocks[index + 1].isSplit {
-                        SidebarRowDivider(
-                            above: navModel.selection(of: rowID), below: navModel.selection(of: "item:\(blocks[index + 1].rows[0].id)"),
-                            leading: 40, palette: palette
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    /// The panes of a split window in a common box. A box can hold others, so its type has to be erased.
-    private func splitBox(_ block: SidebarRowBlock, depth: Int, in projection: SidebarProjection) -> AnyView {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        let gutter: CGFloat = 18
-        let ownDepth = block.rows[0].indentLevel
-        return AnyView(
-            rowBlocks(block.parts, depth: ownDepth, in: projection)
-                .padding(.leading, gutter)
-                .background {
-                    shape.fill(palette.veil(dark: 0.06, light: 0.035))
-                        .overlay(shape.strokeBorder(palette.veil(dark: 0.18, light: 0.13), lineWidth: 0.8))
-                        .overlay(alignment: .leading) {
-                            Image(systemName: "rectangle.split.2x1")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                                .frame(width: gutter + 6)
-                                .accessibilityLabel(L10n.s("同一窗口的分屏", "Split panes of one window"))
-                        }
-                }
-                .padding(.leading, CGFloat(ownDepth - depth) * 16)
-        )
-    }
-
-    private func children(in projection: SidebarProjection) -> SidebarChildren {
-        SidebarChildren(summaries: projection.childSummaries, folded: appState.foldedParentKeys)
-    }
-
-    private func sectionHeader(
-        title: String,
-        icon: String? = nil,
-        meta: String? = nil,
-        color: Color,
-        topPadding: CGFloat = 10
-    ) -> some View {
-        HStack(spacing: 4.5) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(color)
-            }
-            Text(title)
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.45)
-                .foregroundStyle(color)
-            Spacer()
-            if let meta, !meta.isEmpty {
-                Text(meta)
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(color.opacity(0.92))
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 1)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(palette.veil(dark: 0.10, light: 0.065))
-                    )
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.top, topPadding)
-        .padding(.bottom, 3)
-    }
-
-    private func statusSectionColor(_ state: AgentState) -> Color {
-        (state == .idle ? palette.textSecondary : palette.readable(palette.color(of: state))).swiftUIColor
     }
 }
