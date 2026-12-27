@@ -42,6 +42,8 @@ protocol DesktopOwnWindows {
     func isTerminal(at point: CGPoint) -> Bool
     /// What desktop control itself shows, and windows with secrets. Not for the eyes of an agent.
     var leftOutOfScreenshots: [CGWindowID] { get }
+    /// Every time that one of these came up, also when it is gone again.
+    var appearances: [CGWindowID] { get }
 }
 
 struct DesktopFocus: Equatable, Sendable {

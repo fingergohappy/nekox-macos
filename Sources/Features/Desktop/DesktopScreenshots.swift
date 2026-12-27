@@ -36,10 +36,11 @@ struct DesktopScreenshots: DesktopScreen {
 
     func capture(_ shot: DesktopShot, without hidden: [CGWindowID]) async throws -> DesktopImage {
         return try await withinDesktopTime(.seconds(15), "macOS took too long to take the screenshot.") {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            // Also those that are not on the screen: one can come there before the picture is taken.
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             let filter: SCContentFilter
             if case let .window(window) = shot {
-                guard let found = content.windows.first(where: { $0.windowID == window }) else {
+                guard let found = content.windows.first(where: { $0.windowID == window && $0.isOnScreen }) else {
                     throw DesktopError(.notFound, "There is no such window.")
                 }
                 filter = SCContentFilter(desktopIndependentWindow: found)

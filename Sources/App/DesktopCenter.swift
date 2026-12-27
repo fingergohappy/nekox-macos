@@ -5,6 +5,7 @@ import AppKit
 @MainActor
 final class DesktopCenter {
     let control: DesktopControl
+    private let windows: DesktopNekoxWindows
     private let panels: DesktopPanels
     private let adapter: AxonDesktopAdapter
     private let stopKey: GlobalHotKey
@@ -22,12 +23,16 @@ final class DesktopCenter {
         panels.hasStopShortcut = { [weak stopKey] in stopKey?.isRegistered == true }
         windows.protectedWindows = { [weak panels] in [panels?.question, panels?.note].compactMap { $0 } + protected() }
         windows.hiddenWindows = { [weak panels] in [panels?.question, panels?.note, panels?.outline].compactMap { $0 } + secret() }
+        panels.onQuestion = { [weak windows, weak panels] in if let panels { windows?.appeared(panels.question) } }
         adapter = AxonDesktopAdapter { [weak control] action, caller, limit throws(DesktopError) in
             guard let control else { throw .cancelled }
             return try await control.perform(action, for: caller, within: limit)
         }
-        (self.control, self.panels, self.stopKey) = (control, panels, stopKey)
+        (self.control, self.windows, self.panels, self.stopKey) = (control, windows, panels, stopKey)
     }
+
+    /// One of the `secret` windows is there, or shows a secret from now on. A picture that is being taken is thrown away.
+    func secretAppeared(in window: NSWindow) { windows.appeared(window) }
 
     func apply(_ config: NekoxConfig) {
         control.setEnabled(config.desktopControl)

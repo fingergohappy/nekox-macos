@@ -31,6 +31,7 @@ final class DesktopControlTests: XCTestCase {
         var hasKeyboard = false
         var isTerminalFocused = false
         var leftOutOfScreenshots: [CGWindowID] = [99]
+        var appearances: [CGWindowID] = []
         func isTerminal(at _: CGPoint) -> Bool { false }
         func isOwnFile(_ file: URL) -> Bool { file.path == "/own/config.toml" }
     }
@@ -45,7 +46,13 @@ final class DesktopControlTests: XCTestCase {
         func use(_ facts: DesktopElementFacts) { self.facts = facts }
         func findNothing() { isAnythingThere = false }
         func use(_ focuses: [DesktopFocus]) { self.focuses = focuses }
-        func tree(of _: pid_t, window _: CGWindowID?, depth _: Int?) throws -> DesktopTree { throw DesktopError(.failed, "") }
+        var onTree: (@MainActor @Sendable () -> Void)?
+        func whenReading(_ body: @escaping @MainActor @Sendable () -> Void) { onTree = body }
+        func tree(of _: pid_t, window _: CGWindowID?, depth _: Int?) async throws -> DesktopTree {
+            guard let onTree else { throw DesktopError(.failed, "") }
+            await onTree()
+            return DesktopTree(snapshot: "s", root: DesktopNode(id: "1", role: "AXWindow", title: "", value: nil, isSecure: false, frame: DesktopFrame(.zero), isEnabled: true, actions: []), isTruncated: nil)
+        }
         func focus(on _: DesktopElementID) -> DesktopFocus { focuses[0] }
         func facts(of _: DesktopElementID) -> DesktopElementFacts { facts }
         func press(_ element: DesktopElementID, action _: String?, pass _: DesktopPass) { pressed.append(element.id) }
@@ -64,8 +71,11 @@ final class DesktopControlTests: XCTestCase {
         var shot: DesktopShot?
         var isSlow = false
         func takeLong() { isSlow = true }
+        var onCapture: (@MainActor @Sendable () -> Void)?
+        func whenCapturing(_ body: (@MainActor @Sendable () -> Void)?) { onCapture = body }
         func capture(_ shot: DesktopShot, without hidden: [CGWindowID]) async throws -> DesktopImage {
             if isSlow { try await Task.sleep(for: .seconds(60)) }
+            await onCapture?()
             self.hidden = hidden
             self.shot = shot
             return DesktopImage(data: Data(), width: 1, height: 1, scale: 1)
@@ -344,6 +354,35 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertTrue(controller.windowsForTheUserAlone.contains { $0 === controller.window })
         XCTAssertEqual(controller.windowsWithSecrets.count, 1, "the main window may be seen")
         XCTAssertFalse(controller.windowsWithSecrets.contains { $0 === controller.window })
+    }
+
+    /// Nothing has to look at the right moment: whatever opens one says so, also when it is closed at once.
+    func testEverySecretThatComesUpIsReported() {
+        var config = NekoxConfig.defaults()
+        config.hosts = []
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        (config.axonSocketPath, config.axonURL) = ("", "")
+        let controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
+        defer { controller.shutdown() }
+        var reported: [NSWindow] = []
+        controller.onSecret = { reported.append($0) }
+        controller.loadSettings(initialTab: .appearance)
+        XCTAssertEqual(reported, controller.windowsWithSecrets)
+
+        let documents = DocumentWindowController(theme: ThemeRegistry(), autosaveName: nil, refreshInterval: .seconds(3600), source: { nil })
+        documents.takesKeyboard = false
+        controller.use(documents)
+        reported = []
+        documents.open(.file(hostID: "h", path: "/tmp/notes.md"))
+        XCTAssertEqual(reported, [])
+        XCTAssertEqual(controller.windowsWithSecrets.count, 1)
+        documents.open(.file(hostID: "h", path: ConfigStore.defaultConfigPath().path))
+        XCTAssertEqual(reported, [documents.window])
+        XCTAssertTrue(controller.windowsWithSecrets.contains { $0 === documents.window })
+        documents.select(documents.model.tabs[0])
+        XCTAssertEqual(reported.count, 1)
+        XCTAssertTrue(controller.windowsWithSecrets.contains { $0 === documents.window }, "the page may still show it")
     }
 
     func testTheConfigIsKnownByItsRealPath() throws {
@@ -865,6 +904,38 @@ final class DesktopControlTests: XCTestCase {
         button.title = "Find"
         let isOrdinary = await isAsked(control, confirm)
         XCTAssertFalse(isOrdinary)
+    }
+
+    func testAPictureWithASecretWindowThatCameUpMeanwhileIsThrownAway() async throws {
+        let control = makeControl(), windows = windows
+        let screenshot = DesktopAction.screenshot(.display(1))
+        // Opened, and closed again before the picture was there.
+        await screen.whenCapturing { windows.appearances.append(98) }
+        let gone = await code(start(control, screenshot))
+        XCTAssertEqual(gone, .stale)
+        // Still there, but nobody has said when it came.
+        await screen.whenCapturing { windows.leftOutOfScreenshots.append(98) }
+        let open = await code(start(control, screenshot))
+        XCTAssertEqual(open, .stale)
+        // It is known by now, so the next picture is without it.
+        await screen.whenCapturing(nil)
+        let next = await code(start(control, screenshot))
+        XCTAssertNil(next)
+        let hidden = await screen.hidden
+        XCTAssertEqual(hidden, [99, 98])
+    }
+
+    func testAWindowThatShowedASecretMeanwhileIsNotHandedOut() async throws {
+        let control = makeControl(), windows = windows
+        mac.owners[80] = 1
+        for (action, code) in [(.screenshot(.window(80)), .stale), (.tree(windowID: 80, depth: nil), .stale), (.screenshot(.window(70)), nil)]
+            as [(DesktopAction, DesktopError.Code?)]
+        {
+            await screen.whenCapturing { windows.appearances.append(80) }
+            await elements.whenReading { windows.appearances.append(80) }
+            let result = await self.code(start(control, action))
+            XCTAssertEqual(result, code, "\(action)")
+        }
     }
 
     // MARK: - The note on the screen

@@ -79,6 +79,7 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
     var hiddenWindows: () -> [NSWindow] = { [] }
 
     let pid = ProcessInfo.processInfo.processIdentifier
+    private(set) var appearances: [CGWindowID] = []
 
     var protected: Set<CGWindowID> {
         Set(protectedWindows().filter(\.isVisible).compactMap { CGWindowID(exactly: $0.windowNumber) })
@@ -122,6 +123,9 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
         }
         return false
     }
+
+    /// Has to be said for every window in `hiddenWindows`, right when it is there or shows something secret.
+    func appeared(_ window: NSWindow) { appearances.append(CGWindowID(exactly: window.windowNumber) ?? 0) }
 
     var leftOutOfScreenshots: [CGWindowID] { hiddenWindows().compactMap { CGWindowID(exactly: $0.windowNumber) }.filter { $0 != 0 } }
 }

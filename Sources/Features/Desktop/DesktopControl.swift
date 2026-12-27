@@ -439,6 +439,7 @@ final class DesktopControl {
     // MARK: - Doing it
 
     private func read(_ action: DesktopAction, for caller: DesktopCaller, _ pass: DesktopPass) async throws -> DesktopValue {
+        var before = parts.windows.appearances.count
         let (target, owner) = try readingTarget(of: action)
         switch DesktopRules.verdict(for: action, at: target, isGranted: false) {
         case .allow: break
@@ -446,17 +447,19 @@ final class DesktopControl {
         case let .ask(asking):
             try await askInTurn(asking, action, caller, target, pass)
             if let error = refusal(of: action) { throw error }
+            before = parts.windows.appearances.count
             guard try readingTarget(of: action).target == target else { throw Self.changed }
         }
         let run = DesktopRun(caller: caller, action: action, app: target.apps.first, windowID: target.windowID)
         return try await showing(run, pass) {
+            let hidden = parts.windows.leftOutOfScreenshots
             let value: DesktopValue
             switch action {
             case .windows: value = .windows(try await parts.screen.windows(front: parts.system.frontApp?.pid))
             case let .screenshot(shot):
                 // The window that has been looked at above, also when another one has come to the front.
                 let shot = target.windowID.map(DesktopShot.window) ?? shot
-                value = .image(try await parts.screen.capture(shot, without: parts.windows.leftOutOfScreenshots))
+                value = .image(try await parts.screen.capture(shot, without: hidden))
             case let .tree(window, depth):
                 guard let owner else { throw DesktopError(.notFound, "The app is gone.") }
                 // In Nekox the window that has the focus can be another one, which is not for agents.
@@ -465,6 +468,14 @@ final class DesktopControl {
             default: value = .status(status)
             }
             try pass.check()
+            // A secret can have come up while that was going on, and even be gone again.
+            let new = parts.windows.appearances.dropFirst(before) + parts.windows.leftOutOfScreenshots.filter { !hidden.contains($0) }
+            let isSpoiled = switch action {
+            case .screenshot(.display): !new.isEmpty
+            case .screenshot, .tree: target.windowID.map(new.contains) ?? false
+            default: false
+            }
+            if isSpoiled { throw DesktopError(.stale, "A window that is only for the user came up meanwhile. Try again.") }
             return value
         }
     }

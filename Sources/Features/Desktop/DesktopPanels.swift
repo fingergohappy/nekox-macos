@@ -25,6 +25,9 @@ final class DesktopPanels {
     private(set) var reading = DesktopReading()
     private var following: Task<Void, Never>?
 
+    /// It has just come up.
+    var onQuestion: (() -> Void)?
+
     init(control: DesktopControl, theme: ThemeRegistry) {
         self.control = control
         self.theme = theme
@@ -67,6 +70,7 @@ final class DesktopPanels {
             control.answer(request.id, isAllowed: isAllowed, from: origin)
         })
         show(question, at: NSPoint(x: area.midX - size.width / 2, y: area.maxY - max(80, area.height * 0.2) - size.height), size)
+        onQuestion?()
     }
 
     private func updateNote() {
