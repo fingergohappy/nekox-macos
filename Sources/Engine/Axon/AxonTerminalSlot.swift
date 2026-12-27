@@ -397,7 +397,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         viewportContainerView.addSubview(interactiveTerminalView)
 
         interactiveTerminalView.onMouseUp = { [weak self] in
-            self?.reclaimViewportSizeIfNeeded()
+            guard let self else { return }
+            // What came during the selection.
+            self.applyTerminalViewportLayout()
+            if self.heldOutput != nil { self.flushHeldOutputSoon() }
+            self.reclaimViewportSizeIfNeeded()
         }
         interactiveTerminalView.onPasteboard = { [weak self] pasteboard, isDrop in
             self?.uploadFiles(from: pasteboard, isDrop: isDrop) ?? false
@@ -677,11 +681,20 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard !didTerminate, !data.isEmpty else { return }
         // Never queue or replay input without an active server-granted lease.
         guard leaseMachine.canSendInteractive, let sender = outboundSender else { return }
-        if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty {
+        if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty, !Self.isFromNobody(data) {
             reclaimViewportSizeIfNeeded()
         }
         let streamID = leaseMachine.activeStreamID
         sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)))
+    }
+
+    /// Whether this is only the mouse passing by with no button down, or the news that the keyboard went elsewhere.
+    /// Someone at another device can be using the pane, and it has their size.
+    static func isFromNobody(_ data: Data) -> Bool {
+        guard data.starts(with: [0x1B, 0x5B]), let text = String(data: data, encoding: .isoLatin1) else { return false }
+        // The button is 3, "none", with 32 for a move and any of 4, 8 and 16 for the keys. The older ways to write it add 32.
+        let sgr = "<(35|39|43|47|51|55|59|63);[0-9]+;[0-9]+M", urxvt = "(67|71|75|79|83|87|91|95);[0-9]+;[0-9]+M", x10 = "M[CGKOSW\\[_][^\\x1B]{2,4}"
+        return text.range(of: "^(\\x1B\\[(\(sgr)|\(urxvt)|\(x10)|O))+$", options: .regularExpression) != nil
     }
 
     /// Uploads pasted files to the pane's host and pastes the remote paths.
@@ -1136,7 +1149,21 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         flushHeldOutput()
     }
 
+    /// Waits for the grid, but not for long.
+    private func flushHeldOutputSoon() {
+        flushHeldOutputIfReady()
+        guard heldOutput != nil else { return }
+        heldOutputTimeout?.cancel()
+        heldOutputTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.heldOutputLimit)
+            guard !Task.isCancelled else { return }
+            self?.flushHeldOutput()
+        }
+    }
+
     private func flushHeldOutput() {
+        // A snapshot replaces the text under the selection. It comes when the mouse is up.
+        guard heldOutput == nil || !interactiveTerminalView.isSelecting else { return }
         heldOutputTimeout?.cancel()
         heldOutputTimeout = nil
         guard let held = heldOutput else { return }
@@ -1186,7 +1213,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     private func applyTerminalViewportLayout() {
-        guard terminalView.superview === viewportContainerView else { return }
+        guard terminalView.superview === viewportContainerView, !interactiveTerminalView.isSelecting else { return }
         let bounds = viewportContainerView.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
         if let server = serverViewportSize,
@@ -1356,15 +1383,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             }
             // A snapshot repaints everything, so it replaces whatever is still held.
             heldOutput = [rawBytes]
-            flushHeldOutputIfReady()
-            if heldOutput != nil {
-                heldOutputTimeout?.cancel()
-                heldOutputTimeout = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: Self.heldOutputLimit)
-                    guard !Task.isCancelled else { return }
-                    self?.flushHeldOutput()
-                }
-            }
+            flushHeldOutputSoon()
             // While output is held, `flushHeldOutput` ends the loading state.
             if heldOutput == nil { setLoading(false) }
             return (.continue, true)

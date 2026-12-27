@@ -50,6 +50,47 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         XCTAssertEqual(copied?.hasPrefix("hello wond"), true, copied ?? "nothing")
     }
 
+    /// A phone shows the same pane and has made it narrow. The mouse passes over it on the Mac, and then the user selects something,
+    /// while a snapshot for one more change of the size is under way.
+    func testAPaneThatAPhoneUsesToo() async throws {
+        for mode in ["", "\u{1B}[?1003h\u{1B}[?1006h", "\u{1B}[?1003h"] {
+            NSPasteboard.general.clearContents()
+            let pane = try await makePane("hello wonderful world\r\n" + mode)
+            let view = pane.slot.terminalView
+            pane.snapshot("hello wonderful world\r\n" + mode, columns: 50)
+            try await wait("other size") { pane.slot.serverViewportSize?.columns == 50 }
+            try await Task.sleep(for: .milliseconds(200))
+            let before = pane.resizes
+            for x in stride(from: CGFloat(30), through: 300, by: 30) { try move(to: x, row: 3, in: view) }
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: pane.window)
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(pane.resizes, before, "nobody is at the Mac \(mode.debugDescription)")
+
+            let flags: NSEvent.ModifierFlags = mode.isEmpty ? [] : .shift
+            try send(.leftMouseDown, 17, row: 0, in: view, flags)
+            try send(.leftMouseDragged, 60, row: 0, in: view, flags)
+            pane.snapshot("something new\r\n" + mode)
+            pane.output("and more")
+            try await Task.sleep(for: .milliseconds(600))
+            try send(.leftMouseDragged, 110, row: 0, in: view, flags)
+            try send(.leftMouseUp, 110, row: 0, in: view, flags)
+            try await wait("copy") { self.copied != nil }
+            XCTAssertEqual(copied?.hasPrefix("hello wond"), true, "\(copied ?? "nothing") \(mode.debugDescription)")
+            try await wait("what came meanwhile") { pane.slot.visibleTextForTesting?.contains("and more") == true }
+            XCTAssertEqual(pane.slot.visibleTextForTesting?.contains("something new"), true)
+        }
+    }
+
+    func testWhatComesFromTheMouseAlone() {
+        for text in ["[<35;4;1M", "[<35;4;1M\u{1B}[<47;200;55M", "[67;4;1M", "[MC$!", "[O"] {
+            XCTAssertTrue(AxonTerminalSlot.isFromNobody(Data("\u{1B}\(text)".utf8)), text)
+        }
+        for text in ["[<0;4;1M", "[<0;4;1m", "[<32;4;1M", "[<64;4;1M", "[<35;4;1Mx", "[<35;4;1M\u{1B}[<0;4;1M", "[M $!", "[M`$!", "[A", "[I", "OM"] {
+            XCTAssertFalse(AxonTerminalSlot.isFromNobody(Data("\u{1B}\(text)".utf8)), text)
+        }
+        XCTAssertFalse(AxonTerminalSlot.isFromNobody(Data("a".utf8)))
+    }
+
     /// Copied on another host, and the user went on to paste it before it was here.
     func testWhatWasCopiedJustBeforeLeavingStillArrives() async throws {
         let pane = try await makePane("hello\r\n")
