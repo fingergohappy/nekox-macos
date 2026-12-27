@@ -117,7 +117,7 @@ axon peers              # inspect connected mesh nodes
 
 1. Install [**Nekox for iOS**](https://apps.apple.com/app/id6849102298) from the App Store.
 2. Make sure your iPhone shares a LAN or Tailscale network with your Axon node.
-3. Run `axon pair` (or view the QR code in Nekox macOS **Settings (`⌘,`)**) and scan it in the iOS app.
+3. Run `axon pair` (or view the QR code in Nekox macOS **Settings (`⌘,`) → Phone**) and scan it in the iOS app.
 
 ## Build from Source
 
@@ -142,7 +142,7 @@ make install
 
 ## Configuration
 
-Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**:
+Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**. Tokens left empty come from `AXON_TOKEN` and `SILIGOD_TOKEN`:
 
 ```toml
 poll_interval_ms = 1500

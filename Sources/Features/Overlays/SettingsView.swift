@@ -10,6 +10,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case shortcuts
     case presets
     case hosts
+    case phone
 
     public var id: String { rawValue }
 
@@ -20,7 +21,8 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .general: L10n.s("通用", "General")
         case .shortcuts: L10n.s("快捷键", "Shortcuts")
         case .presets: L10n.s("Agent 预设", "Agent Presets")
-        case .hosts: L10n.s("主机与同步", "Hosts & Sync")
+        case .hosts: L10n.s("主机", "Hosts")
+        case .phone: L10n.s("手机", "Phone")
         }
     }
 
@@ -31,6 +33,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .shortcuts: "command"
         case .presets: "sparkles"
         case .hosts: "server.rack"
+        case .phone: "iphone"
         }
     }
 }
@@ -78,6 +81,14 @@ public enum ThemeAssignTarget: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// What is known about the Axon connection as the fields describe it now.
+public enum AxonTestStatus: Equatable, Sendable {
+    case untested
+    case testing
+    case connected(String)
+    case failed(String)
+}
+
 @MainActor
 @Observable
 public final class SettingsViewModel {
@@ -95,8 +106,8 @@ public final class SettingsViewModel {
     public var axonToken: String
     public var axonQuicAddr: String
     public var axonPreferQuic: Bool
-    public var isTestingAxon: Bool = false
-    public var axonTestResult: String?
+    public private(set) var isTestingAxon: Bool = false
+    private var axonTest: (endpoint: AxonEndpoint?, status: AxonTestStatus)?
     public var notificationAuthStatus: NotificationAuthorizationSummary = .notDetermined
     public var isSendingTestNotification: Bool = false
     public var pairingURL: String
@@ -154,6 +165,43 @@ public final class SettingsViewModel {
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
         self.config = config
         self.activeSelection = activeSelection
+    }
+
+    private var axonDraftEndpoint: AxonEndpoint? {
+        var draft = config
+        draft.axonSocketPath = axonSocketPath
+        draft.axonURL = axonURL
+        draft.axonToken = axonToken
+        draft.axonQuicAddr = axonQuicAddr
+        draft.axonPreferQuic = axonPreferQuic
+        draft.normalize()
+        return AxonEndpoint.fromConfig(draft)
+    }
+
+    /// A result counts only for the endpoint it was measured on, so it goes when the fields change.
+    public var axonTestStatus: AxonTestStatus {
+        if isTestingAxon { return .testing }
+        guard let axonTest, axonTest.endpoint == axonDraftEndpoint else { return .untested }
+        return axonTest.status
+    }
+
+    public func testAxon(
+        health: @MainActor (AxonEndpoint) async throws -> String = { endpoint in
+            let health = try await AxonControlClient(endpoint: endpoint).health()
+            return "v\(health.version) · seq=\(health.latestSeq)"
+        }
+    ) async {
+        guard let endpoint = axonDraftEndpoint else {
+            axonTest = (nil, .failed(L10n.s("请先填写本机 Socket 或远端地址", "Enter a local socket or remote URL first")))
+            return
+        }
+        isTestingAxon = true
+        defer { isTestingAxon = false }
+        do {
+            axonTest = (endpoint, .connected(try await health(endpoint)))
+        } catch {
+            axonTest = (endpoint, .failed(error.localizedDescription))
+        }
     }
 
     @discardableResult
@@ -422,7 +470,7 @@ public struct SettingsView: View {
         .task(id: model.selectedTab) {
             if model.selectedTab == .general {
                 model.notificationAuthStatus = await onFetchNotificationStatus()
-            } else if model.selectedTab == .hosts {
+            } else if model.selectedTab == .phone {
                 let urlEmpty = model.pairingURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let tokenEmpty = model.pairingToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if urlEmpty || tokenEmpty {
@@ -575,6 +623,8 @@ public struct SettingsView: View {
                 presetsSections
             case .hosts:
                 hostsSections
+            case .phone:
+                phoneSections
             }
         }
         .formStyle(.grouped)
@@ -1708,25 +1758,42 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Hosts & Sync Sections
+    // MARK: - Hosts Sections
+
+    /// A label with a field that ends at the right edge.
+    private func fieldRow(_ label: String, text: Binding<String>, prompt: String, isSecure: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityHidden(true)
+            Group {
+                if isSecure {
+                    SecureField(label, text: text, prompt: Text(verbatim: prompt))
+                } else {
+                    TextField(label, text: text, prompt: Text(verbatim: prompt))
+                }
+            }
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, design: .monospaced))
+            .multilineTextAlignment(.trailing)
+        }
+    }
 
     @ViewBuilder
     private var hostsSections: some View {
-        Section(L10n.s("主机", "Hosts")) {
+        Section {
             ForEach(model.config.hosts) { host in
-                HStack(spacing: 10) {
-                    Image(systemName: host.local ? "desktopcomputer" : "network")
-                        .font(.system(size: 13))
+                HStack(spacing: 8) {
+                    Text(host.effectiveLabel)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                    Text(host.local ? L10n.s("本机", "local") : (host.ssh.isEmpty ? host.effectiveTransport : "ssh: \(host.ssh)"))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(chrome.textSecondary.swiftUIColor)
-                        .frame(width: 20)
-
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        Text(host.effectiveLabel)
-                            .font(.system(size: 13, weight: .medium))
-                        Text(host.local ? L10n.s("本机", "local") : (host.ssh.isEmpty ? host.effectiveTransport : "ssh: \(host.ssh)"))
-                            .font(.caption)
-                            .foregroundStyle(chrome.textSecondary.swiftUIColor)
-                    }
+                        .lineLimit(1)
+                        .truncationMode(.middle)
 
                     Spacer(minLength: 8)
 
@@ -1767,144 +1834,149 @@ public struct SettingsView: View {
             }
         }
 
-        Section {
-            TextField(
-                L10n.s("本机 Unix Socket", "Local Unix Socket"),
-                text: $model.axonSocketPath,
-                prompt: Text("~/.local/state/axon/axon.sock")
-            )
-            HStack {
-                Spacer()
-                Button(L10n.s("填入默认 Socket", "Use Default Socket")) {
+        Section("Axon") {
+            HStack(spacing: 8) {
+                fieldRow(L10n.s("本机 Socket", "Local Socket"), text: $model.axonSocketPath, prompt: "~/.local/state/axon/axon.sock")
+                Button(L10n.s("默认", "Default")) {
                     model.axonSocketPath = "~/.local/state/axon/axon.sock"
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
             }
-            TextField(
-                L10n.s("远端服务地址 (HTTPS)", "Remote URL (HTTPS)"),
-                text: $model.axonURL,
-                prompt: Text("https://node.example.ts.net:7420")
-            )
-            SecureField(
-                L10n.s("远端 Bearer Token", "Remote Bearer Token"),
-                text: $model.axonToken,
-                prompt: Text(L10n.s("可选，或通过 AXON_TOKEN 提供", "Optional, or set AXON_TOKEN"))
-            )
-            TextField(
-                L10n.s("QUIC UDP 地址", "QUIC UDP Address"),
-                text: $model.axonQuicAddr,
-                prompt: Text("100.64.0.10:7421")
-            )
-            Toggle(
-                L10n.s("优先使用 QUIC (900ms 自动回退 WSS)", "Prefer QUIC (900ms fallback to WSS)"),
-                isOn: $model.axonPreferQuic
-            )
-            if let result = model.axonTestResult {
-                Text(result)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
-                    .textSelection(.enabled)
-            }
+            fieldRow(L10n.s("远端地址", "Remote URL"), text: $model.axonURL, prompt: "https://node.example.ts.net:7420")
+            fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.axonToken, prompt: L10n.s("可选", "Optional"), isSecure: true)
+            fieldRow(L10n.s("QUIC 地址", "QUIC Address"), text: $model.axonQuicAddr, prompt: "100.64.0.10:7421")
+            Toggle(L10n.s("优先使用 QUIC", "Prefer QUIC"), isOn: $model.axonPreferQuic)
             HStack(spacing: 8) {
-                Button(model.isTestingAxon ? L10n.s("测试中…", "Testing…") : L10n.s("测试连接", "Test Connection")) {
-                    var draft = model.config
-                    draft.axonSocketPath = model.axonSocketPath
-                    draft.axonURL = model.axonURL
-                    draft.axonToken = model.axonToken
-                    draft.axonQuicAddr = model.axonQuicAddr
-                    draft.axonPreferQuic = model.axonPreferQuic
-                    draft.normalize()
-                    guard let endpoint = AxonEndpoint.fromConfig(draft) else {
-                        model.axonTestResult = L10n.s("请先填写 Unix Socket 或远端地址", "Enter a Unix socket or remote URL first")
-                        return
-                    }
-                    model.isTestingAxon = true
-                    model.axonTestResult = nil
-                    Task { @MainActor in
-                        let client = AxonControlClient(endpoint: endpoint)
-                        do {
-                            let health = try await client.health()
-                            model.axonTestResult = "OK · v\(health.version) · seq=\(health.latestSeq)"
-                        } catch {
-                            model.axonTestResult = "FAIL · \(error.localizedDescription)"
-                        }
-                        model.isTestingAxon = false
-                    }
+                fieldRow(L10n.s("配对链接", "Pairing Link"), text: $model.importPairingURIInput, prompt: "siligo://pair…", isSecure: true)
+                Button(L10n.s("导入", "Import"), action: importPairingLink)
+                    .buttonStyle(.bordered)
+                    .disabled(model.importPairingURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            axonStatusRow
+        }
+    }
+
+    private var axonStatusRow: some View {
+        let (color, title, detail): (ThemeColorHex, String, String?) = switch model.axonTestStatus {
+        case .untested: (chrome.textSecondary, L10n.s("未测试", "Not Tested"), nil)
+        case .testing: (chrome.stateRunning, L10n.s("测试中…", "Testing…"), nil)
+        case let .connected(health): (chrome.stateDone, L10n.s("已连接", "Connected"), health)
+        case let .failed(message): (chrome.stateDanger, L10n.s("连接失败", "Failed"), message)
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(color.swiftUIColor)
+                    .frame(width: 7, height: 7)
+                Text(title)
+                    .foregroundStyle(chrome.readable(color).swiftUIColor)
+                Spacer(minLength: 8)
+                Button(L10n.s("测试连接", "Test Connection")) {
+                    Task { await model.testAxon() }
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.isTestingAxon)
-                Spacer()
-                Button(L10n.s("保存并重连", "Save & Reconnect")) {
-                    let sock = model.axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let url = model.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let token = model.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let quic = model.axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let prefer = model.axonPreferQuic
-                    onUpdateConfig { cfg in
-                        cfg.axonSocketPath = sock
-                        cfg.axonURL = url
-                        cfg.axonToken = token
-                        cfg.axonQuicAddr = quic
-                        cfg.axonPreferQuic = prefer
-                    }
-                    model.statusMessage = (sock.isEmpty && url.isEmpty)
-                        ? L10n.s("已关闭 Axon", "Axon turned off")
-                        : L10n.s("已保存并重连", "Saved and reconnected")
-                }
-                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
+                Button(L10n.s("保存并重连", "Save & Reconnect"), action: saveAxon)
+                    .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
             }
-        } header: {
-            Text("Axon")
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 15)
+            }
         }
+    }
+
+    private func saveAxon() {
+        let sock = model.axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = model.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = model.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quic = model.axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefer = model.axonPreferQuic
+        onUpdateConfig { cfg in
+            cfg.axonSocketPath = sock
+            cfg.axonURL = url
+            cfg.axonToken = token
+            cfg.axonQuicAddr = quic
+            cfg.axonPreferQuic = prefer
+        }
+        model.statusMessage = (sock.isEmpty && url.isEmpty)
+            ? L10n.s("已关闭 Axon", "Axon turned off")
+            : L10n.s("已保存并重连", "Saved and reconnected")
+    }
+
+    private func importPairingLink() {
+        guard let imported = model.applyImportedPairingURI(model.importPairingURIInput) else {
+            model.errorMessage = L10n.s(
+                "配对链接格式无效，需为 siligo://pair?url=…&token=…",
+                "Invalid pairing URI; expected siligo://pair?url=…&token=…"
+            )
+            model.statusMessage = nil
+            return
+        }
+        let quicAddr = model.axonQuicAddr
+        onUpdateConfig { cfg in
+            cfg.axonURL = imported.url
+            cfg.axonToken = imported.token
+            cfg.axonQuicAddr = quicAddr
+        }
+        model.errorMessage = nil
+        model.statusMessage = L10n.s(
+            "已导入「\(imported.name)」并保存到 Axon 配置",
+            "Imported “\(imported.name)” and saved to Axon config"
+        )
+    }
+
+    // MARK: - Phone Sections
+
+    @ViewBuilder
+    private var phoneSections: some View {
+        let parsedQuicPort = Int(model.pairingQuicPort.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { (1 ... 65535).contains($0) ? $0 : nil }
+        let pairingURI = PairingURIHelper.buildURI(from: PairingPayload(
+            url: model.pairingURL,
+            token: model.pairingToken,
+            name: model.pairingName,
+            quicPort: parsedQuicPort
+        ))
+        let qrImage = model.showPairingQRCode
+            ? pairingURI.flatMap { PairingURIHelper.generateQRCodeImage(for: $0.absoluteString, dimension: 200) }
+            : nil
 
         Section {
-            TextField(
-                L10n.s("手机可访问地址", "Reachable Hub URL"),
-                text: $model.pairingURL,
-                prompt: Text("https://node.example.ts.net:7420")
-            )
-            SecureField(
-                L10n.s("访问令牌", "Access Token"),
-                text: $model.pairingToken,
-                prompt: Text(L10n.s("必填，需与后端 token 一致", "Required, must match server token"))
-            )
-            TextField(
-                L10n.s("设备显示名", "Device Name"),
-                text: $model.pairingName,
-                prompt: Text("mini")
-            )
-            TextField(
-                L10n.s("QUIC 端口（可选）", "QUIC Port (Optional)"),
-                text: $model.pairingQuicPort,
-                prompt: Text("7421")
-            )
-
-            let parsedQuicPort = Int(model.pairingQuicPort.trimmingCharacters(in: .whitespacesAndNewlines))
-                .flatMap { (1 ... 65535).contains($0) ? $0 : nil }
-            let pairingPayload = PairingPayload(
-                url: model.pairingURL,
-                token: model.pairingToken,
-                name: model.pairingName,
-                quicPort: parsedQuicPort
-            )
-            let pairingURI = PairingURIHelper.buildURI(from: pairingPayload)
+            HStack(spacing: 16) {
+                VStack(spacing: 0) {
+                    fieldRow(L10n.s("地址", "URL"), text: $model.pairingURL, prompt: "https://node.example.ts.net:7420")
+                        .frame(maxHeight: .infinity)
+                    Divider()
+                    fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.pairingToken, prompt: L10n.s("必填", "Required"), isSecure: true)
+                        .frame(maxHeight: .infinity)
+                    Divider()
+                    fieldRow(L10n.s("设备名", "Device Name"), text: $model.pairingName, prompt: "mini")
+                        .frame(maxHeight: .infinity)
+                    Divider()
+                    fieldRow(L10n.s("QUIC 端口", "QUIC Port"), text: $model.pairingQuicPort, prompt: "7421")
+                        .frame(maxHeight: .infinity)
+                }
+                pairingCode(qrImage, canShow: pairingURI != nil)
+            }
+            .frame(height: 176)
 
             HStack(spacing: 8) {
-                Button(
-                    model.showPairingQRCode
-                        ? L10n.s("隐藏二维码", "Hide QR Code")
-                        : L10n.s("显示配对二维码", "Show Pairing QR Code")
-                ) {
-                    model.showPairingQRCode.toggle()
+                Spacer()
+                if qrImage != nil {
+                    Button(L10n.s("隐藏二维码", "Hide QR Code")) {
+                        model.showPairingQRCode = false
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
-                .disabled(pairingURI == nil)
-
                 Button(
                     model.isLoadingLocalPairing
                         ? L10n.s("读取中…", "Reading…")
-                        : L10n.s("从本机 Axon 读取", "Load from Local Axon")
+                        : L10n.s("从本机 Axon 读取", "Load from Axon")
                 ) {
                     Task { @MainActor in
                         await loadLocalAxonPairing(silent: false)
@@ -1922,73 +1994,12 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-
-                Spacer()
             }
-
-            if model.showPairingQRCode,
-               let uri = pairingURI,
-               let qrImage = PairingURIHelper.generateQRCodeImage(for: uri.absoluteString, dimension: 200)
-            {
-                Image(nsImage: qrImage)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: 184, height: 184)
-                    .padding(12)
-                    // A code is read by a camera, so it is black on white in every theme.
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(chrome.borderSubtle.swiftUIColor, lineWidth: 0.75)
-                    )
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-            }
-
-            HStack(spacing: 8) {
-                SecureField(
-                    L10n.s("导入配对链接 (siligo://pair…)", "Import Pairing URI (siligo://pair…)"),
-                    text: $model.importPairingURIInput
-                )
-                Button(L10n.s("导入并保存", "Import & Save")) {
-                    guard let imported = model.applyImportedPairingURI(model.importPairingURIInput) else {
-                        model.errorMessage = L10n.s(
-                            "配对链接格式无效，需为 siligo://pair?url=…&token=…",
-                            "Invalid pairing URI; expected siligo://pair?url=…&token=…"
-                        )
-                        model.statusMessage = nil
-                        return
-                    }
-                    let quicAddr = model.axonQuicAddr
-                    onUpdateConfig { cfg in
-                        cfg.axonURL = imported.url
-                        cfg.axonToken = imported.token
-                        cfg.axonQuicAddr = quicAddr
-                    }
-                    model.errorMessage = nil
-                    model.statusMessage = L10n.s(
-                        "已导入「\(imported.name)」并保存到 Axon 配置",
-                        "Imported “\(imported.name)” and saved to Axon config"
-                    )
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.importPairingURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        } header: {
-            Text(L10n.s("配对 SiliGo iOS", "Pair SiliGo iOS"))
         }
 
-        Section(L10n.s("SiliGo Hub 同步", "SiliGo Hub Sync")) {
-            TextField(
-                L10n.s("服务地址", "Server URL"),
-                text: $model.siligodURL,
-                prompt: Text(verbatim: "http://127.0.0.1:8787")
-            )
-            SecureField(
-                L10n.s("访问令牌", "Access Token"),
-                text: $model.siligodToken,
-                prompt: Text(L10n.s("可选，或通过 SILIGOD_TOKEN 提供", "Optional, or set SILIGOD_TOKEN"))
-            )
+        Section("SiliGo Hub") {
+            fieldRow(L10n.s("地址", "URL"), text: $model.siligodURL, prompt: "http://127.0.0.1:8787")
+            fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.siligodToken, prompt: L10n.s("可选", "Optional"), isSecure: true)
             HStack {
                 Spacer()
                 Button(L10n.s("保存", "Save")) {
@@ -2003,8 +2014,35 @@ public struct SettingsView: View {
                         : L10n.s("已保存，重启后生效", "Saved, applies after a restart")
                 }
                 .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
-                .controlSize(.regular)
             }
+        }
+    }
+
+    /// The place of the code, with the button that shows it until then.
+    @ViewBuilder
+    private func pairingCode(_ image: NSImage?, canShow: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        if let image {
+            Image(nsImage: image)
+                .interpolation(.high)
+                .resizable()
+                .padding(10)
+                .frame(width: 176, height: 176)
+                // A code is read by a camera, so it is black on white in every theme.
+                .background(shape.fill(Color.white))
+                .overlay(shape.strokeBorder(chrome.borderSubtle.swiftUIColor, lineWidth: 0.75))
+                .accessibilityLabel(L10n.s("配对二维码", "Pairing QR code"))
+        } else {
+            shape
+                .strokeBorder(chrome.veil(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .frame(width: 176, height: 176)
+                .overlay {
+                    Button(L10n.s("显示二维码", "Show QR Code")) {
+                        model.showPairingQRCode = true
+                    }
+                    .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
+                    .disabled(!canShow)
+                }
         }
     }
 
@@ -2033,7 +2071,7 @@ public struct SettingsView: View {
         if !silent {
             model.errorMessage = nil
             model.statusMessage = L10n.s(
-                "已从本机 Axon 读取配对配置，可点击「显示配对二维码」",
+                "已从本机 Axon 读取配对配置",
                 "Loaded pairing config from local Axon"
             )
         }

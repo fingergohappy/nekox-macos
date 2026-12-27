@@ -117,7 +117,7 @@ axon peers              # 查看已连接的 Mesh 节点
 
 1. 在 iPhone 前往 App Store 下载 [**Nekox iOS 版**](https://apps.apple.com/app/id6849102298)。
 2. 确保 iPhone 与你的 Axon 节点处于同一局域网或 Tailscale 网络。
-3. 在终端执行 `axon pair`（或在 Nekox macOS **设置 `⌘,`** 中打开二维码），用 iOS 端扫码配对。
+3. 在终端执行 `axon pair`（或在 Nekox macOS **设置（`⌘,`）→ 手机** 中打开二维码），用 iOS 端扫码配对。
 
 ## 从源码构建
 
@@ -142,7 +142,7 @@ make install
 
 ## 配置文件
 
-可直接编辑 `~/.config/nekox/config.toml` 或在应用内按 **`⌘,`** 打开设置：
+可直接编辑 `~/.config/nekox/config.toml` 或在应用内按 **`⌘,`** 打开设置。没填的令牌取自环境变量 `AXON_TOKEN` 和 `SILIGOD_TOKEN`：
 
 ```toml
 poll_interval_ms = 1500
