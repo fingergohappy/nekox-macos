@@ -187,6 +187,22 @@ final class CopyModeTests: XCTestCase {
     }
 
     @MainActor
+    func testKeysWorkWithAChineseInputMethod() throws {
+        let cases: [(code: Int, mods: NSEvent.ModifierFlags, typed: String, key: CopyKey)] = [
+            (kVK_ANSI_4, .shift, "¥", .character("$")),
+            (kVK_ANSI_6, .shift, "……", .character("^")),
+            (kVK_ANSI_Slash, .shift, "？", .character("?")),
+            (kVK_ANSI_LeftBracket, .control, "【", .control("[")),
+            (kVK_ANSI_4, .shift, "$", .character("$")),
+            (kVK_ANSI_Slash, [], "/", .character("/")),
+        ]
+        for c in cases {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: c.mods, timestamp: 0, windowNumber: 0, context: nil, characters: c.typed, charactersIgnoringModifiers: c.typed, isARepeat: false, keyCode: UInt16(c.code)))
+            XCTAssertEqual(CopyModeView.key(for: event), c.key, c.typed)
+        }
+    }
+
+    @MainActor
     func testTextIsDrawnWithTheFontOfTheTerminal() {
         let faces = TerminalFont.faces(ofSize: 13)
         XCTAssertEqual(faces.count, 4)

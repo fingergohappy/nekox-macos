@@ -125,7 +125,18 @@ final class CopyModeView: NSView, NSTextFieldDelegate {
         case kVK_Escape: return .escape
         default: break
         }
-        guard let character = event.charactersIgnoringModifiers?.first else { return nil }
+        guard var character = event.charactersIgnoringModifiers?.first else { return nil }
+        // With a Chinese input method the key of "$" gives "¥", and that of "?" gives "？".
+        if !character.isASCII {
+            switch (Int(event.keyCode), event.modifierFlags.contains(.shift)) {
+            case (kVK_ANSI_4, true): character = "$"
+            case (kVK_ANSI_6, true): character = "^"
+            case (kVK_ANSI_Slash, true): character = "?"
+            case (kVK_ANSI_Slash, false): character = "/"
+            case (kVK_ANSI_LeftBracket, false): character = "["
+            default: break
+            }
+        }
         if mods == [.control] { return .control(Character(character.lowercased())) }
         return mods.isEmpty ? .character(character) : nil
     }
