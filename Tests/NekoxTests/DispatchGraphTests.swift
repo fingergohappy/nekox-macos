@@ -972,6 +972,26 @@ final class DispatchGraphTests: XCTestCase {
         XCTAssertEqual(DispatchGraphLayout.build(items: items, dispatches: edges, focusKey: "mac:solo").closedCount, 1)
     }
 
+    func testAClosedAgentStaysWhereOneItOpenedIsStillThere() {
+        let items = [
+            makePane(key: "mac:lead", paneID: "lead", name: "lead"),
+            makePane(key: "mac:a", paneID: "a", name: "a", parentPaneKey: "mac:gone"),
+            makePane(key: "mac:other", paneID: "other", name: "other"),
+        ]
+        let edges = [
+            makeEdge("mac:lead", "mac:gone", "Fix the build", at: "2026-12-26T09:00:00Z"),
+            makeEdge("mac:gone", "mac:a", "Review it"),
+            // A later message from somewhere else does not move it.
+            makeEdge("mac:other", "mac:gone", "By the way"),
+            makeEdge("mac:lead", "mac:done", "Clean up"),
+        ]
+        let graph = DispatchGraphLayout.build(items: items, dispatches: edges)
+        XCTAssertEqual(graph.nodes.map(\.id), ["mac:lead", "mac:gone", "mac:a"])
+        XCTAssertEqual(graph.nodes.map(\.title), ["lead", "Fix the build", "a"])
+        XCTAssertEqual(graph.nodes.last?.detail, "Review it")
+        XCTAssertEqual(graph.closedCount, 2)
+    }
+
     func testAgentsThatOpenedEachOtherAreShownOnce() {
         let items = [
             makePane(key: "mac:a", paneID: "a", name: "a", parentPaneKey: "mac:b"),
@@ -1007,6 +1027,10 @@ final class DispatchGraphTests: XCTestCase {
         model.selectedNodeKey = "mac:b"
         model.update(items: Array(items.prefix(3)), dispatches: [])
         XCTAssertEqual(model.selectedNodeKey, "mac:a")
+        // So is the one the user came from.
+        model.update(items: [items[0], items[3]], dispatches: [])
+        XCTAssertNil(model.focusKey)
+        XCTAssertEqual(model.snapshot.nodes.map(\.id), ["mac:lead", "mac:b"])
         XCTAssertNil(DispatchGraphModel(allItems: items, focusKey: "mac:sh", scopeToFocus: true).focusKey)
     }
 

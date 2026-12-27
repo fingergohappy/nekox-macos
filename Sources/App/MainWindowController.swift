@@ -2012,7 +2012,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let rows = items.filter { $0.provider.isAgent }.map { item in
             var item = item
             item.displayName = appState.resolvedDisplayName(for: item)
-            return ProjectedItem(item: item, hiddenReason: appState.hiddenStore.isItemHidden(item).reason)
+            return ProjectedItem(item: item, hiddenReason: appState.hiddenState(of: item).reason)
         }
         return AppState.todoItems(in: rows, parents: AppState.openers(of: items), known: Set(items.map(\.key)))
     }
