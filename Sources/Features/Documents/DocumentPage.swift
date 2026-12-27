@@ -1,12 +1,17 @@
 import AppKit
 import WebKit
 
-/// The files of the viewer inside the app, and nothing else.
+/// The files of the viewer inside the app and the pictures of the documents, and nothing else.
 private final class ViewerFiles: NSObject, WKURLSchemeHandler {
     static let scheme = "nekox-doc"
     static let index = URL(string: "nekox-doc://app/index.html")!
     static let folder = Bundle.main.resourceURL!.appendingPathComponent("DocumentViewer", isDirectory: true)
     private static let types = ["html": "text/html", "css": "text/css", "woff2": "font/woff2"]
+    private static let pictureNames: Set = ["png", "jpg", "jpeg", "gif", "webp", "svg"]
+
+    /// Gets a picture that the document in this tab shows.
+    var picture: ((_ tab: String, _ source: String) async throws -> Data)?
+    private var pictures: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     static func script(_ name: String) throws -> String {
         // The value of the last statement would go back to the app.
@@ -14,16 +19,87 @@ private final class ViewerFiles: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_: WKWebView, start task: any WKURLSchemeTask) {
+        if task.request.url?.host == "picture" { return startPicture(task) }
         guard let url = task.request.url, url.host == "app", !url.pathComponents.contains(".."),
               let type = Self.types[url.pathExtension],
               let data = try? Data(contentsOf: Self.folder.appendingPathComponent(url.path))
         else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
-        task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type, "X-DNS-Prefetch-Control": "off"])!)
+        Self.answer(task, url, data, type: type)
+    }
+
+    /// Calling the task after it was stopped would end the app.
+    func webView(_: WKWebView, stop task: any WKURLSchemeTask) {
+        pictures.removeValue(forKey: ObjectIdentifier(task))?.cancel()
+    }
+
+    private func startPicture(_ task: any WKURLSchemeTask) {
+        guard let picture, let url = task.request.url, url.pathComponents.count == 3,
+              let source = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "src" })?.value,
+              let path = source.split(whereSeparator: { "?#".contains($0) }).first,
+              Self.pictureNames.contains((String(path) as NSString).pathExtension.lowercased())
+        else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
+        let id = ObjectIdentifier(task)
+        pictures[id] = Task { [weak self] in
+            let result: Result<Data, any Error>
+            do { result = try await .success(picture(url.pathComponents[1], source)) } catch { result = .failure(error) }
+            guard self?.pictures.removeValue(forKey: id) != nil else { return }
+            switch result {
+            case let .success(data): Self.answer(task, url, data, type: Self.type(of: data), policy: "default-src 'none'; sandbox")
+            case .failure: task.didFailWithError(URLError(.fileDoesNotExist))
+            }
+        }
+    }
+
+    /// By the content: behind a link the name can say something else.
+    private static func type(of data: Data) -> String {
+        let types: [([UInt8], String)] = [([0x89, 0x50, 0x4E, 0x47], "image/png"), ([0xFF, 0xD8, 0xFF], "image/jpeg"), (Array("GIF8".utf8), "image/gif"), (Array("RIFF".utf8), "image/webp")]
+        return types.first { data.starts(with: $0.0) }?.1 ?? "image/svg+xml"
+    }
+
+    private static func answer(_ task: any WKURLSchemeTask, _ url: URL, _ data: Data, type: String, policy: String? = nil) {
+        var fields = ["Content-Type": type, "X-Content-Type-Options": "nosniff", "X-DNS-Prefetch-Control": "off"]
+        fields["Content-Security-Policy"] = policy
+        task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: fields)!)
         task.didReceive(data)
         task.didFinish()
     }
 
-    func webView(_: WKWebView, stop _: any WKURLSchemeTask) {}
+    func stop() {
+        picture = nil
+        pictures.values.forEach { $0.cancel() }
+        pictures = [:]
+    }
+}
+
+/// What the viewer tells the app. `id` is that of the tab.
+enum DocumentMessage {
+    case link(String)
+    /// A command of Vim, by its name in editor.js. `force` is the "!" behind it.
+    case command(String, id: String, force: Bool)
+    case dirty(Bool, id: String)
+    /// What the user wrote so far.
+    case draft(String, id: String)
+    /// "insert", "normal" or "command".
+    case mode(String, id: String)
+
+    fileprivate init?(_ body: [String: Any]) {
+        if let link = body["link"] as? String {
+            self = .link(link)
+            return
+        }
+        guard let id = body["id"] as? String else { return nil }
+        if let name = body["command"] as? String {
+            self = .command(name, id: id, force: body["force"] as? Bool ?? false)
+        } else if let isDirty = body["dirty"] as? Bool {
+            self = .dirty(isDirty, id: id)
+        } else if let text = body["draft"] as? String {
+            self = .draft(text, id: id)
+        } else if let mode = body["mode"] as? String {
+            self = .mode(mode, id: id)
+        } else {
+            return nil
+        }
+    }
 }
 
 /// The one web view that all documents share.
@@ -36,15 +112,19 @@ final class DocumentPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private final class Messages: NSObject, WKScriptMessageHandler {
         weak var page: DocumentPage?
         func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let link = (message.body as? [String: Any])?["link"] as? String else { return }
-            page?.onLink?(link)
+            guard let page, let body = message.body as? [String: Any] else { return }
+            if let names = body["needs"] as? [String] {
+                Task { try? await page.enhance(with: names) }
+            } else if let message = DocumentMessage(body) {
+                page.onMessage?(message)
+            }
         }
     }
 
     static let world = WKContentWorld.world(name: "nekox")
 
     let webView: WKWebView
-    var onLink: ((String) -> Void)?
+    var onMessage: ((DocumentMessage) -> Void)?
     /// The web process ended, and the page is empty.
     var onCrash: (() -> Void)?
 
@@ -55,21 +135,23 @@ final class DocumentPage: NSObject, WKNavigationDelegate, WKUIDelegate {
      {"trigger": {"url-filter": "^nekox-doc:"}, "action": {"type": "ignore-previous-rules"}}]
     """
 
+    private let files = ViewerFiles()
     private var loading: CheckedContinuation<Void, any Error>?
     private var hasLoaded = false
     private var ready: Task<Void, any Error>?
     private var libraries: [String: Task<Void, any Error>] = [:]
 
-    override init() {
+    init(picture: @escaping (_ tab: String, _ source: String) async throws -> Data) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        configuration.setURLSchemeHandler(ViewerFiles(), forURLScheme: ViewerFiles.scheme)
+        configuration.setURLSchemeHandler(files, forURLScheme: ViewerFiles.scheme)
         let messages = Messages()
         configuration.userContentController.add(messages, contentWorld: Self.world, name: "nekox")
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
         super.init()
+        files.picture = picture
         messages.page = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -80,7 +162,8 @@ final class DocumentPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func close() {
-        onLink = nil
+        onMessage = nil
+        files.stop()
         onCrash = nil
         ready?.cancel()
         libraries.values.forEach { $0.cancel() }
@@ -121,17 +204,52 @@ final class DocumentPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         Task { _ = try? await call(body, arguments) }
     }
 
+    /// The one that comes next can be there first, so it is asked again once the page is ready.
+    func hideOthers(than id: String, isWanted: @escaping () -> Bool) {
+        Task {
+            guard (try? await ready?.value) != nil, isWanted() else { return }
+            _ = try? await webView.callAsyncJavaScript("nekox.hideAllBut(id)", arguments: ["id": id], contentWorld: Self.world)
+        }
+    }
+
     /// Without a text it shows the document again as it was. `isWanted` is asked once the page is ready, which can take a
     /// while. Returns whether it was shown.
     func show(_ id: String, text: String?, isWanted: () -> Bool) async throws -> Bool {
         try await ready?.value
         guard isWanted() else { return false }
         let needs = try await webView.callAsyncJavaScript("return await nekox.show(id, text)", arguments: ["id": id, "text": text ?? NSNull()], contentWorld: Self.world) as? [String] ?? []
-        if !needs.isEmpty {
-            for name in needs { try await load(library: name) }
-            try await call("await nekox.enhance()")
-        }
+        if !needs.isEmpty { try await enhance(with: needs) }
         return true
+    }
+
+    private func enhance(with names: [String]) async throws {
+        for name in names where ["katex", "mermaid"].contains(name) { try await load(library: name) }
+        try await call("await nekox.enhance()")
+    }
+
+    /// Opens the document in the editor, with this text instead of that of the file. It has to be on the page already.
+    func edit(_ id: String, draft: String?, isSplit: Bool) async throws -> Bool {
+        let task = libraries["editor"] ?? Task {
+            try await run(script: "vendor/codemirror.min.js")
+            try await run(script: "editor.js")
+            try await call("nekox.editor.setLabels(values)", ["values": Self.editorLabels])
+        }
+        libraries["editor"] = task
+        do { try await task.value } catch {
+            libraries["editor"] = nil
+            throw error
+        }
+        try await call("nekox.editor.setSplit(isSplit)", ["isSplit": isSplit])
+        return try await call("return nekox.editor.open(id, draft)", ["id": id, "draft": draft ?? NSNull()]) as? Bool ?? false
+    }
+
+    private static var editorLabels: [String: String] {
+        [
+            "saved": L10n.s("已存储", "Saved"),
+            "onlyHere": L10n.s("只能存储到原文件", "Can only save to this file"),
+            "keepMine": L10n.s("保留", "Keep"),
+            "takeTheirs": L10n.s("还原", "Revert"),
+        ]
     }
 
     /// The large ones, once a document has something for them.

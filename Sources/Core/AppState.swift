@@ -372,7 +372,9 @@ public final class AppState {
         paneDocuments.reset()
         documentSource = DocumentSource(
             load: { try await client.document($0, known: $1) },
-            list: { try await client.documents(hostID: $0, directory: $1) }
+            list: { try await client.documents(hostID: $0, directory: $1) },
+            save: { try await client.saveDocument($0, text: $1, version: $2) },
+            picture: { try await client.documentPicture($0, source: $1) }
         )
         paneImages.connect(to: PaneImagesModel.Source(
             // One request brings both.

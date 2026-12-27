@@ -69,7 +69,7 @@ blockquote > :last-child { margin-bottom: 0; }
 .wide { overflow-x: auto; }
 article > .wide {
   position: relative; left: 50%; transform: translateX(-50%);
-  width: max-content; min-width: min(100%, var(--page)); max-width: calc(100vw - 2 * var(--gap));
+  width: max-content; min-width: min(100%, var(--page)); max-width: calc(var(--view, 100vw) - 2 * var(--gap));
 }
 table { border-collapse: separate; border-spacing: 0; font-size: .93em; line-height: 1.5; }
 th, td { padding: .5em .85em; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; max-width: 34em; }
@@ -113,3 +113,14 @@ code.math { color: var(--secondary); }
 .hljs-deletion { color: var(--danger); }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 650; }
+
+/* The editor takes the left half of a wide window, or all of a narrow one. */
+#nekox-editor { display: none; }
+.editing #nekox-editor { display: block; position: fixed; inset: 0; z-index: 1; background: var(--bg); }
+.editing #nekox-page { visibility: hidden; }
+@media (min-width: 760px) {
+  .editing.split { --view: 50vw; }
+  .editing.split #nekox-editor { right: 50%; border-right: 1px solid var(--border); }
+  .editing.split #nekox-page { visibility: visible; margin-left: 50%; }
+}
+.local-picture { max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }

@@ -1,0 +1,570 @@
+import AppKit
+@testable import Nekox
+import WebKit
+import XCTest
+
+/// Editing with a real web view, off screen and without the keyboard. The input source of the user stays as it is.
+@MainActor
+final class DocumentEditingTests: XCTestCase {
+    private actor Files {
+        var texts: [String: String] = [:]
+        var saves: [String] = []
+        var problem: DocumentError?
+        var pictures: [String: Data] = [:]
+        var asked: [String] = []
+        var isLossy = false
+        private var isHeld = false
+        func set(_ text: String?, at path: String) { texts[path] = text }
+        func fail(_ problem: DocumentError?) { self.problem = problem }
+        func set(_ picture: Data, for source: String) { pictures[source] = picture }
+        func setLossy() { isLossy = true }
+        func hold(_ isHeld: Bool) { self.isHeld = isHeld }
+        static func version(_ text: String) -> String { "v" + Data(text.utf8).base64EncodedString() }
+
+        func load(_ location: DocumentLocation, _ known: String?) throws -> LoadedDocument {
+            if let problem { throw problem }
+            guard case let .file(_, path) = location else { return LoadedDocument(location: location, version: "copy", text: "# copy") }
+            guard let text = texts[path] else { throw DocumentError.notFound }
+            let version = Self.version(text)
+            return LoadedDocument(location: location, version: version, text: version == known ? nil : text, isLossy: isLossy)
+        }
+
+        func save(_ location: DocumentLocation, _ text: String, _ version: String) async throws -> String {
+            while isHeld { try await Task.sleep(for: .milliseconds(5)) }
+            if let problem { throw problem }
+            guard case let .file(_, path) = location, let old = texts[path] else { throw DocumentError.notFound }
+            guard Self.version(old) == version else { throw DocumentError.conflict(Self.version(old)) }
+            texts[path] = text
+            saves.append(text)
+            return Self.version(text)
+        }
+
+        func picture(_ source: String) throws -> Data {
+            asked.append(source)
+            guard let data = pictures[source] else { throw DocumentError.notFound }
+            return data
+        }
+    }
+
+    private let files = Files()
+    private var folder: URL!
+    private var drafts: DocumentDrafts!
+    private var controller: DocumentWindowController!
+    private var questions: [DocumentQuestion] = []
+    private var answers: [DocumentAnswer] = []
+    private var source = "pinyin"
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: "nekox-drafts-\(UUID().uuidString)")
+        controller = makeController()
+    }
+
+    override func tearDown() async throws {
+        controller.close()
+        controller = nil
+        drafts.finish()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func makeController() -> DocumentWindowController {
+        drafts = DocumentDrafts(folder: folder)
+        let controller = DocumentWindowController(
+            theme: ThemeRegistry(), autosaveName: nil, refreshInterval: .seconds(3600), drafts: drafts,
+            inputSources: InputSources(
+                current: { [weak self] in self?.source },
+                latin: { [weak self] in self?.source == "abc" ? nil : "abc" },
+                select: { [weak self] in self?.source = $0; return true }
+            ),
+            source: { [files] in
+                DocumentSource(
+                    load: { try await files.load($0, $1) }, list: { _, _ in [] },
+                    save: { try await files.save($0, $1, $2) }, picture: { try await files.picture($1) }
+                )
+            }
+        )
+        controller.takesKeyboard = false
+        controller.ask = { [weak self] question in
+            guard let self else { return .cancel }
+            questions.append(question)
+            return answers.isEmpty ? .cancel : answers.removeFirst()
+        }
+        return controller
+    }
+
+    private func open(_ text: String?, at path: String = "/w/a.md") async throws -> DocumentTab {
+        if let text { await files.set(text, at: path) }
+        controller.open(.file(hostID: "h", path: path))
+        controller.window?.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        let tab = try XCTUnwrap(controller.model.tabs.first { $0.location == .file(hostID: "h", path: path) })
+        try await wait { tab.hasContent && tab.version != nil && tab.load == nil }
+        return tab
+    }
+
+    private func edit(_ text: String?, at path: String = "/w/a.md") async throws -> DocumentTab {
+        let tab = try await open(text, at: path)
+        if !tab.isEditing { await controller.edit(tab) }
+        XCTAssertTrue(tab.isEditing)
+        return tab
+    }
+
+    private func wait(_ condition: () async throws -> Bool, line: UInt = #line) async throws {
+        let end = Date.now + 15
+        while try await !condition() {
+            guard Date.now < end else { return XCTFail("timeout", line: line) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func js(_ body: String, _ arguments: [String: Any] = [:]) async throws -> Any? { try await controller.page?.call(body, arguments) }
+    private func press(_ keys: String...) async throws { _ = try await js("nekox.editor.press(...keys)", ["keys": keys]) }
+    private func type(_ text: String) async throws { _ = try await js("nekox.editor.type(text)", ["text": text]) }
+    private func ex(_ line: String) async throws { _ = try await js("nekox.editor.ex(line)", ["line": line]) }
+    private var text: String { get async throws { try await js("return nekox.editor.view()?.state.doc.toString() ?? ''") as? String ?? "" } }
+    private func disk(_ path: String = "/w/a.md") async -> String? { await files.texts[path] }
+    private var panel: String { get async throws { try await js("return document.querySelector('.cm-vim-panel')?.innerText ?? ''") as? String ?? "" } }
+
+    /// Writes at the start, as the user would.
+    private func write(_ text: String, in tab: DocumentTab) async throws {
+        try await press("g", "g", "i")
+        try await type(text)
+        try await press("<Esc>")
+        try await wait { tab.isDirty }
+    }
+
+    func testWritingAndSavingWithTheKeysOfVim() async throws {
+        let tab = try await edit("# A\n\ntext\n")
+        XCTAssertEqual(tab.mode, "normal")
+        try await write("new ", in: tab)
+        XCTAssertEqual(controller.window?.isDocumentEdited, true)
+        try await wait { try await js("return document.querySelector('#nekox-page').innerText") as? String == "new # A\n\ntext" }
+        try await ex("w")
+        try await wait { !tab.isDirty }
+        let saved = await disk()
+        XCTAssertEqual(saved, "new # A\n\ntext\n")
+        XCTAssertEqual(controller.window?.isDocumentEdited, false)
+        XCTAssertTrue(tab.isEditing)
+        // Again, from the version it has now.
+        try await press("0", "d", "w")
+        try await wait { tab.isDirty }
+        try await ex("wq")
+        try await wait { !tab.isEditing }
+        let again = await disk()
+        XCTAssertEqual(again, "# A\n\ntext\n")
+        XCTAssertEqual(questions, [])
+        let heading = try await js("return document.querySelector('h1').innerText") as? String
+        XCTAssertEqual(heading, "A")
+        let isHidden = try await js("return document.body.classList.contains('editing')") as? Bool
+        XCTAssertEqual(isHidden, false)
+    }
+
+    func testLeavingWithChangesNeedsAnAnswer() async throws {
+        let tab = try await edit("one\n")
+        try await write("x", in: tab)
+        try await ex("q")
+        try await wait { try await panel.contains(L10n.s("加 ! 强制执行", "add ! to override")) }
+        XCTAssertTrue(tab.isEditing)
+        try await ex("w other.md")
+        try await wait { try await panel.contains(L10n.s("只能存储到原文件", "Can only save to this file")) }
+        try await ex("q!")
+        try await wait { !tab.isEditing }
+        XCTAssertFalse(tab.isDirty)
+        let shown = try await js("return document.querySelector('#nekox-page').innerText") as? String
+        XCTAssertEqual(shown, "one")
+        let saves = await files.saves
+        XCTAssertEqual(saves, [])
+    }
+
+    func testTheFileKeepsItsLineEndings() async throws {
+        for (index, content) in ["\u{FEFF}a\r\nb\r\n", "a\r\nb\nc", "a\nb", "\n\n", ""].enumerated() {
+            let path = "/w/\(index).md"
+            let tab = try await edit(content, at: path)
+            try await press("G", "$", "i")
+            try await type("中")
+            try await wait { tab.isDirty }
+            await controller.save(tab)
+            let saved = await disk(path)
+            let written = try XCTUnwrap(saved)
+            XCTAssertEqual(Data(written.replacingOccurrences(of: "中", with: "").utf8), Data(content.utf8), path)
+            XCTAssertNotEqual(written, content)
+        }
+    }
+
+    func testAConflictIsForTheUserToDecide() async throws {
+        let tab = try await edit("one\ntwo\n")
+        try await write("mine ", in: tab)
+        // Nothing is overwritten without a word.
+        await files.set("one\nother\n", at: "/w/a.md")
+        var isSaved = await controller.save(tab)
+        XCTAssertFalse(isSaved)
+        XCTAssertEqual(questions, [.conflict(name: "a.md")])
+        var now = await disk()
+        XCTAssertEqual(now, "one\nother\n")
+        XCTAssertTrue(tab.isDirty)
+        XCTAssertNotNil(tab.newerVersion)
+
+        answers = [.compare]
+        isSaved = await controller.save(tab)
+        XCTAssertFalse(isSaved)
+        let marks = try await js("return document.querySelectorAll('.cm-changedLine, .cm-deletedChunk').length") as? Int
+        XCTAssertGreaterThan(marks ?? 0, 0)
+        let mine = try await text
+        XCTAssertEqual(mine, "mine one\ntwo\n")
+        // Having seen it, the user can save.
+        isSaved = await controller.save(tab)
+        XCTAssertTrue(isSaved)
+        now = await disk()
+        XCTAssertEqual(now, "mine one\ntwo\n")
+
+        try await write("more ", in: tab)
+        await files.set("third\n", at: "/w/a.md")
+        answers = [.overwrite]
+        isSaved = await controller.save(tab)
+        XCTAssertTrue(isSaved)
+        now = await disk()
+        XCTAssertEqual(now, "more mine one\ntwo\n")
+
+        try await write("again ", in: tab)
+        await files.set("fourth\n", at: "/w/a.md")
+        answers = [.reload]
+        isSaved = await controller.save(tab)
+        XCTAssertFalse(isSaved)
+        let reloaded = try await text
+        XCTAssertEqual(reloaded, "fourth\n")
+        try await wait { !tab.isDirty }
+        // The user's text is not lost with that.
+        try await press("u")
+        let undone = try await text
+        XCTAssertEqual(undone, "again more mine one\ntwo\n")
+        XCTAssertEqual(answers, [])
+    }
+
+    func testTheEditorFollowsTheFileWhileNothingIsWritten() async throws {
+        let tab = try await edit("one\n\ntwo\n\nthree\n")
+        try await press("G", "k")
+        await files.set("zero\n\none\n\ntwo\n\nthree\n", at: "/w/a.md")
+        await controller.refresh(tab)
+        let followed = try await text
+        XCTAssertEqual(followed, "zero\n\none\n\ntwo\n\nthree\n")
+        XCTAssertFalse(tab.isDirty)
+        let line = try await js("const s = nekox.editor.view().state; return s.doc.lineAt(s.selection.main.head).text") as? String
+        XCTAssertEqual(line, "three")
+        try await write("x", in: tab)
+        await files.set("other\n", at: "/w/a.md")
+        await controller.refresh(tab)
+        let kept = try await text
+        XCTAssertEqual(kept, "xzero\n\none\n\ntwo\n\nthree\n")
+        XCTAssertNotNil(tab.newerVersion)
+        // As it was: nothing is wrong any more.
+        await files.set("zero\n\none\n\ntwo\n\nthree\n", at: "/w/a.md")
+        await controller.refresh(tab)
+        XCTAssertNil(tab.newerVersion)
+    }
+
+    func testWhatIsWrittenDuringASaveIsNotTakenForSaved() async throws {
+        let tab = try await edit("one\n")
+        try await write("a", in: tab)
+        await files.hold(true)
+        let first = Task { await controller.save(tab) }
+        try await wait { tab.saving != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        try await write("b", in: tab)
+        let second = Task { await controller.save(tab) }
+        await files.hold(false)
+        let results = await [first.value, second.value]
+        XCTAssertEqual(results, [true, true])
+        let saves = await files.saves
+        XCTAssertEqual(saves, ["aone\n", "baone\n"])
+        XCTAssertFalse(tab.isDirty)
+        XCTAssertEqual(questions, [])
+    }
+
+    func testAFailedSaveKeepsTheText() async throws {
+        let tab = try await edit("one\n")
+        try await write("x", in: tab)
+        for problem in [DocumentError.offline, .diskFull, .readOnly, .unsupported] {
+            await files.fail(problem)
+            let isSaved = await controller.save(tab)
+            XCTAssertFalse(isSaved)
+            try await wait { try await panel.contains(problem.message) }
+        }
+        // Closing does not go on either.
+        answers = [.save]
+        controller.perform(.closeTab)
+        try await wait { questions.count == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(controller.model.tabs.count, 1)
+        XCTAssertTrue(tab.isDirty)
+        await files.fail(nil)
+        let isSaved = await controller.save(tab)
+        XCTAssertTrue(isSaved)
+    }
+
+    func testClosingAsksForEachDocument() async throws {
+        let a = try await edit("a\n", at: "/w/a.md")
+        try await write("x", in: a)
+        let b = try await edit("b\n", at: "/w/b.md")
+        try await write("y", in: b)
+        let clean = try await open("c\n", at: "/w/c.md")
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        let window = try XCTUnwrap(controller.window)
+
+        answers = [.cancel]
+        controller.close(a)
+        try await wait { questions.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(controller.model.tabs.count, 3)
+        controller.close(clean)
+        XCTAssertEqual(controller.model.tabs.count, 2)
+
+        // The window: the first is saved, and the second one stops it.
+        questions = []
+        answers = [.save, .cancel]
+        XCTAssertFalse(controller.windowShouldClose(window))
+        try await wait { questions.count == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(controller.window)
+        var saved = await disk("/w/a.md")
+        XCTAssertEqual(saved, "xa\n")
+        XCTAssertFalse(a.isDirty)
+        let kept = try await text
+        XCTAssertEqual(kept, "yb\n")
+
+        // The app.
+        questions = []
+        answers = [.discard]
+        let isSettled = await controller.settleAll()
+        XCTAssertTrue(isSettled)
+        XCTAssertEqual(questions, [.save(name: "b.md")])
+        XCTAssertFalse(controller.hasUnsavedChanges)
+        saved = await disk("/w/b.md")
+        XCTAssertEqual(saved, "b\n")
+        XCTAssertNil(drafts.draft(of: b.location))
+        XCTAssertTrue(controller.windowShouldClose(window))
+    }
+
+    func testUnsavedTextSurvivesTheEndOfTheAppAndOfItsWebProcess() async throws {
+        let location = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        var tab = try await edit("one\n")
+        try await write("x", in: tab)
+        try await wait { drafts.draft(of: location) != nil }
+        XCTAssertEqual(drafts.draft(of: location)?.text, "xone\n")
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(names.count, 1)
+        let mode = try FileManager.default.attributesOfItem(atPath: folder.appending(path: names[0]).path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+
+        let page = try XCTUnwrap(controller.page)
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        try await wait { tab.isEditing && tab.isDirty }
+        var restored = try await text
+        XCTAssertEqual(restored, "xone\n")
+
+        // Without a question, as when the app is killed. Meanwhile the file changes.
+        controller.close()
+        controller = makeController()
+        await files.set("other\n", at: "/w/a.md")
+        tab = try await open(nil)
+        try await wait { tab.isEditing && tab.isDirty }
+        restored = try await text
+        XCTAssertEqual(restored, "xone\n")
+        XCTAssertNotNil(tab.newerVersion)
+        await controller.save(tab)
+        XCTAssertEqual(questions, [.conflict(name: "a.md")])
+        let now = await disk()
+        XCTAssertEqual(now, "other\n")
+        answers = [.overwrite]
+        await controller.save(tab)
+        XCTAssertFalse(tab.isDirty)
+        XCTAssertNil(drafts.draft(of: location))
+    }
+
+    func testTheInputMethodFollowsTheMode() async throws {
+        let tab = try await edit("one\n")
+        XCTAssertEqual(source, "abc")
+        try await press("i")
+        try await wait { source == "pinyin" }
+        try await press("<Esc>")
+        try await wait { source == "abc" }
+        // Another document, and back.
+        _ = try await open("b", at: "/w/b.md")
+        XCTAssertEqual(source, "pinyin")
+        controller.select(tab)
+        try await wait { source == "abc" }
+        try await wait { try await text == "one\n" }
+        try await ex("q")
+        try await wait { source == "pinyin" }
+        // A user who writes with the Latin keyboard keeps it.
+        source = "abc"
+        try await wait { tab.load == nil }
+        await controller.edit(tab)
+        try await press("i")
+        try await wait { tab.mode == "insert" }
+        XCTAssertEqual(source, "abc")
+    }
+
+    func testWhatCannotBeEdited() async throws {
+        controller.open(.copy(url: "/v1/media/1", name: "copy.md"))
+        let copy = try XCTUnwrap(controller.model.selected)
+        try await wait { copy.hasContent }
+        controller.perform(.edit)
+        try await wait { controller.model.notice == DocumentError.readOnly.message }
+        XCTAssertFalse(copy.isEditing)
+        await files.setLossy()
+        let lossy = try await open("broken")
+        controller.perform(.edit)
+        try await wait { controller.model.notice == DocumentError.notUTF8.message }
+        XCTAssertFalse(lossy.isEditing)
+    }
+
+    func testThePlaceStaysBetweenReadingAndEditing() async throws {
+        let tab = try await open((0 ..< 200).map { "## Part \($0)\n\nSome text of part \($0)." }.joined(separator: "\n\n"))
+        _ = try await js("nekox.jump('part-100')")
+        try await wait { try await (js("return document.scrollingElement.scrollTop") as? Double ?? 0) > 1000 }
+        await controller.edit(tab)
+        let line = try await js("const s = nekox.editor.view().state; return s.doc.lineAt(s.selection.main.head).text") as? String
+        XCTAssertEqual(line, "## Part 100")
+        try await press("G")
+        try await ex("q")
+        try await wait { !tab.isEditing }
+        try await wait {
+            try await js("const box = [...document.querySelectorAll('h2')].at(-1).getBoundingClientRect(); return box.top < innerHeight && box.bottom > 0") as? Bool == true
+        }
+    }
+
+    func testLeavingDuringASaveShowsWhatWasSaved() async throws {
+        let tab = try await edit("one\n")
+        try await write("x", in: tab)
+        await files.hold(true)
+        let saving = Task { await controller.save(tab) }
+        try await wait { tab.saving != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        try await ex("q!")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(tab.isEditing, "it waits for the save")
+        await files.hold(false)
+        let isSaved = await saving.value
+        XCTAssertTrue(isSaved)
+        try await wait { !tab.isEditing && tab.load == nil }
+        let shown = try await js("return document.querySelector('#nekox-page').innerText") as? String
+        XCTAssertEqual(shown, "xone")
+        await controller.edit(tab)
+        let again = try await text
+        XCTAssertEqual(again, "xone\n")
+    }
+
+    func testTheWebProcessEndsDuringASave() async throws {
+        let tab = try await edit("one\n")
+        try await write("a", in: tab)
+        await files.hold(true)
+        let saving = Task { await controller.save(tab) }
+        try await wait { tab.saving != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        try await write("b", in: tab)
+        try await wait { drafts.draft(of: tab.location)?.text == "baone\n" }
+        let page = try XCTUnwrap(controller.page)
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        await files.hold(false)
+        _ = await saving.value
+        try await wait { tab.isEditing && tab.isDirty }
+        let restored = try await text
+        XCTAssertEqual(restored, "baone\n")
+        let isSaved = await controller.save(tab)
+        XCTAssertTrue(isSaved, "no conflict with what was saved before")
+        let saves = await files.saves
+        XCTAssertEqual(saves, ["aone\n", "baone\n"])
+        XCTAssertEqual(questions, [])
+    }
+
+    func testAnUnfinishedOverwriteAsksAgain() async throws {
+        let tab = try await edit("one\n")
+        try await write("x", in: tab)
+        await files.set("theirs\n", at: "/w/a.md")
+        let ask = controller.ask
+        controller.ask = { [files] question in
+            await files.fail(.offline)
+            return await ask(question)
+        }
+        answers = [.overwrite, .cancel]
+        var isSaved = await controller.save(tab)
+        XCTAssertFalse(isSaved)
+        await files.fail(nil)
+        await controller.refresh(tab)
+        XCTAssertNotNil(tab.newerVersion)
+        controller.ask = ask
+        isSaved = await controller.save(tab)
+        XCTAssertFalse(isSaved)
+        XCTAssertEqual(questions.count, 2)
+        let now = await disk()
+        XCTAssertEqual(now, "theirs\n")
+    }
+
+    func testADraftKeepsItsVersion() async throws {
+        let first = try await edit("one\n", at: "/w/a.md")
+        try await write("x", in: first)
+        try await wait { drafts.draft(of: first.location) != nil }
+        _ = try await open("b", at: "/w/b.md")
+        // It is not in front, so there is no editor for it after this.
+        let page = try XCTUnwrap(controller.page)
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        await files.set("theirs\n", at: "/w/a.md")
+        XCTAssertTrue(first.isDirty)
+        let isSaved = await controller.save(first)
+        XCTAssertFalse(isSaved)
+        XCTAssertEqual(questions, [.conflict(name: "a.md")])
+        let now = await disk()
+        XCTAssertEqual(now, "theirs\n")
+
+        // The file says the same as the draft by now.
+        await files.set("xone\n", at: "/w/a.md")
+        controller.select(first)
+        try await wait { first.isEditing && !first.isDirty && first.load == nil }
+        XCTAssertNil(first.newerVersion)
+        XCTAssertNil(drafts.draft(of: first.location))
+    }
+
+    func testNoKeysForADocumentBehindAnother() async throws {
+        let tab = try await edit("one\n")
+        try await press("i")
+        controller.open(.file(hostID: "h", path: "/w/none.md"))
+        try await wait { controller.model.selected?.problem == .notFound }
+        try await wait { try await js("return nekox.editor.view() === undefined && !document.querySelector('.cm-editor')") as? Bool == true }
+        controller.select(tab)
+        try await wait { try await text == "one\n" }
+        let isShown = try await js("return !!document.querySelector('#nekox-editor .cm-editor')") as? Bool
+        XCTAssertEqual(isShown, true)
+    }
+
+    func testPicturesOfTheDocument() async throws {
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 7, pixelsHigh: 5, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        await files.set(png, for: "img/a%20b.png?x#y")
+        await files.set(Data("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='4' onload=\"document.title='ran'\"><script>document.title='ran'</script></svg>".utf8), for: "b.svg")
+        await files.set(Data("no picture".utf8), for: "bad.png")
+        _ = try await open("""
+        ![a](<img/a b.png?x#y>) ![b](b.svg) ![gone](gone.png) ![bad](bad.png)
+
+        ![abs](/etc/a.png) ![web](https://example.com/a.png) ![up](file:///etc/a.png) ![text](notes.txt) ![own](nekox-doc://app/viewer.css)
+
+        <img src="b.svg" onerror="document.title='ran'">
+
+        `![code](code.png)`
+        """)
+        try await wait { try await js("return document.querySelectorAll('img.local-picture').length") as? Int == 3 }
+        let sizes = try await js("return [...document.querySelectorAll('img.local-picture')].map((i) => i.naturalWidth)") as? [Int]
+        XCTAssertEqual(sizes, [7, 9, 9])
+        try await wait { await files.asked.count == 5 }
+        let asked = await files.asked
+        XCTAssertEqual(Set(asked), ["img/a%20b.png?x#y", "b.svg", "gone.png", "bad.png"])
+        let title = try await js("return document.title") as? String
+        XCTAssertEqual(title, "")
+        let labels = try await js("return document.querySelectorAll('.picture').length") as? Int
+        XCTAssertEqual(labels, 6)
+        // One that is there later.
+        await files.set(png, for: "gone.png")
+        controller.perform(.refresh)
+        try await wait { try await js("return document.querySelectorAll('img.local-picture').length") as? Int == 4 }
+    }
+}

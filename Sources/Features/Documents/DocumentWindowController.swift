@@ -6,16 +6,27 @@ import SwiftUI
 @Observable
 final class DocumentTab: Identifiable {
     let id = UUID().uuidString
-    fileprivate(set) var location: DocumentLocation
+    var location: DocumentLocation
     /// What to show if there is nothing at the location any more.
     @ObservationIgnored fileprivate var fallback: DocumentLocation?
-    @ObservationIgnored fileprivate var version: String?
+    @ObservationIgnored var version: String?
     @ObservationIgnored fileprivate var anchor: String?
     /// Which load is on its way.
-    @ObservationIgnored fileprivate var load: UUID?
+    @ObservationIgnored var load: UUID?
     /// The page has the document, though it may not be the latest any more.
-    fileprivate(set) var hasContent = false
-    fileprivate(set) var problem: DocumentError?
+    var hasContent = false
+    var problem: DocumentError?
+
+    // MARK: Editing
+
+    var isEditing = false
+    /// There is something to save, in the editor or as a draft.
+    var isDirty = false
+    /// The version on the disk, if it is not the one the user works on.
+    var newerVersion: String?
+    @ObservationIgnored var isLossy = false
+    @ObservationIgnored var mode = "normal"
+    @ObservationIgnored var saving: Task<DocumentError?, Never>?
 
     fileprivate init(location: DocumentLocation, fallback: DocumentLocation?) {
         self.location = location
@@ -34,6 +45,10 @@ final class DocumentWindowModel {
     fileprivate(set) var query = ""
     fileprivate(set) var match: (index: Int, count: Int) = (-1, 0)
     fileprivate(set) var focusTrigger = 0
+    /// Whether the preview is beside the editor.
+    var isSplit = true
+    /// A short word on what did not work. It goes away by itself.
+    var notice: String?
 
     fileprivate init(palette: NekoxThemePalette) {
         self.palette = palette
@@ -84,7 +99,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     let model: DocumentWindowModel
     private let theme: ThemeRegistry
-    private let source: () -> DocumentSource?
+    let source: () -> DocumentSource?
     private let autosaveName: String?
     private let refreshInterval: Duration
     private(set) var window: DocumentWindow?
@@ -96,13 +111,24 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     private var lastCrash: (tab: String?, time: Date)?
     var takesKeyboard = true
     var openWebAddress: (String) -> Void = { NekoxURLOpener.openIfSupported($0) }
+    /// Asks the user, with a sheet on the window.
+    lazy var ask: (DocumentQuestion) async -> DocumentAnswer = { [weak self] in await self?.askWithSheet($0) ?? .cancel }
+    let drafts: DocumentDrafts
+    let inputMethod: InputMethodSwitch
+    var noticeTimer: Task<Void, Never>?
+    /// The user is being asked, or what they answered is still going on.
+    var isSettling = false
 
     init(
         theme: ThemeRegistry,
         autosaveName: String? = "NekoxDocuments",
         refreshInterval: Duration = .seconds(2),
+        drafts: DocumentDrafts = DocumentDrafts(),
+        inputSources: InputSources = .system,
         source: @escaping () -> DocumentSource?
     ) {
+        self.drafts = drafts
+        inputMethod = InputMethodSwitch(sources: inputSources)
         self.theme = theme
         self.autosaveName = autosaveName
         self.refreshInterval = refreshInterval
@@ -132,23 +158,36 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     func select(_ tab: DocumentTab, loaded: LoadedDocument? = nil) {
         model.selectedID = tab.id
         window?.title = tab.location.name
+        if tab.isEditing { clearFind() }
         focusPage()
+        updateInputMethod()
         Task {
-            if tab.hasContent { _ = await display(tab, text: nil) }
+            if tab.hasContent {
+                _ = await display(tab, text: nil)
+            } else {
+                // The keys must not go to the document from before.
+                page?.hideOthers(than: tab.id) { [model] in model.selectedID == tab.id }
+            }
             // That one would only end the viewer again.
             if tab.problem == .unshowable { return }
-            if let loaded, tab.load == nil { await take(loaded, for: tab) } else { await refresh(tab) }
+            if let loaded, tab.load == nil, tab.saving == nil { await take(loaded, for: tab) } else { await refresh(tab) }
         }
     }
 
+    /// Asks first if there is something to save.
     func close(_ tab: DocumentTab) {
+        guard tab.isDirty || tab.saving != nil else { return remove(tab) }
+        Task { if await settle(tab), !tab.isDirty { remove(tab) } }
+    }
+
+    private func remove(_ tab: DocumentTab) {
         guard let index = model.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         model.tabs.remove(at: index)
         guard !model.tabs.isEmpty else {
             window?.close()
             return
         }
-        page?.send("nekox.close(id)", ["id": tab.id])
+        page?.send("nekox.editor?.drop(id); nekox.close(id)", ["id": tab.id])
         if model.selectedID == tab.id { select(model.tabs[min(index, model.tabs.count - 1)]) }
     }
 
@@ -156,17 +195,20 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         if let tab = model.selected { close(tab) }
     }
 
+    /// At once and without a question. What is not saved stays as a draft.
     func close() { window?.close() }
 
     /// Loads it again, unless it is still the same.
     func refresh(_ tab: DocumentTab) async {
-        guard tab.load == nil, let source = source() else { return }
+        guard tab.load == nil, tab.saving == nil, let source = source() else { return }
+        let version = tab.version
         let load = UUID()
         tab.load = load
         defer { if tab.load == load { tab.load = nil } }
         do {
-            let document = try await source.load(tab.location, tab.hasContent ? tab.version : nil)
-            guard tab.load == load else { return }
+            let document = try await source.load(tab.location, tab.hasContent ? tab.newerVersion ?? tab.version : nil)
+            // While it was on its way, the user can have saved the document.
+            guard tab.load == load, tab.saving == nil, tab.version == version else { return }
             await take(document, for: tab)
         } catch {
             let copy: LoadedDocument? = if !tab.hasContent, let fallback = tab.fallback { try? await source.load(fallback, nil) } else { nil }
@@ -187,11 +229,14 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         if document.location != tab.location, !model.tabs.contains(where: { $0.location == document.location }) {
             tab.location = document.location
         }
+        if tab.isEditing { return await takeWhileEditing(document, for: tab) }
+        if document.text != nil { tab.isLossy = document.isLossy }
         if let text = document.text {
             // Otherwise the server would leave out next time what the page does not have.
             guard await display(tab, text: text) else { return }
         }
         tab.version = document.version
+        if document.text != nil { await restoreDraft(of: tab) }
         if tab.hasContent, tab.id == model.selectedID, let anchor = tab.anchor {
             tab.anchor = nil
             _ = try? await page?.call("nekox.jump(name)", ["name": anchor])
@@ -239,9 +284,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         let header = NSHostingView(rootView: DocumentHeader(model: model, actions: self))
         header.safeAreaRegions = []
         let state = NSHostingView(rootView: DocumentState(model: model))
+        let notice = DocumentNoticeHost(rootView: DocumentNotice(model: model))
+        notice.safeAreaRegions = []
         let find = DocumentFindHost(rootView: DocumentFindBar(model: model, actions: self))
         find.safeAreaRegions = []
-        for view in [state, header, find] {
+        for view in [state, header, find, notice] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
@@ -256,6 +303,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             state.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             find.topAnchor.constraint(equalTo: header.bottomAnchor),
             find.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            notice.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            notice.centerXAnchor.constraint(equalTo: content.centerXAnchor),
         ])
         window.contentView = content
         self.window = window
@@ -273,8 +322,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     private func makePage() {
         guard let content = window?.contentView else { return }
         page?.close()
-        let page = DocumentPage()
-        page.onLink = { [weak self] in self?.follow($0) }
+        let page = DocumentPage { [weak self] id, source in
+            guard let self, let tab = model.tabs.first(where: { $0.id == id }), let documents = self.source() else { throw DocumentError.notFound }
+            return try await documents.picture(tab.location, source)
+        }
+        page.onMessage = { [weak self] in self?.take($0) }
         page.onCrash = { [weak self] in self?.recover() }
         let view = page.webView
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -296,7 +348,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             tab.hasContent = false
             tab.version = nil
             tab.load = nil
+            // What was not saved is there as a draft.
+            tab.isEditing = false
+            tab.newerVersion = nil
         }
+        updateInputMethod()
         guard let tab = model.selected else { return }
         let isAgain = lastCrash.map { $0.tab == tab.id && $0.time.timeIntervalSinceNow > -20 } ?? false
         lastCrash = (tab.id, .now)
@@ -318,12 +374,24 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_: Notification) {
+        updateInputMethod()
         Task { await refreshIfVisible() }
+    }
+
+    func windowDidResignKey(_: Notification) { updateInputMethod() }
+
+    func windowShouldClose(_: NSWindow) -> Bool {
+        guard hasUnsavedChanges else { return true }
+        Task { if await settleAll(), !hasUnsavedChanges { close() } }
+        return false
     }
 
     func windowWillClose(_: Notification) {
         refresher?.cancel()
         refresher = nil
+        noticeTimer?.cancel()
+        inputMethod.update(takesCommands: false)
+        drafts.finish()
         page?.close()
         page = nil
         window?.onKey = nil
@@ -334,10 +402,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         model.tabs = []
         model.selectedID = nil
         model.isFloating = false
+        model.notice = nil
         clearFind()
     }
 
-    private func focusPage() {
+    func focusPage() {
         if let page { window?.makeFirstResponder(page.webView) }
     }
 
@@ -345,7 +414,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     private func handle(_ event: NSEvent) -> Bool {
         let isTyping = window?.firstResponder is NSTextView
-        switch keys.read(KeyEventSnapshot(event: event), isTyping: isTyping, time: event.timestamp) {
+        let isEditing = model.selected?.isEditing == true
+        switch keys.read(KeyEventSnapshot(event: event), isTyping: isTyping, isEditing: isEditing, time: event.timestamp) {
         case .waiting: return true
         case .ignored: return false
         case let .command(command):
@@ -358,6 +428,10 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         switch command {
         case let .move(name):
             page?.send("nekox.move(name, isRepeat)", ["name": name, "isRepeat": isRepeat])
+        case .find where model.selected?.isEditing == true:
+            page?.send("nekox.editor.find()")
+        case let .findStep(offset) where model.selected?.isEditing == true:
+            page?.send("nekox.editor.step(offset)", ["offset": offset])
         case .find:
             model.isFinding = true
             model.focusTrigger += 1
@@ -378,14 +452,23 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         case .closeTab:
             closeSelectedTab()
         case .refresh:
-            if let tab = model.selected { Task { await refresh(tab) } }
+            guard let tab = model.selected else { return }
+            if tab.isEditing { return reload(tab, force: false) }
+            Task {
+                await refresh(tab)
+                page?.send("nekox.retryPictures(true)")
+            }
+        case .edit:
+            if let tab = model.selected { Task { await edit(tab) } }
+        case .save:
+            if let tab = model.selected, tab.isEditing { Task { await save(tab) } }
         case let .zoom(step):
             zoom = step == 0 ? 1 : min(max(zoom + Double(step) * 0.1, 0.5), 3)
             page?.webView.pageZoom = zoom
         }
     }
 
-    private func follow(_ link: String) {
+    func follow(_ link: String) {
         guard let tab = model.selected else { return }
         switch DocumentPath.target(of: link, in: tab.location) {
         case let .document(location, anchor): open(location, anchor: anchor)
@@ -396,7 +479,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     // MARK: Find
 
-    private func clearFind() {
+    func clearFind() {
         // What is still on its way does not count any more.
         searchCount += 1
         model.isFinding = false

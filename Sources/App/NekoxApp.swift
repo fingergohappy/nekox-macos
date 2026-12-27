@@ -140,6 +140,12 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        guard let controller = mainWindowController, controller.hasUnsavedDocuments else { return .terminateNow }
+        Task { if await controller.settleDocuments(), !controller.hasUnsavedDocuments { NSApp.terminate(nil) } }
+        return .terminateCancel
+    }
+
     func applicationWillTerminate(_: Notification) {
         statusBarController?.teardown()
         mainWindowController?.shutdown()

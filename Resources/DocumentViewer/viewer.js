@@ -7,6 +7,7 @@ globalThis.nekox = (() => {
   const post = (message) => webkit.messageHandlers.nekox.postMessage(message);
   const page = document.getElementById('nekox-page');
   const PREFIX = 'user-content-';
+  const LINE = 'data-nekox-line';
 
   // MARK: Markdown
 
@@ -24,6 +25,8 @@ globalThis.nekox = (() => {
   md.core.ruler.push('nekox', (state) => {
     const slugs = new Map();
     state.tokens.forEach((token, i) => {
+      // Where the block is in the source, for the editor beside it.
+      if (token.level === 0 && token.map && token.nesting >= 0) token.attrSet(LINE, String(token.map[0]));
       if (token.type === 'heading_open') {
         const text = state.tokens[i + 1].children.map((t) => (t.type === 'text' || t.type === 'code_inline' ? t.content : '')).join('');
         const slug = text.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-');
@@ -44,6 +47,7 @@ globalThis.nekox = (() => {
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'dialog', 'audio', 'video', 'picture', 'source', 'map'],
     FORBID_ATTR: ['style', 'srcset', 'background', 'usemap', 'popover', 'popovertarget'],
     ALLOW_DATA_ATTR: false,
+    ADD_ATTR: [LINE],
     SANITIZE_NAMED_PROPS: true,
   };
 
@@ -52,7 +56,17 @@ globalThis.nekox = (() => {
     const front = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
     const html = front ? `<pre class="front"><code class="language-yaml">${escape(front[1])}</code></pre>` : '';
     const fragment = DOMPurify.sanitize(html + md.render(front ? text.slice(front[0].length) : text), clean);
-    return [...fragment.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim());
+    const above = front ? front[0].split('\n').length - 1 : 0;
+    let line = 0;
+    return [...fragment.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim()).map((node) => {
+      each(node, `[${LINE}]`, (marked) => {
+        const own = above + Number(marked.getAttribute(LINE));
+        // A document can use the name as well, but the lines only go up.
+        if (own > line) line = own;
+        marked.removeAttribute(LINE);
+      });
+      return { node, line };
+    });
   }
 
   // MARK: What Markdown itself leaves plain
@@ -71,6 +85,8 @@ globalThis.nekox = (() => {
 
   /// The text of each diagram. A document can use the class names of the viewer, but it cannot get in here.
   const sources = new WeakMap();
+  /// What stands for a picture until it is loaded.
+  const pictures = new WeakMap();
   const diagrams = (root) => [...root.querySelectorAll('.mermaid-source')].filter((e) => sources.has(e));
 
   /// `holder` is a detached parent, so that a block can be replaced or wrapped.
@@ -108,10 +124,15 @@ globalThis.nekox = (() => {
     each(holder, 'img', (img) => {
       const source = img.getAttribute('src') ?? '';
       if (/^data:image\//i.test(source)) return;
+      const isLocal = /^(?![a-z][a-z0-9+.-]*:|[/#?]).*\.(png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(source);
       const label = make(/^https?:/i.test(source) ? 'a' : 'span', 'picture', `🖼 ${img.alt || source}`);
       label.title = source;
       if (label.tagName === 'A') label.href = source;
       if (img.closest('a')) label.removeAttribute('href');
+      if (isLocal) {
+        img.removeAttribute('src');
+        pictures.set(label, { source, img });
+      }
       img.replaceWith(label);
     });
     each(holder, 'pre > code', (code) => {
@@ -138,6 +159,45 @@ globalThis.nekox = (() => {
       katex.render(code.textContent, out, { displayMode, throwOnError: false, maxSize: 40, maxExpand: 1000 });
       code.replaceWith(out);
     });
+  }
+
+  /// One after the other. The app gets them from the host of the document, if the document there shows them.
+  let pictureCount = 0;
+  async function loadPictures(doc) {
+    for (const label of doc.root.querySelectorAll('.picture')) {
+      const picture = pictures.get(label);
+      if (!picture || picture.isTried) continue;
+      picture.isTried = true;
+      const address = `nekox-doc://picture/${encodeURIComponent(doc.id)}/${++pictureCount}?src=${encodeURIComponent(picture.source)}`;
+      const img = picture.img.cloneNode();
+      img.classList.add('local-picture');
+      img.src = address;
+      try { await img.decode(); } catch { continue; }
+      if (!label.isConnected && doc === current) continue;
+      loaded.set(img, picture);
+      if (doc === current) keepingPlace(() => label.replaceWith(img));
+      else label.replaceWith(img);
+    }
+  }
+  const loaded = new WeakMap();
+  /// `again` also gets those that are there already, which can have changed.
+  function retryPictures(again) {
+    const doc = current;
+    if (!doc) return;
+    doc.root.querySelectorAll('.picture').forEach((label) => { if (pictures.has(label)) pictures.get(label).isTried = false; });
+    if (again) {
+      doc.root.querySelectorAll('.local-picture').forEach(async (img) => {
+        const picture = loaded.get(img);
+        if (!picture) return;
+        const fresh = img.cloneNode();
+        fresh.src = `nekox-doc://picture/${encodeURIComponent(doc.id)}/${++pictureCount}?src=${encodeURIComponent(picture.source)}`;
+        try { await fresh.decode(); } catch { return; }
+        loaded.set(fresh, picture);
+        if (doc === current) keepingPlace(() => img.replaceWith(fresh));
+        else img.replaceWith(fresh);
+      });
+    }
+    loadPictures(doc);
   }
 
   let diagramCount = 0;
@@ -220,7 +280,7 @@ globalThis.nekox = (() => {
 
   /// Only the blocks that differ are replaced. The others keep their diagrams.
   function fill(doc, text) {
-    const fresh = parse(text).map((node) => ({ key: node.nodeType === 1 ? node.outerHTML : node.textContent, node }));
+    const fresh = parse(text).map(({ node, line }) => ({ key: node.nodeType === 1 ? node.outerHTML : node.textContent, node, line }));
     const old = doc.blocks;
     let start = 0;
     while (start < old.length && start < fresh.length && old[start].key === fresh[start].key) start++;
@@ -245,6 +305,8 @@ globalThis.nekox = (() => {
       middle.unshift(block);
     }
     doc.blocks = [...old.slice(0, start), ...middle, ...old.slice(old.length - end)];
+    doc.blocks.forEach((block, i) => { block.line = fresh[i].line; });
+    doc.lines = text.split('\n').length;
   }
 
   /// Sets what is still plain, as far as the libraries for it are loaded.
@@ -252,6 +314,7 @@ globalThis.nekox = (() => {
     const doc = current;
     if (!doc) return [];
     if (globalThis.katex) keepingPlace(() => typeset(doc.root));
+    loadPictures(doc);
     if (globalThis.mermaid) await draw(doc);
     if (find.query && doc === current) search(find.query, false);
     return needs(doc.root);
@@ -261,7 +324,7 @@ globalThis.nekox = (() => {
     let doc = docs.get(id);
     if (current && current !== doc) current.y = scroller.scrollTop;
     if (!doc) {
-      doc = { root: document.createElement('article'), blocks: [], y: 0, text: null };
+      doc = { id, root: document.createElement('article'), blocks: [], lines: 0, y: 0, text: null };
       docs.set(id, doc);
     }
     const isNew = current !== doc;
@@ -275,8 +338,47 @@ globalThis.nekox = (() => {
       doc.text = text;
     }
     if (isNew) scroller.scrollTop = doc.y;
+    if (isNew) onShow?.(id);
     if (find.query) search(find.query, false);
     return enhance();
+  }
+
+  /// Until the document with this id is there, no other is, neither to see nor to write in.
+  function hideAllBut(id) {
+    if (!current || current.id === id) return;
+    current.y = scroller.scrollTop;
+    current = null;
+    page.replaceChildren();
+    onShow?.(null);
+  }
+
+  /// Called with each document that comes to the front.
+  let onShow = null;
+
+  // MARK: Lines of the source
+
+  const margin = 18;
+  /// Where each block begins and ends, on the page and in the source.
+  function places() {
+    const blocks = (current?.blocks ?? []).map((b) => ({ line: b.line, element: b.nodes.find((n) => n.nodeType === 1 && n.isConnected) })).filter((b) => b.element);
+    return blocks.map((b, i) => {
+      const box = b.element.getBoundingClientRect();
+      return { line: b.line, end: Math.max(blocks[i + 1]?.line ?? current.lines, b.line), top: box.top, bottom: Math.max(blocks[i + 1]?.element.getBoundingClientRect().top ?? box.bottom, box.top + 1) };
+    });
+  }
+  /// The line at the top of the window, from 0 and with a fraction.
+  function lineAtTop() {
+    // Positions are not whole numbers, and a block that ends here does not count.
+    const place = places().find((p) => p.bottom > margin + 2);
+    if (!place) return 0;
+    return place.line + Math.min(Math.max((margin - place.top) / (place.bottom - place.top), 0), 1) * (place.end - place.line);
+  }
+  function scrollToLine(line) {
+    const place = places().findLast((p) => p.line <= line);
+    if (!place) return;
+    const share = place.end > place.line ? Math.min((line - place.line) / (place.end - place.line), 1) : 0;
+    const top = line <= 0 ? 0 : scroller.scrollTop + place.top + share * (place.bottom - place.top) - margin;
+    scroller.scrollTo({ top, behavior: 'instant' });
   }
 
   function close(id) {
@@ -478,7 +580,9 @@ globalThis.nekox = (() => {
   }, true);
 
   return {
-    show, close, enhance, setTheme, move, search, step, jump,
+    show, hideAllBut, close, enhance, setTheme, move, search, step, jump, retryPictures,
+    // For editor.js.
+    inside: { post, docs, lineAtTop, scrollToLine, get current() { return current; }, set onShow(body) { onShow = body; } },
     loaded: () => { if (globalThis.mermaid) setUpMermaid(); },
     // For the tests.
     state: () => ({ y: scroller.scrollTop, height: scroller.scrollHeight, text: current?.root.innerText ?? '' }),

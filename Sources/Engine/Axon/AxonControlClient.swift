@@ -316,10 +316,10 @@ public actor AxonControlClient {
         do {
             switch location {
             case let .file(hostID, path):
-                struct Reply: Decodable { let path, version: String; let content: String? }
-                let query = "path=\(Self.escapeQueryValue(path))" + (known.map { "&known=\(Self.escapeQueryValue($0))" } ?? "")
-                let reply = try await getJSON(Reply.self, pathAndQuery: "/v1/machines/\(Self.escapePathSegment(hostID))/doc?\(query)")
-                return LoadedDocument(location: .file(hostID: hostID, path: reply.path), version: reply.version, text: reply.content)
+                struct Reply: Decodable { let path, version: String; let content: String?; let lossy: Bool? }
+                let query = known.map { "&known=\(Self.escapeQueryValue($0))" } ?? ""
+                let reply = try await getJSON(Reply.self, pathAndQuery: Self.documentPath(hostID, path) + query)
+                return LoadedDocument(location: .file(hostID: hostID, path: reply.path), version: reply.version, text: reply.content, isLossy: reply.lossy ?? false)
             case let .copy(url, _):
                 guard url.hasPrefix("/v1/media/") else { throw DocumentError.refused }
                 if known != nil { return LoadedDocument(location: location, version: url, text: nil) }
@@ -327,6 +327,36 @@ public actor AxonControlClient {
                 guard data.count <= 4 << 20 else { throw DocumentError.tooLarge }
                 return LoadedDocument(location: location, version: url, text: String(decoding: data, as: UTF8.self))
             }
+        } catch {
+            throw Self.documentError(error)
+        }
+    }
+
+    private static func documentPath(_ hostID: String, _ path: String, _ part: String = "") -> String {
+        "/v1/machines/\(escapePathSegment(hostID))/doc\(part)?path=\(escapeQueryValue(path))"
+    }
+
+    /// Writes the text to the file if that still has this version. Returns the new one.
+    public func saveDocument(_ location: DocumentLocation, text: String, version: String) async throws -> String {
+        struct Reply: Decodable { let version: String }
+        guard case let .file(hostID, path) = location else { throw DocumentError.readOnly }
+        do {
+            let data = try await request(
+                method: "PUT",
+                pathAndQuery: Self.documentPath(hostID, path) + "&version=\(Self.escapeQueryValue(version))",
+                body: Data(text.utf8),
+                contentType: "text/markdown; charset=utf-8"
+            )
+            return try JSONDecoder().decode(Reply.self, from: data).version
+        } catch {
+            throw Self.documentError(error)
+        }
+    }
+
+    public func documentPicture(_ location: DocumentLocation, source: String) async throws -> Data {
+        guard case let .file(hostID, path) = location else { throw DocumentError.notFound }
+        do {
+            return try await request(method: "GET", pathAndQuery: Self.documentPath(hostID, path, "/picture") + "&src=\(Self.escapeQueryValue(source))")
         } catch {
             throw Self.documentError(error)
         }
@@ -354,15 +384,22 @@ public actor AxonControlClient {
             return DocumentError.other(error.localizedDescription)
         }
         struct Reply: Decodable {
-            struct Body: Decodable { let code: String }
+            struct Details: Decodable { let version: String? }
+            struct Body: Decodable { let code: String; let details: Details? }
             let error: Body
         }
-        let code = (try? JSONDecoder().decode(Reply.self, from: Data(body.utf8)))?.error.code
+        let reply = (try? JSONDecoder().decode(Reply.self, from: Data(body.utf8)))?.error
+        let code = reply?.code
         switch (status, code) {
+        case (_, "conflict"):
+            // Without a version there is no file any more, and no way to replace it.
+            return reply?.details?.version.flatMap { $0.isEmpty ? nil : DocumentError.conflict($0) } ?? DocumentError.notFound
+        case (_, "document_not_writable"): return DocumentError.readOnly
+        case (_, "disk_full"): return DocumentError.diskFull
         case (_, "document_not_found"), (_, "media_not_found"): return DocumentError.notFound
         case (_, "payload_too_large"): return DocumentError.tooLarge
         case (_, "machine_offline"): return DocumentError.offline
-        case (404, nil): return DocumentError.unsupported
+        case (404, nil), (405, _): return DocumentError.unsupported
         case (400, _): return DocumentError.refused
         default: return DocumentError.other(extractServerErrorMessage(from: AxonTransportError.httpStatus(code: status, body: body)))
         }

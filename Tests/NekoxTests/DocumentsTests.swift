@@ -134,6 +134,11 @@ final class DocumentsTests: XCTestCase {
         XCTAssertEqual(error(503, #"{"error":{"code":"machine_offline","message":"x"}}"#), .offline)
         XCTAssertEqual(error(400, #"{"error":{"code":"bad_request","message":"x"}}"#), .refused)
         XCTAssertEqual(error(404, ""), .unsupported)
+        XCTAssertEqual(error(405, ""), .unsupported)
+        XCTAssertEqual(error(409, #"{"error":{"code":"conflict","message":"x","details":{"version":"abc"}}}"#), .conflict("abc"))
+        XCTAssertEqual(error(409, #"{"error":{"code":"conflict","message":"x","details":{"version":""}}}"#), .notFound)
+        XCTAssertEqual(error(403, #"{"error":{"code":"document_not_writable","message":"x"}}"#), .readOnly)
+        XCTAssertEqual(error(507, #"{"error":{"code":"disk_full","message":"x"}}"#), .diskFull)
         XCTAssertEqual(error(500, #"{"error":{"code":"internal","message":"broken"}}"#), .other("broken"))
     }
 
@@ -199,6 +204,40 @@ final class DocumentsTests: XCTestCase {
         XCTAssertEqual(read(&keys, kVK_ANSI_C, [.command]), .ignored)
         XCTAssertEqual(read(&keys, kVK_ANSI_O, [.command]), .ignored)
         XCTAssertEqual(read(&keys, kVK_ANSI_X), .ignored)
+    }
+
+    func testTheEditorGetsTheKeysOfVim() {
+        var keys = DocumentKeys()
+        XCTAssertEqual(read(&keys, kVK_ANSI_E), .command(.edit))
+        XCTAssertEqual(read(&keys, kVK_ANSI_I), .command(.edit))
+        func edit(_ code: Int, _ mods: NSEvent.ModifierFlags = []) -> DocumentKeys.Outcome {
+            keys.read(KeyEventSnapshot(keyCode: UInt16(code), modifierFlags: mods), isTyping: false, isEditing: true, time: 0)
+        }
+        for code in [kVK_ANSI_E, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_G, kVK_ANSI_Q, kVK_ANSI_Slash, kVK_Escape, kVK_Return, kVK_Space] {
+            XCTAssertEqual(edit(code), .ignored)
+        }
+        for code in [kVK_ANSI_D, kVK_ANSI_F, kVK_ANSI_R, kVK_ANSI_E] { XCTAssertEqual(edit(code, [.control]), .ignored) }
+        XCTAssertEqual(edit(kVK_ANSI_S, [.command]), .command(.save))
+        XCTAssertEqual(edit(kVK_ANSI_F, [.command]), .command(.find))
+        XCTAssertEqual(edit(kVK_ANSI_W, [.command]), .command(.closeTab))
+        XCTAssertEqual(edit(kVK_ANSI_Z, [.command]), .ignored)
+    }
+
+    func testDrafts() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "nekox-drafts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drafts = DocumentDrafts(folder: folder)
+        let a = DocumentLocation.file(hostID: "a", path: "/w/x.md"), b = DocumentLocation.file(hostID: "b", path: "/w/x.md")
+        for index in 0 ... 20 { drafts.keep(.init(version: "1", text: "\(index)"), of: a) }
+        drafts.keep(.init(version: "2", text: "other"), of: b)
+        XCTAssertEqual(drafts.draft(of: a), .init(version: "1", text: "20"))
+        drafts.keep(.init(version: "1", text: "late"), of: a)
+        drafts.remove(a)
+        XCTAssertNil(drafts.draft(of: a))
+        XCTAssertEqual(DocumentDrafts(folder: folder).draft(of: b)?.text, "other")
+        drafts.keep(.init(version: "1", text: "x"), of: .copy(url: "/v1/media/1", name: "x.md"))
+        drafts.finish()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
     }
 
     func testKeysWhileTyping() {

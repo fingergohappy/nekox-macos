@@ -45,11 +45,14 @@ public struct LoadedDocument: Sendable, Equatable {
     public var version: String
     /// Nil if it is the version that was known already.
     public var text: String?
+    /// The file is not UTF-8, so the text is not all of it.
+    public var isLossy: Bool
 
-    public init(location: DocumentLocation, version: String, text: String?) {
+    public init(location: DocumentLocation, version: String, text: String?, isLossy: Bool = false) {
         self.location = location
         self.version = version
         self.text = text
+        self.isLossy = isLossy
     }
 }
 
@@ -73,6 +76,11 @@ public enum DocumentError: Error, Equatable {
     case unsupported
     /// The viewer ends whenever it shows this one.
     case unshowable
+    /// The file is another one by now. This is its version.
+    case conflict(String)
+    case readOnly
+    case notUTF8
+    case diskFull
     case other(String)
 
     @MainActor public var message: String {
@@ -83,6 +91,10 @@ public enum DocumentError: Error, Equatable {
         case .refused: L10n.s("不允许读取这个文件", "This file may not be read")
         case .unsupported: L10n.s("这台主机的 Axon 需要更新", "Axon on this host needs an update")
         case .unshowable: L10n.s("无法显示这个文档", "This document cannot be shown")
+        case .conflict: L10n.s("文件已被改过", "The file has changed")
+        case .readOnly: L10n.s("文件是只读的", "The file is read-only")
+        case .notUTF8: L10n.s("文件不是 UTF-8", "The file is not UTF-8")
+        case .diskFull: L10n.s("磁盘已满", "The disk is full")
         case let .other(text): text
         }
     }
@@ -91,13 +103,21 @@ public enum DocumentError: Error, Equatable {
 public struct DocumentSource: Sendable {
     public var load: @Sendable (_ location: DocumentLocation, _ known: String?) async throws -> LoadedDocument
     public var list: @Sendable (_ hostID: String, _ directory: String) async throws -> [ListedDocument]
+    /// Replaces this version of the file, and returns the new one.
+    public var save: @Sendable (_ location: DocumentLocation, _ text: String, _ version: String) async throws -> String
+    /// A picture that the document shows, by what the document calls it.
+    public var picture: @Sendable (_ location: DocumentLocation, _ source: String) async throws -> Data
 
     public init(
         load: @escaping @Sendable (DocumentLocation, String?) async throws -> LoadedDocument,
-        list: @escaping @Sendable (String, String) async throws -> [ListedDocument]
+        list: @escaping @Sendable (String, String) async throws -> [ListedDocument],
+        save: @escaping @Sendable (DocumentLocation, String, String) async throws -> String = { _, _, _ in throw DocumentError.unsupported },
+        picture: @escaping @Sendable (DocumentLocation, String) async throws -> Data = { _, _ in throw DocumentError.unsupported }
     ) {
         self.load = load
         self.list = list
+        self.save = save
+        self.picture = picture
     }
 }
 

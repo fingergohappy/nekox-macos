@@ -22,21 +22,33 @@ struct DocumentHeader: View {
                 }
                 .onChange(of: model.selectedID) { proxy.scrollTo(model.selectedID) }
             }
-            Button { actions?.toggleFloating() } label: {
-                Image(systemName: model.isFloating ? "pin.fill" : "pin")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle((model.isFloating ? palette.borderFocusSidebar : palette.textSecondary).swiftUIColor)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                if let tab = model.selected, case .file = tab.location, tab.hasContent {
+                    if tab.isEditing {
+                        button("rectangle.split.2x1", L10n.s("并排预览", "Preview Beside"), isOn: model.isSplit) { actions?.toggleSplit() }
+                    }
+                    button("pencil", tab.isEditing ? L10n.s("完成编辑", "Stop Editing") : L10n.s("编辑", "Edit"), isOn: tab.isEditing) { actions?.toggleEditing() }
+                }
+                button(model.isFloating ? "pin.fill" : "pin", L10n.s("窗口置顶", "Keep on Top"), isOn: model.isFloating) { actions?.toggleFloating() }
             }
-            .buttonStyle(.plain)
-            .help(L10n.s("窗口置顶", "Keep on Top"))
-            .accessibilityLabel(L10n.s("窗口置顶", "Keep on Top"))
             .padding(.trailing, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { palette.bgHeader.swiftUIColor }
         .overlay(alignment: .bottom) { palette.borderSubtle.swiftUIColor.opacity(0.6).frame(height: 0.5) }
+    }
+
+    private func button(_ icon: String, _ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle((isOn ? model.palette.borderFocusSidebar : model.palette.textSecondary).swiftUIColor)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
@@ -58,7 +70,7 @@ private struct DocumentChip: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            if let problem = tab.problem, tab.hasContent {
+            if let problem = tab.problem ?? tab.newerVersion.map(DocumentError.conflict), tab.hasContent {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 9.5))
                     .foregroundStyle(palette.stateWaiting.swiftUIColor)
@@ -72,14 +84,15 @@ private struct DocumentChip: View {
                 .frame(maxWidth: 240)
                 .fixedSize()
             Button(action: onClose) {
-                Image(systemName: "xmark")
+                // The dot is that of the system for what is not saved.
+                Image(systemName: tab.isDirty && !isHovered ? "circle.fill" : "xmark")
                     .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle((tab.isDirty && !isHovered ? palette.textSecondary : palette.textMuted).swiftUIColor)
                     .frame(width: 15, height: 15)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(isHovered || isSelected ? 1 : 0)
+            .opacity(isHovered || isSelected || tab.isDirty ? 1 : 0)
             .accessibilityLabel(L10n.s("关闭", "Close"))
         }
         .padding(.leading, 10)
@@ -122,6 +135,28 @@ struct DocumentState: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(model.selected?.hasContent == false)
+    }
+}
+
+/// Never in the way of the mouse.
+final class DocumentNoticeHost: NSHostingView<DocumentNotice> {
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+}
+
+struct DocumentNotice: View {
+    let model: DocumentWindowModel
+
+    var body: some View {
+        if let notice = model.notice {
+            Text(notice)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(model.palette.textPrimary.swiftUIColor)
+                .padding(.horizontal, 14)
+                .frame(height: 32)
+                .background(Capsule().fill(model.palette.bgElevated.swiftUIColor))
+                .overlay(Capsule().strokeBorder(model.palette.borderSubtle.swiftUIColor))
+                .padding(18)
+        }
     }
 }
 

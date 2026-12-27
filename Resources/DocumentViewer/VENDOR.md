@@ -1,6 +1,6 @@
 # Libraries of the document viewer
 
-All of it ships inside the app. Nothing is loaded from the network at run time, and the page may not load anything either (see `index.html` and `DocumentPage.swift`). KaTeX and Mermaid are read from the disk only when a document has formulas or diagrams.
+All of it ships inside the app. Nothing is loaded from the network at run time, and the page may not load anything either (see `index.html` and `DocumentPage.swift`). KaTeX and Mermaid are read from the disk only when a document has formulas or diagrams, and CodeMirror only when the user edits one.
 
 The files come from the packages on the npm registry (`npm pack <package>@<version>`). The licenses are in `licenses/`.
 
@@ -14,7 +14,29 @@ The files come from the packages on the npm registry (`npm pack <package>@<versi
 | `katex.min.js` | katex 0.19.3 | MIT | 273,249 | unchanged |
 | `katex.min.css` | katex 0.19.3 | MIT | 22,659 | only the WOFF2 fonts |
 | `mermaid.min.js` | mermaid 13.0.0 | MIT | 2,661,855 | unchanged |
+| `codemirror.min.js` | CodeMirror 6 with @replit/codemirror-vim 6.4.0, see below | MIT | 502,439 | built from `scripts/document-editor` |
 | `fonts/` (20 files) | katex 0.19.3 | MIT | 259,792 | unchanged |
+
+## CodeMirror
+
+It comes only as modules, so `scripts/document-editor` makes one file of those that the editor needs. The lock file there has every version and the hash of its package. To build it again: `npm ci --ignore-scripts && npm run build` in that directory. The same versions give the same bytes.
+
+- @codemirror/commands 6.11.2 (MIT)
+- @codemirror/lang-markdown 6.5.3 (MIT)
+- @codemirror/language 6.13.1 (MIT)
+- @codemirror/merge 6.13.0 (MIT)
+- @codemirror/search 6.7.3 (MIT)
+- @codemirror/state 6.7.6 (MIT)
+- @codemirror/streamparser 6.0.0 (MIT)
+- @codemirror/view 6.44.5 (MIT)
+- @lezer/common 1.5.7 (MIT)
+- @lezer/highlight 1.2.5 (MIT)
+- @lezer/markdown 1.8.3 (MIT)
+- @marijn/find-cluster-break 1.0.4 (MIT)
+- @replit/codemirror-vim 6.4.0 (MIT)
+- @replit/codemirror-vim-core 0.1.0 (MIT)
+- style-mod 4.1.5 (MIT)
+- w3c-keyname 2.2.8 (MIT)
 
 ## SHA-256
 
@@ -41,6 +63,7 @@ d8b24d97a40828d22fe71ffe5eab0b27013cbb10cf447ba79e89c7ba581c97b6  vendor/markdow
 77f0f3640297ee2311544427574bb0566b641b75a32fd5efc5aff8727cb3d73a  vendor/katex.min.js
 c2f5424763415406db8d7fbfd161ef2b5bd5dccd57903b8e49cae35cf22a892b  vendor/katex.min.css
 bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5  vendor/mermaid.min.js
+5bf3fec9974d2b8cbc72c5d4abc68a136461791f6da1b3a88c481a2de2324c6b  vendor/codemirror.min.js
 0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308  vendor/fonts/KaTeX_AMS-Regular.woff2
 de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c  vendor/fonts/KaTeX_Caligraphic-Bold.woff2
 5d53e70ad607c2352162dec9e0923fb54ecdafaccbf604cd8dcf7d00facb989b  vendor/fonts/KaTeX_Caligraphic-Regular.woff2
@@ -65,4 +88,4 @@ a4af7d414440a1c1790825cfb700cf9cf43b0f2c4b04f0ebc523011ad9853ec0  vendor/fonts/K
 
 ## Updating
 
-Replace the files, their licenses and the lines above together, then run `DocumentWindowTests`. They open hostile documents in a real web view and check that nothing runs and nothing is loaded. An update of DOMPurify or Mermaid must never skip them.
+Replace the files, their licenses and the lines above together, then run `DocumentWindowTests` and `DocumentEditingTests`. They open hostile documents in a real web view and check that nothing runs and nothing is loaded. An update of DOMPurify or Mermaid must never skip them.

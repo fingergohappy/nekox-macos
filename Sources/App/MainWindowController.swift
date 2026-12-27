@@ -1221,6 +1221,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    var hasUnsavedDocuments: Bool { loadedDocuments?.hasUnsavedChanges == true }
+    func settleDocuments() async -> Bool { await loadedDocuments?.settleAll() ?? true }
+
     /// Whether this is the document window. Then its tab was closed.
     func closeDocumentTab(in window: NSWindow) -> Bool {
         guard let documents = loadedDocuments, documents.window === window else { return false }
@@ -1546,6 +1549,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
+    /// The app ends with this window, and the documents with it.
+    public func windowShouldClose(_: NSWindow) -> Bool {
+        guard !didShutdown, hasUnsavedDocuments else { return true }
+        Task { if await settleDocuments(), !hasUnsavedDocuments { window?.close() } }
+        return false
+    }
+
     public func windowWillClose(_: Notification) {
         shutdown()
     }
@@ -1573,6 +1583,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         quickTerminalHotKey?.unregister()
         loadedQuickTerminal?.shutdown()
         loadedDocuments?.close()
+        loadedDocuments?.drafts.finish()
         quickTerminalHotKey = nil
         stageViewController.terminateAll()
         let ccManager = ccSessionManager
