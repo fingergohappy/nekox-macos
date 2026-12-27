@@ -534,5 +534,5 @@ globalThis.nekoxAlign = (() => {
     return at(place, phase === 'pending' ? {} : { anchor: capture(doc, place.from, place.to) });
   }
 
-  return { read, versionOf, capture, follow, unitAt, rawOf, strip };
+  return { read, versionOf, capture, locate, follow, unitAt, rawOf, strip };
 })();

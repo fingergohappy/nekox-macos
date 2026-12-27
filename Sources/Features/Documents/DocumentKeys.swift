@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 
 enum DocumentCommand: Equatable {
-    /// Named as in viewer.js.
+    /// Named as in caret.js.
     case move(String)
     case find
     case findStep(Int)
@@ -92,8 +92,10 @@ struct DocumentKeys {
 
     private static func plain(_ code: Int, _ mods: NSEvent.ModifierFlags) -> DocumentCommand? {
         switch (code, mods) {
-        case (kVK_ANSI_J, []), (kVK_DownArrow, []), (kVK_ANSI_E, [.control]): .move("down")
-        case (kVK_ANSI_K, []), (kVK_UpArrow, []), (kVK_ANSI_Y, [.control]): .move("up")
+        case (kVK_ANSI_J, []), (kVK_DownArrow, []): .move("down")
+        case (kVK_ANSI_K, []), (kVK_UpArrow, []): .move("up")
+        case (kVK_ANSI_E, [.control]): .move("lineDown")
+        case (kVK_ANSI_Y, [.control]): .move("lineUp")
         case (kVK_ANSI_D, []), (kVK_ANSI_D, [.control]): .move("halfDown")
         case (kVK_ANSI_U, []), (kVK_ANSI_U, [.control]): .move("halfUp")
         case (kVK_ANSI_F, [.control]), (kVK_Space, []), (kVK_PageDown, []): .move("pageDown")

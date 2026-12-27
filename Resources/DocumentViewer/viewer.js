@@ -273,13 +273,19 @@ globalThis.nekox = (() => {
     ...(!globalThis.mermaid && diagrams(root).length ? ['mermaid'] : []),
   ];
 
-  /// Keeps in place whatever is at the top of the window, whatever `change` does above it.
+  /// Keeps the current paragraph in place, whatever `change` does above it, or else what is at the top of the window.
   function keepingPlace(change) {
+    const held = nekox.caret?.hold();
     const blocks = current ? [...current.root.children] : [];
     const seen = blocks.findIndex((b) => b.getBoundingClientRect().bottom > 0);
     const before = blocks.slice(Math.max(seen, 0)).map((block) => [block, block.getBoundingClientRect().top]);
     const y = scroller.scrollTop;
     change();
+    const moved = held?.() ?? null;
+    if (moved !== null) {
+      if (moved) scroller.scrollBy({ top: moved, behavior: 'instant' });
+      return;
+    }
     if (y <= 0) return;
     const anchor = before.find(([block]) => block.isConnected);
     scroller.scrollTop = anchor ? y + anchor[0].getBoundingClientRect().top + (scroller.scrollTop - y) - anchor[1] : y;
@@ -340,6 +346,7 @@ globalThis.nekox = (() => {
       block.marks = block.marks?.length === marks.length ? marks.map(({ line }, k) => ({ element: block.marks[k].element, line })) : marks;
     });
     doc.lines = text.split('\n').length;
+    doc.model = null;
   }
 
   /// Sets what is still plain, as far as the libraries for it are loaded.
@@ -379,6 +386,7 @@ globalThis.nekox = (() => {
       onShow?.(id);
       nekox.notes?.paint();
     }
+    nekox.caret?.paint();
     if (find.query) search(find.query, false);
     return enhance();
   }
@@ -403,6 +411,7 @@ globalThis.nekox = (() => {
     page.replaceChildren();
     onShow?.(null);
     nekox.notes?.paint();
+    nekox.caret?.paint();
   }
 
   /// Called with each document that comes to the front.
@@ -442,6 +451,7 @@ globalThis.nekox = (() => {
     if (docs.get(id) === current) {
       page.replaceChildren();
       current = null;
+      nekox.caret?.paint();
     }
     docs.delete(id);
   }
@@ -482,33 +492,6 @@ globalThis.nekox = (() => {
       },
     });
   }
-
-  // MARK: Moving
-
-  const line = 58;
-  const smooth = (top, isRepeat) => scroller.scrollBy({ top, behavior: isRepeat ? 'instant' : 'smooth' });
-  function heading(direction) {
-    const tops = [...(current?.root.querySelectorAll('h1,h2,h3,h4,h5,h6') ?? [])].map((h) => h.getBoundingClientRect().top - 18);
-    const top = direction > 0 ? tops.find((t) => t > 4) : tops.findLast((t) => t < -4);
-    if (top !== undefined) smooth(top);
-  }
-  const moves = {
-    down: (r) => smooth(line, r),
-    up: (r) => smooth(-line, r),
-    halfDown: (r) => smooth(innerHeight / 2, r),
-    halfUp: (r) => smooth(-innerHeight / 2, r),
-    pageDown: (r) => smooth(innerHeight - line, r),
-    pageUp: (r) => smooth(line - innerHeight, r),
-    top: () => scroller.scrollTo({ top: 0, behavior: 'instant' }),
-    bottom: () => {
-      // The page goes on below the text, so that the end of it can be read at eye level.
-      const last = current?.root.lastElementChild?.getBoundingClientRect().bottom ?? 0;
-      scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + last - innerHeight + 40), behavior: 'instant' });
-    },
-    nextHeading: () => heading(1),
-    previousHeading: () => heading(-1),
-  };
-  const move = (name, isRepeat) => moves[name]?.(isRepeat);
 
   // MARK: Find
 
@@ -596,7 +579,7 @@ globalThis.nekox = (() => {
     if (range) bring(range);
   }
 
-  /// Into sight, if it is not.
+  /// Into sight, if it is not, and the caret with it.
   function bring(range) {
     unfold(range.startContainer.parentElement);
     const box = range.getBoundingClientRect();
@@ -604,6 +587,7 @@ globalThis.nekox = (() => {
     const wide = range.startContainer.parentElement.closest('.wide, pre');
     const frame = wide?.getBoundingClientRect();
     if (frame && (box.left < frame.left || box.right > frame.right)) wide.scrollLeft += box.left - frame.left - frame.width / 3;
+    nekox.caret?.toRange(range);
   }
 
   function step(offset) {
@@ -623,6 +607,7 @@ globalThis.nekox = (() => {
     if (!target) return false;
     unfold(target);
     scroller.scrollBy({ top: target.getBoundingClientRect().top - 18, behavior: 'instant' });
+    nekox.caret?.toElement(target);
     return true;
   }
   document.addEventListener('click', (event) => {
@@ -657,11 +642,13 @@ globalThis.nekox = (() => {
   addEventListener('resize', () => {
     if (innerWidth === lastWidth) return;
     lastWidth = innerWidth;
-    if (top?.element.isConnected) scroller.scrollBy({ top: top.element.getBoundingClientRect().top - top.y, behavior: 'instant' });
+    const moved = nekox.caret?.drift() ?? null;
+    if (moved !== null) scroller.scrollBy({ top: moved, behavior: 'instant' });
+    else if (top?.element.isConnected) scroller.scrollBy({ top: top.element.getBoundingClientRect().top - top.y, behavior: 'instant' });
   });
 
   return {
-    show, update, hideAllBut, close, enhance, setTheme, move, search, step, jump, retryPictures,
+    show, update, hideAllBut, close, enhance, setTheme, search, step, jump, retryPictures,
     // For editor.js.
     inside: { post, docs, lineAtTop, scrollToLine, get current() { return current; }, set onShow(body) { onShow = body; } },
     // For notes.js.

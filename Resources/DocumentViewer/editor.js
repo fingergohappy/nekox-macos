@@ -156,7 +156,8 @@ globalThis.nekox.editor = (() => {
     if (edits.has(id) || typeof docs.get(id)?.text !== 'string') return false;
     const file = read(docs.get(id).text);
     const text = draft === null ? file : read(draft);
-    const line = Math.min(Math.floor(inside.current?.id === id ? inside.lineAtTop() : 0) + 1, text.doc.lines);
+    const caret = nekox.caret.line(docs.get(id));
+    const line = Math.min(caret?.line ?? Math.floor(inside.current?.id === id ? inside.lineAtTop() : 0) + 1, text.doc.lines);
     const edit = { id, ...text, saved: file.doc, pending: null, merge: new Compartment(), wasDirty: null, view: null };
     edit.view = new EditorView({
       state: EditorState.create({
@@ -188,7 +189,13 @@ globalThis.nekox.editor = (() => {
     edit.tell = tell;
     edit.view.scrollDOM.addEventListener('scroll', () => follow(edit), { passive: true });
     if (inside.current?.id === id) mount(id);
-    edit.view.dispatch({ effects: EditorView.scrollIntoView(text.doc.line(line).from, { y: 'start', yMargin: 14 }) });
+    // As high in the window as the paragraph was.
+    const place = text.doc.line(line).from;
+    const bring = (yMargin) => edit.view.dispatch({ effects: EditorView.scrollIntoView(place, { y: 'start', yMargin }) });
+    bring(Math.min(Math.max(caret?.y ?? 0, 14), innerHeight * 0.7));
+    // In a long document the editor only guesses how high the lines above are.
+    const top = shown === edit ? edit.view.coordsAtPos(place)?.top ?? -1 : 14;
+    if (top < 0 || top > innerHeight * 0.85) bring(14);
     report(edit);
     return true;
   }
@@ -217,12 +224,14 @@ globalThis.nekox.editor = (() => {
   async function leave(id) {
     const edit = edits.get(id);
     if (!edit) return;
-    const line = edit.view.state.doc.lineAt(edit.view.state.selection.main.head).number - 1;
+    const { head } = edit.view.state.selection.main;
+    const line = edit.view.state.doc.lineAt(head).number, y = edit.view.coordsAtPos(head)?.top;
     const text = write(edit, edit.saved);
     drop(id);
-    const isShown = inside.current?.id === id;
-    const needs = await nekox.show(id, text);
-    if (isShown && inside.current?.id === id) inside.scrollToLine(line);
+    // The document is there at once. What is drawn in it comes later, and leaves the caret where it is.
+    const isDone = nekox.show(id, text);
+    nekox.caret.toLine(docs.get(id), line, y);
+    const needs = await isDone;
     if (needs.length) post({ needs });
   }
   function drop(id) {

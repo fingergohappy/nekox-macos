@@ -125,6 +125,17 @@ code.math { color: var(--secondary); }
 }
 .local-picture { max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
 
+/* The current paragraph, on top of whatever is there. */
+#nekox-caret {
+  position: absolute; left: 0; top: 0; pointer-events: none; border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  transition: transform .11s cubic-bezier(.2, .8, .3, 1), width .11s, height .11s;
+}
+#nekox-caret::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--accent);
+}
+.editing #nekox-caret { display: none; }
+
 /* Notes. `noted` is for what is drawn, where highlights do not show. */
 ::highlight(nekox-note) { background: color-mix(in srgb, var(--waiting) 20%, transparent); }
 ::highlight(nekox-note-current) { background: color-mix(in srgb, var(--waiting) 42%, transparent); }

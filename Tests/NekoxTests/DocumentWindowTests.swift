@@ -200,7 +200,7 @@ final class DocumentWindowTests: XCTestCase {
         try await wait { try await y > 1000 }
         controller.perform(.move("top"))
         try await wait { try await y == 0 }
-        controller.perform(.move("down"), isRepeat: true)
+        controller.perform(.move("lineDown"), isRepeat: true)
         try await wait { try await y == 58 }
 
         controller.perform(.find)
