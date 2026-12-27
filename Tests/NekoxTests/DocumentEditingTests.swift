@@ -769,15 +769,48 @@ final class DocumentEditingTests: XCTestCase {
 
     func testWhatIsWrittenWhileTheEditorClosesIsNotLost() async throws {
         let tab = try await edit("one\n")
+        for (key, act) in [("the key", { try self.switchOver() }), (":q", { try await self.ex("q") })] as [(String, () async throws -> Void)] {
+            for closes in [false, true] {
+                try await slow("leave")
+                questions = []
+                try await act()
+                try await Task.sleep(for: .milliseconds(100))
+                try await type("x")
+                // The page has not said yet that it stays.
+                if closes { controller.perform(.closeTab) }
+                try await Task.sleep(for: .milliseconds(500))
+                try await isInFront(tab, editing: "xone\n")
+                XCTAssertTrue(tab.isDirty, key)
+                XCTAssertEqual(questions, closes ? [.save(name: "a.md")] : [], key)
+                try await wait { drafts.draft(of: tab.location)?.text == "xone\n" }
+                try await press("u")
+                try await wait { !tab.isDirty && tab.load == nil }
+            }
+        }
+        // Nothing to save any more, and no word about it.
         try await slow("leave")
+        try await slow("take", by: 600)
         try switchOver()
-        try await wait { !tab.isEditing }
+        controller.perform(.save)
+        try await wait { !tab.isEditing && tab.load == nil && tab.saving == nil }
+        XCTAssertNil(controller.model.notice)
+        try await isInFront(tab, editing: nil)
+    }
+
+    func testSavingWhatIsWrittenWhileTheEditorCloses() async throws {
+        let other = try await open("b\n", at: "/w/b.md")
+        let tab = try await edit("one\n")
+        try await slow("leave", by: 600)
+        try switchOver()
+        try await Task.sleep(for: .milliseconds(100))
         try await type("x")
-        try await wait { tab.isEditing }
-        try await Task.sleep(for: .milliseconds(500))
-        try await isInFront(tab, editing: "xone\n")
-        XCTAssertTrue(tab.isDirty)
-        try await wait { drafts.draft(of: tab.location)?.text == "xone\n" }
+        answers = [.save]
+        controller.perform(.closeTab)
+        try await wait { controller.model.tabs.map(\.id) == [other.id] }
+        XCTAssertEqual(questions, [.save(name: "a.md")])
+        let saved = await disk()
+        XCTAssertEqual(saved, "xone\n")
+        XCTAssertNil(drafts.draft(of: tab.location))
     }
 
     func testNeovim() async throws {
