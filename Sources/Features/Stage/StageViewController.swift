@@ -1654,6 +1654,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         return result
     }
 
+    /// Takes the view of an earlier layout away. A single pane is the whole layout, and by now it can be a part of the new one.
+    private func discard(_ view: NSView?) {
+        guard let view else { return }
+        if let root = activeSplitRootView, view.isDescendant(of: root) { return }
+        view.removeFromSuperview()
+    }
+
     /// Every way to another terminal changes the pool or the focus zone, so this is the one place that keeps the history.
     /// It waits for the end of the turn: a pane that has the focus on the way to another one was not opened.
     private func noteOpenedItemSoon() {
@@ -2322,7 +2329,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }()
 
         if didChangeSameTabLayout {
-            detachedSplitForFade?.removeFromSuperview()
+            discard(detachedSplitForFade)
             cancelPendingReveal()
             pendingColdEntranceAfterLoading = false
             transitioningOutView = nil
@@ -2402,10 +2409,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 transitioningOutView = nil
             }
             if let prevFade = fadingOutSplitView {
-                prevFade.removeFromSuperview()
+                discard(prevFade)
                 fadingOutSplitView = nil
             }
-            detachedSplit?.removeFromSuperview()
+            discard(detachedSplit)
             return
         }
 
@@ -2476,13 +2483,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
            prevFade !== detachedSplit,
            prevFade !== effectivePreviousView
         {
-            prevFade.removeFromSuperview()
+            discard(prevFade)
             fadingOutSplitView = nil
         }
 
         incomingView.wantsLayer = true
         guard !reduceMotion else {
-            detachedSplit?.removeFromSuperview()
+            discard(detachedSplit)
             transitionGeneration &+= 1
             transitioningOutView = nil
             incomingView.layer?.removeAnimation(forKey: "nekox.stage.transition")
@@ -2497,7 +2504,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
               effectivePreviousView !== incomingView,
               effectivePreviousView.superview === stageHost
         else {
-            detachedSplit?.removeFromSuperview()
+            discard(detachedSplit)
             if isIncomingLoading {
                 transitionGeneration &+= 1
                 let gen = transitionGeneration
@@ -2541,7 +2548,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             if effectivePreviousWasSplit {
                 fadingOutSplitView = detachedSplit ?? effectivePreviousView
             } else {
-                detachedSplit?.removeFromSuperview()
+                discard(detachedSplit)
             }
 
             incomingView.isHidden = false
@@ -2627,7 +2634,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 previousView.layer?.opacity = 1.0
                 previousView.layer?.transform = CATransform3DIdentity
                 if previousWasSplit {
-                    previousView.removeFromSuperview()
+                    discard(previousView)
                     if fadingOutSplitView === previousView {
                         fadingOutSplitView = nil
                     }
@@ -3081,7 +3088,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         if previousWasSplit {
             fadingOutSplitView = detachedSplit ?? previousView
         } else {
-            detachedSplit?.removeFromSuperview()
+            discard(detachedSplit)
         }
 
         incomingView.isHidden = false
@@ -3155,7 +3162,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 previousView.layer?.opacity = 1.0
                 previousView.layer?.transform = CATransform3DIdentity
                 if previousWasSplit {
-                    previousView.removeFromSuperview()
+                    self.discard(previousView)
                     if self.fadingOutSplitView === previousView {
                         self.fadingOutSplitView = nil
                     }
