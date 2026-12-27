@@ -311,6 +311,7 @@ final class VoiceAudioIO: VoiceAudio {
         for task in [rebuildTask, checkTask, tailTask, releaseTask] { task?.cancel() }
         (rebuildTask, checkTask, tailTask, releaseTask) = (nil, nil, nil, nil)
         watch = nil
+        capture?.end()
         tearDown()
         capture = nil
         onEvent = nil

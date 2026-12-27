@@ -463,6 +463,19 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertFalse(controller.isActive)
     }
 
+    func testTheSoundThatStillComesAfterTheEndGoesNowhere() async {
+        let controller = makeController()
+        await started(controller)
+        let late = audio.uplink
+        controller.end()
+        controller.start()
+        await connected(2)
+        transports[1].emit(.ready)
+        late?(.audio(Data(count: 2)))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(transports[1].sent, [])
+    }
+
     func testALongPressIsOneEvenIfOpeningTheMicrophoneTookLonger() {
         let controller = makeController()
         let key = VoiceKey(controller: controller, holdDelay: 0.3)

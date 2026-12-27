@@ -113,6 +113,7 @@ final class VoiceController {
     /// What was sent and is not part of the saved conversation yet. If the connection breaks it has to be sent again.
     @ObservationIgnored private var unsaved: [Said] = []
     @ObservationIgnored private var isSpeaking = false
+    @ObservationIgnored private var uplink: AsyncStream<VoiceUplink>.Continuation?
     /// Whether the next sound belongs to the same input as the last.
     @ObservationIgnored private var continuesInput = false
     /// When something last went to the server or came from the model.
@@ -181,6 +182,7 @@ final class VoiceController {
         tools.reset()
         // From the first word on, before the connection is there.
         let (uplink, continuation) = AsyncStream.makeStream(of: VoiceUplink.self)
+        self.uplink = continuation
         uplinkTask = Task { [weak self] in
             for await item in uplink { await self?.said(item) }
         }
@@ -529,6 +531,8 @@ final class VoiceController {
         conversation += 1
         for call in batches.flatMap(\.calls) { call.stop() }
         batches = []
+        uplink?.finish()
+        uplink = nil
         for task in [connectTask, uplinkTask, idleTask, goAwayTask, callsTask] { task?.cancel() }
         (connectTask, uplinkTask, idleTask, goAwayTask, callsTask) = (nil, nil, nil, nil, nil)
         audio.stop()

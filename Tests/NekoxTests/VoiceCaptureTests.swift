@@ -191,6 +191,21 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     /// Whatever happens to the sound afterwards, the thread of the audio system does not wait for it.
+    func testWhatStillWaitsAtTheEndIsDropped() throws {
+        let sent = Sent()
+        let gate = DispatchSemaphore(value: 0)
+        let capture = VoiceCapture(isMuted: false, send: sent.add, levels: { _ in gate.wait() })
+        let microphone = capture.begin(voiceProcessing: true)
+        for i in 0 ..< 5 { try microphone.process(buffer([0.3], start: i * 4800)) }
+        // The first one is under way.
+        Thread.sleep(forTimeInterval: 0.05)
+        _ = sent.take()
+        capture.end()
+        for _ in 0 ..< 5 { gate.signal() }
+        XCTAssertEqual(capture.bufferCount, 1)
+        XCTAssertEqual(sent.take(), [])
+    }
+
     func testTheAudioThreadWaitsForNobody() throws {
         let blocked = DispatchSemaphore(value: 0), done = expectation(description: "the tap has returned")
         let capture = VoiceCapture(isMuted: false, send: { _ in }, levels: { _ in blocked.wait() })

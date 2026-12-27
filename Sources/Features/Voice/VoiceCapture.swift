@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 /// Makes one channel out of those of a microphone. The voice is often in only one of them, such as one input of an audio
 /// interface, so silent channels must not make it quieter.
@@ -197,6 +198,8 @@ final class VoiceCapture: @unchecked Sendable {
     private var isHalfDuplex = false
     private var feed = 0
     private var buffers = 0
+    /// Not on the queue, as that would come after all that still waits there.
+    private let isOver = OSAllocatedUnfairLock(initialState: false)
 
     /// `levels` are the loudness of what is heard, for every twentieth of a second. Both are called on the queue.
     init(isMuted: Bool, send: @escaping @Sendable (VoiceUplink) -> Void, levels: @escaping @Sendable ([CGFloat]) -> Void) {
@@ -221,6 +224,9 @@ final class VoiceCapture: @unchecked Sendable {
         return Feed(self, id: id, firstChannelOnly: voiceProcessing)
     }
 
+    /// At once: what still waits on the queue is dropped.
+    func end() { isOver.withLock { $0 = true } }
+
     func setPlaying(_ playing: Bool) { queue.async { self.isPlaying = playing } }
 
     func setMuted(_ muted: Bool) {
@@ -241,7 +247,7 @@ final class VoiceCapture: @unchecked Sendable {
     }
 
     private func take(_ pcm: Data, from feed: Int) {
-        guard feed == self.feed else { return }
+        guard feed == self.feed, !isOver.withLock({ $0 }) else { return }
         buffers += 1
         rest.append(pcm)
         var start = rest.startIndex
