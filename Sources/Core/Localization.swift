@@ -39,6 +39,9 @@ public final class L10n {
         }
     }
 
+    /// For dates, which would follow the system otherwise.
+    public var locale: Locale { Locale(identifier: isEnglish ? "en" : "zh-Hans") }
+
     public func t(_ zh: String, _ en: String) -> String {
         isEnglish ? en : zh
     }

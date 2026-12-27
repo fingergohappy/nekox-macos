@@ -87,13 +87,9 @@ public enum SidebarIconKind: String, Sendable, Equatable, CaseIterable {
         case .codex:
             palette.borderFocusSidebar.swiftUIColor
         case .agy:
-            palette.isDark
-                ? Color(.sRGB, red: 0.376, green: 0.647, blue: 0.980, opacity: 1) // #60A5FA
-                : Color(.sRGB, red: 0.259, green: 0.522, blue: 0.957, opacity: 1) // #4285F4
+            palette.ansi(4)
         case .pi:
-            palette.isDark
-                ? Color(.sRGB, red: 0.984, green: 0.749, blue: 0.141, opacity: 1) // #FBBF24
-                : Color(.sRGB, red: 0.851, green: 0.467, blue: 0.024, opacity: 1) // #D97706
+            palette.ansi(5)
         case .opencode:
             palette.stateRunning.swiftUIColor
         case .editor, .shell:
@@ -132,11 +128,7 @@ public struct ProviderIconView: View {
                 .frame(width: 20, height: 20)
                 .background(
                     RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .fill(
-                            palette.isDark
-                                ? Color.white.opacity(0.07)
-                                : Color.white.opacity(0.92)
-                        )
+                        .fill(palette.isDark ? palette.veil(0.07) : palette.bgTerminal.swiftUIColor.opacity(0.92))
                         .shadow(
                             color: palette.isDark ? Color.clear : Color.black.opacity(0.05),
                             radius: 1,
@@ -146,12 +138,7 @@ public struct ProviderIconView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .strokeBorder(
-                            palette.isDark
-                                ? Color.white.opacity(0.10)
-                                : Color.black.opacity(0.07),
-                            lineWidth: 0.5
-                        )
+                        .strokeBorder(palette.veil(dark: 0.10, light: 0.07), lineWidth: 0.5)
                 )
         }
     }
@@ -326,5 +313,13 @@ private struct ShellGlyphShape: Shape {
         path.move(to: CGPoint(x: w * 0.54, y: h * 0.72))
         path.addLine(to: CGPoint(x: w * 0.80, y: h * 0.72))
         return path
+    }
+}
+
+extension NekoxThemePalette {
+    /// A terminal colour, strong enough for an icon in the sidebar.
+    func ansi(_ index: Int) -> Color {
+        guard ansiPalette.indices.contains(index) else { return borderFocusSidebar.swiftUIColor }
+        return ansiPalette[index].ensuringContrast(against: bgSidebar, minRatio: 3, preferLight: isDark).swiftUIColor
     }
 }

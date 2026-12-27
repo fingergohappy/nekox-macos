@@ -21,6 +21,28 @@ private struct OverlayVisualEffectBackground: NSViewRepresentable {
     }
 }
 
+extension NekoxThemePalette {
+    /// The text on a solid fill in this colour: the end of the theme that can be read there.
+    func text(on fill: ThemeColorHex) -> ThemeColorHex {
+        bgTerminal.contrastRatio(against: fill) > textPrimary.contrastRatio(against: fill) ? bgTerminal : textPrimary
+    }
+
+    var textOnAccent: ThemeColorHex { text(on: borderFocusSidebar) }
+
+    /// A thin layer on whatever is below, lighter in a dark theme and darker in a light one.
+    func veil(_ opacity: Double) -> Color { textPrimary.swiftUIColor.opacity(opacity) }
+    func veil(dark: Double, light: Double) -> Color { veil(isDark ? dark : light) }
+}
+
+/// Measures that all overlays share.
+enum OverlayMetrics {
+    /// From the top of the stage to a card that hangs there.
+    static let top: CGFloat = 52
+    /// Kept free below it in a low window.
+    static let bottom: CGFloat = 16
+    static let rowRadius: CGFloat = 8
+}
+
 public struct OverlayBackdrop<Content: View>: View {
     public let palette: NekoxThemePalette
     public let alignment: Alignment
@@ -53,7 +75,7 @@ public struct OverlayBackdrop<Content: View>: View {
 
 public struct OverlayGlassCard<Content: View>: View {
     public let palette: NekoxThemePalette
-    public var cornerRadius: CGFloat = 14
+    public var cornerRadius: CGFloat = 16
     private let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -61,7 +83,7 @@ public struct OverlayGlassCard<Content: View>: View {
 
     public init(
         palette: NekoxThemePalette,
-        cornerRadius: CGFloat = 14,
+        cornerRadius: CGFloat = 16,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.palette = palette
@@ -78,7 +100,7 @@ public struct OverlayGlassCard<Content: View>: View {
                     palette.bgSidebar.swiftUIColor.opacity(palette.isDark ? 0.56 : 0.50)
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(palette.isDark ? 0.10 : 0.32),
+                            palette.isDark ? palette.veil(0.08) : palette.bgTerminal.swiftUIColor.opacity(0.32),
                             .clear,
                         ],
                         startPoint: .top,
@@ -91,8 +113,8 @@ public struct OverlayGlassCard<Content: View>: View {
                 shape.strokeBorder(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color.white.opacity(0.24), Color.white.opacity(0.08)]
-                            : [Color.white.opacity(0.85), Color.black.opacity(0.12)],
+                            ? [palette.veil(0.22), palette.veil(0.08)]
+                            : [palette.veil(0.08), palette.veil(0.16)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
@@ -139,11 +161,7 @@ public struct OverlayKeycap: View {
             .padding(.vertical, 1.5)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(
-                        palette.isDark
-                            ? Color.white.opacity(0.10)
-                            : Color.white.opacity(0.68)
-                    )
+                    .fill(palette.isDark ? palette.veil(0.10) : palette.bgTerminal.swiftUIColor.opacity(0.68))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -181,6 +199,251 @@ enum OverlayTimestamp {
         let fmt = DateFormatter()
         fmt.dateFormat = "MM-dd HH:mm"
         return fmt.string(from: date)
+    }
+}
+
+struct OverlayDivider: View {
+    let palette: NekoxThemePalette
+
+    var body: some View {
+        palette.borderSubtle.swiftUIColor.frame(height: 0.5)
+    }
+}
+
+/// A key and what it does.
+struct OverlayHint: View {
+    let key: String
+    let label: String
+    let palette: NekoxThemePalette
+
+    init(_ key: String, _ label: String, palette: NekoxThemePalette) {
+        self.key = key
+        self.label = label
+        self.palette = palette
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            OverlayKeycap(key, palette: palette)
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+}
+
+/// The keys at the bottom of an overlay, with Esc at the end. The last ones go when there is no room.
+struct OverlayFooter: View {
+    struct Hint {
+        let key: String
+        let label: String
+        var action: (() -> Void)?
+
+        init(_ key: String, _ label: String, action: (() -> Void)? = nil) {
+            self.key = key
+            self.label = label
+            self.action = action
+        }
+    }
+
+    let hints: [Hint]
+    let palette: NekoxThemePalette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            OverlayDivider(palette: palette)
+            HStack(spacing: 10) {
+                ViewThatFits(in: .horizontal) {
+                    ForEach((0 ... hints.count).reversed(), id: \.self) { count in
+                        HStack(spacing: 10) {
+                            ForEach(0 ..< count, id: \.self) { view(of: hints[$0]) }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                OverlayHint("Esc", L10n.s("关闭", "Close"), palette: palette)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+        }
+    }
+
+    @ViewBuilder private func view(of hint: Hint) -> some View {
+        if let action = hint.action {
+            Button(action: action) {
+                OverlayHint(hint.key, hint.label, palette: palette)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            OverlayHint(hint.key, hint.label, palette: palette)
+        }
+    }
+}
+
+/// In place of a list without rows.
+struct OverlayEmptyText: View {
+    let text: String
+    let palette: NekoxThemePalette
+
+    init(_ text: String, palette: NekoxThemePalette) {
+        self.text = text
+        self.palette = palette
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12.5))
+            .foregroundStyle(palette.textSecondary.swiftUIColor)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 32)
+    }
+}
+
+/// In front of the title of an overlay.
+struct OverlayIconTile: View {
+    let systemName: String
+    let palette: NekoxThemePalette
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13))
+            )
+    }
+}
+
+/// A few choices side by side.
+struct OverlayChoice: View {
+    let titles: [String]
+    var icons: [String]?
+    let selected: Int
+    var isFocused = false
+    let palette: NekoxThemePalette
+    let onSelect: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+                let isSelected = index == selected
+                Button { onSelect(index) } label: {
+                    HStack(spacing: 5) {
+                        if let icons {
+                            Image(systemName: icons[index])
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(title)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle((isSelected ? palette.textPrimary : palette.textSecondary).swiftUIColor)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 26)
+                    .overlayRow(isSelected: isSelected, palette: palette)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .overlayField(isFocused: isFocused, palette: palette)
+    }
+}
+
+/// A short fact beside a title, such as how many there are.
+struct OverlayBadge: View {
+    let text: String
+    let palette: NekoxThemePalette
+    var tint: ThemeColorHex?
+
+    init(_ text: String, palette: NekoxThemePalette, tint: ThemeColorHex? = nil) {
+        self.text = text
+        self.palette = palette
+        self.tint = tint
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .foregroundStyle((tint ?? palette.textSecondary).swiftUIColor)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.map { $0.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12) } ?? palette.veil(dark: 0.10, light: 0.06))
+            )
+    }
+}
+
+extension View {
+    /// The row of a list in an overlay.
+    func overlayRow(isSelected: Bool, palette: NekoxThemePalette) -> some View {
+        let shape = RoundedRectangle(cornerRadius: OverlayMetrics.rowRadius, style: .continuous)
+        return background(shape.fill(isSelected ? palette.bgSelected.swiftUIColor : .clear))
+            .overlay(shape.strokeBorder(isSelected ? palette.borderFocusSidebar.swiftUIColor.opacity(0.42) : .clear, lineWidth: 1))
+            .contentShape(shape)
+    }
+
+    /// The frame of a text field, or of a group of choices.
+    func overlayField(isFocused: Bool, palette: NekoxThemePalette) -> some View {
+        let shape = RoundedRectangle(cornerRadius: OverlayMetrics.rowRadius, style: .continuous)
+        return background(shape.fill(palette.bgTerminal.swiftUIColor.opacity(0.7)))
+            .overlay(shape.strokeBorder((isFocused ? palette.borderFocusSidebar : palette.borderSubtle).swiftUIColor.opacity(isFocused ? 0.6 : 1), lineWidth: 1))
+    }
+}
+
+/// A button with the key that does the same.
+struct OverlayButton: View {
+    let title: String
+    let key: String
+    var isPrimary = false
+    var isBusy = false
+    let palette: NekoxThemePalette
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let accent = palette.borderFocusSidebar
+        let text = isPrimary ? palette.textOnAccent : palette.textPrimary
+        let fill = isPrimary
+            ? (isHovered ? accent.blended(with: text, ratio: 0.12) : accent)
+            : (isHovered ? palette.bgSelected : palette.bgElevated)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                // The width stays when it gets busy.
+                Text(key)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .opacity(isBusy ? 0 : 0.7)
+                    .overlay { if isBusy { ProgressView().controlSize(.mini) } }
+            }
+            .foregroundStyle(text.swiftUIColor)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(shape.fill(fill.swiftUIColor))
+            .overlay(shape.strokeBorder((isPrimary ? accent : palette.borderSubtle).swiftUIColor, lineWidth: 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled || isBusy ? 1 : 0.45)
+        .accessibilityLabel(title)
+        .onHover { isHovered = $0 }
     }
 }
 

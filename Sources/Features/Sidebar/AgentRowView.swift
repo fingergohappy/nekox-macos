@@ -457,6 +457,29 @@ private struct WaitingPulseGlyphView: NSViewRepresentable {
     }
 }
 
+extension AgentState {
+    /// `.done` is what the user has not seen yet.
+    @MainActor var title: String {
+        switch self {
+        case .waiting: L10n.s("待处理", "Waiting")
+        case .running: L10n.s("工作中", "Working")
+        case .done: L10n.s("未读", "Unread")
+        case .idle: L10n.s("空闲", "Idle")
+        }
+    }
+}
+
+extension NekoxThemePalette {
+    func color(of state: AgentState) -> ThemeColorHex {
+        switch state {
+        case .waiting: stateDanger
+        case .running: stateRunning
+        case .done: stateDone
+        case .idle: textMuted
+        }
+    }
+}
+
 public struct AgentStatusGlyph: View {
     public let state: AgentState
     public let palette: NekoxThemePalette
@@ -673,15 +696,15 @@ public struct AgentRowView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(
                             palette.isDark
-                                ? Color.white.opacity(isSelected ? 0.14 : 0.08)
-                                : Color.white.opacity(isSelected ? 0.96 : 0.84)
+                                ? palette.veil(isSelected ? 0.14 : 0.08)
+                                : palette.bgTerminal.swiftUIColor.opacity(isSelected ? 0.96 : 0.84)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .strokeBorder(
                                     palette.isDark
-                                        ? Color.white.opacity(0.10)
-                                        : Color.black.opacity(0.06),
+                                        ? palette.veil(0.10)
+                                        : palette.veil(0.06),
                                     lineWidth: 0.5
                                 )
                         )
@@ -692,8 +715,7 @@ public struct AgentRowView: View {
                             y: 0.5
                         )
                 }
-                ProviderIconView(kind: iconKind, palette: palette)
-                    .frame(width: 14, height: 14)
+                ProviderIconView(kind: iconKind, palette: palette, compact: true)
             }
             .frame(width: 22, height: 22)
             .fixedSize()
@@ -732,7 +754,7 @@ public struct AgentRowView: View {
                     HStack(spacing: 2.5) {
                         Image(systemName: "bookmark.fill")
                             .font(.system(size: 7.5, weight: .bold))
-                        Text(L10n.s("持久", "PERSIST"))
+                        Text(L10n.s("持久", "Persistent"))
                             .font(.system(size: 8, weight: .semibold))
                     }
                     .foregroundStyle(palette.stateDone.swiftUIColor)
@@ -757,7 +779,7 @@ public struct AgentRowView: View {
                     let hidesWaiting = !isExpanded && summary.hasWaiting
                     let hint = hidesWaiting
                         ? L10n.s(
-                            "\(summary.totalCount) 个子 Agent，\(summary.waitingCount) 个待确认，点击展开 (z)",
+                            "\(summary.totalCount) 个子 Agent，\(summary.waitingCount) 个待处理，点击展开 (z)",
                             "\(summary.totalCount) child agents, \(summary.waitingCount) waiting, click to show (z)"
                         )
                         : L10n.s(
@@ -786,7 +808,7 @@ public struct AgentRowView: View {
                 if !hostTag.isEmpty, !projected.isHidden {
                     Text(hostTag)
                         .font(.system(size: 10))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
                         .lineLimit(1)
                         .fixedSize()
                 }
@@ -898,17 +920,17 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     private func fill(_ shape: RoundedRectangle) -> some View {
         if isHidden {
             if showsSelection {
-                shape.fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.065))
+                shape.fill(palette.veil(dark: 0.10, light: 0.065))
             } else if isHovered {
-                shape.fill(Color.primary.opacity(palette.isDark ? 0.06 : 0.04))
+                shape.fill(palette.veil(dark: 0.06, light: 0.04))
             }
         } else if isRaisedGlass {
             shape.fill(LinearGradient(
                 stops: palette.isDark
                     ? [
-                        .init(color: Color.white.opacity(0.16), location: 0.0),
-                        .init(color: Color.white.opacity(0.095), location: 0.52),
-                        .init(color: Color.white.opacity(0.06), location: 1.0),
+                        .init(color: palette.veil(0.16), location: 0.0),
+                        .init(color: palette.veil(0.095), location: 0.52),
+                        .init(color: palette.veil(0.06), location: 1.0),
                     ]
                     : [
                         .init(color: palette.textPrimary.swiftUIColor.opacity(0.055), location: 0.0),
@@ -919,9 +941,9 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 endPoint: .bottom
             ))
         } else if showsSelection {
-            shape.fill(Color.primary.opacity(palette.isDark ? 0.11 : 0.075))
+            shape.fill(palette.veil(dark: 0.11, light: 0.075))
         } else if isHovered {
-            shape.fill(Color.white.opacity(palette.isDark ? 0.08 : 0.42))
+            shape.fill(palette.veil(dark: 0.08, light: 0.035))
         }
     }
 
@@ -936,9 +958,9 @@ struct LiquidGlassSelectionModifier: ViewModifier {
             shape.strokeBorder(
                 LinearGradient(
                     colors: palette.isDark
-                        ? [Color.white.opacity(0.42), Color.white.opacity(0.14), Color.black.opacity(0.46)]
+                        ? [palette.veil(0.42), palette.veil(0.14), Color.black.opacity(0.46)]
                         : [
-                            Color.white.opacity(0.88),
+                            palette.bgTerminal.swiftUIColor.opacity(0.88),
                             palette.textPrimary.swiftUIColor.opacity(0.11),
                             palette.textPrimary.swiftUIColor.opacity(0.22),
                         ],
@@ -948,7 +970,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 lineWidth: 1.0
             )
         } else if showsSelection {
-            shape.strokeBorder(Color.primary.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 0.5)
+            shape.strokeBorder(palette.veil(dark: 0.14, light: 0.08), lineWidth: 0.5)
         }
     }
 }
@@ -961,8 +983,8 @@ public struct HiddenBadgeView: View {
     }
 
     public var body: some View {
-        Text("hidden")
-            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+        Text(L10n.s("隐藏", "Hidden"))
+            .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(palette.stateWaiting.swiftUIColor)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)

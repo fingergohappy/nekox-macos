@@ -471,6 +471,27 @@ public struct NekoxThemePalette: Sendable, Hashable, Identifiable {
         )
     }
 
+    /// `subtitle` in the language of the app.
+    @MainActor
+    public var localizedSubtitle: String {
+        let english: String = switch id {
+        case "crisp-light": "Default light · pure white, cool gray"
+        case "crisp-dark": "Default dark · graphite, blue and cyan"
+        case "tokyo-night": "Deep indigo night"
+        case "catppuccin-mocha": "Soft pastel dark"
+        case "catppuccin-latte": "Clear cool light"
+        case "nord": "Arctic blue gray"
+        case "one-dark-pro": "Classic VS Code dark"
+        case "rose-pine": "Muted plum and rose"
+        case "dracula": "Vivid pink and purple"
+        case "gruvbox-dark": "Retro warm brown"
+        case "github-light": "White, high contrast"
+        case "github-dark": "Deep navy gray"
+        default: isDark ? "Dark" : "Light"
+        }
+        return L10n.s(subtitle, english)
+    }
+
     public func toGhosttyTerminalConfiguration() -> TerminalConfiguration {
         TerminalConfiguration { builder in
             builder.withBackground(bgTerminal.ghosttyHex)
