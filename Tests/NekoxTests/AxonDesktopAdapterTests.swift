@@ -214,6 +214,32 @@ final class AxonDesktopAdapterTests: XCTestCase {
         XCTAssertNotNil(try result(10 * 1024 * 1024)?["error"])
     }
 
+    /// The number of a file that is closed can go to another one, which a thread that still reads would then read from.
+    func testAClosedSocketKeepsItsNumberUntilNobodyUsesIt() throws {
+        var pair: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        defer { Darwin.close(pair[1]) }
+        var socket: AxonRawFD? = AxonRawFD(fd: pair[0])
+        let ended = expectation(description: "the reader comes back")
+        Thread.detachNewThread { [socket] in
+            do {
+                _ = try socket?.readExact(1)
+                XCTFail("Expected the end")
+            } catch {}
+            ended.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        socket?.close()
+        XCTAssertNotEqual(fcntl(pair[0], F_GETFD), -1)
+        XCTAssertEqual(socket?.currentFD(), -1)
+        var byte: UInt8 = 0
+        XCTAssertEqual(recv(pair[1], &byte, 1, 0), 0, "the other side sees the end at once")
+        wait(for: [ended], timeout: 2)
+        socket = nil
+        for _ in 0 ..< 100 where fcntl(pair[0], F_GETFD) != -1 { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertEqual(fcntl(pair[0], F_GETFD), -1)
+    }
+
     /// With a real socket, against a small daemon that speaks the protocol.
     func testOverAUnixSocket() async throws {
         let server = """
@@ -239,7 +265,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
             return a & 15, (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big")
         def send(c, op, data):
             n = len(data)
-            c.sendall(bytes([op]) + (bytes([n]) if n < 126 else b"\\x7e" + struct.pack(">H", n)) + data)
+            c.sendall(bytes([op]) + (bytes([n]) if n < 126 else b"\\x7e" + struct.pack(">H", n) if n < 65536 else b"\\x7f" + struct.pack(">Q", n)) + data)
         c, _ = srv.accept(); assert head(c).startswith("GET /v1/health ")
         body = json.dumps({"ok": True, "adapterCapabilities": ["desktop"]}).encode()
         c.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n" % len(body) + body); c.close()
@@ -255,6 +281,13 @@ final class AxonDesktopAdapterTests: XCTestCase {
         send(c, 0x01, call[:50]); send(c, 0x80, call[50:])
         op, data = read(c); result = json.loads(data)["result"]
         print(result["id"], len(base64.b64decode(result["value"]["data"])), flush=True)
+        send(c, 0x81, call.replace(b"big", b"second") + b" " * (6 << 20))
+        op, data = read(c); print(json.loads(data)["result"]["id"], flush=True)
+        try:
+            for i in range(4): send(c, 0x01 if i == 0 else 0x00, b" " * (4 << 20))
+            left = c.recv(1)
+        except OSError: left = b""
+        print("closed" if left == b"" else "open", flush=True)
         c.close()
         """
         let folder = URL(fileURLWithPath: "/tmp/nx-desk-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -277,6 +310,6 @@ final class AxonDesktopAdapterTests: XCTestCase {
         adapter.stop()
         XCTAssertFalse(daemon.isRunning)
         XCTAssertEqual(daemon.terminationStatus, 0)
-        XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "big 3000000\n")
+        XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "big 3000000\nsecond\nclosed\n")
     }
 }

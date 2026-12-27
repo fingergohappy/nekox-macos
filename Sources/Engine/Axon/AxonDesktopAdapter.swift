@@ -239,7 +239,8 @@ private final class AxonDesktopSocketConnection: AxonDesktopConnection {
             do {
                 var message = Data()
                 while true {
-                    let frame = try socket.readWSFrame()
+                    // The parts of a message count together.
+                    let frame = try socket.readWSFrame(maxPayload: AxonDesktopMessage.maxBytes - message.count)
                     switch frame.opcode {
                     case 0x0, 0x1:
                         message += frame.payload
