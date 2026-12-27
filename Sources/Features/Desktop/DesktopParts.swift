@@ -40,7 +40,7 @@ protocol DesktopOwnWindows {
     /// Also when a menu would act on it.
     var isTerminalFocused: Bool { get }
     func isTerminal(at point: CGPoint) -> Bool
-    /// What desktop control itself shows. Not for the eyes of an agent.
+    /// What desktop control itself shows, and windows with secrets. Not for the eyes of an agent.
     var leftOutOfScreenshots: [CGWindowID] { get }
 }
 

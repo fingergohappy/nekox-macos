@@ -831,19 +831,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Lets agents operate this Mac, if the user has turned that on.
     func startDesktopControl() {
-        let center = desktopCenter ?? DesktopCenter(theme: themeRegistry) { [weak self] in self?.windowsForTheUserAlone ?? [] }
+        let center = desktopCenter ?? DesktopCenter(
+            theme: themeRegistry, protected: { [weak self] in self?.windowsForTheUserAlone ?? [] }, secret: { [weak self] in self?.windowsWithSecrets ?? [] }
+        )
         desktopCenter = center
         center.apply(appState.config)
     }
 
     /// Whoever can operate these decides what Nekox runs, so no agent may.
     var windowsForTheUserAlone: [NSWindow] {
-        var windows = [settingsWindowController?.window]
-        switch activeOverlay {
-        case .agentLauncher, .templateStart, .templateForm: windows.append(window)
-        default: break
+        let runs = switch activeOverlay {
+        case .agentLauncher, .templateStart, .templateForm, .sessionHistory: true
+        default: false
         }
-        if case let .file(_, path)? = loadedDocuments?.model.selected?.location, path.hasSuffix("/nekox/config.toml") {
+        return windowsWithSecrets + (runs ? [window].compactMap { $0 } : [])
+    }
+
+    /// The settings and `config.toml` have tokens and the code for a phone.
+    var windowsWithSecrets: [NSWindow] {
+        var windows = [settingsWindowController?.window]
+        if case let .file(_, path)? = loadedDocuments?.model.selected?.location, DesktopNekoxWindows.isConfig(path) {
             windows.append(loadedDocuments?.window)
         }
         return windows.compactMap { $0 }

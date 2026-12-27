@@ -452,6 +452,8 @@ final class DesktopControl {
                 value = .image(try await parts.screen.capture(shot, without: parts.windows.leftOutOfScreenshots))
             case let .tree(window, depth):
                 guard let owner else { throw DesktopError(.notFound, "The app is gone.") }
+                // In Nekox the window that has the focus can be another one, which is not for agents.
+                let window = owner == parts.windows.pid ? target.windowID : window
                 value = .tree(try await parts.elements.tree(of: owner, window: window, depth: depth))
             default: value = .status(status)
             }
@@ -464,6 +466,7 @@ final class DesktopControl {
         let system = parts.system
         var target = DesktopTarget()
         let owner: pid_t
+        let isTree = if case .tree = action { true } else { false }
         switch action {
         case let .tree(window?, _), let .screenshot(.window(window)):
             guard let pid = system.owner(of: window) else { throw DesktopError(.notFound, "There is no such window.") }
@@ -471,7 +474,7 @@ final class DesktopControl {
         case .tree, .screenshot(.frontWindow):
             guard let front = system.frontApp?.pid else { throw DesktopError(.notFound, "No app is in front.") }
             (owner, target.windowID) = (front, system.frontWindow(of: front))
-            if target.windowID == nil, case .screenshot = action { throw DesktopError(.notFound, "The app in front has no window.") }
+            if target.windowID == nil, front == parts.windows.pid || !isTree { throw DesktopError(.notFound, "The app in front has no window.") }
         default: return (target, nil)
         }
         target.apps = apps([owner])

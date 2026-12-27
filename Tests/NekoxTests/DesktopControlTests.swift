@@ -337,6 +337,39 @@ final class DesktopControlTests: XCTestCase {
         }
         controller.openAgentLauncher(host: HostConfig(id: "h1", label: "h1"), isAxon: false)
         XCTAssertTrue(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+        controller.dismissOverlay()
+        XCTAssertFalse(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+        controller.openSessionHistory()
+        XCTAssertTrue(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+        XCTAssertEqual(controller.windowsWithSecrets.count, 1, "the main window may be seen")
+        XCTAssertFalse(controller.windowsWithSecrets.contains { $0 === controller.window })
+    }
+
+    func testTheConfigIsKnownByItsRealPath() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nekox-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let real = folder.appendingPathComponent("mine.toml"), link = folder.appendingPathComponent("config.toml")
+        try Data().write(to: real)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        for path in [link.path, real.path, real.path.replacingOccurrences(of: "mine.toml", with: "MINE.toml")] {
+            XCTAssertTrue(DesktopNekoxWindows.isConfig(path, link), path)
+        }
+        XCTAssertFalse(DesktopNekoxWindows.isConfig("/other/nekox/config.toml", link))
+        XCTAssertTrue(DesktopNekoxWindows.isConfig("~/.config/nekox/config.toml", URL(fileURLWithPath: NSHomeDirectory() + "/.config/nekox/config.toml")))
+    }
+
+    func testWindowsWithSecretsAreNotRead() async {
+        let control = makeControl()
+        mac.frontApp = DesktopApp(pid: 1, bundleID: "com.nekox.app", name: "Nekox")
+        mac.owners[99] = 1
+        for action in [.screenshot(.window(99)), .tree(windowID: 99, depth: nil)] as [DesktopAction] {
+            let result = await code(start(control, action))
+            XCTAssertEqual(result, .denied)
+        }
+        // Without a window of its own in front, a tree would be that of all of them.
+        let all = await code(start(control, .tree(windowID: nil, depth: nil)))
+        XCTAssertEqual(all, .notFound)
     }
 
     func testANumberInTheTitleThatChangesStopsTheAction() async {

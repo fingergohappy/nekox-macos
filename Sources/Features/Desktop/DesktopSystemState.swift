@@ -75,8 +75,8 @@ struct DesktopMac: DesktopSystem {
 final class DesktopNekoxWindows: DesktopOwnWindows {
     /// Where the user allows and stops, and where Nekox is told what to run.
     var protectedWindows: () -> [NSWindow] = { [] }
-    var panels: () -> [NSWindow] = { [] }
-    var ownFile = ConfigStore.defaultConfigPath()
+    /// What no agent sees.
+    var hiddenWindows: () -> [NSWindow] = { [] }
 
     let pid = ProcessInfo.processInfo.processIdentifier
 
@@ -98,9 +98,12 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
         NSApp.keyWindow == nil ? protectedWindows().contains { $0.isVisible && $0.canBecomeKey } : isProtectedKey
     }
 
-    func isOwnFile(_ file: URL) -> Bool {
-        func path(_ file: URL) -> String { file.resolvingSymlinksInPath().path.lowercased() }
-        return path(file) == path(ownFile)
+    func isOwnFile(_ file: URL) -> Bool { Self.isConfig(file.path) }
+
+    /// By the path that is really used, and without a difference that the disk does not make.
+    static func isConfig(_ path: String, _ config: URL = ConfigStore.defaultConfigPath()) -> Bool {
+        func resolved(_ file: URL) -> String { file.resolvingSymlinksInPath().path.lowercased() }
+        return resolved(URL(fileURLWithPath: (path as NSString).expandingTildeInPath)) == resolved(config)
     }
 
     func isTerminal(at point: CGPoint) -> Bool {
@@ -120,5 +123,5 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
         return false
     }
 
-    var leftOutOfScreenshots: [CGWindowID] { panels().compactMap { CGWindowID(exactly: $0.windowNumber) }.filter { $0 != 0 } }
+    var leftOutOfScreenshots: [CGWindowID] { hiddenWindows().compactMap { CGWindowID(exactly: $0.windowNumber) }.filter { $0 != 0 } }
 }

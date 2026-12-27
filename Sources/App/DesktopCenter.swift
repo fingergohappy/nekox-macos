@@ -10,8 +10,8 @@ final class DesktopCenter {
     private let stopKey: GlobalHotKey
     private var socket: AxonDesktopSocket?
 
-    /// `protected` has the windows where the user tells Nekox what to run.
-    init(theme: ThemeRegistry, protected: @escaping () -> [NSWindow]) {
+    /// `protected` has the windows where the user tells Nekox what to run, and `secret` those that no agent may see either.
+    init(theme: ThemeRegistry, protected: @escaping () -> [NSWindow], secret: @escaping () -> [NSWindow]) {
         let windows = DesktopNekoxWindows()
         let control = DesktopControl(parts: .init(
             system: DesktopMac(), windows: windows, elements: DesktopAccessibility(), screen: DesktopScreenshots(),
@@ -21,7 +21,7 @@ final class DesktopCenter {
         let stopKey = GlobalHotKey { [weak control] in control?.stop() }
         panels.hasStopShortcut = { [weak stopKey] in stopKey?.isRegistered == true }
         windows.protectedWindows = { [weak panels] in [panels?.question, panels?.note].compactMap { $0 } + protected() }
-        windows.panels = { [weak panels] in panels.map { [$0.question, $0.note, $0.outline] } ?? [] }
+        windows.hiddenWindows = { [weak panels] in [panels?.question, panels?.note, panels?.outline].compactMap { $0 } + secret() }
         adapter = AxonDesktopAdapter { [weak control] action, caller, limit throws(DesktopError) in
             guard let control else { throw .cancelled }
             return try await control.perform(action, for: caller, within: limit)
