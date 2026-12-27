@@ -20,7 +20,10 @@ struct DocumentHeader: View {
                         }
                     }
                 }
-                .onChange(of: model.selectedID) { proxy.scrollTo(model.selectedID) }
+                .onChange(of: model.selectedID) { _, id in
+                    // Not as an optional, which matches the ID of no tab.
+                    if let id { proxy.scrollTo(id) }
+                }
             }
             HStack(spacing: 0) {
                 if let tab = model.selected, case .file = tab.location, tab.hasContent {

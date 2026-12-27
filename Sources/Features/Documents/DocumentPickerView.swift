@@ -161,7 +161,10 @@ struct DocumentPickerView: View {
             }
             .frame(maxHeight: 380)
             .fixedSize(horizontal: false, vertical: model.results.count < 8)
-            .onChange(of: model.selectedIndex) { proxy.scrollTo(model.selected?.id) }
+            .onChange(of: model.selectedIndex) {
+                // Not as an optional, which matches the ID of no row.
+                if let id = model.selected?.id { proxy.scrollTo(id) }
+            }
         }
     }
 
