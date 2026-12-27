@@ -425,4 +425,16 @@ extension DocumentWindowController {
         let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
         return answers.indices.contains(index) ? answers[index] : .cancel
     }
+
+    // MARK: Neovim
+
+    func startNvim(for tab: DocumentTab) {
+        guard case .file = tab.location, let openInNvim else { return notify(.noEditor, in: tab) }
+        if tab.isDirty { return refuse(in: tab) }
+        Task {
+            do { try await openInNvim(tab.location) } catch {
+                notify(error as? DocumentError ?? .other(error.localizedDescription), in: tab)
+            }
+        }
+    }
 }

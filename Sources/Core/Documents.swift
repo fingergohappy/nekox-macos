@@ -81,6 +81,7 @@ public enum DocumentError: Error, Equatable {
     case readOnly
     case notUTF8
     case diskFull
+    case noEditor
     case other(String)
 
     @MainActor public var message: String {
@@ -95,6 +96,7 @@ public enum DocumentError: Error, Equatable {
         case .readOnly: L10n.s("文件是只读的", "The file is read-only")
         case .notUTF8: L10n.s("文件不是 UTF-8", "The file is not UTF-8")
         case .diskFull: L10n.s("磁盘已满", "The disk is full")
+        case .noEditor: L10n.s("这台主机没有 nvim", "No nvim on this host")
         case let .other(text): text
         }
     }

@@ -139,6 +139,7 @@ final class DocumentsTests: XCTestCase {
         XCTAssertEqual(error(409, #"{"error":{"code":"conflict","message":"x","details":{"version":""}}}"#), .notFound)
         XCTAssertEqual(error(403, #"{"error":{"code":"document_not_writable","message":"x"}}"#), .readOnly)
         XCTAssertEqual(error(507, #"{"error":{"code":"disk_full","message":"x"}}"#), .diskFull)
+        XCTAssertEqual(error(404, #"{"error":{"code":"editor_not_found","message":"x"}}"#), .noEditor)
         XCTAssertEqual(error(500, #"{"error":{"code":"internal","message":"broken"}}"#), .other("broken"))
     }
 
@@ -210,6 +211,7 @@ final class DocumentsTests: XCTestCase {
         var keys = DocumentKeys()
         XCTAssertEqual(read(&keys, kVK_ANSI_E), .command(.edit))
         XCTAssertEqual(read(&keys, kVK_ANSI_I), .command(.edit))
+        XCTAssertEqual(read(&keys, kVK_ANSI_E, [.shift]), .command(.nvim))
         func edit(_ code: Int, _ mods: NSEvent.ModifierFlags = []) -> DocumentKeys.Outcome {
             keys.read(KeyEventSnapshot(keyCode: UInt16(code), modifierFlags: mods), isTyping: false, isEditing: true, time: 0)
         }
@@ -218,6 +220,7 @@ final class DocumentsTests: XCTestCase {
         }
         for code in [kVK_ANSI_D, kVK_ANSI_F, kVK_ANSI_R, kVK_ANSI_E] { XCTAssertEqual(edit(code, [.control]), .ignored) }
         XCTAssertEqual(edit(kVK_ANSI_S, [.command]), .command(.save))
+        XCTAssertEqual(edit(kVK_ANSI_E, [.command]), .command(.nvim))
         XCTAssertEqual(edit(kVK_ANSI_F, [.command]), .command(.find))
         XCTAssertEqual(edit(kVK_ANSI_W, [.command]), .command(.closeTab))
         XCTAssertEqual(edit(kVK_ANSI_Z, [.command]), .ignored)

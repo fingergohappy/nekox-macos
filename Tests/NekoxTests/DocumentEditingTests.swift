@@ -431,6 +431,41 @@ final class DocumentEditingTests: XCTestCase {
         }
     }
 
+    func testNeovim() async throws {
+        let tab = try await edit("one\n")
+        var opened: [DocumentLocation] = []
+        var problem: DocumentError?
+        controller.openInNvim = {
+            if let problem { throw problem }
+            opened.append($0)
+        }
+        controller.perform(.nvim)
+        try await wait { opened == [tab.location] }
+        try await write("x", in: tab)
+        controller.perform(.nvim)
+        try await wait { try await panel.contains(L10n.s("加 ! 强制执行", "add ! to override")) }
+        XCTAssertEqual(opened.count, 1)
+        await controller.leave(tab)
+        problem = .noEditor
+        controller.perform(.nvim)
+        try await wait { controller.model.notice == DocumentError.noEditor.message }
+    }
+
+    func testAWindowWithNeovimEnds() {
+        func snapshot(_ online: Bool, _ keys: [String]) -> HostSnapshot {
+            let items = keys.map { AgentItem(key: $0, pane: PaneInfo(hostID: "h", paneID: String($0.dropFirst(2))), provider: .shell, state: .idle, displayName: $0) }
+            return HostSnapshot(host: HostConfig(id: "h", label: "h", ssh: "h"), online: online, items: items)
+        }
+        var windows = NvimWindows()
+        let tab = UUID()
+        windows.add("h:p-1", on: "h", before: tab)
+        XCTAssertEqual(windows.takeEnded(in: [snapshot(true, ["h:p-0", "h:p-1"])]), [])
+        XCTAssertEqual(windows.takeEnded(in: [snapshot(false, [])]), [], "only away")
+        XCTAssertEqual(windows.takeEnded(in: []), [])
+        XCTAssertEqual(windows.takeEnded(in: [snapshot(true, ["h:p-0"])]), [.init(paneKey: "h:p-1", before: tab)])
+        XCTAssertEqual(windows.takeEnded(in: [snapshot(true, ["h:p-0"])]), [])
+    }
+
     func testLeavingDuringASaveShowsWhatWasSaved() async throws {
         let tab = try await edit("one\n")
         try await write("x", in: tab)

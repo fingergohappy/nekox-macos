@@ -142,9 +142,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var documents: DocumentWindowController {
         if let loadedDocuments { return loadedDocuments }
         let controller = DocumentWindowController(theme: themeRegistry) { [appState] in appState.documentSource }
+        controller.openInNvim = { [weak self] in try await self?.openInNvim($0) }
         loadedDocuments = controller
         return controller
     }
+
+    private var nvimWindows = NvimWindows()
 
     private var loadedQuickTerminal: QuickTerminalController?
     var quickTerminal: QuickTerminalController {
@@ -429,6 +432,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         appState.onSnapshotsUpdated = { [weak self] snapshots in
             guard let self else { return }
+            // Not if the user has gone elsewhere since.
+            let inView = self.window?.isKeyWindow == true ? self.tabPool.focusedItemKey : nil
+            let endedNvim = self.nvimWindows.takeEnded(in: snapshots).first { $0.paneKey == inView }
             let closedDeadTabs = self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
             let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
             self.sidebarNav.sync(with: self.appState.projection)
@@ -460,6 +466,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
             self.refreshAllChrome()
+            if let endedNvim { self.goBack(from: endedNvim) }
             if let pendingKey = self.pendingNotificationItemKey,
                self.appState.projection.allItems.contains(where: { $0.key == pendingKey })
             {
@@ -1223,6 +1230,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     var hasUnsavedDocuments: Bool { loadedDocuments?.hasUnsavedChanges == true }
     func settleDocuments() async -> Bool { await loadedDocuments?.settleAll() ?? true }
+
+    private func openInNvim(_ location: DocumentLocation) async throws {
+        guard case let .file(hostID, _) = location, let client = appState.axonClient else { throw DocumentError.offline }
+        let before = tabPool.activeTab?.id
+        let nearby = [documentPane].compactMap(\.self) + appState.projection.allItems.filter(\.isAxonBacked)
+        let sessionID = nearby.first { $0.pane.hostID == hostID && !$0.pane.sessionID.isEmpty }?.pane.sessionID
+        let started = try await client.openInNvim(location, sessionID: sessionID)
+        await appState.syncAxonProjectionFromClient()
+        nvimWindows.add(started.paneKey, on: hostID, before: before)
+        bringToFront()
+        showCreatedItem(key: started.paneKey)
+        focusTerminal()
+    }
+
+    /// The user closed Neovim, and is back at the document and at the pane from before.
+    private func goBack(from nvim: NvimWindows.Ended) {
+        if let before = nvim.before, tabPool.tabs.contains(where: { $0.id == before }) {
+            stageViewController.activateTab(id: before, focusTerminal: false)
+            syncSidebarSelectionToActiveTab()
+            focusTerminal()
+        }
+        guard let window = loadedDocuments?.window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
 
     /// Whether this is the document window. Then its tab was closed.
     func closeDocumentTab(in window: NSWindow) -> Bool {

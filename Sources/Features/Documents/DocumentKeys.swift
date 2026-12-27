@@ -16,6 +16,8 @@ enum DocumentCommand: Equatable {
     case zoom(Int)
     case edit
     case save
+    /// The document in the user's own Neovim.
+    case nvim
 }
 
 /// The keys of the document window. Physical ones, as in the sidebar, so that they work with a Chinese input method.
@@ -83,6 +85,7 @@ struct DocumentKeys {
         case (kVK_ANSI_R, []): .refresh
         case (kVK_ANSI_Q, []): .closeTab
         case (kVK_ANSI_E, []), (kVK_ANSI_I, []): .edit
+        case (kVK_ANSI_E, [.shift]): .nvim
         default: nil
         }
     }
@@ -95,6 +98,7 @@ struct DocumentKeys {
         case (kVK_ANSI_W, [.command]): return .closeTab
         case (kVK_ANSI_R, [.command]): return .refresh
         case (kVK_ANSI_S, [.command]): return .save
+        case (kVK_ANSI_E, [.command]): return .nvim
         case (kVK_ANSI_LeftBracket, [.command, .shift]): return .cycleTab(-1)
         case (kVK_ANSI_RightBracket, [.command, .shift]): return .cycleTab(1)
         case (kVK_ANSI_Equal, [.command]), (kVK_ANSI_Equal, [.command, .shift]), (kVK_ANSI_KeypadPlus, [.command]): return .zoom(1)

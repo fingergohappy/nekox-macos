@@ -362,6 +362,31 @@ public actor AxonControlClient {
         }
     }
 
+    /// Opens the document in the user's Neovim, in a new window on its host.
+    public func openInNvim(_ location: DocumentLocation, sessionID: String?) async throws -> AxonSpawnedPaneResponse {
+        struct Body: Encodable { let sessionId: String? }
+        struct Name: Decodable { let windowName: String? }
+        guard case let .file(hostID, path) = location else { throw DocumentError.notFound }
+        do {
+            let data = try await sendJSON(method: "POST", pathAndQuery: Self.documentPath(hostID, path, "/nvim"), body: Body(sessionId: sessionID))
+            let spawned = try JSONDecoder().decode(AxonSpawnedPaneResponse.self, from: data)
+            let session = spawned.sessionId ?? sessionID
+            let isKnown = projector.sessionsByKey.values.contains { $0.hostId == hostID && $0.sessionId == session }
+            projector.insertSpawnedWindowLocal(
+                hostID: hostID,
+                sessionID: session,
+                sessionName: isKnown ? nil : "docs",
+                windowName: (try? JSONDecoder().decode(Name.self, from: data))?.windowName ?? location.name,
+                cwd: (path as NSString).deletingLastPathComponent,
+                spawned: spawned
+            )
+            emitProjection()
+            return spawned
+        } catch {
+            throw Self.documentError(error)
+        }
+    }
+
     public func documents(hostID: String, directory: String) async throws -> [ListedDocument] {
         struct Reply: Decodable {
             struct Entry: Decodable { let path, modifiedAt: String }
@@ -396,6 +421,7 @@ public actor AxonControlClient {
             return reply?.details?.version.flatMap { $0.isEmpty ? nil : DocumentError.conflict($0) } ?? DocumentError.notFound
         case (_, "document_not_writable"): return DocumentError.readOnly
         case (_, "disk_full"): return DocumentError.diskFull
+        case (_, "editor_not_found"): return DocumentError.noEditor
         case (_, "document_not_found"), (_, "media_not_found"): return DocumentError.notFound
         case (_, "payload_too_large"): return DocumentError.tooLarge
         case (_, "machine_offline"): return DocumentError.offline

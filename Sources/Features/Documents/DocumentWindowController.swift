@@ -111,6 +111,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     private var lastCrash: (tab: String?, time: Date)?
     var takesKeyboard = true
     var openWebAddress: (String) -> Void = { NekoxURLOpener.openIfSupported($0) }
+    /// Opens a window with Neovim for the document.
+    var openInNvim: ((DocumentLocation) async throws -> Void)?
     /// Asks the user, with a sheet on the window.
     lazy var ask: (DocumentQuestion) async -> DocumentAnswer = { [weak self] in await self?.askWithSheet($0) ?? .cancel }
     let drafts: DocumentDrafts
@@ -462,6 +464,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             if let tab = model.selected { Task { await edit(tab) } }
         case .save:
             if let tab = model.selected, tab.isEditing { Task { await save(tab) } }
+        case .nvim:
+            if let tab = model.selected { startNvim(for: tab) }
         case let .zoom(step):
             zoom = step == 0 ? 1 : min(max(zoom + Double(step) * 0.1, 0.5), 3)
             page?.webView.pageZoom = zoom

@@ -28,6 +28,7 @@ struct DocumentHeader: View {
                         button("rectangle.split.2x1", L10n.s("并排预览", "Preview Beside"), isOn: model.isSplit) { actions?.toggleSplit() }
                     }
                     button("pencil", tab.isEditing ? L10n.s("完成编辑", "Stop Editing") : L10n.s("编辑", "Edit"), isOn: tab.isEditing) { actions?.toggleEditing() }
+                    button("terminal", "Neovim", isOn: false) { actions?.perform(.nvim) }
                 }
                 button(model.isFloating ? "pin.fill" : "pin", L10n.s("窗口置顶", "Keep on Top"), isOn: model.isFloating) { actions?.toggleFloating() }
             }
