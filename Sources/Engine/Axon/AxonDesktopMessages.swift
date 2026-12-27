@@ -34,6 +34,8 @@ enum AxonDesktopMessage {
             var action: String
             var caller: Caller
             var timeoutMs: Int?
+
+            var limit: Duration? { timeoutMs.map { .milliseconds($0) } }
         }
 
         struct Cancel: Decodable {
@@ -113,7 +115,6 @@ enum AxonDesktopMessage {
         case "scroll": return .scroll(try point(), dx: given.dx ?? 0, dy: given.dy ?? 0)
         case "type":
             let text = try need(given.text, "text")
-            guard text.count <= DesktopTyping.maxLength else { throw DesktopError(.invalid, "The text is too long.") }
             guard !DesktopTyping.hasControlCharacters(text) else {
                 throw DesktopError(.invalid, "The text has control characters. Use the action key for keys.")
             }

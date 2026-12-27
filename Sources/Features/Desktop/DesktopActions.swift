@@ -27,6 +27,17 @@ enum DesktopAction: Equatable, Sendable {
         }
     }
 
+    /// What the caller has written.
+    var texts: [String] {
+        switch self {
+        case let .press(_, action): [action ?? ""]
+        case let .set(_, text), let .type(text), let .script(text), let .open(.app(text)): [text]
+        case let .open(.url(url)): [url.absoluteString]
+        case let .shortcut(name, input): [name, input ?? ""]
+        case .status, .windows, .screenshot, .tree, .click, .scroll, .key: []
+        }
+    }
+
     var permission: DesktopPermission? {
         switch self {
         // Without it there are no titles, and nobody would notice.
@@ -104,6 +115,25 @@ struct DesktopKey: Hashable, Sendable {
         [kVK_Return, kVK_ANSI_KeypadEnter, kVK_Space].contains(Int(code))
     }
 
+    var isReturn: Bool { [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(code)) }
+    var isDeleting: Bool { [kVK_Delete, kVK_ForwardDelete].contains(Int(code)) }
+
+    /// Goes somewhere and changes nothing.
+    var isMoving: Bool {
+        [
+            kVK_Tab, kVK_Escape, kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
+        ].contains(Int(code))
+    }
+
+    /// In many apps it deletes, empties the trash, sends, closes without saving or logs out.
+    var isRisky: Bool {
+        if isDeleting { return command }
+        if isReturn { return command || control }
+        guard command, !control else { return false }
+        // Cmd-D is Don't Save in a dialog, and with Shift it sends a mail.
+        return Int(code) == kVK_ANSI_D || Int(code) == kVK_ANSI_Q && shift
+    }
+
     func matches(_ shortcut: KeyShortcut) -> Bool {
         code == shortcut.keyCode && command == shortcut.command && option == shortcut.option
             && control == shortcut.control && shift == shortcut.shift
@@ -117,6 +147,7 @@ enum DesktopTyping: Equatable {
 
     /// More than that in one event is lost.
     static let limit = 20
+    /// More than anybody reads before allowing it.
     static let maxLength = 20000
 
     static func pieces(of text: String) -> [DesktopTyping] {

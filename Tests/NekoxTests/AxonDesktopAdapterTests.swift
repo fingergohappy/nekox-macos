@@ -50,13 +50,15 @@ final class AxonDesktopAdapterTests: XCTestCase {
     }
 
     private var performed: [(action: DesktopAction, caller: DesktopCaller)] = []
+    private var limits: [Duration?] = []
     private var cancelled = 0
     private let delays = AxonDesktopAdapter.Delays(first: .milliseconds(5), longest: .milliseconds(20))
 
     /// Scripts take for ever, everything else is done at once.
     private func makeAdapter() -> AxonDesktopAdapter {
-        AxonDesktopAdapter(delays: delays) { [unowned self] action, caller throws(DesktopError) in
+        AxonDesktopAdapter(delays: delays) { [unowned self] action, caller, limit throws(DesktopError) in
             performed.append((action, caller))
+            limits.append(limit)
             if case .script = action {
                 do { try await Task.sleep(for: .seconds(60)) } catch {
                     cancelled += 1
@@ -109,6 +111,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
         XCTAssertEqual(results["b"]?["error"] as? [String: String], ["code": "denied", "message": "no"])
         XCTAssertEqual((results["c"]?["error"] as? [String: String])?["code"], "invalid")
         XCTAssertEqual((results["d"]?["error"] as? [String: String])?["code"], "invalid")
+        XCTAssertEqual(limits, [.seconds(60), .seconds(60)])
         XCTAssertEqual(performed.first?.caller, DesktopCaller(id: "ffl:p-1", name: "docs", machine: "ffl", provider: "claude"))
     }
 
@@ -302,7 +305,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
         defer { if daemon.isRunning { daemon.terminate() } }
         for _ in 0 ..< 200 where !FileManager.default.fileExists(atPath: path) { try await Task.sleep(for: .milliseconds(20)) }
 
-        let adapter = AxonDesktopAdapter { _, _ throws(DesktopError) in
+        let adapter = AxonDesktopAdapter { _, _, _ throws(DesktopError) in
             .image(DesktopImage(data: Data(count: 3_000_000), width: 1, height: 1, scale: 1))
         }
         adapter.start(AxonDesktopSocket(path: path))

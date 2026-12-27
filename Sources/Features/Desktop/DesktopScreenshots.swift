@@ -21,7 +21,9 @@ struct DesktopScreenshots: DesktopScreen {
             guard let id = info[kCGWindowNumber] as? CGWindowID, let pid = info[kCGWindowOwnerPID] as? pid_t,
                   let layer = info[kCGWindowLayer] as? Int, (0 ..< Int(CGWindowLevelForKey(.dockWindow))).contains(layer),
                   (info[kCGWindowAlpha] as? Double ?? 1) > 0,
-                  let bounds = info[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds)
+                  let bounds = info[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+                  // Some apps keep a window of one point in front.
+                  frame.width >= 2, frame.height >= 2
             else { return nil }
             let isFront = !hasFront && pid == front
             if isFront { hasFront = true }
@@ -32,17 +34,11 @@ struct DesktopScreenshots: DesktopScreen {
         }
     }
 
-    func capture(_ shot: DesktopShot, front: pid_t?, without hidden: [CGWindowID]) async throws -> DesktopImage {
-        let window: CGWindowID? = switch shot {
-        case .display: nil
-        case let .window(id): id
-        case .frontWindow: try await windows(front: front).first(where: \.isFront)?.windowId
-        }
-        if shot == .frontWindow, window == nil { throw DesktopError(.notFound, "The app in front has no window.") }
+    func capture(_ shot: DesktopShot, without hidden: [CGWindowID]) async throws -> DesktopImage {
         return try await withinDesktopTime(.seconds(15), "macOS took too long to take the screenshot.") {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let filter: SCContentFilter
-            if let window {
+            if case let .window(window) = shot {
                 guard let found = content.windows.first(where: { $0.windowID == window }) else {
                     throw DesktopError(.notFound, "There is no such window.")
                 }
@@ -51,7 +47,9 @@ struct DesktopScreenshots: DesktopScreen {
                 guard case let .display(number) = shot, number > 0, let id = Self.displays().dropFirst(number - 1).first,
                       let found = content.displays.first(where: { $0.displayID == id })
                 else { throw DesktopError(.notFound, "There is no such display.") }
-                filter = SCContentFilter(display: found, excludingWindows: content.windows.filter { hidden.contains($0.windowID) })
+                filter = SCContentFilter(display: found, excludingWindows: content.windows.filter {
+                    hidden.contains($0.windowID) || DesktopRules.isPrivate($0.owningApplication?.bundleIdentifier ?? "")
+                })
             }
             let size = filter.contentRect.size
             let setup = SCStreamConfiguration()

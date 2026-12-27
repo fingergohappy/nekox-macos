@@ -9,10 +9,23 @@ struct DesktopRequest: Equatable, Sendable, Identifiable {
     var caller: DesktopCaller
     var action: DesktopAction
     var asking: DesktopAsking
-    var app: DesktopApp?
-    /// What the control is called that would be pressed.
-    var control: String?
+    var target = DesktopTarget()
     var shownAt: ContinuousClock.Instant
+
+    /// The one that is the reason for the question, if one is.
+    var app: DesktopApp? {
+        switch asking {
+        case let .once(.sensitiveApp(app?)): app
+        case .once(.riskyKey): target.apps.first(where: DesktopRules.isForMessages) ?? target.apps.first
+        default: target.apps.first
+        }
+    }
+
+    /// The same for the name of what would be pressed.
+    var control: String? {
+        if case let .once(.riskyControl(label)) = asking { return label }
+        return target.element?.labels.first
+    }
 }
 
 /// Something that is being done right now.
@@ -108,7 +121,7 @@ final class DesktopControl {
     /// For the panels.
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored private let parts: Parts
-    @ObservationIgnored private var tasks: [UUID: (caller: DesktopCaller.ID, task: Task<DesktopValue, any Error>)] = [:]
+    @ObservationIgnored private var calls: [UUID: Call] = [:]
     @ObservationIgnored private var runs: [DesktopRun] = []
     @ObservationIgnored private var hiding: Task<Void, any Error>?
     @ObservationIgnored private var answer: CheckedContinuation<Answer, Never>?
@@ -116,6 +129,17 @@ final class DesktopControl {
     @ObservationIgnored private let acting = DesktopQueue()
     @ObservationIgnored private let questions = DesktopQueue()
     private static let log = Logger(subsystem: "Nekox", category: "desktop")
+
+    private struct Call {
+        let caller: DesktopCaller.ID
+        let pass: DesktopPass
+        let task: Task<DesktopValue, any Error>
+
+        func cancel() {
+            pass.revoke()
+            task.cancel()
+        }
+    }
 
     private enum Answer { case allowed, denied, timeout, cancelled }
 
@@ -133,20 +157,26 @@ final class DesktopControl {
         refreshPermissions()
     }
 
-    /// Cancels everything, and whoever goes on has to be allowed again.
+    /// Cancels everything, and whoever goes on has to be allowed again. When this is back, nothing more happens.
     func stop() {
+        for call in calls.values { call.cancel() }
         grants.removeAll()
-        for call in tasks.values { call.task.cancel() }
         finish(.cancelled)
         hiding?.cancel()
+        runs = []
         shown = nil
         Task { [parts] in await parts.elements.forget() }
     }
 
     func revoke(_ caller: DesktopCaller.ID) {
+        for call in calls.values where call.caller == caller { call.cancel() }
         grants.remove(caller)
-        for call in tasks.values where call.caller == caller { call.task.cancel() }
-        if shown?.caller.id == caller { shown = runs.last }
+        if let request, request.caller.id == caller { finish(.cancelled, of: request.id) }
+        runs.removeAll { $0.caller.id == caller }
+        if shown?.caller.id == caller {
+            hiding?.cancel()
+            shown = runs.last
+        }
     }
 
     var activeGrants: [DesktopGrants.Grant] { grants.active(at: parts.now()) }
@@ -177,16 +207,27 @@ final class DesktopControl {
 
     // MARK: - For callers
 
-    /// Cancelling the task that waits for it stops the action.
-    func perform(_ action: DesktopAction, for caller: DesktopCaller) async throws(DesktopError) -> DesktopValue {
+    /// Cancelling the task that waits for it stops the action, and so does the end of the time, when nobody waits any more.
+    func perform(_ action: DesktopAction, for caller: DesktopCaller, within limit: Duration? = nil) async throws(DesktopError) -> DesktopValue {
         if action == .status { return .status(status) }
         if let error = refusal(of: action) { throw error }
-        let id = UUID()
-        let task = Task { try await carryOut(action, for: caller) }
-        tasks[id] = (caller.id, task)
-        defer { tasks[id] = nil }
+        let id = UUID(), pass = DesktopPass(within: limit)
+        let call = Call(caller: caller.id, pass: pass, task: Task { try await carryOut(action, for: caller, pass) })
+        calls[id] = call
+        let end = limit.map { limit in
+            Task {
+                try await Task.sleep(for: limit)
+                call.cancel()
+            }
+        }
+        defer {
+            end?.cancel()
+            // Nothing that is still on its way counts any more.
+            pass.revoke()
+            calls[id] = nil
+        }
         do {
-            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            return try await withTaskCancellationHandler { try await call.task.value } onCancel: { call.cancel() }
         } catch let error as DesktopError {
             throw error
         } catch is CancellationError {
@@ -210,8 +251,8 @@ final class DesktopControl {
         return DesktopRules.refusal(of: action, in: DesktopConditions(isEnabled: isEnabled, isLocked: parts.system.isLocked, permissions: current))
     }
 
-    private func carryOut(_ action: DesktopAction, for caller: DesktopCaller) async throws -> DesktopValue {
-        if action.isReading { return try await read(action, for: caller) }
+    private func carryOut(_ action: DesktopAction, for caller: DesktopCaller, _ pass: DesktopPass) async throws -> DesktopValue {
+        if action.isReading { return try await read(action, for: caller, pass) }
         try await acting.enter()
         var isInside = true
         defer { if isInside { acting.leave() } }
@@ -223,27 +264,29 @@ final class DesktopControl {
         case let .ask(asking):
             acting.leave()
             isInside = false
-            try await askInTurn(asking, action, caller, target)
+            try await askInTurn(asking, action, caller, target, pass)
             try await acting.enter()
             isInside = true
             if let error = refusal(of: action) { throw error }
-            guard try await self.target(of: action) == target else {
-                throw DesktopError(.stale, "The target changed while the user was asked.")
-            }
+            guard try await self.target(of: action) == target else { throw Self.changed }
         }
-        try Task.checkCancellation()
-        return try await showing(DesktopRun(caller: caller, action: action, app: target.apps.first, windowID: target.windowID)) {
-            try await act(action, at: target)
+        return try await showing(DesktopRun(caller: caller, action: action, app: target.apps.first, windowID: target.windowID), pass) {
+            try await act(action, at: target, pass)
         }
     }
 
-    private func showing<T>(_ run: DesktopRun, _ body: () async throws -> T) async throws -> T {
+    private static let changed = DesktopError(.stale, "The target changed while the user was asked.")
+
+    private func showing<T>(_ run: DesktopRun, _ pass: DesktopPass, _ body: () async throws -> T) async throws -> T {
+        try pass.check()
         hiding?.cancel()
         runs.append(run)
         shown = run
         defer {
+            // After a stop it is not there, and nothing comes back.
+            let isShown = runs.contains { $0.id == run.id }
             runs.removeAll { $0.id == run.id }
-            if let other = runs.last { shown = other } else if shown?.id == run.id { hideLater(run) }
+            if !isShown {} else if let other = runs.last { shown = other } else if shown?.id == run.id { hideLater(run) }
         }
         return try await body()
     }
@@ -259,21 +302,22 @@ final class DesktopControl {
     // MARK: - Asking
 
     /// One question at a time.
-    private func askInTurn(_ asking: DesktopAsking, _ action: DesktopAction, _ caller: DesktopCaller, _ target: DesktopTarget) async throws {
+    private func askInTurn(
+        _ asking: DesktopAsking, _ action: DesktopAction, _ caller: DesktopCaller, _ target: DesktopTarget, _ pass: DesktopPass
+    ) async throws {
         try await questions.enter()
         defer { questions.leave() }
         if let error = refusal(of: action) { throw error }
         // The answer to the question before may have been for this one too.
         if asking == .forAWhile, grants.covers(caller, at: parts.now()) { return }
-        try await ask(asking, action, caller, target)
+        try await ask(asking, action, caller, target, pass)
     }
 
-    private func ask(_ asking: DesktopAsking, _ action: DesktopAction, _ caller: DesktopCaller, _ target: DesktopTarget) async throws {
-        try Task.checkCancellation()
-        let request = DesktopRequest(
-            caller: caller, action: action, asking: asking, app: target.apps.first,
-            control: target.element?.labels.first, shownAt: parts.now()
-        )
+    private func ask(
+        _ asking: DesktopAsking, _ action: DesktopAction, _ caller: DesktopCaller, _ target: DesktopTarget, _ pass: DesktopPass
+    ) async throws {
+        try pass.check()
+        let request = DesktopRequest(caller: caller, action: action, asking: asking, target: target, shownAt: parts.now())
         let timeout = Task { [parts] in
             try await Task.sleep(for: parts.confirmationTimeout)
             finish(.timeout, of: request.id)
@@ -288,7 +332,8 @@ final class DesktopControl {
             Task { @MainActor in self.finish(.cancelled, of: request.id) }
         }
         switch answer {
-        case .allowed: if asking == .forAWhile { grants.allow(caller, at: parts.now()) }
+        // A stop can come between the click and this.
+        case .allowed: try pass.run { if asking == .forAWhile { grants.allow(caller, at: parts.now()) } }
         case .denied: throw DesktopError(.denied, "The user did not allow it.")
         case .timeout: throw DesktopError(.notConfirmed, "The user did not answer in time.")
         case .cancelled: throw CancellationError()
@@ -319,9 +364,15 @@ final class DesktopControl {
         case let .click(point, _, _), let .scroll(point, _, _):
             guard system.isOnDisplay(point) else { throw DesktopError(.invalid, "The point is on no display.") }
             let window = system.window(at: point)
-            if let window { target.element = await parts.elements.element(at: point, in: window.pid) }
             target.windowID = window?.id
-            target.apps = apps((window.map { [$0.pid] } ?? []) + (target.element?.pids ?? []))
+            if let window, system.app(of: window.pid) != nil {
+                target.element = await parts.elements.element(at: point, in: window.pid)
+                target.apps = apps([window.pid] + (target.element?.pids ?? []))
+            } else if let front = system.frontApp?.pid, let element = await parts.elements.element(at: point, in: front), element.isInMenu {
+                // The menu bar belongs to the window server. What is in it belongs to the app in front.
+                target.element = element
+                target.apps = apps([front] + element.pids)
+            }
             target.isOwnControl = window.map { windows.protected.contains($0.id) } ?? false
             target.isOwnTerminal = window?.pid == windows.pid && windows.isTerminal(at: point)
         case .type, .key:
@@ -330,9 +381,10 @@ final class DesktopControl {
         case let .open(opening):
             let located = try parts.launcher.locate(opening)
             target.apps = [located.app]
-            target.hasLink = located.link != nil
+            target.located = located
         case .status, .windows, .screenshot, .tree, .shortcut, .script: break
         }
+        complete(&target)
         return target
     }
 
@@ -349,7 +401,23 @@ final class DesktopControl {
         target.isSecureInputOn = parts.system.isSecureInputOn
         target.isOwnControl = windows.isProtectedKey
         target.isOwnTerminal = windows.hasKeyboard && windows.isTerminalFocused
+        complete(&target)
         return target
+    }
+
+    private func complete(_ target: inout DesktopTarget) {
+        let windows = parts.windows
+        if let element = target.element, element.isInMenu, element.pids.contains(windows.pid) {
+            // The menus of Nekox act on the window that has the keyboard.
+            if windows.isProtectedBehindMenus { target.isOwnControl = true }
+            if windows.isTerminalFocused { target.isOwnTerminal = true }
+        }
+        if let file = target.element?.document ?? target.located?.link, file.isFileURL, windows.isOwnFile(file) { target.isOwnControl = true }
+        if let title = target.element?.windowTitle, !title.text.isEmpty {
+            target.windowTitle = title
+        } else if let window = target.windowID {
+            target.windowTitle = DesktopTitle(text: parts.system.title(of: window) ?? "")
+        }
     }
 
     private func apps(_ pids: [pid_t]) -> [DesktopApp] {
@@ -359,49 +427,79 @@ final class DesktopControl {
 
     // MARK: - Doing it
 
-    private func read(_ action: DesktopAction, for caller: DesktopCaller) async throws -> DesktopValue {
-        let system = parts.system
-        let front = system.frontApp?.pid
-        var run = DesktopRun(caller: caller, action: action)
-        switch action {
-        case let .tree(window?, _), let .screenshot(.window(window)):
-            guard let pid = system.owner(of: window) else { throw DesktopError(.notFound, "There is no such window.") }
-            (run.app, run.windowID) = (system.app(of: pid), window)
-        case .tree, .screenshot(.frontWindow):
-            guard let front else { throw DesktopError(.notFound, "No app is in front.") }
-            (run.app, run.windowID) = (system.app(of: front), system.frontWindow(of: front))
-        default: break
+    private func read(_ action: DesktopAction, for caller: DesktopCaller, _ pass: DesktopPass) async throws -> DesktopValue {
+        let (target, owner) = try readingTarget(of: action)
+        switch DesktopRules.verdict(for: action, at: target, isGranted: false) {
+        case .allow: break
+        case let .refuse(error): throw error
+        case let .ask(asking):
+            try await askInTurn(asking, action, caller, target, pass)
+            if let error = refusal(of: action) { throw error }
+            guard try readingTarget(of: action).target == target else { throw Self.changed }
         }
-        return try await showing(run) {
+        let run = DesktopRun(caller: caller, action: action, app: target.apps.first, windowID: target.windowID)
+        return try await showing(run, pass) {
+            let value: DesktopValue
             switch action {
-            case .windows: return .windows(try await parts.screen.windows(front: front))
+            case .windows: value = .windows(try await parts.screen.windows(front: parts.system.frontApp?.pid))
             case let .screenshot(shot):
-                return .image(try await parts.screen.capture(shot, front: front, without: parts.windows.leftOutOfScreenshots))
+                // The window that has been looked at above, also when another one has come to the front.
+                let shot = target.windowID.map(DesktopShot.window) ?? shot
+                value = .image(try await parts.screen.capture(shot, without: parts.windows.leftOutOfScreenshots))
             case let .tree(window, depth):
-                guard let pid = run.app?.pid else { throw DesktopError(.notFound, "The app is gone.") }
-                return .tree(try await parts.elements.tree(of: pid, window: window, depth: depth))
-            default: return .status(status)
+                guard let owner else { throw DesktopError(.notFound, "The app is gone.") }
+                value = .tree(try await parts.elements.tree(of: owner, window: window, depth: depth))
+            default: value = .status(status)
             }
+            try pass.check()
+            return value
         }
     }
 
-    private func act(_ action: DesktopAction, at target: DesktopTarget) async throws -> DesktopValue {
+    private func readingTarget(of action: DesktopAction) throws -> (target: DesktopTarget, owner: pid_t?) {
+        let system = parts.system
+        var target = DesktopTarget()
+        let owner: pid_t
         switch action {
-        case let .press(id, name): try await parts.elements.press(id, action: name)
-        case let .set(id, text): try await parts.elements.set(id, text: text)
+        case let .tree(window?, _), let .screenshot(.window(window)):
+            guard let pid = system.owner(of: window) else { throw DesktopError(.notFound, "There is no such window.") }
+            (owner, target.windowID) = (pid, window)
+        case .tree, .screenshot(.frontWindow):
+            guard let front = system.frontApp?.pid else { throw DesktopError(.notFound, "No app is in front.") }
+            (owner, target.windowID) = (front, system.frontWindow(of: front))
+            if target.windowID == nil, case .screenshot = action { throw DesktopError(.notFound, "The app in front has no window.") }
+        default: return (target, nil)
+        }
+        target.apps = apps([owner])
+        target.isOwnControl = target.windowID.map(parts.windows.leftOutOfScreenshots.contains) ?? false
+        complete(&target)
+        return (target, owner)
+    }
+
+    private func act(_ action: DesktopAction, at target: DesktopTarget, _ pass: DesktopPass) async throws -> DesktopValue {
+        switch action {
+        case let .press(id, name): try await parts.elements.press(id, action: name, pass: pass)
+        case let .set(id, text): try await parts.elements.set(id, text: text, pass: pass)
         case let .click(point, button, count):
             try checkWindow(at: point, is: target)
-            try await parts.input.click(point, button: button, count: count)
+            try await parts.input.click(point, button: button, count: count, pass: pass)
         case let .scroll(point, dx, dy):
             try checkWindow(at: point, is: target)
-            try await parts.input.scroll(point, dx: dx, dy: dy)
-        case let .type(text): try await type(text, into: target)
+            try await parts.input.scroll(point, dx: dx, dy: dy, pass: pass)
+        case let .type(text): try await type(text, into: target, pass)
         case let .key(key):
             // An input method would take plain letters. It leaves shortcuts alone.
-            try await withLatinKeyboard(unless: key.command || key.control) { try await parts.input.press(key) }
-        case let .open(opening): try await parts.launcher.open(parts.launcher.locate(opening))
-        case let .shortcut(name, input): return .output(try await parts.launcher.runShortcut(name, input: input))
-        case let .script(source): return .output(try await parts.launcher.runScript(source))
+            if key.command || key.control { try await parts.input.press(key, pass: pass) } else {
+                try await withLatinKeyboard(pass) {
+                    try check(try await keyboardTarget(), for: action, since: target)
+                    try await parts.input.press(key, pass: pass)
+                }
+            }
+        case .open:
+            guard let located = target.located else { throw DesktopError(.notFound, "There is nothing to open.") }
+            try await parts.launcher.open(located, pass: pass)
+        case let .shortcut(name, input): return .output(try await parts.launcher.runShortcut(name, input: input, pass: pass))
+        case let .script(source): return .output(try await parts.launcher.runScript(source, pass: pass))
         case .status, .windows, .screenshot, .tree: break
         }
         return .done
@@ -414,43 +512,65 @@ final class DesktopControl {
     }
 
     /// Stops when the keyboard goes somewhere else, and so before a password field gets any of it.
-    private func type(_ text: String, into target: DesktopTarget) async throws {
-        let consent = DesktopRules.verdict(for: .type(text), at: target, isGranted: true)
-        try await withLatinKeyboard {
-            for (index, piece) in DesktopTyping.pieces(of: text).enumerated() {
-                try Task.checkCancellation()
-                let step: DesktopAction = switch piece {
-                case let .text(part): .type(part)
-                case let .key(key): .key(key)
-                }
-                if index > 0 {
-                    let current = try await keyboardTarget()
-                    // Return and Tab may go on to the next field of the same app, but not to a button that needs its own consent.
-                    let verdict = DesktopRules.verdict(for: step, at: current, isGranted: true)
-                    guard current.apps == target.apps, verdict == .allow || verdict == consent else {
-                        throw DesktopError(.stale, "The keyboard focus moved, so only a part of the text was typed.")
-                    }
-                }
+    private func type(_ text: String, into target: DesktopTarget, _ pass: DesktopPass) async throws {
+        try await withLatinKeyboard(pass) {
+            var hasPressed = false
+            for piece in DesktopTyping.pieces(of: text) {
+                let current = hasPressed ? try await steadyKeyboardTarget() : try await keyboardTarget()
                 switch piece {
-                case let .text(part): try await parts.input.type(part)
-                case let .key(key): try await parts.input.press(key)
+                case let .text(part):
+                    try check(current, for: .type(part), since: target)
+                    try await parts.input.type(part, pass: pass)
+                    hasPressed = false
+                case let .key(key):
+                    try check(current, for: .key(key), since: target)
+                    try await parts.input.press(key, pass: pass)
+                    hasPressed = true
                 }
             }
         }
     }
 
-    private func withLatinKeyboard(unless isOff: Bool = false, _ body: () async throws -> Void) async throws {
+    /// Tab and Return can move the focus, and the app takes a while for that.
+    private func steadyKeyboardTarget() async throws -> DesktopTarget {
+        var last: DesktopTarget?
+        for _ in 0 ..< 10 {
+            try await Task.sleep(for: parts.settling)
+            let current = try await keyboardTarget()
+            if let last, current.isSamePlace(as: last) { return current }
+            last = current
+        }
+        throw Self.moved
+    }
+
+    private static let moved = DesktopError(.stale, "The keyboard focus moved, so not all of it was typed.")
+
+    /// The consent was for one place. In others of the same window only what needs none may go on.
+    private func check(_ current: DesktopTarget, for step: DesktopAction, since target: DesktopTarget) throws {
+        guard current.apps == target.apps, current.windowID == target.windowID else { throw Self.moved }
+        switch DesktopRules.verdict(for: step, at: current, isGranted: true) {
+        case .allow: return
+        case .ask where current.isSamePlace(as: target): return
+        case .ask, .refuse: throw Self.moved
+        }
+    }
+
+    private func withLatinKeyboard(_ pass: DesktopPass, _ body: () async throws -> Void) async throws {
         let sources = parts.inputSources
-        guard !isOff, let current = sources.current(), let latin = sources.latin(), latin != current, sources.select(latin) else {
+        try pass.check()
+        guard let current = sources.current(), let latin = sources.latin(), latin != current, sources.select(latin) else {
             return try await body()
         }
-        try? await Task.sleep(for: parts.settling)
         // The app may still have some of it to read.
         func restore() async {
             await Task { [parts] in try? await Task.sleep(for: parts.settling) }.value
             _ = sources.select(current)
         }
-        do { try await body() } catch {
+        do {
+            try await Task.sleep(for: parts.settling)
+            try pass.check()
+            try await body()
+        } catch {
             await restore()
             throw error
         }

@@ -53,6 +53,11 @@ struct DesktopMac: DesktopSystem {
         return list?.first?[kCGWindowOwnerPID] as? pid_t
     }
 
+    func title(of window: CGWindowID) -> String? {
+        let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[CFString: Any]]
+        return list?.first?[kCGWindowName] as? String
+    }
+
     func frontWindow(of pid: pid_t) -> CGWindowID? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
         return DesktopScreenshots.windows(from: list, front: pid) { _ in "" }.first(where: \.isFront)?.windowId
@@ -68,9 +73,10 @@ struct DesktopMac: DesktopSystem {
 
 @MainActor
 final class DesktopNekoxWindows: DesktopOwnWindows {
-    /// Panels of desktop control, and the settings while they show its page.
+    /// Where the user allows and stops, and where Nekox is told what to run.
     var protectedWindows: () -> [NSWindow] = { [] }
-    var outline: () -> NSWindow? = { nil }
+    var panels: () -> [NSWindow] = { [] }
+    var ownFile = ConfigStore.defaultConfigPath()
 
     let pid = ProcessInfo.processInfo.processIdentifier
 
@@ -81,7 +87,21 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
     var isProtectedKey: Bool { NSApp.keyWindow.map { key in protectedWindows().contains { $0 === key } } ?? false }
     var hasKeyboard: Bool { NSApp.keyWindow != nil }
 
-    var isTerminalFocused: Bool { Self.isInTerminal(NSApp.keyWindow?.firstResponder as? NSView) }
+    // While another app is in front, no window has the keyboard, and it is hard to say which one a menu would take.
+
+    var isTerminalFocused: Bool {
+        let windows = NSApp.keyWindow.map { [$0] } ?? NSApp.windows.filter(\.isVisible)
+        return windows.contains { Self.isInTerminal($0.firstResponder as? NSView) }
+    }
+
+    var isProtectedBehindMenus: Bool {
+        NSApp.keyWindow == nil ? protectedWindows().contains { $0.isVisible && $0.canBecomeKey } : isProtectedKey
+    }
+
+    func isOwnFile(_ file: URL) -> Bool {
+        func path(_ file: URL) -> String { file.resolvingSymlinksInPath().path.lowercased() }
+        return path(file) == path(ownFile)
+    }
 
     func isTerminal(at point: CGPoint) -> Bool {
         let place = DesktopGeometry.appKit(point)
@@ -100,5 +120,5 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
         return false
     }
 
-    var leftOutOfScreenshots: [CGWindowID] { outline().flatMap { CGWindowID(exactly: $0.windowNumber) }.map { [$0] } ?? [] }
+    var leftOutOfScreenshots: [CGWindowID] { panels().compactMap { CGWindowID(exactly: $0.windowNumber) }.filter { $0 != 0 } }
 }

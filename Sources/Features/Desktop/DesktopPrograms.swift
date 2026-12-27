@@ -158,7 +158,8 @@ struct DesktopApps: DesktopLauncher {
         }
     }
 
-    func open(_ located: DesktopLocated) async throws {
+    func open(_ located: DesktopLocated, pass: DesktopPass) async throws {
+        try pass.check()
         let setup = NSWorkspace.OpenConfiguration()
         do {
             // With the app that was looked up, so that it is the one the user was asked about.
@@ -172,7 +173,7 @@ struct DesktopApps: DesktopLauncher {
         }
     }
 
-    func runShortcut(_ name: String, input: String?) async throws -> String {
+    func runShortcut(_ name: String, input: String?, pass: DesktopPass) async throws -> String {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nekox-shortcut-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -183,6 +184,7 @@ struct DesktopApps: DesktopLauncher {
             try Data(input.utf8).write(to: file)
             arguments += ["--input-path", file.path]
         }
+        try pass.check()
         // A name can start with a dash.
         let result = try await DesktopProgram.run("/usr/bin/shortcuts", arguments + ["--", name])
         guard result.status == 0 else {
@@ -193,7 +195,8 @@ struct DesktopApps: DesktopLauncher {
         return (try? DesktopProgram.text(output)) ?? ""
     }
 
-    func runScript(_ source: String) async throws -> String {
+    func runScript(_ source: String, pass: DesktopPass) async throws -> String {
+        try pass.check()
         let result = try await DesktopProgram.run("/usr/bin/osascript", ["-"], input: source)
         guard result.status == 0 else { throw Self.scriptError(result.error) }
         return result.output.hasSuffix("\n") ? String(result.output.dropLast()) : result.output

@@ -831,11 +831,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Lets agents operate this Mac, if the user has turned that on.
     func startDesktopControl() {
-        let center = desktopCenter ?? DesktopCenter(theme: themeRegistry) { [weak self] in
-            self?.settingsViewModel?.selectedTab == .desktop ? self?.settingsWindowController?.window : nil
-        }
+        let center = desktopCenter ?? DesktopCenter(theme: themeRegistry) { [weak self] in self?.windowsForTheUserAlone ?? [] }
         desktopCenter = center
         center.apply(appState.config)
+    }
+
+    /// Whoever can operate these decides what Nekox runs, so no agent may.
+    var windowsForTheUserAlone: [NSWindow] {
+        var windows = [settingsWindowController?.window]
+        switch activeOverlay {
+        case .agentLauncher, .templateStart, .templateForm: windows.append(window)
+        default: break
+        }
+        if case let .file(_, path)? = loadedDocuments?.model.selected?.location, path.hasSuffix("/nekox/config.toml") {
+            windows.append(loadedDocuments?.window)
+        }
+        return windows.compactMap { $0 }
     }
 
     private func showNote(title: String, body: String) {
@@ -2179,6 +2190,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func openSettings(initialTab: SettingsTab = .appearance) {
+        loadSettings(initialTab: initialTab)
+        settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
+    }
+
+    func loadSettings(initialTab: SettingsTab) {
         if settingsWindowController == nil {
             let model = SettingsViewModel(
                 initialTab: initialTab,
@@ -2287,7 +2303,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.statusMessage = nil
             model.errorMessage = nil
         }
-        settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
     }
 
     @discardableResult

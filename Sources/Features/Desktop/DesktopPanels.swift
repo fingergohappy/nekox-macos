@@ -21,6 +21,8 @@ final class DesktopPanels {
     var hasStopShortcut: () -> Bool = { true }
     private var shownRequest: DesktopRequest.ID?
     private var shownRun: DesktopRun?
+    private var outlined: CGWindowID?
+    private(set) var reading = DesktopReading()
     private var following: Task<Void, Never>?
 
     init(control: DesktopControl, theme: ThemeRegistry) {
@@ -43,6 +45,11 @@ final class DesktopPanels {
     private func update() {
         updateQuestion()
         updateNote()
+        // The question is about the window that it would happen in.
+        let window = control.request?.target.windowID ?? control.shown?.windowID
+        guard outlined != window else { return }
+        outlined = window
+        follow(window)
     }
 
     private func updateQuestion() {
@@ -53,7 +60,10 @@ final class DesktopPanels {
         }
         guard shownRequest != request.id, let area = place(nil) else { return }
         shownRequest = request.id
-        let size = fill(question, DesktopQuestionView(request: request, palette: theme.activePalette) { [control] isAllowed, origin in
+        let reading = DesktopReading()
+        self.reading = reading
+        let size = fill(question, DesktopQuestionView(request: request, reading: reading, palette: theme.activePalette) { [control] isAllowed, origin in
+            guard !isAllowed || reading.isAtEnd else { return }
             control.answer(request.id, isAllowed: isAllowed, from: origin)
         })
         show(question, at: NSPoint(x: area.midX - size.width / 2, y: area.maxY - max(80, area.height * 0.2) - size.height), size)
@@ -62,21 +72,16 @@ final class DesktopPanels {
     private func updateNote() {
         guard shownRun != control.shown else { return }
         shownRun = control.shown
-        following?.cancel()
-        guard let run = control.shown else {
-            note.orderOut(nil)
-            outline.orderOut(nil)
-            return
-        }
+        guard let run = control.shown else { return note.orderOut(nil) }
         guard let area = place(run.windowID.flatMap(frame)) else { return }
         let shortcut = hasStopShortcut() ? DesktopControl.stopShortcut.displayString : nil
         let size = fill(note, DesktopNoteView(run: run, shortcut: shortcut, palette: theme.activePalette) { [control] in control.stop() })
         show(note, at: NSPoint(x: area.midX - size.width / 2, y: area.maxY - 12 - size.height), size)
-        follow(run.windowID)
     }
 
     /// The window belongs to another app, which does not say when it moves.
     private func follow(_ window: CGWindowID?) {
+        following?.cancel()
         guard let window else { return outline.orderOut(nil) }
         let width = DesktopOutlineView.lineWidth
         _ = fill(outline, DesktopOutlineView(palette: theme.activePalette))
@@ -113,6 +118,135 @@ final class DesktopPanels {
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         panel.orderFrontRegardless()
         panel.invalidateShadow()
+    }
+}
+
+/// Whether the end of a question has been on the screen.
+@MainActor
+@Observable
+final class DesktopReading {
+    var isAtEnd = true
+}
+
+/// The text that the user decides by. It is all there, and one can see that it goes on.
+struct DesktopDetail: NSViewRepresentable {
+    let text: String
+    let reading: DesktopReading
+    let palette: NekoxThemePalette
+    var maxHeight: CGFloat = 200
+
+    func makeNSView(context _: Context) -> DesktopDetailView {
+        DesktopDetailView(text: text, color: palette.textPrimary.nsColor, signs: palette.textSecondary.nsColor, reading: reading)
+    }
+
+    func updateNSView(_: DesktopDetailView, context _: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DesktopDetailView, context _: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: min(maxHeight, nsView.height(for: width)))
+    }
+}
+
+/// Drawn here, so that it is always to be seen. The system also hides it with a trackpad, but not one of another class.
+private final class DesktopScroller: NSScroller {
+    var color = NSColor.gray
+
+    override func drawKnobSlot(in _: NSRect, highlight _: Bool) {}
+
+    override func drawKnob() {
+        let knob = rect(for: .knob)
+        let bar = NSRect(x: knob.midX - 3, y: knob.minY + 2, width: 6, height: max(0, knob.height - 4))
+        color.setFill()
+        NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
+    }
+}
+
+final class DesktopDetailView: NSScrollView {
+    private let reading: DesktopReading
+    private let textView = NSTextView(usingTextLayoutManager: false)
+    private var measured: (width: CGFloat, height: CGFloat)?
+
+    init(text: String, color: NSColor, signs: NSColor, reading: DesktopReading) {
+        self.reading = reading
+        super.init(frame: .zero)
+        let wrapping = NSMutableParagraphStyle()
+        wrapping.lineBreakMode = .byCharWrapping
+        let content = NSMutableAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: color, .paragraphStyle: wrapping,
+        ])
+        for (index, unit) in text.utf16.enumerated() where unit == 0x21B5 || unit == 0x21E5 {
+            content.addAttribute(.foregroundColor, value: signs, range: NSRange(location: index, length: 1))
+        }
+        textView.textStorage?.setAttributedString(content)
+        textView.isEditable = false
+        textView.isSelectable = false
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 5, height: 9)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        textView.autoresizingMask = .width
+        documentView = textView
+        drawsBackground = false
+        borderType = .noBorder
+        automaticallyAdjustsContentInsets = false
+        let scroller = DesktopScroller()
+        scroller.color = signs.withAlphaComponent(0.7)
+        verticalScroller = scroller
+        scrollerStyle = .legacy
+        autohidesScrollers = false
+        hasVerticalScroller = true
+        verticalScrollElasticity = .none
+        contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(look), name: NSView.boundsDidChangeNotification, object: contentView)
+        if !text.isEmpty { reading.isAtEnd = false }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The system would hide it with a trackpad.
+    override var scrollerStyle: NSScroller.Style {
+        get { .legacy }
+        set { super.scrollerStyle = .legacy }
+    }
+
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+
+    func height(for width: CGFloat) -> CGFloat {
+        if let measured, measured.width == width { return measured.height }
+        guard let container = textView.textContainer, let layout = textView.layoutManager else { return 0 }
+        let bar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        textView.setFrameSize(NSSize(width: width - bar, height: textView.frame.height))
+        layout.ensureLayout(for: container)
+        let height = (layout.usedRect(for: container).height + 2 * textView.textContainerInset.height).rounded(.up)
+        measured = (width, height)
+        showBeginning()
+        return height
+    }
+
+    /// Another size also moves the text.
+    override func setFrameSize(_ size: NSSize) {
+        let isNew = size != frame.size
+        super.setFrameSize(size)
+        if isNew { showBeginning() }
+    }
+
+    private func showBeginning() {
+        contentView.scroll(to: .zero)
+        reflectScrolledClipView(contentView)
+    }
+
+    override func layout() {
+        super.layout()
+        look()
+    }
+
+    @objc private func look() {
+        guard !reading.isAtEnd, window != nil, contentView.bounds.height > 0, let container = textView.textContainer,
+              let layout = textView.layoutManager else { return }
+        layout.ensureLayout(for: container)
+        if contentView.bounds.maxY >= textView.frame.height - 1 { reading.isAtEnd = true }
     }
 }
 
