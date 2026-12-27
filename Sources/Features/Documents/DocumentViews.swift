@@ -113,6 +113,70 @@ private struct DocumentChip: View {
     }
 }
 
+/// Where the document is. A click copies the path.
+struct DocumentFooter: View {
+    let model: DocumentWindowModel
+    @State private var copied: String?
+    @State private var isHovered = false
+
+    /// The folder ends with a slash.
+    static func parts(of path: String) -> (folder: String, name: String) {
+        let short = AgentTemplatePlace.abbreviated(path)
+        let name = (short as NSString).lastPathComponent
+        return (String(short.dropLast(name.count)), name)
+    }
+
+    var body: some View {
+        let palette = model.palette
+        HStack(spacing: 0) {
+            if case let .file(host, path)? = model.selected?.location {
+                let parts = Self.parts(of: path)
+                Button { copy(path) } label: {
+                    HStack(spacing: 0) {
+                        Text(host)
+                            .foregroundStyle(palette.textMuted.swiftUIColor)
+                            .fixedSize()
+                            .padding(.trailing, 7)
+                        Text(parts.folder)
+                            .truncationMode(.middle)
+                        Text(parts.name)
+                            .truncationMode(.middle)
+                            .layoutPriority(1)
+                        Image(systemName: copied == path ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .opacity(copied == path || isHovered ? 1 : 0)
+                            .padding(.leading, 6)
+                    }
+                    .lineLimit(1)
+                    .font(.system(size: 11))
+                    .foregroundStyle((isHovered ? palette.textPrimary : palette.textSecondary).swiftUIColor)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovered = $0 }
+                .help("\(host):\(path)")
+                .accessibilityLabel(L10n.s("复制路径 ", "Copy path ") + path)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { palette.bgHeader.swiftUIColor }
+        .overlay(alignment: .top) { palette.borderSubtle.swiftUIColor.opacity(0.6).frame(height: 0.5) }
+        .task(id: copied) {
+            guard copied != nil, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            copied = nil
+        }
+    }
+
+    private func copy(_ path: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        copied = path
+    }
+}
+
 /// In place of a document that is not there.
 struct DocumentState: View {
     let model: DocumentWindowModel

@@ -206,11 +206,6 @@ public final class FocusRouter {
     public var shortcutRegistry: ShortcutRegistry
     public weak var targetWindow: NSWindow?
     public var terminalKeyInterceptor: (@MainActor (KeyEventSnapshot) -> Bool)?
-    /// Sees sidebar keys before anything else. Returns true to swallow the key.
-    public var sidebarKeyInterceptor: (@MainActor (KeyEventSnapshot) -> Bool)?
-    /// Called in the sidebar when Option goes down with no other modifier held.
-    public var onSidebarOptionPress: (@MainActor () -> Void)?
-    private var heldModifiers: NSEvent.ModifierFlags = []
 
     private nonisolated(unsafe) var eventMonitor: Any?
     private let onAction: ActionHandler
@@ -235,19 +230,12 @@ public final class FocusRouter {
 
     public func start() {
         guard eventMonitor == nil else { return }
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if let targetWindow = self.targetWindow, event.window !== targetWindow {
                 return event
             }
-            if event.type == .flagsChanged {
-                self.handleModifiers(event.modifierFlags)
-                return event
-            }
             let snapshot = KeyEventSnapshot(event: event)
-            if self.zone == .sidebar, self.sidebarKeyInterceptor?(snapshot) == true {
-                return nil
-            }
             if let action = Self.route(snapshot, zone: self.zone, shortcuts: self.shortcutRegistry) {
                 self.onAction(action)
                 return nil
@@ -272,14 +260,6 @@ public final class FocusRouter {
             }
             // In `.terminal` and text-input overlays, return event 100% untouched.
             return event
-        }
-    }
-
-    func handleModifiers(_ flags: NSEvent.ModifierFlags) {
-        let now = flags.intersection([.command, .shift, .option, .control])
-        defer { heldModifiers = now }
-        if zone == .sidebar, heldModifiers.isEmpty, now == .option {
-            onSidebarOptionPress?()
         }
     }
 

@@ -510,7 +510,6 @@ public struct AgentRowView: View {
     public let isSettled: Bool
     public let isSidebarFocused: Bool
     public let sidebarWidth: CGFloat
-    public let jumpLabel: String?
     public let includeHost: Bool
     public let indented: Bool
     /// Instead of the depth of the row, when what is around it is indented already.
@@ -532,7 +531,6 @@ public struct AgentRowView: View {
         isSettled: Bool = true,
         isSidebarFocused: Bool,
         sidebarWidth: CGFloat,
-        jumpLabel: String? = nil,
         includeHost: Bool,
         indented: Bool = false,
         indentLevel: Int? = nil,
@@ -548,7 +546,6 @@ public struct AgentRowView: View {
         self.isSettled = isSettled
         self.isSidebarFocused = isSidebarFocused
         self.sidebarWidth = sidebarWidth
-        self.jumpLabel = jumpLabel
         self.includeHost = includeHost
         self.indented = indented
         self.indentLevel = indentLevel
@@ -699,18 +696,6 @@ public struct AgentRowView: View {
                     .frame(width: 14, height: 14)
             }
             .frame(width: 22, height: 22)
-            .overlay {
-                if let jumpLabel {
-                    Text(jumpLabel.uppercased())
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(palette.isDark ? Color.black : Color.white)
-                        .frame(width: 24, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(palette.borderFocusSidebar.swiftUIColor)
-                        )
-                }
-            }
             .fixedSize()
 
             VStack(alignment: .leading, spacing: 1.5) {

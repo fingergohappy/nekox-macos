@@ -96,6 +96,7 @@ final class DocumentWindow: NSWindow {
 @MainActor
 final class DocumentWindowController: NSObject, NSWindowDelegate {
     private static let headerHeight: CGFloat = 40
+    private static let footerHeight: CGFloat = 24
 
     let model: DocumentWindowModel
     private let theme: ThemeRegistry
@@ -292,11 +293,13 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         let header = NSHostingView(rootView: DocumentHeader(model: model, actions: self))
         header.safeAreaRegions = []
         let state = NSHostingView(rootView: DocumentState(model: model))
+        let footer = NSHostingView(rootView: DocumentFooter(model: model))
+        footer.safeAreaRegions = []
         let notice = DocumentNoticeHost(rootView: DocumentNotice(model: model))
         notice.safeAreaRegions = []
         let find = DocumentFindHost(rootView: DocumentFindBar(model: model, actions: self))
         find.safeAreaRegions = []
-        for view in [state, header, find, notice] {
+        for view in [state, header, footer, find, notice] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
@@ -308,10 +311,14 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             state.topAnchor.constraint(equalTo: header.bottomAnchor),
             state.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             state.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            state.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            state.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: Self.footerHeight),
             find.topAnchor.constraint(equalTo: header.bottomAnchor),
             find.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            notice.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            notice.bottomAnchor.constraint(equalTo: footer.topAnchor),
             notice.centerXAnchor.constraint(equalTo: content.centerXAnchor),
         ])
         window.contentView = content
@@ -344,7 +351,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             view.topAnchor.constraint(equalTo: content.topAnchor, constant: Self.headerHeight),
             view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            view.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -Self.footerHeight),
         ])
         self.page = page
         page.start(theme: theme.activePalette.documentTheme)

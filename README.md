@@ -198,7 +198,6 @@ control_mode = true
 | Key | Action |
 | --- | --- |
 | `j` / `k` · `↑` / `↓` | Move cursor & debounced preview |
-| `⌥`, then two letters | Show a label on every row and jump to the one you type (`Esc` or `⌥` hides them) |
 | `↵` / `l` / `→` | Open tab & focus terminal |
 | `t` | Open in background tab |
 | `Space` | Mark agent read (or toggle collapse on host/session row) |

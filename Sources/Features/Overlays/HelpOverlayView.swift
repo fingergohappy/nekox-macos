@@ -84,7 +84,6 @@ public struct HelpOverlayView: View {
             VStack(alignment: .leading, spacing: 14) {
                 section("侧栏 Vim 导航（IME 免疫）", rows: [
                     ("j/k · ↑/↓", "移动光标并防抖预览"),
-                    ("⌥ + 两个字母", "浮现标签并直达对应 Agent"),
                     ("g / G", "跳到顶部 / 底部"),
                     ("↵ / l / →", "固化独立 Tab 并聚焦终端"),
                     ("t", "后台打开独立 Tab"),

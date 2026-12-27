@@ -146,7 +146,6 @@ public final class SidebarNavigationModel {
     /// The row that a click just selected.
     @ObservationIgnored private var clickedRowID: String?
     private var parentKeys: [String: String] = [:]
-    public private(set) var jumpHints: JumpHints?
 
     public init() {}
 
@@ -287,41 +286,6 @@ public final class SidebarNavigationModel {
         return result
     }
 
-    // MARK: - Jump Hints
-
-    /// Shows the labels, or hides them when they are already there.
-    public func toggleJumpHints() {
-        jumpHints = jumpHints == nil ? JumpHints(rowIDs: rows.filter { $0.agentItem != nil }.map(\.id)) : nil
-    }
-
-    public func cancelJumpHints() {
-        if jumpHints != nil { jumpHints = nil }
-    }
-
-    /// Handles a key while the labels are shown. Returns nil when the key keeps its normal meaning.
-    public func handleJumpKey(_ snapshot: KeyEventSnapshot) -> SidebarNavigationCommand? {
-        guard var hints = jumpHints else { return nil }
-        jumpHints = nil
-        switch JumpHints.key(for: snapshot) {
-        case .other: return nil
-        case .cancel: return SidebarNavigationCommand.none
-        case let .letter(letter):
-            switch hints.type(letter) {
-            case .typed:
-                jumpHints = hints
-            case let .jump(rowID):
-                if let row = rows.first(where: { $0.id == rowID }), let item = row.agentItem {
-                    selectedRowID = row.id
-                    return .commitAndFocus(item)
-                }
-            case .cancelled:
-                // Option+H and Option+L still work. A mistyped plain letter must not run its own command.
-                if snapshot.modifierFlags.contains(.option) { return nil }
-            }
-            return SidebarNavigationCommand.none
-        }
-    }
-
     // MARK: - Cursor Movement
 
     /// The user is at the selected row now, so the next agent is the one next to it, not that one itself.
@@ -366,7 +330,6 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func selectRow(id: String, clicked: Bool = false) -> SidebarNavigationCommand {
-        cancelJumpHints()
         guard let row = rows.first(where: { $0.id == id }) else { return .none }
         if selectedRowID != row.id {
             move(to: row.id)

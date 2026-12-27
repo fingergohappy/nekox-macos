@@ -330,14 +330,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeRouter.terminalKeyInterceptor = { [weak self] snapshot in
             self?.handleTerminalKeyIntercept(snapshot) ?? false
         }
-        activeRouter.sidebarKeyInterceptor = { [weak self] snapshot in
-            guard let self, let command = self.sidebarNav.handleJumpKey(snapshot) else { return false }
-            self.handleSidebarCommand(command)
-            return true
-        }
-        activeRouter.onSidebarOptionPress = { [weak self] in
-            self?.sidebarNav.toggleJumpHints()
-        }
         // Rebind focus router reference via a helper wrapper.
         wireRouter(activeRouter)
 
@@ -4188,7 +4180,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if focusZone == .terminal, let key = activeTabSelectionKey {
             sidebarNav.selectItem(key: key)
         }
-        if focusZone == .sidebar { sidebarNav.settleOnSelection() } else { sidebarNav.cancelJumpHints() }
+        if focusZone == .sidebar { sidebarNav.settleOnSelection() }
         let nextPalette = themeRegistry.activePalette
         if sidebarChromeState.palette != nextPalette {
             sidebarChromeState.palette = nextPalette

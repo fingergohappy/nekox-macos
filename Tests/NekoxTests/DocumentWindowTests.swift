@@ -1,5 +1,6 @@
 import AppKit
 @testable import Nekox
+import SwiftUI
 import WebKit
 import XCTest
 
@@ -322,6 +323,22 @@ final class DocumentWindowTests: XCTestCase {
         XCTAssertLessThan(alpha(1, 1), 10)
         XCTAssertLessThan(alpha(width - 2, height - 2), 10)
         XCTAssertEqual(alpha(width / 2, height / 2), 255)
+    }
+
+    func testThePathIsBelowTheDocument() async throws {
+        _ = try await open("/home/me/docs/plan.md", "# Plan")
+        let content = try XCTUnwrap(controller.window?.contentView)
+        content.layoutSubtreeIfNeeded()
+        let footer = try XCTUnwrap(content.subviews.first { $0 is NSHostingView<DocumentFooter> })
+        let web = try XCTUnwrap(controller.page?.webView)
+        XCTAssertEqual(footer.frame.minY, 0)
+        XCTAssertEqual(footer.frame.width, content.bounds.width)
+        XCTAssertEqual(web.frame.minY, footer.frame.maxY)
+        XCTAssertGreaterThan(web.frame.height, 200)
+
+        XCTAssertEqual(DocumentFooter.parts(of: "/home/me/docs/plan.md").folder, "~/docs/")
+        XCTAssertEqual(DocumentFooter.parts(of: "/home/me/docs/plan.md").name, "plan.md")
+        XCTAssertEqual(DocumentFooter.parts(of: "/plan.md").folder, "/")
     }
 
     func testLinksBetweenDocuments() async throws {
