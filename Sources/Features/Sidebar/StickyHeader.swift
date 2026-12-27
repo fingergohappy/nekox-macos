@@ -84,6 +84,12 @@ enum StickyHeaderMetrics {
     }
 }
 
+private final class NonHitTestingAnchorView: NSView {
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+}
+
 /// Where a header is when it does not stick.
 @MainActor
 private final class StickyHeaderHome {

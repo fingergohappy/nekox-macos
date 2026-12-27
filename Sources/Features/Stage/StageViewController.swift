@@ -23,9 +23,25 @@ private final class WindowDragHeaderContainer: NSView {
     }
 }
 
+/// Nothing stays covered for longer, nor keeps its old size, whatever becomes of the one who began. The time starts again with
+/// each sign that the size still changes, so it does not run out in the middle of a drag, and no release of the button is needed.
+@MainActor
+private final class ReflowLimit {
+    private var end = ContinuousClock.now
+
+    func extend() { end = .now + .milliseconds(1500) }
+
+    /// The user can also hold the edge of the window without moving it.
+    func wait(in window: () -> NSWindow?) async throws {
+        while true {
+            if window()?.inLiveResize == true { extend() }
+            guard end > .now else { return }
+            try await Task.sleep(until: end)
+        }
+    }
+}
+
 private final class ReflowCurtainView: NSView {
-    /// Nothing stays covered for longer, whatever becomes of the one who covered it.
-    static let limit: Duration = .milliseconds(1500)
     private var revealGeneration: UInt64 = 0
 
     override init(frame frameRect: NSRect) {
@@ -44,7 +60,7 @@ private final class ReflowCurtainView: NSView {
         nil
     }
 
-    func cover(palette: NekoxThemePalette) {
+    func cover(palette: NekoxThemePalette, limit: ReflowLimit) {
         revealGeneration &+= 1
         wantsLayer = true
         layer?.removeAnimation(forKey: "nekox.reflow.curtain")
@@ -55,13 +71,11 @@ private final class ReflowCurtainView: NSView {
         alphaValue = 1.0
         isHidden = false
         let gen = revealGeneration
+        limit.extend()
         Task { @MainActor [weak self] in
-            repeat {
-                try? await Task.sleep(for: Self.limit)
-                guard let self, self.revealGeneration == gen else { return }
-                // The user still has the edge of the window in hand.
-            } while self?.window?.inLiveResize == true
-            self?.reveal(animated: true)
+            try? await limit.wait { self?.window }
+            guard let self, self.revealGeneration == gen else { return }
+            self.reveal(animated: true)
         }
     }
 
@@ -1168,6 +1182,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var isHoldingStageReflow: Bool = false
     /// Everything that was covered and not uncovered yet. The user can be at another tab by then.
     private let coveredCards = NSHashTable<NSView>.weakObjects()
+    private let reflowLimit = ReflowLimit()
     private nonisolated(unsafe) var stageReflowDeadline: Task<Void, Never>?
     private nonisolated(unsafe) var interactiveReflowEndTask: Task<Void, Never>?
     public private(set) var terminalFocusGlowEnabled: Bool = true
@@ -1542,17 +1557,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         isHoldingStageReflow = holdFitToSize
         // Not every beginning has an end: going to full screen can fail, for one.
         stageReflowDeadline?.cancel()
-        stageReflowDeadline = Task { @MainActor [weak self] in
-            repeat {
-                try? await Task.sleep(for: ReflowCurtainView.limit)
-                guard !Task.isCancelled else { return }
-            } while self?.view.window?.inLiveResize == true
+        reflowLimit.extend()
+        stageReflowDeadline = Task { @MainActor [weak self, reflowLimit] in
+            guard (try? await reflowLimit.wait { self?.view.window }) != nil else { return }
             self?.endStageReflowTransition()
         }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         zenReflowGeneration &+= 1
         for card in collectVisibleCards(in: stageHost) {
-            card.reflowCurtain.cover(palette: themeRegistry.activePalette)
+            card.reflowCurtain.cover(palette: themeRegistry.activePalette, limit: reflowLimit)
             coveredCards.add(card)
         }
     }
@@ -1569,6 +1582,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         if !isHoldingStageReflow {
             beginStageReflowTransition(holdFitToSize: true)
         }
+        reflowLimit.extend()
         interactiveReflowEndTask?.cancel()
         interactiveReflowEndTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(debounceMs))
@@ -1582,6 +1596,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         interactiveReflowEndTask = nil
         stageReflowDeadline?.cancel()
         stageReflowDeadline = nil
+        // The terminals settle first, and then all of them are uncovered at once.
+        reflowLimit.extend()
         isHoldingStageReflow = false
         guard isViewLoaded else { return }
         lastFittedStageSize = stageHost.bounds.size
@@ -2815,7 +2831,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         // Unconditionally cover ALL panes in the transition and lift all curtains in lockstep
         // only after every pane settles AND the 260ms slide animation completes.
         let covered = currentViews.values.compactMap { $0 as? any ReflowCard }
-        covered.forEach { $0.reflowCurtain.cover(palette: palette) }
+        covered.forEach { $0.reflowCurtain.cover(palette: palette, limit: reflowLimit) }
 
         var didRevealAll = false
         let revealAllOnce: @MainActor () -> Void = { [weak self] in

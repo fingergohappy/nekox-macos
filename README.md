@@ -129,7 +129,7 @@ axon peers              # inspect connected mesh nodes
 
 #### Install the skills
 
-The skills are in the Axon repository. Copy them to the skill directory of your agents, for Claude Code:
+Axon installs its skills together with the hooks. Version 0.2.1 and older do not; copy them to the skill directory of your agents, for Claude Code:
 
 ```bash
 git clone https://github.com/fingergohappy/axon.git
@@ -225,6 +225,7 @@ control_mode = true
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
 | `⌘Y` | Copy current pane ID |
 | `j` / `k` · `d` / `u` · `gg` / `G` · `]]` / `[[` | In the document window: next / previous paragraph · half a page down / up · start / end · next / previous heading. The bar beside the text shows the current paragraph, and `i` edits the document from there |
+| `⌘/` | In the document window: switch between reading and editing |
 | `c` · `n` / `N` · `⌘↵` | In the document window: write a note on the selected text, or on the current paragraph · next / previous note · send them all to the agent that wrote the document. With a note selected, `e` edits and `x` deletes it, and `⌘Z` brings it back; `a` changes the agent, `b` hides the list |
 | `⇧⌘P` | Toggle agent persistence |
 | `⌘,` | Open Settings |

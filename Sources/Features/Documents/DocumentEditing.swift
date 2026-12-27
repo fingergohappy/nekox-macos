@@ -24,11 +24,24 @@ extension DocumentWindowController {
         guard case .file = tab.location else { return notify(.readOnly, in: tab) }
         guard !tab.isLossy else { return notify(.notUTF8, in: tab) }
         finishWriting()
-        await openEditor(for: tab, draft: nil)
+        await openEditor(for: tab)
     }
 
-    private func openEditor(for tab: DocumentTab, draft: DocumentDrafts.Draft?) async {
-        guard let page else { return }
+    /// One at a time for each document: who comes later waits for the same.
+    private func openEditor(for tab: DocumentTab) async {
+        let opening = tab.opening ?? Task { [page] in
+            await openNow(tab)
+            // A new page has nothing to do with this one.
+            if page === self.page { tab.opening = nil }
+        }
+        tab.opening = opening
+        await opening.value
+    }
+
+    /// Always with the draft, if there is one. An editor without it would take its place.
+    private func openNow(_ tab: DocumentTab) async {
+        guard let page, !tab.isEditing, tab.saving == nil else { return }
+        let draft = drafts.draft(of: tab.location)
         // The text must not change between the page and the editor.
         let load = UUID()
         tab.load = load
@@ -48,37 +61,112 @@ extension DocumentWindowController {
                 focusPage()
             }
             updateInputMethod()
+            // The file can have come to say the same as the draft.
+            guard draft != nil, await askWhetherDirty(tab) == false, tab.isEditing, tab.saving == nil else { return }
+            tab.version = tab.newerVersion ?? tab.version
+            tab.newerVersion = nil
+            tab.isDirty = false
+            drafts.remove(tab.location)
+            updateEdited()
         } catch {
             if page === self.page { notify(.other(error.localizedDescription), in: tab) }
         }
     }
 
-    /// Back to reading.
-    func leave(_ tab: DocumentTab) async {
+    /// The page itself knows it, and may not have told yet what was written just now. Nil without an editor.
+    private func askWhetherDirty(_ tab: DocumentTab) async -> Bool? {
+        try? await page?.call("return nekox.editor.isDirty(id)", ["id": tab.id]) as? Bool
+    }
+
+    /// Until the text is not on its way to the editor or to the file.
+    private func waitForTheText(of tab: DocumentTab) async {
+        while tab.saving != nil || tab.opening != nil {
+            _ = await tab.saving?.value
+            await tab.opening?.value
+        }
+    }
+
+    /// Back to reading. The editor stays if there is something in it that is neither saved nor to be discarded. Returns whether
+    /// the user is reading now.
+    @discardableResult
+    func leave(_ tab: DocumentTab, discarding: Bool = false) async -> Bool {
         // What the page shows afterwards is what was saved last.
-        while let saving = tab.saving { _ = await saving.value }
-        guard tab.isEditing else { return }
+        await waitForTheText(of: tab)
+        guard tab.isEditing else { return true }
+        func forget() {
+            tab.isDirty = false
+            if discarding { drafts.remove(tab.location) }
+            updateEdited()
+        }
         tab.isEditing = false
-        tab.isDirty = false
-        drafts.remove(tab.location)
-        updateEdited()
+        forget()
         updateInputMethod()
         // A newer text must not come in between, and be replaced by the old one.
         let load = UUID()
         tab.load = load
-        _ = try? await page?.call("await nekox.editor.leave(id)", ["id": tab.id])
-        guard tab.load == load else { return }
+        let page = page
+        let hasLeft = try? await page?.call("return await nekox.editor.leave(id, discards)", ["id": tab.id, "discards": discarding]) as? Bool
+        guard page === self.page, isOpen(tab) else { return true }
+        if hasLeft == false {
+            // Something was written since the caller looked.
+            if tab.load == load { tab.load = nil }
+            tab.isEditing = true
+            tab.isDirty = true
+            updateEdited()
+            updateInputMethod()
+            return false
+        }
+        // It can be open again.
+        guard tab.load == load else { return true }
         tab.load = nil
+        // The page can have told about it in the meantime.
+        forget()
         if tab.newerVersion != nil {
             tab.newerVersion = nil
             await refresh(tab)
         }
+        return true
     }
 
     func toggleEditing() {
         guard let tab = model.selected else { return }
-        guard tab.isEditing else { return perform(.edit) }
-        Task { if await settle(tab) { await leave(tab) } }
+        // The word belongs to the note, if there is one.
+        finishComposition()
+        finishWriting()
+        // Opening the editor takes a moment, and the key can come again meanwhile.
+        tab.toggles += 1
+        guard tab.toggles == 1 else { return }
+        toggling = Task {
+            while tab.toggles > 0 {
+                // If the document stays as it is, that is also the answer to the keys that came meanwhile.
+                if await toggle(tab) { tab.toggles -= 1 } else { tab.toggles = 0 }
+            }
+        }
+    }
+
+    /// Returns whether the user got what they asked for.
+    private func toggle(_ tab: DocumentTab) async -> Bool {
+        guard tab.id == model.selectedID else { return false }
+        guard tab.isEditing else {
+            await edit(tab)
+            return tab.isEditing
+        }
+        repeat {
+            await waitForTheText(of: tab)
+            if await askWhetherDirty(tab) == true { tab.isDirty = true }
+        } while tab.saving != nil
+        if tab.isDirty {
+            // Who has gone on to another document is not brought back for the question.
+            guard tab.id == model.selectedID, await settle(tab) else { return false }
+        }
+        return await leave(tab)
+    }
+
+    /// The letters that the input method still holds stay in the text as they are.
+    private func finishComposition() {
+        guard let view = page?.webView, window?.firstResponder === view else { return }
+        (view as? any NSTextInputClient)?.unmarkText()
+        view.inputContext?.discardMarkedText()
     }
 
     func toggleSplit() {
@@ -132,7 +220,7 @@ extension DocumentWindowController {
             Task {
                 while let saving = tab.saving { _ = await saving.value }
                 if tab.isDirty, !force { return refuse(in: tab) }
-                await leave(tab)
+                if !(await leave(tab, discarding: force)) { refuse(in: tab) }
             }
         case "reload":
             reload(tab, force: force)
@@ -338,21 +426,14 @@ extension DocumentWindowController {
     /// Goes on with what was written before the app or the web process ended.
     func restoreDraft(of tab: DocumentTab) async {
         guard tab.saving == nil else { return }
-        guard tab.hasContent, !tab.isEditing, !tab.isLossy, let draft = drafts.draft(of: tab.location) else {
+        guard tab.hasContent, !tab.isEditing, !tab.isLossy, drafts.draft(of: tab.location) != nil else {
             if !tab.isEditing, tab.isDirty {
                 tab.isDirty = false
                 updateEdited()
             }
             return
         }
-        await openEditor(for: tab, draft: draft)
-        // The file can have come to say the same.
-        guard tab.isEditing, let isDirty = try? await page?.call("return nekox.editor.isDirty(id)", ["id": tab.id]) as? Bool, !isDirty, tab.saving == nil else { return }
-        tab.version = tab.newerVersion ?? tab.version
-        tab.newerVersion = nil
-        tab.isDirty = false
-        drafts.remove(tab.location)
-        updateEdited()
+        await openEditor(for: tab)
     }
 
     // MARK: Going away
@@ -391,7 +472,7 @@ extension DocumentWindowController {
         case .discard:
             tab.isDirty = false
             drafts.remove(tab.location)
-            await leave(tab)
+            await leave(tab, discarding: true)
             updateEdited()
             return true
         default:

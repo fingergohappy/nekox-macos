@@ -440,7 +440,7 @@ final class DocumentNotesTests: XCTestCase {
         try await js("nekox.editor.press('g', 'g'); nekox.editor.view().dispatch({ changes: { from: 0, to: nekox.editor.view().state.doc.length, insert: '# x' } })")
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(notes.open.map(\.phase), [.sent])
-        await controller.leave(tab)
+        await controller.leave(tab, discarding: true)
         try await js("return 0")
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(notes.open.map(\.isLost), [false])
@@ -867,6 +867,24 @@ final class DocumentNotesTests: XCTestCase {
             with: .keyDown, location: .zero, modifierFlags: mods, timestamp: time, windowNumber: controller.window?.windowNumber ?? 0, context: nil,
             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: UInt16(code)
         ))
+    }
+
+    func testEditingTheDocumentKeepsTheNote() async throws {
+        let tab = try await open(Self.before)
+        controller.perform(.note)
+        try await wait { controller.model.writing != nil }
+        let window = try XCTUnwrap(controller.window)
+        try window.sendEvent(key(kVK_ANSI_B, "b", at: 1))
+        try await wait { controller.model.writing?.text == "b" }
+        let view = try XCTUnwrap(controller.page?.webView as? any NSTextInputClient)
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        try window.sendEvent(key(kVK_ANSI_Slash, "/", [.command], at: 2))
+        XCTAssertNil(controller.model.writing)
+        try await wait { tab.isEditing }
+        try await wait { tab.notes?.all.map(\.text) == ["bni"] }
+        try window.sendEvent(key(kVK_ANSI_Slash, "/", [.command], at: 3))
+        try await wait { !tab.isEditing }
+        XCTAssertEqual(tab.notes?.all.map(\.text), ["bni"])
     }
 
     func testWhatIsTypedBeforeTheFieldIsThere() async throws {

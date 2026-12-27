@@ -5,12 +5,23 @@ import XCTest
 
 /// ⌘B, as often and as fast as anybody likes.
 final class ZenModeTests: TerminalMouseTestCase {
+    /// The sizes that a terminal was given.
+    private final class Sizes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [String] = []
+        var count: Int { lock.withLock { all.count } }
+        func append(_ size: String) { lock.withLock { all.append(size) } }
+    }
+
     /// Answers like Axon: the lease and a picture at once, and new output for each size.
     private final class Server: AxonTermTransport, @unchecked Sendable {
+        private let sizes: Sizes
         private let lock = NSLock()
         private var queue: [AxonTermFrame] = []
         private var waiter: CheckedContinuation<AxonTermFrame, Error>?
         private var isClosed = false
+
+        init(sizes: Sizes) { self.sizes = sizes }
 
         func connect() async throws {}
 
@@ -19,7 +30,9 @@ final class ZenModeTests: TerminalMouseTestCase {
             case let .subscribe(wanted):
                 answer(frame.streamID, .streamState(AxonStreamState(state: .connected, paneKey: wanted.paneKey, leaseGranted: true, leaseGen: 1)))
                 answer(frame.streamID, .hydrateSnapshot(cursorX: 0, cursorY: 2, cols: 100, rows: 30, rawBytes: Data("\u{1B}[H\u{1B}[Jhello\r\nworld\r\n".utf8)))
-            case let .resize(cols, rows): answer(frame.streamID, .output(Data("\(cols) x \(rows)\r\n".utf8)))
+            case let .resize(cols, rows):
+                sizes.append("\(cols) x \(rows)")
+                answer(frame.streamID, .output(Data("\(cols) x \(rows)\r\n".utf8)))
             default: break
             }
         }
@@ -55,20 +68,26 @@ final class ZenModeTests: TerminalMouseTestCase {
 
     private final class Factory: TabSurfaceSlotFactory {
         let shells = ShellFactory()
+        let sizes = Sizes()
         func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle { shells.shell("sleep 300", title: initialTitle) }
         func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
             AxonTerminalSlot(
                 deckID: deckID, target: item, controller: shells.controller,
-                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), transportFactory: { _ in Server() }
+                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), transportFactory: { [sizes] _ in Server(sizes: sizes) }
             )
         }
     }
 
     private static let widthKey = "nekox.sidebarWidth.v2"
-    private var main: MainWindowController!
+    /// The window that a part of a test has for itself.
+    private struct Own: @unchecked Sendable { let main: MainWindowController }
+    @TaskLocal private static var own: Own?
+    private var first: MainWindowController!
+    private var main: MainWindowController { Self.own?.main ?? first }
+    private let factory = Factory()
     /// What went into the settings, which are those of whoever works on this Mac.
     private var savedWidths: [Double] = []
-    private let width: CGFloat = 300
+    private var width: CGFloat = 300
 
     override func setUp() async throws {
         try await super.setUp()
@@ -87,22 +106,26 @@ final class ZenModeTests: TerminalMouseTestCase {
             try? await Task.sleep(for: .milliseconds(300))
             method_setImplementation(method, original)
         }
+        first = try makeWindow(factory)
+    }
 
+    private func makeWindow(_ factory: Factory) throws -> MainWindowController {
         var config = NekoxConfig.defaults()
         config.hosts = []
         config.disableNotifications = true
         config.muteMobilePushWhenDesktopActive = false
         config.axonSocketPath = ""
         config.axonURL = ""
-        main = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil), slotFactoryOverride: Factory())
+        let main = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil), slotFactoryOverride: factory)
         let window = try XCTUnwrap(main.window)
         window.setFrame(NSRect(x: 0, y: 0, width: 1100, height: 700), display: true)
         window.orderFront(nil)
         main.setSidebarWidth(width, persist: false)
         addTeardownBlock { @MainActor [main] in
-            main?.window?.orderOut(nil)
-            main?.shutdown()
+            main.window?.orderOut(nil)
+            main.shutdown()
         }
+        return main
     }
 
     private func item(_ id: String, host: String = "alpha") -> AgentItem {
@@ -192,21 +215,55 @@ final class ZenModeTests: TerminalMouseTestCase {
         main.focusTerminal()
     }
 
-    /// From the start each time, as one that is stuck would be found again and again.
-    private func check(_ name: String, _ gaps: [Int]? = nil, _ open: () async throws -> Void, _ act: (Int) async throws -> Void) async throws {
-        var found: [String] = []
-        for gap in gaps ?? self.gaps {
-            for tab in main.tabPool.tabs { stage.closeTab(id: tab.id) }
-            main.setZenMode(false)
-            main.setSidebarWidth(width, persist: false)
-            savedWidths = []
+    /// Each of them in a window of its own, all at the same time: nearly all of the time is spent on waiting.
+    private func together<Value: Sendable>(_ values: [Value], _ part: @escaping @MainActor @Sendable (Value) async throws -> [String]) async throws -> [String] {
+        try await withThrowingTaskGroup(of: [String].self) { group in
+            for value in values {
+                let own = Own(main: try makeWindow(Factory()))
+                group.addTask { try await Self.$own.withValue(own) { try await part(value) } }
+            }
+            var found: [String] = []
+            for try await part in group { found += part }
+            return found
+        }
+    }
+
+    private func check(
+        _ name: String, _ gaps: [Int]? = nil,
+        _ open: @escaping @MainActor @Sendable () async throws -> Void, _ act: @escaping @MainActor @Sendable (Int) async throws -> Void
+    ) async throws {
+        let found = try await together(gaps ?? self.gaps) { [self] gap in
             try await open()
-            let before = try await problemsAtRest("\(name) before", within: 3000)
-            XCTAssertEqual(before, [])
+            let before = try await problemsAtRest("\(name) before \(gap) ms", within: 4000)
+            guard before.isEmpty else { return before }
             try await act(gap)
-            found += try await allProblems("\(name) after \(gap) ms")
+            return try await allProblems("\(name) after \(gap) ms")
         }
         XCTAssertEqual(found, [], name)
+    }
+
+    private struct Look {
+        var isCovered: Bool, isFading: Bool, at: Int
+    }
+
+    /// Each change of what the user sees, with the time in milliseconds.
+    private func looks(within limit: Int, _ act: (Int) -> Void = { _ in }) async throws -> [Look] {
+        let start = ContinuousClock.now
+        var looks: [Look] = []
+        func time() -> Int { Int((ContinuousClock.now - start) / .milliseconds(1)) }
+        func note() {
+            let up = curtains().filter { !$0.isHidden }
+            let look = Look(isCovered: !up.isEmpty, isFading: up.contains { $0.layer?.animation(forKey: "nekox.reflow.curtain") != nil }, at: time())
+            if looks.last.map({ $0.isCovered != look.isCovered || $0.isFading != look.isFading }) ?? true { looks.append(look) }
+        }
+        while time() < limit {
+            act(time())
+            note()
+            try await sleep(8)
+            // Also before the next act, which can cover again what has just begun to fade.
+            note()
+        }
+        return looks
     }
 
     /// Covered at once, uncovered when the sidebar is gone, and never again.
@@ -216,16 +273,7 @@ final class ZenModeTests: TerminalMouseTestCase {
         XCTAssertEqual(before, [])
         for isZen in [true, false] {
             main.toggleZenMode()
-            let start = ContinuousClock.now
-            var looks: [(isCovered: Bool, isFading: Bool, at: Int)] = []
-            while ContinuousClock.now - start < .milliseconds(1800) {
-                let up = curtains().filter { !$0.isHidden }
-                let look = (isCovered: !up.isEmpty, isFading: up.contains { $0.layer?.animation(forKey: "nekox.reflow.curtain") != nil })
-                if looks.last.map({ ($0.isCovered, $0.isFading) != look }) ?? true {
-                    looks.append((look.isCovered, look.isFading, Int((ContinuousClock.now - start) / .milliseconds(1))))
-                }
-                try await sleep(8)
-            }
+            let looks = try await looks(within: 1800)
             XCTAssertEqual(looks.map(\.isCovered), [true, true, false])
             XCTAssertEqual(looks.map(\.isFading), [false, true, false])
             XCTAssertGreaterThan(looks[1].at, 240)
@@ -234,34 +282,74 @@ final class ZenModeTests: TerminalMouseTestCase {
         }
     }
 
-    private func checkTwice(_ name: String, _ open: () async throws -> Void) async throws {
-        try await check(name, [0, 120, 300, 460, 700], open) { gap in
+    /// The divider in hand for longer than anything may stay covered.
+    func testTheDividerInHand() async throws {
+        stage.commitTmuxItem(item("p-1"))
+        let before = try await problemsAtRest("before", within: 3000)
+        XCTAssertEqual(before, [])
+        let sizes = factory.sizes.count
+        var early: [Int] = []
+        let looks = try await looks(within: 5200) { time in
+            guard time < 4000 else { return }
+            // A terminal that keeps its number of columns for 120 ms tells it by itself, so this does not linger anywhere.
+            split.splitView.setPosition(300 + CGFloat(abs(time * 3 / 10 % 120 - 60)), ofDividerAt: 0)
+            if factory.sizes.count != sizes + early.count { early.append(time) }
+        }
+        XCTAssertEqual(early, [], "when a size went out on the way")
+        XCTAssertEqual(looks.map(\.isCovered), [true, true, false], "\(looks)")
+        XCTAssertEqual(looks.map(\.isFading), [false, true, false], "\(looks)")
+        XCTAssertGreaterThan(looks[1].at, 4000)
+        XCTAssertLessThan(looks[1].at, 4600)
+        XCTAssertGreaterThan(factory.sizes.count, sizes)
+        XCTAssertNotEqual(main.sidebarWidth, width)
+        width = main.sidebarWidth
+        XCTAssertEqual(problems("after the drag"), [])
+    }
+
+    /// The edge of the window, let go just before the time is over. The terminals still get their time to settle.
+    func testTheEdgeInHand() async throws {
+        main.openNewTab()
+        let before = try await problemsAtRest("before", within: 3000)
+        XCTAssertEqual(before, [])
+        let note = Notification(name: NSWindow.didResizeNotification)
+        main.windowWillStartLiveResize(note)
+        try await sleep(1440)
+        main.window?.setFrame(NSRect(x: 0, y: 0, width: 960, height: 620), display: true)
+        main.windowDidEndLiveResize(note)
+        let looks = try await looks(within: 1200)
+        XCTAssertEqual(looks.map(\.isCovered), [true, true, false], "\(looks)")
+        XCTAssertGreaterThanOrEqual(looks[1].at, 105)
+        XCTAssertEqual(problems("after the drag"), [])
+    }
+
+    private func checkTwice(_ name: String, _ open: @escaping @MainActor @Sendable () async throws -> Void) async throws {
+        try await check(name, [0, 50, 120, 200, 300, 460, 700], open) { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             main.toggleZenMode()
+            XCTAssertFalse(main.isZenMode)
         }
-        XCTAssertFalse(main.isZenMode)
     }
 
-    func testTwiceInAShell() async throws { try await checkTwice("shell") { main.openNewTab() } }
-    func testTwiceInAPreview() async throws { try await checkTwice("preview") { stage.previewTmuxItem(item("p-1")) } }
-    func testTwiceInAMergedTab() async throws { try await checkTwice("merged") { openMerged() } }
+    func testTwiceInAShell() async throws { try await checkTwice("shell") { [self] in main.openNewTab() } }
+    func testTwiceInAPreview() async throws { try await checkTwice("preview") { [self] in stage.previewTmuxItem(item("p-1")) } }
+    func testTwiceInAMergedTab() async throws { try await checkTwice("merged") { [self] in openMerged() } }
 
     func testThreeTimes() async throws {
-        try await check("three times") { stage.commitTmuxItem(item("p-1")) } _: { gap in
+        try await check("three times") { [self] in _ = stage.commitTmuxItem(item("p-1")) } _: { [self] gap in
             for _ in 0 ..< 3 {
                 main.toggleZenMode()
                 try await sleep(gap)
             }
+            XCTAssertTrue(main.isZenMode)
         }
-        XCTAssertTrue(main.isZenMode)
     }
 
     func testAnotherTabMeanwhile() async throws {
-        try await check("tab and back") {
+        try await check("tab and back") { [self] in
             main.openNewTab()
             main.openNewTab()
-        } _: { gap in
+        } _: { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             stage.selectTab(at: 0)
@@ -269,10 +357,10 @@ final class ZenModeTests: TerminalMouseTestCase {
             try await sleep(gap)
             stage.selectTab(at: 1)
         }
-        try await check("another tab once") {
+        try await check("another tab once") { [self] in
             main.openNewTab()
             stage.commitTmuxItem(item("p-1"))
-        } _: { gap in
+        } _: { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             stage.selectTab(at: 0)
@@ -280,14 +368,14 @@ final class ZenModeTests: TerminalMouseTestCase {
     }
 
     func testAPreviewMeanwhile() async throws {
-        try await check("next preview") { stage.previewTmuxItem(item("p-1")) } _: { gap in
+        try await check("next preview") { [self] in stage.previewTmuxItem(item("p-1")) } _: { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             stage.previewTmuxItem(item("p-2", host: "beta"))
             try await sleep(gap)
             main.toggleZenMode()
         }
-        try await check("preview to tab") { stage.previewTmuxItem(item("p-1")) } _: { gap in
+        try await check("preview to tab") { [self] in stage.previewTmuxItem(item("p-1")) } _: { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             stage.commitTmuxItem(item("p-1"))
@@ -296,16 +384,16 @@ final class ZenModeTests: TerminalMouseTestCase {
     }
 
     func testSplitsMeanwhile() async throws {
-        try await check("split") { main.openNewTab() } _: { gap in
+        try await check("split") { [self] in main.openNewTab() } _: { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             stage.splitFocused(axis: .horizontal)
             main.toggleZenMode()
         }
-        try await check("zoom") {
+        try await check("zoom") { [self] in
             main.openNewTab()
             stage.splitFocused(axis: .vertical)
-        } _: { gap in
+        } _: { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             main.toggleActiveSplitZoom()
@@ -313,7 +401,7 @@ final class ZenModeTests: TerminalMouseTestCase {
             main.toggleZenMode()
             main.toggleActiveSplitZoom()
         }
-        try await check("zoom, merged") { openMerged() } _: { gap in
+        try await check("zoom, merged") { [self] in openMerged() } _: { [self] gap in
             main.toggleActiveSplitZoom()
             try await sleep(gap)
             main.toggleZenMode()
@@ -323,22 +411,22 @@ final class ZenModeTests: TerminalMouseTestCase {
 
     /// Without ⌘B.
     func testOnePaneAndAllOfThem() async throws {
-        try await check("split and zoom", [0, 400], { main.openNewTab() }) { gap in
+        try await check("split and zoom", [0, 400], { [self] in main.openNewTab() }) { [self] gap in
             stage.splitFocused(axis: .horizontal)
             for _ in 0 ..< 2 {
                 try await sleep(gap)
                 main.toggleActiveSplitZoom()
             }
         }
-        try await check("zoom, merged", [0, 400], { openMerged() }) { gap in
+        try await check("zoom, merged", [0, 400], { [self] in openMerged() }) { [self] gap in
             main.toggleActiveSplitZoom()
             try await sleep(gap)
             main.toggleActiveSplitZoom()
         }
-        try await check("there and back", [0, 100, 400], {
+        try await check("there and back", [0, 100, 400], { [self] in
             main.openNewTab()
             main.openNewTab()
-        }) { gap in
+        }) { [self] gap in
             stage.selectTab(at: 0)
             try await sleep(gap)
             stage.selectTab(at: 1)
@@ -358,14 +446,14 @@ final class ZenModeTests: TerminalMouseTestCase {
     }
 
     func testTheWindowMeanwhile() async throws {
-        try await check("size") { main.openNewTab() } _: { gap in
+        try await check("size") { [self] in main.openNewTab() } _: { [self] gap in
             main.toggleZenMode()
             try await sleep(gap)
             main.window?.setFrame(NSRect(x: 0, y: 0, width: gap % 100 == 0 ? 1000 : 1200, height: 640), display: true)
             try await sleep(gap)
             main.toggleZenMode()
         }
-        try await check("card") { main.openNewTab() } _: { gap in
+        try await check("card") { [self] in main.openNewTab() } _: { [self] gap in
             main.toggleZenMode()
             main.toggleAttentionQueue()
             try await sleep(gap)
@@ -373,11 +461,20 @@ final class ZenModeTests: TerminalMouseTestCase {
             try await sleep(gap)
             main.dismissOverlay()
         }
-        try await check("width") { main.openNewTab() } _: { gap in
+        try await check("width") { [self] in main.openNewTab() } _: { [self] gap in
             main.toggleZenMode()
             main.setSidebarWidth(width, persist: true)
             try await sleep(gap)
             main.focusSidebar()
+        }
+        // The widths on the way back are not the user's, also when a width is set meanwhile.
+        try await check("width on the way back", [0, 30, 60, 120, 200]) { [self] in
+            main.openNewTab()
+            main.toggleZenMode()
+        } _: { [self] gap in
+            main.toggleZenMode()
+            try await sleep(gap)
+            main.setSidebarWidth(width, persist: false)
         }
     }
 
@@ -389,7 +486,7 @@ final class ZenModeTests: TerminalMouseTestCase {
                 return state ^ (state >> 29)
             }
         }
-        for seed in UInt64(1) ... 3 {
+        let found = try await together([UInt64(1), 2, 3, 4, 5]) { [self] seed in
             var random = Random(state: seed)
             var isZen = main.isZenMode, steps: [String] = []
             main.openNewTab()
@@ -424,7 +521,8 @@ final class ZenModeTests: TerminalMouseTestCase {
             }
             main.dismissOverlay()
             let found = try await allProblems("seed \(seed)")
-            XCTAssertEqual(found, [], steps.joined(separator: " "))
+            return found.isEmpty ? [] : found + [steps.joined(separator: " ")]
         }
+        XCTAssertEqual(found, [])
     }
 }

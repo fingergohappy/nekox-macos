@@ -129,7 +129,7 @@ axon peers              # 查看已连接的 Mesh 节点
 
 #### 安装 skill
 
-skill 在 Axon 仓库里，复制到各个 Agent 的 skill 目录即可使用。以 Claude Code 为例：
+Axon 会连同 hook 一起装好这些 skill。v0.2.1 及更早的版本不会，需要自己复制到各个 Agent 的 skill 目录，以 Claude Code 为例：
 
 ```bash
 git clone https://github.com/fingergohappy/axon.git
@@ -225,6 +225,7 @@ control_mode = true
 | `⌥⌘Y` | 复制模式（Axon 窗口）：`hjkl` `w` `b` `e` 移动，`v` `V` `⌃V` 选择，`/` 搜索，`y` 复制，`q` 退出 |
 | `⌘Y` | 复制当前 Pane ID |
 | `j` / `k` · `d` / `u` · `gg` / `G` · `]]` / `[[` | 在文档窗口里：下一段 / 上一段 · 向下 / 向上半页 · 开头 / 结尾 · 下一个 / 上一个标题。正文左边的竖线标出当前段落，按 `i` 从这一段开始编辑 |
+| `⌘/` | 在文档窗口里：在预览和编辑之间切换 |
 | `c` · `n` / `N` · `⌘↵` | 在文档窗口里：给选中的文字（没有选中时给当前段落）写批注 · 下一条 / 上一条 · 一次发给写文档的 agent。选中一条后 `e` 改、`x` 删，`⌘Z` 恢复；`a` 换 agent，`b` 收起列表 |
 | `⇧⌘P` | 切换当前 Agent 持久化 |
 | `⌘,` | 打开设置 |

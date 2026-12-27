@@ -22,6 +22,9 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_: Notification) {
+        // A letter that is held down repeats, as the keys of Vim need it, instead of offering its accents. The system asks once,
+        // with the first key. Only a default, for this app: what the user has set comes first.
+        UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             NSApp.setActivationPolicy(.prohibited)
         }

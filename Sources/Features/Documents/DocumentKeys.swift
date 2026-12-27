@@ -15,6 +15,8 @@ enum DocumentCommand: Equatable {
     case refresh
     case zoom(Int)
     case edit
+    /// Between reading and editing, as the pencil does it.
+    case toggleEditing
     case save
     /// The document in the user's own Neovim.
     case nvim
@@ -48,7 +50,8 @@ struct DocumentKeys {
         let code = Int(key.keyCode)
         let before = first.flatMap { time - $0.time < 1 ? $0.key : nil }
         first = nil
-        if key.hasMarkedText { return .ignored }
+        // It also ends a word that the input method has not finished, which the document keeps.
+        if key.hasMarkedText, isTyping || mods != [.command] || code != kVK_ANSI_Slash { return .ignored }
 
         if mods.contains(.command) {
             switch Self.withCommand(code, mods) {
@@ -126,6 +129,7 @@ struct DocumentKeys {
         case (kVK_ANSI_R, [.command]): return .refresh
         case (kVK_ANSI_S, [.command]): return .save
         case (kVK_ANSI_E, [.command]): return .nvim
+        case (kVK_ANSI_Slash, [.command]): return .toggleEditing
         case (kVK_Return, [.command]), (kVK_ANSI_KeypadEnter, [.command]): return .sendNotes
         case (kVK_ANSI_Z, [.command]): return .restoreNote
         case (kVK_ANSI_LeftBracket, [.command, .shift]): return .cycleTab(-1)

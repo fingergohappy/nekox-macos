@@ -220,20 +220,29 @@ globalThis.nekox.editor = (() => {
   inside.onShow = mount;
   if (inside.current) mount(inside.current.id);
 
-  /// Back to reading. What is not saved is gone, so the app asks before.
-  async function leave(id) {
+  /// Back to reading. What is not saved would be gone, so without `discards` the editor stays then. Returns whether it left.
+  async function leave(id, discards = false) {
     const edit = edits.get(id);
-    if (!edit) return;
+    if (!edit) return true;
+    if (!discards && isDirty(edit)) return false;
     const { head } = edit.view.state.selection.main;
     const line = edit.view.state.doc.lineAt(head).number, y = edit.view.coordsAtPos(head)?.top;
     const text = write(edit, edit.saved);
+    const isBehind = inside.current?.id !== id;
     drop(id);
+    // The user has gone on to another document, and that one stays in front.
+    if (isBehind) {
+      nekox.update(id, text);
+      nekox.caret.toLine(docs.get(id), line);
+      return true;
+    }
     // The document is there at once. What is drawn in it comes later, and leaves the caret where it is.
     const isDone = nekox.show(id, text);
     // Without a change the user is still where they came from.
     nekox.caret.toLine(docs.get(id), line, y, line === edit.start.line && text === edit.start.text);
     const needs = await isDone;
     if (needs.length) post({ needs });
+    return true;
   }
   function drop(id) {
     const edit = edits.get(id);
