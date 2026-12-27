@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 @testable import Nekox
 import WebKit
 import XCTest
@@ -429,6 +430,134 @@ final class DocumentEditingTests: XCTestCase {
         try await wait {
             try await js("const box = [...document.querySelectorAll('h2')].at(-1).getBoundingClientRect(); return box.top < innerHeight && box.bottom > 0") as? Bool == true
         }
+    }
+
+    // MARK: Real keys
+
+    private var time: TimeInterval = 0
+
+    private func hit(_ code: Int, _ characters: String, _ mods: NSEvent.ModifierFlags = [], times: Int = 1) throws {
+        let window = try XCTUnwrap(controller.window)
+        for count in 0 ..< times {
+            time += 1
+            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: mods, timestamp: time, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: count > 0, keyCode: UInt16(code)
+            )))
+        }
+    }
+
+    private func switchOver(times: Int = 1) throws { try hit(kVK_ANSI_Slash, "/", [.command], times: times) }
+
+    /// The line and the column of the cursor, from 1 and from 0.
+    private var place: [Int] {
+        get async throws {
+            let script = "const s = nekox.editor.view().state, head = s.selection.main.head, line = s.doc.lineAt(head); return [line.number, head - line.from]"
+            return try await js(script) as? [Int] ?? []
+        }
+    }
+
+    func testAKeyThatIsHeldDown() async throws {
+        // What the system asks before it offers accents instead.
+        let isOffered = CFPreferencesCopyAppValue("ApplePressAndHoldEnabled" as CFString, kCFPreferencesCurrentApplication) as? Bool
+        XCTAssertEqual(isOffered, false)
+
+        let line = "one two three four five six seven"
+        let tab = try await edit(Array(repeating: line, count: 20).joined(separator: "\n"))
+        XCTAssertEqual(controller.window?.firstResponder, controller.page?.webView)
+        for (code, key, end) in [
+            (kVK_ANSI_L, "l", [1, 5]), (kVK_ANSI_H, "h", [1, 0]), (kVK_ANSI_J, "j", [6, 0]), (kVK_ANSI_K, "k", [1, 0]),
+            (kVK_ANSI_W, "w", [1, 24]), (kVK_ANSI_B, "b", [1, 0]),
+        ] {
+            try hit(code, key, times: 5)
+            try await wait { try await place == end }
+        }
+        try hit(kVK_ANSI_X, "x", times: 5)
+        try await wait { try await text.hasPrefix("wo three") }
+        try hit(kVK_ANSI_I, "i")
+        try await wait { tab.mode == "insert" }
+        try hit(kVK_ANSI_L, "l", times: 5)
+        try await wait { try await text.hasPrefix("lllllwo three") }
+    }
+
+    func testTheKeyBetweenReadingAndEditing() async throws {
+        let parts = (0 ..< 60).map { "## Part \($0)\n\nSome text of part \($0)." }.joined(separator: "\n\n")
+        let tab = try await open(parts)
+        _ = try await js("nekox.jump('part-30')")
+        try await wait { try await (js("return document.scrollingElement.scrollTop") as? Double ?? 0) > 500 }
+
+        // Held down it is still one.
+        try switchOver(times: 4)
+        try await wait { tab.isEditing }
+        let start = try await place
+        XCTAssertEqual(start, [121, 0])
+        for (keys, mode) in [(["j", "j"], "normal"), (["v", "l"], "normal"), (["i"], "insert")] {
+            for key in keys { try await press(key) }
+            try await wait { tab.mode == mode }
+            let line = try await place[0]
+            try switchOver()
+            try await wait { !tab.isEditing && tab.load == nil }
+            let caret = try await js("return nekox.caret.line(nekox.inside.docs.get(id))?.line", ["id": tab.id]) as? Int
+            XCTAssertEqual(caret, line, mode)
+            try switchOver()
+            try await wait { tab.isEditing && tab.load == nil }
+            let back = try await place[0]
+            XCTAssertEqual(back, line, mode)
+        }
+        XCTAssertEqual(questions, [])
+        let now = try await text
+        XCTAssertEqual(now, parts, "the editor has a command of its own for this key")
+
+        // Twice, faster than the editor opens and closes.
+        try switchOver()
+        try switchOver()
+        await controller.toggling?.value
+        XCTAssertTrue(tab.isEditing)
+    }
+
+    func testTheKeyWithTextThatIsNotSaved() async throws {
+        let tab = try await edit("text\n")
+        try hit(kVK_ANSI_I, "i")
+        try await wait { tab.mode == "insert" }
+        // Nothing in between: the page has not told yet that there is something to save.
+        try hit(kVK_ANSI_A, "a")
+        try hit(kVK_ANSI_B, "b")
+        try switchOver()
+        await controller.toggling?.value
+        XCTAssertEqual(questions, [.save(name: "a.md")])
+        XCTAssertTrue(tab.isEditing)
+        let kept = try await text
+        XCTAssertEqual(kept, "abtext\n")
+
+        answers = [.save]
+        try switchOver()
+        try await wait { !tab.isEditing && tab.load == nil }
+        let saved = await disk()
+        XCTAssertEqual(saved, "abtext\n")
+        try await wait { try await js("return document.querySelector('#nekox-page').innerText") as? String == "abtext" }
+
+        answers = [.discard]
+        try switchOver()
+        try await wait { tab.isEditing && tab.load == nil }
+        try await write("no ", in: tab)
+        try switchOver()
+        try await wait { !tab.isEditing && tab.load == nil }
+        let same = await disk()
+        XCTAssertEqual(same, "abtext\n")
+    }
+
+    func testTheKeyInTheMiddleOfAWord() async throws {
+        let tab = try await edit("text\n")
+        try hit(kVK_ANSI_I, "i")
+        try await wait { tab.mode == "insert" }
+        let view = try XCTUnwrap(controller.page?.webView as? any NSTextInputClient)
+        view.setMarkedText("ni hao", selectedRange: NSRange(location: 6, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        answers = [.save]
+        try switchOver()
+        try await wait { !tab.isEditing && tab.load == nil }
+        XCTAssertEqual(questions, [.save(name: "a.md")])
+        let saved = await disk()
+        XCTAssertEqual(saved, "ni haotext\n")
     }
 
     func testNeovim() async throws {

@@ -226,6 +226,14 @@ final class DocumentsTests: XCTestCase {
         XCTAssertEqual(edit(kVK_ANSI_F, [.command]), .command(.find))
         XCTAssertEqual(edit(kVK_ANSI_W, [.command]), .command(.closeTab))
         XCTAssertEqual(edit(kVK_ANSI_Z, [.command]), .ignored)
+
+        // The same key both ways, also in a field of the window or a note. Only the word in the field needs its input method.
+        XCTAssertEqual(edit(kVK_ANSI_Slash, [.command]), .command(.toggleEditing))
+        for typing in [false, true] { XCTAssertEqual(read(&keys, kVK_ANSI_Slash, [.command], typing: typing), .command(.toggleEditing)) }
+        XCTAssertEqual(read(&keys, kVK_ANSI_Slash, [.command], marked: true), .command(.toggleEditing))
+        XCTAssertEqual(read(&keys, kVK_ANSI_Slash, [.command], typing: true, marked: true), .ignored)
+        XCTAssertEqual(read(&keys, kVK_ANSI_S, [.command], marked: true), .ignored)
+        XCTAssertEqual(keys.read(KeyEventSnapshot(keyCode: UInt16(kVK_ANSI_Slash), modifierFlags: [.command]), isTyping: false, isWriting: true, time: 0), .command(.toggleEditing))
     }
 
     func testDrafts() throws {

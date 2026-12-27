@@ -30,7 +30,7 @@ struct DocumentHeader: View {
                     if tab.isEditing {
                         button("rectangle.split.2x1", L10n.s("并排预览", "Preview Beside"), isOn: model.isSplit) { actions?.toggleSplit() }
                     }
-                    button("pencil", tab.isEditing ? L10n.s("完成编辑", "Stop Editing") : L10n.s("编辑", "Edit"), isOn: tab.isEditing) { actions?.toggleEditing() }
+                    button("pencil", tab.isEditing ? L10n.s("完成编辑", "Stop Editing") : L10n.s("编辑", "Edit"), key: "⌘/", isOn: tab.isEditing) { actions?.toggleEditing() }
                     button("terminal", "Neovim", isOn: false) { actions?.perform(.nvim) }
                 }
                 if model.selected?.notes?.isEmpty == false {
@@ -45,7 +45,7 @@ struct DocumentHeader: View {
         .overlay(alignment: .bottom) { palette.borderSubtle.swiftUIColor.opacity(0.6).frame(height: 0.5) }
     }
 
-    private func button(_ icon: String, _ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+    private func button(_ icon: String, _ title: String, key: String? = nil, isOn: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
@@ -54,7 +54,7 @@ struct DocumentHeader: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(title)
+        .help(key.map { "\(title) \($0)" } ?? title)
         .accessibilityLabel(title)
     }
 }

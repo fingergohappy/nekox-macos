@@ -77,8 +77,26 @@ extension DocumentWindowController {
 
     func toggleEditing() {
         guard let tab = model.selected else { return }
-        guard tab.isEditing else { return perform(.edit) }
-        Task { if await settle(tab) { await leave(tab) } }
+        // The word belongs to the note, if there is one.
+        finishComposition()
+        finishWriting()
+        let before = toggling
+        toggling = Task {
+            // Opening the editor takes a moment, and the key can come again meanwhile.
+            await before?.value
+            guard tab.id == model.selectedID else { return }
+            guard tab.isEditing else { return await edit(tab) }
+            // The page has not told yet what was written just now.
+            if (try? await page?.call("return nekox.editor.isDirty(id)", ["id": tab.id])) as? Bool == true { tab.isDirty = true }
+            if await settle(tab) { await leave(tab) }
+        }
+    }
+
+    /// The letters that the input method still holds stay in the text as they are.
+    private func finishComposition() {
+        guard let view = page?.webView, window?.firstResponder === view else { return }
+        (view as? any NSTextInputClient)?.unmarkText()
+        view.inputContext?.discardMarkedText()
     }
 
     func toggleSplit() {

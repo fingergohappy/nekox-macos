@@ -166,6 +166,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     var loadTimeout: TimeInterval = 20
     /// The user is being asked, or what they answered is still going on.
     var isSettling = false
+    /// The last switch between reading and editing.
+    var toggling: Task<Void, Never>?
 
     init(
         theme: ThemeRegistry,
@@ -574,6 +576,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             }
         case .edit:
             if let tab = model.selected { Task { await edit(tab) } }
+        case .toggleEditing:
+            if !isRepeat { toggleEditing() }
         case .save:
             if let tab = model.selected, tab.isEditing { Task { await save(tab) } }
         case .nvim:
