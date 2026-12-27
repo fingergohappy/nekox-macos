@@ -253,7 +253,7 @@ struct DocumentFindBar: View {
                 .frame(width: 190, height: 20)
                 Text(model.query.isEmpty ? "" : "\(model.match.index + 1)/\(model.match.count)")
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle((model.match.count == 0 ? palette.stateDanger : palette.textSecondary).swiftUIColor)
+                    .foregroundStyle((model.match.count == 0 ? palette.readable(palette.stateDanger) : palette.textSecondary).swiftUIColor)
                     .frame(minWidth: 34, alignment: .trailing)
                 step("chevron.up", -1)
                 step("chevron.down", 1)

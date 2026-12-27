@@ -401,7 +401,7 @@ private struct StatusBarPopoverView: View {
                             sectionBlock(
                                 title: AgentState.waiting.title,
                                 count: summary.waitingCount,
-                                tint: palette.stateDanger.swiftUIColor,
+                                tint: palette.stateDanger,
                                 items: summary.waitingItems,
                                 actionTitle: summary.waitingCount > 4 ? L10n.s("查看全部", "Show All") : nil,
                                 onSectionAction: onOpenAttentionQueue
@@ -412,7 +412,7 @@ private struct StatusBarPopoverView: View {
                             sectionBlock(
                                 title: AgentState.done.title,
                                 count: summary.unreadCount,
-                                tint: palette.stateDone.swiftUIColor,
+                                tint: palette.stateDone,
                                 items: summary.unreadItems,
                                 actionTitle: summary.waitingItems.isEmpty && summary.unreadCount > 4 ? L10n.s("查看全部", "Show All") : nil,
                                 onSectionAction: onOpenAttentionQueue
@@ -423,7 +423,7 @@ private struct StatusBarPopoverView: View {
                             sectionBlock(
                                 title: AgentState.running.title,
                                 count: summary.workingCount,
-                                tint: palette.stateRunning.swiftUIColor,
+                                tint: palette.stateRunning,
                                 items: summary.workingItems,
                                 actionTitle: nil,
                                 onSectionAction: nil
@@ -468,13 +468,13 @@ private struct StatusBarPopoverView: View {
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
             if summary.waitingCount > 0 {
-                statusBadgePill(count: summary.waitingCount, color: palette.stateDanger.swiftUIColor)
+                statusBadgePill(count: summary.waitingCount, color: palette.stateDanger)
             }
             if summary.unreadCount > 0 {
-                statusBadgePill(count: summary.unreadCount, color: palette.stateDone.swiftUIColor)
+                statusBadgePill(count: summary.unreadCount, color: palette.stateDone)
             }
             if summary.workingCount > 0 {
-                statusBadgePill(count: summary.workingCount, color: palette.stateRunning.swiftUIColor)
+                statusBadgePill(count: summary.workingCount, color: palette.stateRunning)
             }
 
             Spacer(minLength: 4)
@@ -500,20 +500,20 @@ private struct StatusBarPopoverView: View {
         .padding(.vertical, 10)
     }
 
-    private func statusBadgePill(count: Int, color: Color) -> some View {
+    private func statusBadgePill(count: Int, color: ThemeColorHex) -> some View {
         HStack(spacing: 3.5) {
             Circle()
-                .fill(color)
+                .fill(color.swiftUIColor)
                 .frame(width: 5, height: 5)
             Text("\(count)")
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(color)
+                .foregroundStyle(palette.readable(color).swiftUIColor)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(
             Capsule(style: .continuous)
-                .fill(color.opacity(palette.isDark ? 0.22 : 0.13))
+                .fill(color.swiftUIColor.opacity(palette.isDark ? 0.22 : 0.13))
         )
     }
 
@@ -549,7 +549,7 @@ private struct StatusBarPopoverView: View {
     private func sectionBlock(
         title: String,
         count: Int,
-        tint: Color,
+        tint: ThemeColorHex,
         items: [StatusBarAgentEntry],
         actionTitle: String?,
         onSectionAction: (() -> Void)?
@@ -557,19 +557,19 @@ private struct StatusBarPopoverView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(tint)
+                    .fill(tint.swiftUIColor)
                     .frame(width: 5.5, height: 5.5)
                 Text(title)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
                 Text("\(count)")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(palette.readable(tint).swiftUIColor)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 0.5)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(tint.opacity(palette.isDark ? 0.20 : 0.12))
+                            .fill(tint.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12))
                     )
                 Spacer()
                 if let actionTitle, let onSectionAction {
@@ -674,7 +674,7 @@ private struct StatusBarPopoverRow: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(
                                 entry.state == .waiting
-                                    ? palette.stateDanger.swiftUIColor
+                                    ? palette.readable(palette.stateDanger).swiftUIColor
                                     : palette.textSecondary.swiftUIColor
                             )
                             .lineLimit(1)

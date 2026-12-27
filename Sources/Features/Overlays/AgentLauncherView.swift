@@ -229,7 +229,7 @@ public struct AgentLauncherView: View {
                     if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
                         Text(errorMessage)
                             .font(.system(size: 11))
-                            .foregroundStyle(palette.stateDanger.swiftUIColor)
+                            .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 8)
                     }
@@ -402,7 +402,7 @@ public struct AgentLauncherView: View {
         case let .template(template) where template.id == model.deletingID:
             Text(L10n.s("再按 d 删除", "Press d again to delete"))
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(palette.stateDanger.swiftUIColor)
+                .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
         case let .template(template):
             if let place = template.place {
                 HStack(spacing: 4) {

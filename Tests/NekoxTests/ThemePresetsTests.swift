@@ -113,6 +113,22 @@ final class ThemePresetsTests: XCTestCase {
         XCTAssertNotEqual(pureBlackPalette.bgHeader, pureBlackPalette.bgTerminal)
     }
 
+    func testStateTextIsReadableInLightThemes() {
+        for palette in ThemePresets.allPresets + GhosttyThemeCatalog.allThemes.map({ NekoxThemePalette.fromGhosttyTheme($0) }) {
+            for state in [palette.stateDanger, palette.stateRunning, palette.stateDone, palette.stateWaiting] {
+                let text = palette.readable(state)
+                if palette.isDark {
+                    XCTAssertEqual(text, state, palette.name)
+                    continue
+                }
+                for row in [palette.bgSidebar, palette.bgSelected] {
+                    XCTAssertGreaterThanOrEqual(text.contrastRatio(against: row), 4.5, palette.name)
+                    XCTAssertGreaterThanOrEqual(text.contrastRatio(against: row.blended(with: state, ratio: 0.13)), 4.5, palette.name)
+                }
+            }
+        }
+    }
+
     func testCustomOverridesSupportSemanticAndANSIKeys() {
         let overridden = ThemePresets.tokyoNight.applyingOverrides([
             "bg.terminal": "#101218",

@@ -266,7 +266,7 @@ public struct ThemePickerView: View {
                     if let errorMessage = model.errorMessage {
                         Text(errorMessage)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.stateDanger.swiftUIColor)
+                            .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 18)
                             .padding(.bottom, 8)

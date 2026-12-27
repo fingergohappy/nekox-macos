@@ -458,7 +458,7 @@ public struct SessionHistoryOverlayView: View {
                         Text(L10n.s("离线节点：\(names)", "Offline: \(names)"))
                             .font(.system(size: 10, weight: .medium))
                     }
-                    .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                    .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
                 }
                 if model.truncated {
                     HStack(spacing: 4) {
@@ -617,7 +617,7 @@ public struct SessionHistoryOverlayView: View {
                     HStack(spacing: 6) {
                         Text(session.resumeCommand)
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle((isCmdValid ? palette.textSecondary : palette.stateDanger).swiftUIColor)
+                            .foregroundStyle((isCmdValid ? palette.textSecondary : palette.readable(palette.stateDanger)).swiftUIColor)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .padding(.horizontal, 7)
@@ -685,7 +685,7 @@ public struct SessionHistoryOverlayView: View {
 
     private func messageBubble(_ msg: AxonHistoryMessage) -> some View {
         let isUser = msg.role.lowercased() == "user"
-        let roleColor = isUser ? palette.borderFocusSidebar.swiftUIColor : palette.stateRunning.swiftUIColor
+        let roleColor = (isUser ? palette.borderFocusSidebar : palette.readable(palette.stateRunning)).swiftUIColor
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(isUser ? L10n.s("你", "User") : L10n.s("助手", "Assistant"))

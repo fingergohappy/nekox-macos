@@ -619,7 +619,7 @@ public struct SettingsView: View {
                     .foregroundStyle(chrome.stateDanger.swiftUIColor)
                 Text(error)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(chrome.stateDanger.swiftUIColor)
+                    .foregroundStyle(chrome.readable(chrome.stateDanger).swiftUIColor)
             } else if let message = model.statusMessage {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))

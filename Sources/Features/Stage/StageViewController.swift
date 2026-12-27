@@ -620,7 +620,7 @@ private final class ReconnectingPillView: NSView {
         let accent = palette.stateWaiting.nsColor
         layer?.backgroundColor = palette.bgHeader.nsColor.withAlphaComponent(0.92).cgColor
         layer?.borderColor = accent.withAlphaComponent(0.42).cgColor
-        label.textColor = accent
+        label.textColor = palette.readable(palette.stateWaiting).nsColor
         label.stringValue = L10n.s("正在重连…", "Reconnecting…")
         let targetChanged = (visible && isHidden) || (!visible && !isHidden)
         if !targetChanged {

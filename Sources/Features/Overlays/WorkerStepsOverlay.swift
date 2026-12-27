@@ -148,14 +148,14 @@ struct WorkerStepsOverlay: View {
     private func message(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 12))
-            .foregroundStyle(palette.stateDanger.swiftUIColor)
+            .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func color(of step: String) -> Color {
         if step.contains("▶") { return palette.borderFocusSidebar.swiftUIColor }
-        if step.contains("✗") { return palette.stateDanger.swiftUIColor }
+        if step.contains("✗") { return palette.readable(palette.stateDanger).swiftUIColor }
         return palette.textPrimary.swiftUIColor
     }
 }

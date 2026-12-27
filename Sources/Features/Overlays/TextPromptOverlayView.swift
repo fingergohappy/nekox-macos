@@ -222,7 +222,7 @@ public struct TextPromptOverlayView: View {
                     if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
                         Text(errorMessage)
                             .font(.system(size: 11))
-                            .foregroundStyle(palette.stateDanger.swiftUIColor)
+                            .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
                             .lineLimit(3)
                             .textSelection(.enabled)
                     }

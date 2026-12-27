@@ -732,7 +732,7 @@ public struct AgentRowView: View {
                         .font(.system(size: 10.5, weight: .regular))
                         .foregroundStyle(
                             item.state == .waiting
-                                ? palette.stateDanger.swiftUIColor
+                                ? palette.readable(palette.stateDanger).swiftUIColor
                                 : palette.textSecondary.swiftUIColor
                         )
                         .lineLimit(1)
@@ -757,7 +757,7 @@ public struct AgentRowView: View {
                         Text(L10n.s("持久", "Persistent"))
                             .font(.system(size: 8, weight: .semibold))
                     }
-                    .foregroundStyle(palette.stateDone.swiftUIColor)
+                    .foregroundStyle(palette.readable(palette.stateDone).swiftUIColor)
                     .padding(.horizontal, 4.5)
                     .padding(.vertical, 1.5)
                     .background(
@@ -985,7 +985,7 @@ public struct HiddenBadgeView: View {
     public var body: some View {
         Text(L10n.s("隐藏", "Hidden"))
             .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(palette.stateWaiting.swiftUIColor)
+            .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
             .background(

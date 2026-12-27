@@ -390,7 +390,7 @@ public struct SearchPaletteView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(
                         item.state == .waiting && !projected.isHidden
-                            ? palette.stateDanger.swiftUIColor
+                            ? palette.readable(palette.stateDanger).swiftUIColor
                             : palette.textSecondary.swiftUIColor
                     )
                     .lineLimit(1)

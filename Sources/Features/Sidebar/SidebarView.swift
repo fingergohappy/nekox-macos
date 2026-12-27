@@ -520,7 +520,7 @@ public struct SidebarView: View {
                                 Text(L10n.s("显示隐藏项", "Showing Hidden") + (hiddenCount > 0 ? " · \(hiddenCount)" : ""))
                                     .font(.system(size: 10, weight: .medium))
                             }
-                            .foregroundStyle(palette.stateWaiting.swiftUIColor)
+                            .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
                             .background(
@@ -749,7 +749,7 @@ public struct SidebarView: View {
             ForEach(Self.todoGroups(projection.activeItems), id: \.state) { group in
                 let color = statusSectionColor(group.state)
                 sectionHeader(title: group.state.title, meta: "\(group.items.count)", color: color, topPadding: 6)
-                rowCard(group.items, idPrefix: "active", tint: color)
+                rowCard(group.items, idPrefix: "active", tint: palette.color(of: group.state).swiftUIColor)
             }
         } else if !projection.activeItems.isEmpty {
             rowCard(projection.activeItems, idPrefix: "active", tint: palette.stateRunning.swiftUIColor)
@@ -1239,7 +1239,7 @@ public struct SidebarView: View {
     }
 
     private func statusSectionColor(_ state: AgentState) -> Color {
-        (state == .idle ? palette.textSecondary : palette.color(of: state)).swiftUIColor
+        (state == .idle ? palette.textSecondary : palette.readable(palette.color(of: state))).swiftUIColor
     }
 
     // MARK: - Footer (28pt)
@@ -1628,7 +1628,7 @@ private struct SidebarHostRow: View {
             } else if host.seen && !host.online {
                 Text(L10n.s("离线", "Offline"))
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(palette.stateDanger.swiftUIColor)
+                    .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
                     .fixedSize()
             }
 

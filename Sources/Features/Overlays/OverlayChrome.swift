@@ -29,6 +29,13 @@ extension NekoxThemePalette {
 
     var textOnAccent: ThemeColorHex { text(on: borderFocusSidebar) }
 
+    /// A state colour for text. In a light theme it gets dark enough for the hardest place: a badge of the same colour in a selected row.
+    func readable(_ color: ThemeColorHex) -> ThemeColorHex {
+        guard !isDark else { return color }
+        let row = bgSelected.relativeLuminance < bgSidebar.relativeLuminance ? bgSelected : bgSidebar
+        return color.ensuringContrast(against: row.blended(with: color, ratio: 0.13), minRatio: 4.5, preferLight: false)
+    }
+
     /// A thin layer on whatever is below, lighter in a dark theme and darker in a light one.
     func veil(_ opacity: Double) -> Color { textPrimary.swiftUIColor.opacity(opacity) }
     func veil(dark: Double, light: Double) -> Color { veil(isDark ? dark : light) }
@@ -389,7 +396,7 @@ struct OverlayBadge: View {
     var body: some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold).monospacedDigit())
-            .foregroundStyle((tint ?? palette.textSecondary).swiftUIColor)
+            .foregroundStyle((tint.map(palette.readable) ?? palette.textSecondary).swiftUIColor)
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 6)

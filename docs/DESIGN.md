@@ -262,7 +262,7 @@ enum FocusZone: Equatable {
 - 卡片 `OverlayGlassCard`（圆角 `16pt`，贴顶的离顶 `52pt`），标题前 `OverlayIconTile`，列表行 `.overlayRow`（圆角 `8pt`，选中为 `bg.selected` 加强调色描边），输入框 `.overlayField`，按钮 `OverlayButton`（高 `32pt`，键写在按钮里）。
 - 底部 `OverlayFooter`：键帽加两三个字，最右是 `Esc`；放不下时从后面的开始省去。空列表用 `OverlayEmptyText`，一句话。高度跟着行数走的列表包在 `OverlayListHeight` 里。
 - 颜色只取自主题，遮罩和阴影除外。实心强调色上的字用 `textOnAccent`，薄底色用 `veil`。
-- 状态的名称和颜色只有一处：`AgentState.title` 和 `palette.color(of:)`。待处理红、工作中青、未读绿、空闲灰。
+- 状态的名称和颜色只有一处：`AgentState.title` 和 `palette.color(of:)`。待处理红、工作中青、未读绿、空闲灰。写成文字时用 `palette.readable(_:)`：浅色主题里压深到对比度 4.5，圆点和底色不变。
 - 界面上不写解释性文字，中英文都走 `L10n.s`。
 
 ---

@@ -470,7 +470,7 @@ private struct TemplateError: View {
         if let message, !message.isEmpty {
             Text(message)
                 .font(.system(size: 11))
-                .foregroundStyle(palette.stateDanger.swiftUIColor)
+                .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
                 .lineLimit(3)
         }
     }

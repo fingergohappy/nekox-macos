@@ -182,10 +182,10 @@ public struct HiddenManagerView: View {
 
             Button(action: onClearAll) {
                 HStack(spacing: 4) {
-                    OverlayKeycap("C", palette: palette, tint: palette.stateDanger.swiftUIColor)
+                    OverlayKeycap("C", palette: palette, tint: palette.readable(palette.stateDanger).swiftUIColor)
                     Text(L10n.s("清空", "Clear"))
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.stateDanger.swiftUIColor)
+                        .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
                 }
             }
             .buttonStyle(.plain)
