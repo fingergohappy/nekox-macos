@@ -689,6 +689,75 @@ struct AxonTimelineItem: Decodable {
     }
 }
 
+/// What there is to read in a timeline item.
+public struct AxonChatItem: Decodable, Sendable, Equatable {
+    public struct Passage: Sendable, Equatable {
+        /// What it belongs to, such as the tool with this output.
+        public var title: String
+        public var text: String
+
+        public init(title: String = "", text: String) {
+            self.title = title
+            self.text = text
+        }
+    }
+
+    public var id: String
+    public var type: String
+    /// What the user or the agent said. Empty for all the rest.
+    public var message: String
+    /// All the text, in the order in which Axon searches it: a hit is in the first one that matches.
+    public var passages: [Passage]
+    /// Names what the agent did.
+    public var labels: [String]
+
+    public var isMessage: Bool { !message.isEmpty }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, text, markdown, summary, stepText, toolName, items, approval, question, questions, attachments
+    }
+
+    public init(from decoder: any Decoder) throws {
+        struct Step: Decodable { let label, detail: String? }
+        struct Approval: Decodable { let summary, command: String? }
+        struct Question: Decodable { let question: String? }
+        struct Pending: Decodable { let questions: [Question]? }
+        struct Attachment: Decodable { let name: String? }
+
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func string(_ key: CodingKeys) throws -> String { try c.decodeIfPresent(String.self, forKey: key) ?? "" }
+        id = try string(.id)
+        type = try string(.type)
+        let (text, markdown) = (try string(.text), try string(.markdown))
+        let plain = [text, markdown, try string(.summary), try string(.stepText), try string(.toolName)]
+        let steps = try c.decodeIfPresent([Step].self, forKey: .items) ?? []
+        let approval = try c.decodeIfPresent(Approval.self, forKey: .approval)
+        let questions = (try c.decodeIfPresent(Pending.self, forKey: .question)?.questions ?? [])
+            + (try c.decodeIfPresent([Question].self, forKey: .questions) ?? [])
+        let attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+
+        var passages = plain.map { Passage(text: $0) }
+        for step in steps {
+            passages.append(Passage(text: step.label ?? ""))
+            passages.append(Passage(title: step.label ?? "", text: step.detail ?? ""))
+        }
+        passages.append(Passage(text: approval?.summary ?? ""))
+        passages.append(Passage(title: approval?.summary ?? "", text: approval?.command ?? ""))
+        passages += questions.map { Passage(text: $0.question ?? "") }
+        self.passages = passages.filter { !$0.text.isEmpty }
+
+        switch type {
+        case "user", "assistant":
+            let said = type == "user" ? text : (markdown.isEmpty ? text : markdown)
+            message = said.isEmpty ? attachments.compactMap(\.name).joined(separator: ", ") : said
+        default:
+            message = ""
+        }
+        let names = steps.isEmpty ? self.passages.prefix(1).map(\.text) : steps.compactMap(\.label)
+        labels = names.filter { !$0.isEmpty }
+    }
+}
+
 public struct AxonEventEnvelope: Codable, Sendable, Equatable {
     public var seq: Int64
     public var ts: String

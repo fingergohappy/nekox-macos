@@ -312,6 +312,13 @@ public actor AxonControlClient {
         return (items.flatMap(\.sentImages), items.flatMap(\.sentDocuments))
     }
 
+    /// The latest part of a conversation, oldest first.
+    public func conversation(sessionID: String, timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds) async throws -> [AxonChatItem] {
+        struct Reply: Decodable { let items: [AxonChatItem] }
+        let path = "/v1/sessions/\(Self.escapePathSegment(sessionID))/timeline?limit=500"
+        return try await getJSON(Reply.self, pathAndQuery: path, timeoutSeconds: timeoutSeconds).items
+    }
+
     public func document(_ location: DocumentLocation, known: String?) async throws -> LoadedDocument {
         do {
             switch location {
@@ -754,12 +761,18 @@ public actor AxonControlClient {
         return try await getJSON(AxonProcessesResponse.self, pathAndQuery: "/v1/panes/\(k)/processes")
     }
 
-    public func peekPane(paneKey: String, lines: Int = 40, ansi: Bool = false) async throws -> String {
+    public func peekPane(
+        paneKey: String,
+        lines: Int = 40,
+        ansi: Bool = false,
+        timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds
+    ) async throws -> String {
         let k = Self.escapePathSegment(paneKey)
         let clamped = min(max(lines, 1), 2000)
         let resp = try await getJSON(
             AxonPeekResponse.self,
-            pathAndQuery: "/v1/panes/\(k)/peek?lines=\(clamped)&ansi=\(ansi ? 1 : 0)"
+            pathAndQuery: "/v1/panes/\(k)/peek?lines=\(clamped)&ansi=\(ansi ? 1 : 0)",
+            timeoutSeconds: timeoutSeconds
         )
         return resp.text
     }

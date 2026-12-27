@@ -567,7 +567,7 @@ public struct SessionHistoryOverlayView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                if let ts = Self.shortTimestamp(session.updatedAt) {
+                if let ts = OverlayTimestamp.short(session.updatedAt) {
                     Text(ts)
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(palette.textMuted.swiftUIColor)
@@ -620,7 +620,7 @@ public struct SessionHistoryOverlayView: View {
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(palette.textSecondary.swiftUIColor)
                         Spacer()
-                        if let ts = Self.shortTimestamp(session.updatedAt) {
+                        if let ts = OverlayTimestamp.short(session.updatedAt) {
                             Text(ts)
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(palette.textMuted.swiftUIColor)
@@ -769,7 +769,7 @@ public struct SessionHistoryOverlayView: View {
                     .font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(roleColor)
                 Spacer()
-                if let ts = Self.shortTimestamp(msg.timestamp) {
+                if let ts = OverlayTimestamp.short(msg.timestamp) {
                     Text(ts)
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(palette.textMuted.swiftUIColor)
@@ -818,41 +818,12 @@ public struct SessionHistoryOverlayView: View {
     }
 
     private func highlightedSnippet(_ session: AxonHistorySession) -> AttributedString {
-        let parts = AxonSearchHighlighter.splitUTF8ByteRange(
+        AxonSearchHighlighter.splitUTF8ByteRange(
             in: session.matchSnippet,
             matchStart: session.matchStart,
             matchEnd: session.matchEnd
         )
-        var out = AttributedString()
-        if !parts.prefix.isEmpty {
-            var p = AttributedString(parts.prefix)
-            p.foregroundColor = palette.textSecondary.swiftUIColor
-            out.append(p)
-        }
-        if !parts.match.isEmpty {
-            var m = AttributedString(parts.match)
-            m.foregroundColor = palette.textPrimary.swiftUIColor
-            m.backgroundColor = palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.36 : 0.24)
-            m.font = .system(size: 10.8, weight: .bold)
-            out.append(m)
-        }
-        if !parts.suffix.isEmpty {
-            var s = AttributedString(parts.suffix)
-            s.foregroundColor = palette.textSecondary.swiftUIColor
-            out.append(s)
-        }
-        return out
-    }
-
-    private static func shortTimestamp(_ raw: String?) -> String? {
-        guard let raw, !raw.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = iso.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
-        guard let date else { return nil }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MM-dd HH:mm"
-        return fmt.string(from: date)
+        .highlighted(palette, text: palette.textSecondary, matchFont: .system(size: 10.8, weight: .bold))
     }
 
     private var footerBar: some View {

@@ -1642,6 +1642,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let model = GlobalSearchModel(
             availableHosts: makeGlobalSearchHostOptions(),
             isAxonAvailable: axonClient != nil,
+            previewLoader: axonClient.map { client in
+                // Each request to the local daemon holds a thread, so none waits long for a host that doesn't answer.
+                SearchPreviewLoader(
+                    screen: { try await client.peekPane(paneKey: $0, lines: 2000, timeoutSeconds: 10) },
+                    chat: { try await client.conversation(sessionID: $0, timeoutSeconds: 10) }
+                )
+            },
             searchExecutor: axonClient.map { client in
                 { @Sendable query in
                     try await client.search(query)
@@ -3953,6 +3960,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if model.viewer?.scroll(1) != true { model.move(by: 1) }
             case .killConfirm, .textPrompt, .templateStart, .templateForm, .help:
                 break
+            }
+        case .overlayPreviewDown, .overlayPreviewUp:
+            if case let .globalSearch(model) = activeOverlay {
+                model.preview.scroller.moveHalfPage(action == .overlayPreviewDown ? 1 : -1)
             }
         case .overlayMoveLeft:
             if case let .themePicker(model) = activeOverlay {

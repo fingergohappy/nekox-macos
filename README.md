@@ -173,7 +173,7 @@ control_mode = true
 | `⌘J` / `⌘K` | Next / previous window in the sidebar, from the terminal too |
 | `⌃Tab` | Back to the agent you had open before this one; press again to return. Does nothing while you type in an overlay. Programs in the terminal don't get this key; you can change it in Settings |
 | `⌘F` | Quick jump fuzzy palette |
-| `⇧⌘F` | Axon cross-node global search |
+| `⇧⌘F` | Axon cross-node global search, with the text around the selected result beside the list; `⌃D` / `⌃U` scroll it |
 | `⇧⌘H` | Session history search & resume |
 | `⌘G` | Agent Dispatch Graph overlay |
 | `⇧⌘J` | Unread & waiting agent queue |

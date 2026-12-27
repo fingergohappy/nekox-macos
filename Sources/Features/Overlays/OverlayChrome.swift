@@ -156,6 +156,34 @@ public struct OverlayKeycap: View {
     }
 }
 
+extension AxonSnippetParts {
+    @MainActor
+    func highlighted(_ palette: NekoxThemePalette, text: ThemeColorHex, matchFont: Font) -> AttributedString {
+        var before = AttributedString(prefix)
+        before.foregroundColor = text.swiftUIColor
+        var found = AttributedString(match)
+        found.foregroundColor = palette.textPrimary.swiftUIColor
+        found.backgroundColor = palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.36 : 0.24)
+        found.font = matchFont
+        var after = AttributedString(suffix)
+        after.foregroundColor = text.swiftUIColor
+        return before + found + after
+    }
+}
+
+enum OverlayTimestamp {
+    static func short(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = iso.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+        guard let date else { return nil }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return fmt.string(from: date)
+    }
+}
+
 private extension NSTextField {
     var hasFocus: Bool {
         guard let responder = window?.firstResponder else { return false }

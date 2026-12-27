@@ -141,6 +141,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlayJumpActive
     case overlayMoveUp
     case overlayMoveDown
+    case overlayPreviewDown
+    case overlayPreviewUp
     case overlayMoveLeft
     case overlayMoveRight
     case overlayThemeSearch
@@ -494,6 +496,10 @@ public final class FocusRouter {
             if (kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .documents || kind == .themePickerSearch) && mods == [.control] {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
+            }
+            if kind == .globalSearch && mods == [.control] {
+                if keyCode == kVK_ANSI_D { return .overlayPreviewDown }
+                if keyCode == kVK_ANSI_U { return .overlayPreviewUp }
             }
             if kind == .sessionHistory && mods == [.command] {
                 if keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter {

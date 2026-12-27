@@ -33,9 +33,12 @@ public final class GlobalSearchModel {
     public private(set) var truncated: Bool = false
     public var errorMessage: String? = nil
     public var noticeMessage: String? = nil
-    public var selectedIndex: Int = 0
+    public var selectedIndex: Int = 0 {
+        didSet { preview.select(selectedHit()) }
+    }
     public var focusTrigger: Int = 0
     public let isAxonAvailable: Bool
+    public let preview: SearchPreviewModel
 
     @ObservationIgnored
     private let searchExecutor: (@Sendable (AxonSearchQuery) async throws -> AxonSearchResponse)?
@@ -50,12 +53,14 @@ public final class GlobalSearchModel {
         availableHosts: [GlobalSearchHostOption] = [],
         isAxonAvailable: Bool = true,
         debounceNanoseconds: UInt64 = 240_000_000,
+        previewLoader: SearchPreviewLoader? = nil,
         searchExecutor: (@Sendable (AxonSearchQuery) async throws -> AxonSearchResponse)? = nil
     ) {
         self.availableHosts = availableHosts
         self.isAxonAvailable = isAxonAvailable
         self.debounceNanoseconds = debounceNanoseconds
         self.searchExecutor = searchExecutor
+        self.preview = SearchPreviewModel(loader: previewLoader)
     }
 
     public func updateAvailableHosts(_ hosts: [GlobalSearchHostOption]) {
@@ -125,6 +130,7 @@ public final class GlobalSearchModel {
         searchTask?.cancel()
         searchTask = nil
         isSearching = false
+        preview.stop()
     }
 
     private func scheduleSearch(immediate: Bool) {
@@ -199,6 +205,7 @@ public final class GlobalSearchModel {
                 self.hasSearched = true
                 self.isSearching = false
                 self.errorMessage = nil
+                self.preview.reset()
                 self.selectedIndex = 0
                 self.mergeHostOptions(from: response.hosts)
             } catch {
@@ -248,22 +255,45 @@ public struct GlobalSearchOverlayView: View {
         self.onDismiss = onDismiss
     }
 
+    private static let margin: CGFloat = 24
+    private static let maxWidth: CGFloat = 1080
+    /// Below this neither column has room for a useful line.
+    private static let minWidthForPreview: CGFloat = 760
+
     public var body: some View {
-        OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
-                VStack(spacing: 0) {
-                    inputBar
-                    filterBar
-                    statusBanners
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
-                    resultsList
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
-                    footerBar
+        GeometryReader { geometry in
+            let width = min(geometry.size.width - 2 * Self.margin, Self.maxWidth)
+            let isWide = width >= Self.minWidthForPreview
+            OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
+                OverlayGlassCard(palette: palette, cornerRadius: 14) {
+                    VStack(spacing: 0) {
+                        inputBar
+                        filterBar
+                        statusBanners
+                        Divider().overlay(palette.borderSubtle.swiftUIColor)
+                        columns(listWidth: isWide && !model.hits.isEmpty ? (width * 0.4).rounded() : nil)
+                            .frame(maxHeight: isWide ? 520 : 400)
+                        Divider().overlay(palette.borderSubtle.swiftUIColor)
+                        footerBar(hasPreview: isWide)
+                    }
                 }
+                .frame(maxWidth: isWide ? Self.maxWidth : 680)
+                .padding(.horizontal, Self.margin)
+                .padding(.top, 44)
+                .padding(.bottom, Self.margin)
             }
-            .frame(maxWidth: 680)
-            .padding(.horizontal, 24)
-            .padding(.top, 44)
+            .onChange(of: isWide, initial: true) { model.preview.setVisible(isWide) }
+        }
+    }
+
+    private func columns(listWidth: CGFloat?) -> some View {
+        HStack(spacing: 0) {
+            resultsList
+                .frame(width: listWidth)
+            if listWidth != nil {
+                Divider().overlay(palette.borderSubtle.swiftUIColor)
+                SearchPreviewPane(model: model.preview, palette: palette)
+            }
         }
     }
 
@@ -525,7 +555,6 @@ public struct GlobalSearchOverlayView: View {
                     .padding(10)
                 }
             }
-            .frame(maxHeight: 400)
             .onChange(of: model.selectedIndex) {
                 guard model.selectedIndex >= 0, model.selectedIndex < model.hits.count else { return }
                 withAnimation(.easeOut(duration: 0.10)) {
@@ -553,9 +582,7 @@ public struct GlobalSearchOverlayView: View {
     private func hitRow(index: Int, hit: AxonSearchHit) -> some View {
         let isSelected = index == model.selectedIndex
         let kindColor = badgeColor(for: hit.kind)
-        let location = [hit.hostId, hit.workspaceSession, hit.windowName]
-            .filter { !$0.isEmpty }
-            .joined(separator: " / ")
+        let location = hit.location
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
@@ -599,11 +626,11 @@ public struct GlobalSearchOverlayView: View {
                 }
 
                 if hit.kind == .screen && hit.lineNumber > 0 {
-                    Text("L\(hit.lineNumber)")
+                    Text(String("L\(hit.lineNumber)"))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(palette.textSecondary.swiftUIColor)
                         .fixedSize()
-                } else if let ts = Self.shortTimestamp(hit.timestamp) {
+                } else if let ts = OverlayTimestamp.short(hit.timestamp) {
                     Text(ts)
                         .font(.system(size: 9.8, design: .monospaced))
                         .foregroundStyle(palette.textMuted.swiftUIColor)
@@ -611,43 +638,11 @@ public struct GlobalSearchOverlayView: View {
                 }
             }
 
-            if hit.kind == .screen {
-                VStack(alignment: .leading, spacing: 1.5) {
-                    ForEach(Array(hit.before.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.82))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-
-                    Text(highlightedSnippet(hit, monospaced: true))
-                        .font(.system(size: 11.2, design: .monospaced))
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-
-                    ForEach(Array(hit.after.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.82))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.bgTerminal.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.72))
-                )
-            } else {
-                Text(highlightedSnippet(hit, monospaced: hit.kind == .meta))
-                    .font(hit.kind == .meta ? .system(size: 11, design: .monospaced) : .system(size: 11.5))
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .padding(.leading, 2)
-            }
+            Text(highlightedSnippet(hit))
+                .font(hit.kind == .timeline ? .system(size: 11.5) : .system(size: 11, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.leading, 2)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -717,52 +712,17 @@ public struct GlobalSearchOverlayView: View {
         }
     }
 
-    private func highlightedSnippet(_ hit: AxonSearchHit, monospaced: Bool) -> AttributedString {
-        let parts = AxonSearchHighlighter.splitUTF8ByteRange(
-            in: hit.snippet,
-            matchStart: hit.matchStart,
-            matchEnd: hit.matchEnd
+    /// The match has to be in the part of the line that fits.
+    private func highlightedSnippet(_ hit: AxonSearchHit) -> AttributedString {
+        let isMonospaced = hit.kind != .timeline
+        return hit.snippetParts.startingNearMatch().highlighted(
+            palette,
+            text: palette.textSecondary,
+            matchFont: .system(size: isMonospaced ? 11 : 11.5, weight: .bold, design: isMonospaced ? .monospaced : .default)
         )
-        var out = AttributedString()
-        if !parts.prefix.isEmpty {
-            var p = AttributedString(parts.prefix)
-            p.foregroundColor = palette.textSecondary.swiftUIColor
-            out.append(p)
-        }
-        if !parts.match.isEmpty {
-            var m = AttributedString(parts.match)
-            m.foregroundColor = palette.textPrimary.swiftUIColor
-            m.backgroundColor = palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.36 : 0.24)
-            m.font = monospaced
-                ? .system(size: 11.2, weight: .bold, design: .monospaced)
-                : .system(size: 11.5, weight: .bold)
-            out.append(m)
-        }
-        if !parts.suffix.isEmpty {
-            var s = AttributedString(parts.suffix)
-            s.foregroundColor = palette.textSecondary.swiftUIColor
-            out.append(s)
-        }
-        if out.characters.isEmpty && !hit.snippet.isEmpty {
-            var fallback = AttributedString(hit.snippet)
-            fallback.foregroundColor = palette.textSecondary.swiftUIColor
-            out.append(fallback)
-        }
-        return out
     }
 
-    private static func shortTimestamp(_ raw: String?) -> String? {
-        guard let raw, !raw.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = iso.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
-        guard let date else { return nil }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MM-dd HH:mm"
-        return fmt.string(from: date)
-    }
-
-    private var footerBar: some View {
+    private func footerBar(hasPreview: Bool) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
                 OverlayKeycap("↑/↓", palette: palette)
@@ -772,7 +732,21 @@ public struct GlobalSearchOverlayView: View {
             }
             HStack(spacing: 4) {
                 OverlayKeycap("↵", palette: palette)
-                Text(L10n.s("跳转 Pane", "Jump to Pane"))
+                Text(L10n.s("跳转", "Jump"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
+            }
+            if hasPreview {
+                HStack(spacing: 4) {
+                    OverlayKeycap("⌃D/⌃U", palette: palette)
+                    Text(L10n.s("翻预览", "Scroll Preview"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.textSecondary.swiftUIColor)
+                }
+            }
+            HStack(spacing: 4) {
+                OverlayKeycap("Esc", palette: palette)
+                Text(L10n.s("关闭", "Close"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
             }
@@ -782,15 +756,29 @@ public struct GlobalSearchOverlayView: View {
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(palette.textMuted.swiftUIColor)
             }
-            HStack(spacing: 4) {
-                OverlayKeycap("Esc", palette: palette)
-                Text(L10n.s("关闭", "Close"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+    }
+}
+
+extension AxonSearchHit {
+    /// Where it is, without what the title says already.
+    var location: String {
+        [hostId, workspaceSession, windowName == primaryTitle ? "" : windowName]
+            .filter { !$0.isEmpty }
+            .joined(separator: " / ")
+    }
+}
+
+extension AxonSnippetParts {
+    /// With a few characters before the match only.
+    func startingNearMatch(keeping count: Int = 20) -> AxonSnippetParts {
+        let lead = prefix.drop(while: \.isWhitespace)
+        guard !match.isEmpty, lead.count > count + 4 else {
+            return AxonSnippetParts(prefix: String(lead), match: match, suffix: suffix)
+        }
+        return AxonSnippetParts(prefix: "…" + lead.suffix(count), match: match, suffix: suffix)
     }
 }
