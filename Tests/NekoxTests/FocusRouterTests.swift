@@ -292,6 +292,7 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_Return, chars: "\r"), zone: .overlay(.killConfirm)), .overlayConfirm)
         XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.killConfirm)), .overlayDismiss)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_N, chars: "我"), zone: .overlay(.killConfirm)), .overlayDismiss)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Space, chars: " "), zone: .overlay(.killConfirm)), .overlayToggleProcesses)
         XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, chars: "我"), zone: .overlay(.killConfirm)))
 
         // hiddenManager

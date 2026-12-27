@@ -174,7 +174,7 @@ enum FocusZone: Equatable {
 | `H` | 开启 / 关闭行内偷看已隐藏项（自动展开含隐藏项的分组并标 `[hidden]`） |
 | `v` | 打开隐藏规则管理器（`1–4` 新增、`Enter`/`d` 删除、`C` 清空） |
 | `x` | 向选中 pane 发送 `Esc` |
-| `K` | 弹出进程树清理确认框（`y`/`Enter` 执行，`Esc`/`n` 取消） |
+| `K` | 弹出进程树清理确认框（`y`/`Enter` 执行，`Esc`/`n` 取消，空格展开进程列表） |
 | `n` | 在 tmux 中新建 window（光标在 Host 行时新建 session） |
 | `N` | 在 tmux 中新建 session |
 | `[` / `]` / `=` | 缩小 / 加宽 / 重置侧栏宽度 |

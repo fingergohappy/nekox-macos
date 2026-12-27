@@ -4002,6 +4002,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .themePicker(model) = activeOverlay {
                 toggleThemePickerSearch(model)
             }
+        case .overlayToggleProcesses:
+            if case let .killConfirm(model) = activeOverlay { model.toggleProcesses() }
         case .overlayToggleSessionBackend:
             if case let .textPrompt(model) = activeOverlay {
                 model.toggleBackend()

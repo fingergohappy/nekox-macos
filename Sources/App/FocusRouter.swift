@@ -146,6 +146,7 @@ public enum FocusAction: Equatable, Sendable {
     case overlayThemeSearch
     case overlayThemeToggleSearch
     case overlayToggleSessionBackend
+    case overlayToggleProcesses
     case overlayCycleDirection
     case overlayDockDirection(DockSplitPosition)
     case overlaySearchNextAttention
@@ -546,6 +547,8 @@ public final class FocusRouter {
                 return .overlayConfirm
             case kVK_Escape, kVK_ANSI_N:
                 return .overlayDismiss
+            case kVK_Space:
+                return .overlayToggleProcesses
             default:
                 if lowerChar == "y" { return .overlayConfirm }
                 if lowerChar == "n" { return .overlayDismiss }

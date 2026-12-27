@@ -295,7 +295,7 @@ final class OverlayAndOpsTests: XCTestCase {
         XCTAssertEqual(fallback.entries.first?.comm, "codex")
     }
 
-    func testKillConfirmModelFormattingAndTitles() {
+    func testKillConfirmModel() {
         let host = HostConfig(id: "linux", label: "linux", ssh: "linux")
         let item = AgentItem(
             key: "linux:%14",
@@ -309,9 +309,11 @@ final class OverlayAndOpsTests: XCTestCase {
             displayName: "Codex Worker"
         )
         let model = KillConfirmModel(item: item, host: host)
-        XCTAssertEqual(model.targetLocation, "linux · work:2.1 %14")
-        XCTAssertEqual(model.targetSubtitle, "linux · work:2.1 %14 (codex)")
-        XCTAssertEqual(model.confirmButtonTitle, L10n.s("确认关闭", "Close Pane"))
+        XCTAssertEqual(model.name, "Codex Worker")
+        XCTAssertEqual(model.place, "linux / work")
+        XCTAssertEqual(model.stateTitle, L10n.s("工作中", "Working"))
+        model.toggleProcesses()
+        XCTAssertFalse(model.showsProcesses, "there is nothing to show yet")
 
         model.preview = ProcessTreePreview.build(
             panePID: 100,
@@ -321,7 +323,16 @@ final class OverlayAndOpsTests: XCTestCase {
                 ProcNode(pid: 120, ppid: 100, stat: "S+", tty: "ttys004", comm: "codex", args: "codex"),
             ]
         )
-        XCTAssertEqual(model.confirmButtonTitle, L10n.s("关闭 (2 进程)", "Kill (2)"))
+        model.toggleProcesses()
+        XCTAssertTrue(model.showsProcesses)
+        model.toggleProcesses()
+        XCTAssertFalse(model.showsProcesses)
+    }
+
+    func testTheCloseButtonCanBeReadInEveryTheme() {
+        for theme in ThemePresets.allPresets {
+            XCTAssertGreaterThan(theme.textOnDanger.contrastRatio(against: theme.stateDanger), 3, theme.name)
+        }
     }
 
     func testCloseTabsMatchingItemKeyClosesCommittedAndPreview() {
