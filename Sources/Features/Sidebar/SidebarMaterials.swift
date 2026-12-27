@@ -1,5 +1,65 @@
 import SwiftUI
 
+struct SidebarBackdrop: View {
+    let palette: NekoxThemePalette
+
+    var body: some View {
+        let base = palette.bgSidebar
+        let term = palette.bgTerminal
+        let elev = palette.bgElevated
+        let accent = palette.borderFocusSidebar
+        let warm = palette.stateWaiting
+        let running = palette.stateRunning
+        let topColor = palette.isDark
+            ? base.blended(with: elev, ratio: 0.24)
+            : base
+        let midColor = palette.isDark
+            ? base
+            : base.blended(with: term, ratio: 0.22)
+        let bottomColor = palette.isDark
+            ? base.blended(with: term, ratio: 0.30)
+            : base.blended(with: elev, ratio: 0.30)
+        ZStack {
+            LinearGradient(
+                colors: [
+                    topColor.swiftUIColor,
+                    midColor.swiftUIColor,
+                    bottomColor.swiftUIColor,
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [
+                    accent.swiftUIColor.opacity(palette.isDark ? 0.14 : 0.10),
+                    .clear,
+                ],
+                center: .topLeading,
+                startRadius: 8,
+                endRadius: 230
+            )
+            RadialGradient(
+                colors: [
+                    warm.swiftUIColor.opacity(palette.isDark ? 0.09 : 0.075),
+                    .clear,
+                ],
+                center: UnitPoint(x: 0.92, y: 0.54),
+                startRadius: 10,
+                endRadius: 220
+            )
+            RadialGradient(
+                colors: [
+                    running.swiftUIColor.opacity(palette.isDark ? 0.10 : 0.08),
+                    .clear,
+                ],
+                center: UnitPoint(x: 0.10, y: 0.88),
+                startRadius: 12,
+                endRadius: 230
+            )
+        }
+    }
+}
+
 struct SidebarFrostedCardBackground: View {
     let palette: NekoxThemePalette
     let cornerRadius: CGFloat

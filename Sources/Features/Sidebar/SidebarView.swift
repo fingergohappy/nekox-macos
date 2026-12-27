@@ -164,10 +164,6 @@ public struct SidebarView: View {
         isSidebarFocused || !navModel.wentOnByItself
     }
 
-    private var isThemePickerOpen: Bool {
-        focusZone == .overlay(.themePicker) || focusZone == .overlay(.themePickerSearch)
-    }
-
     public init(
         appState: AppState,
         navModel: SidebarNavigationModel,
@@ -218,63 +214,6 @@ public struct SidebarView: View {
         self.contextActions = contextActions
     }
 
-    @ViewBuilder
-    private var sidebarBackdrop: some View {
-        let base = palette.bgSidebar
-        let term = palette.bgTerminal
-        let elev = palette.bgElevated
-        let accent = palette.borderFocusSidebar
-        let warm = palette.stateWaiting
-        let running = palette.stateRunning
-        let topColor = palette.isDark
-            ? base.blended(with: elev, ratio: 0.24)
-            : base
-        let midColor = palette.isDark
-            ? base
-            : base.blended(with: term, ratio: 0.22)
-        let bottomColor = palette.isDark
-            ? base.blended(with: term, ratio: 0.30)
-            : base.blended(with: elev, ratio: 0.30)
-        ZStack {
-            LinearGradient(
-                colors: [
-                    topColor.swiftUIColor,
-                    midColor.swiftUIColor,
-                    bottomColor.swiftUIColor,
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            RadialGradient(
-                colors: [
-                    accent.swiftUIColor.opacity(palette.isDark ? 0.14 : 0.10),
-                    .clear,
-                ],
-                center: .topLeading,
-                startRadius: 8,
-                endRadius: 230
-            )
-            RadialGradient(
-                colors: [
-                    warm.swiftUIColor.opacity(palette.isDark ? 0.09 : 0.075),
-                    .clear,
-                ],
-                center: UnitPoint(x: 0.92, y: 0.54),
-                startRadius: 10,
-                endRadius: 220
-            )
-            RadialGradient(
-                colors: [
-                    running.swiftUIColor.opacity(palette.isDark ? 0.10 : 0.08),
-                    .clear,
-                ],
-                center: UnitPoint(x: 0.10, y: 0.88),
-                startRadius: 12,
-                endRadius: 230
-            )
-        }
-    }
-
     public var body: some View {
         let projection = appState.projection
         let baseScoped = projection.allItems.filter {
@@ -300,14 +239,9 @@ public struct SidebarView: View {
         let showBackendStrip = appState.config.isAxonConfigured || axonCount > 0 || appState.backendFilter != .all
         let showDispatchGraphButton = showBackendStrip || !appState.dispatchEdges.isEmpty || !projection.childSummaries.isEmpty
         let hiddenBadgeCount = max(projection.hiddenItemCount, appState.hiddenStore.count)
-        let queueCount = projection.allItems.filter {
-            $0.needsAttention
-                && !appState.hiddenState(of: $0).hidden
-                && (!$0.isChild(in: projection.parentKeys) || appState.showChildAgents || $0.isWaitingForConfirmation)
-        }.count
 
         VStack(spacing: 0) {
-            header
+            SidebarHeader(chromeState: chromeState, isMuted: appState.notificationsMuted, onToggleMute: onToggleMute)
             HStack(spacing: 6) {
                 SidebarSearchTrigger(palette: palette, action: onOpenSearch)
                 if showDispatchGraphButton {
@@ -326,63 +260,17 @@ public struct SidebarView: View {
             )
             .padding(.bottom, 4)
             treeScrollView(projection: projection)
-            footer(projection: projection, runCount: projection.allItems.filter { SidebarFilter.running.matches($0) && (appState.showBareShells || $0.provider.isAgent) }.count)
+            SidebarFooter(
+                palette: palette,
+                onlineHostCount: appState.snapshots.count(where: \.online),
+                paneCount: projection.allItems.count,
+                runCount: projection.allItems.count { SidebarFilter.running.matches($0) && (appState.showBareShells || $0.provider.isAgent) },
+                onOpenHelp: onOpenHelp
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(sidebarBackdrop)
+        .background(SidebarBackdrop(palette: palette))
         .ignoresSafeArea(.container, edges: .top)
-    }
-
-    // MARK: - Header (42pt aligned with traffic lights & tab bar)
-
-    private var header: some View {
-        ZStack {
-            SidebarWindowDragArea()
-
-            HStack(spacing: 0) {
-                // Traffic-light safe area inside the full-bleed frosted sidebar.
-                Color.clear
-                    .frame(width: 78, height: 42)
-
-                Text("Nekox")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .tracking(-0.2)
-                    .foregroundStyle(palette.textPrimary.swiftUIColor.opacity(0.90))
-                    .fixedSize()
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 5) {
-                    if appState.notificationsMuted {
-                        Button(action: onToggleMute) {
-                            Image(systemName: "bell.slash.fill")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                                .frame(width: 20, height: 20)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.s("通知已静音（按 M 恢复）", "Notifications muted (press M to unmute)"))
-                    }
-
-                    if isThemePickerOpen {
-                        Text(L10n.s("主题", "Theme"))
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .tracking(0.45)
-                            .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.18 : 0.11))
-                            )
-                            .fixedSize()
-                    }
-                }
-            }
-            .padding(.trailing, 10)
-        }
-        .frame(height: 42)
     }
 
     // MARK: - 3-Tab Filter Strip + Search-Row Backend Menu
@@ -1196,41 +1084,5 @@ public struct SidebarView: View {
 
     private func statusSectionColor(_ state: AgentState) -> Color {
         (state == .idle ? palette.textSecondary : palette.readable(palette.color(of: state))).swiftUIColor
-    }
-
-    // MARK: - Footer (28pt)
-
-    private func footer(projection: SidebarProjection, runCount: Int) -> some View {
-        let onlineHostCount = appState.snapshots.filter(\.online).count
-        let hosts = L10n.s("\(onlineHostCount) 台主机", onlineHostCount == 1 ? "1 host" : "\(onlineHostCount) hosts")
-        let paneCount = projection.allItems.count
-        let detail = runCount > 0
-            ? L10n.s("\(runCount) 个工作中", "\(runCount) working")
-            : L10n.s("\(paneCount) 个 Pane", paneCount == 1 ? "1 pane" : "\(paneCount) panes")
-
-        return HStack(spacing: 6) {
-            Circle()
-                .fill(onlineHostCount > 0 ? palette.stateDone.swiftUIColor : palette.textMuted.swiftUIColor)
-                .frame(width: 5.5, height: 5.5)
-
-            Text("\(hosts) · \(detail)")
-                .font(.system(size: 10.5, weight: .regular))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            Button(action: onOpenHelp) {
-                Image(systemName: "questionmark.circle")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(L10n.s("快捷键帮助 (?)", "Keyboard shortcuts (?)"))
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 28)
     }
 }
