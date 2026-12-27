@@ -265,7 +265,7 @@ public struct GlobalSearchOverlayView: View {
             let width = min(geometry.size.width - 2 * Self.margin, Self.maxWidth)
             let isWide = width >= Self.minWidthForPreview
             OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-                OverlayGlassCard(palette: palette, cornerRadius: 14) {
+                OverlayGlassCard(palette: palette) {
                     VStack(spacing: 0) {
                         inputBar
                         filterBar
@@ -471,7 +471,7 @@ public struct GlobalSearchOverlayView: View {
         } else if let error = model.errorMessage, !error.isEmpty {
             banner(
                 icon: "xmark.octagon.fill",
-                color: Color.red,
+                color: palette.stateDanger.swiftUIColor,
                 text: error
             )
         } else if let notice = model.noticeMessage, !notice.isEmpty {
