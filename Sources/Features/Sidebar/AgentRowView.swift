@@ -867,8 +867,6 @@ public struct AgentRowView: View {
         )
         .zIndex(raised ? 2 : 0)
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        // Only where the cursor stops. It leaves a row at once.
-        .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
@@ -894,9 +892,6 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     let cornerRadius: CGFloat
     let reduceMotion: Bool
 
-    @Environment(\.isSelectionOnItsWay) private var isOnItsWay
-    private var showsSelection: Bool { isSelected && !isOnItsWay }
-
     /// The content stays the same view in every state. Otherwise SwiftUI would build the whole row anew on each move.
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -919,7 +914,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     @ViewBuilder
     private func fill(_ shape: RoundedRectangle) -> some View {
         if isHidden {
-            if showsSelection {
+            if isSelected {
                 shape.fill(palette.veil(dark: 0.10, light: 0.065))
             } else if isHovered {
                 shape.fill(palette.veil(dark: 0.06, light: 0.04))
@@ -940,7 +935,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 startPoint: .top,
                 endPoint: .bottom
             ))
-        } else if showsSelection {
+        } else if isSelected {
             shape.fill(palette.veil(dark: 0.11, light: 0.075))
         } else if isHovered {
             shape.fill(palette.veil(dark: 0.08, light: 0.035))
@@ -951,7 +946,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
     private func border(_ shape: RoundedRectangle) -> some View {
         if isHidden {
             shape.strokeBorder(
-                showsSelection ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
+                isSelected ? palette.stateWaiting.swiftUIColor.opacity(0.55) : palette.borderSubtle.swiftUIColor,
                 style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
             )
         } else if isRaisedGlass {
@@ -969,7 +964,7 @@ struct LiquidGlassSelectionModifier: ViewModifier {
                 ),
                 lineWidth: 1.0
             )
-        } else if showsSelection {
+        } else if isSelected {
             shape.strokeBorder(palette.veil(dark: 0.14, light: 0.08), lineWidth: 0.5)
         }
     }

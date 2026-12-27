@@ -15,6 +15,7 @@ final class SidebarClickTests: XCTestCase {
         let window: NSWindow
         let host: NSView
         let log: Log
+        let chrome: SidebarChromeState
     }
 
     private func items(_ count: Int, session: String, running: Int = 0, host: String = "local") -> [AgentItem] {
@@ -42,10 +43,11 @@ final class SidebarClickTests: XCTestCase {
         let nav = SidebarNavigationModel()
         nav.sync(with: state.projection)
         let log = Log()
+        let chrome = SidebarChromeState(palette: ThemePresets.crispLight, focusZone: .sidebar, sidebarWidth: 300)
         let view = SidebarView(
             appState: state,
             navModel: nav,
-            chromeState: SidebarChromeState(palette: ThemePresets.crispLight, focusZone: .sidebar, sidebarWidth: 300),
+            chromeState: chrome,
             onSelectRow: { log.calls.append("select \($0)"); nav.selectRow(id: $0, clicked: true) },
             onCommitItem: { log.calls.append("commit \($1)") },
             onToggleHost: {
@@ -76,7 +78,7 @@ final class SidebarClickTests: XCTestCase {
         window.orderFront(nil)
         addTeardownBlock { @MainActor in window.close() }
         pump(hostView)
-        return Fixture(state: state, nav: nav, window: window, host: hostView, log: log)
+        return Fixture(state: state, nav: nav, window: window, host: hostView, log: log, chrome: chrome)
     }
 
     private func pump(_ view: NSView, _ ticks: Int = 8) {
@@ -216,6 +218,11 @@ final class SidebarClickTests: XCTestCase {
         return drop
     }
 
+    /// No row draws the highlight as long as it is on its way.
+    private func isAwaited(_ sidebar: Fixture) -> Bool {
+        sidebar.nav.selectedRowID.map { !sidebar.nav.selection(of: $0).isSelected } ?? false
+    }
+
     func testTheHighlightMovesAndTheRowGetsItWhenItIsThere() throws {
         let sidebar = makeSidebar(items(30, session: "a"))
         let drop = try drop(in: sidebar)
@@ -225,36 +232,48 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertTrue(sidebar.nav.selection(of: "item:local:%a1").isSettled)
 
         sidebar.nav.moveDown()
-        let selection = sidebar.nav.selection(of: "item:local:%a2")
-        XCTAssertTrue(selection.isSelected)
-        XCTAssertTrue(selection.isAwaited)
+        XCTAssertFalse(sidebar.nav.selection(of: "item:local:%a1").isSelected)
+        XCTAssertTrue(isAwaited(sidebar))
+        // At once, before anything is drawn.
+        XCTAssertEqual(drop.motion?.goal, sidebar.nav.places["item:local:%a2"])
         pump(sidebar.host, 1)
-        // On to the next one before it is there.
+        // On to the next one before it is there. The row between them never gets it.
+        nonisolated(unsafe) var isDrawnAgain = false
+        withObservationTracking { _ = sidebar.nav.selection(of: "item:local:%a2").isSelected } onChange: { isDrawnAgain = true }
         sidebar.nav.moveDown()
-        XCTAssertFalse(selection.isAwaited)
-        let next = sidebar.nav.selection(of: "item:local:%a3")
-        XCTAssertTrue(next.isAwaited)
-        XCTAssertNotNil(drop.motion)
-        pump(sidebar.host, 2)
-        for _ in 0..<60 { drop.advance(by: 1.0 / 60) }
+        XCTAssertTrue(isAwaited(sidebar))
+        XCTAssertEqual(drop.motion?.goal, sidebar.nav.places["item:local:%a3"])
+        pump(sidebar.host, 30)
         XCTAssertNil(drop.motion)
-        XCTAssertFalse(next.isAwaited)
-        pump(sidebar.host, 10)
-        XCTAssertTrue(next.isSettled)
+        XCTAssertFalse(drop.isDrawn)
+        XCTAssertTrue(sidebar.nav.selection(of: "item:local:%a3").isSettled)
+        XCTAssertFalse(isDrawnAgain)
     }
 
-    func testTheHighlightDoesNotWaitWhenTheCursorComesBackAtOnce() throws {
+    func testTheHighlightTurnsBackAtOnce() throws {
         let sidebar = makeSidebar(items(30, session: "a"))
         let drop = try drop(in: sidebar)
         sidebar.nav.selectRow(id: "item:local:%a1")
         pump(sidebar.host, 60)
         sidebar.nav.moveDown()
         sidebar.nav.moveUp()
-        pump(sidebar.host, 1)
-        XCTAssertNotNil(drop.motion)
-        for _ in 0..<6 { drop.advance(by: 1.0 / 60) }
+        XCTAssertEqual(drop.motion?.goal, sidebar.nav.places["item:local:%a1"])
+        pump(sidebar.host, 30)
         XCTAssertNil(drop.motion)
-        XCTAssertFalse(sidebar.nav.selection(of: "item:local:%a1").isAwaited)
+        XCTAssertTrue(sidebar.nav.selection(of: "item:local:%a1").isSettled)
+    }
+
+    /// The rows keep their places, whichever is selected.
+    func testNoRowMovesForTheSelection() throws {
+        let sidebar = makeSidebar(items(30, session: "a") + items(5, session: "b"))
+        pump(sidebar.host, 10)
+        let places = sidebar.nav.places
+        XCTAssertEqual(Set(places.keys), Set(sidebar.nav.rows.map(\.id)))
+        for _ in 0 ..< 6 {
+            sidebar.nav.moveDown()
+            pump(sidebar.host, 12)
+        }
+        XCTAssertEqual(sidebar.nav.places, places)
     }
 
     func testAHeaderThatIsPushedOutCoversNothing() throws {
@@ -265,8 +284,8 @@ final class SidebarClickTests: XCTestCase {
         // The host row is at the top now, and the session above it is gone.
         sidebar.nav.selectRow(id: "host:linux")
         pump(sidebar.host)
-        let host = try XCTUnwrap(sidebar.nav.selectedRowView)
-        scroll(list, to: try XCTUnwrap(list.documentView).convert(host.bounds, from: host).minY)
+        let drop = try XCTUnwrap(sidebar.nav.selectionDrop), host = try XCTUnwrap(sidebar.nav.places["host:linux"])
+        scroll(list, to: try XCTUnwrap(list.documentView).convert(host, from: drop).minY)
         XCTAssertEqual(sidebar.nav.headerCover, [:])
     }
 
@@ -282,7 +301,7 @@ final class SidebarClickTests: XCTestCase {
         }
         func assertGone(_ message: String) {
             XCTAssertNil(drop.motion, message)
-            for id in sidebar.nav.rows.map(\.id) { XCTAssertFalse(sidebar.nav.selection(of: id).isAwaited, message) }
+            XCTAssertFalse(isAwaited(sidebar), message)
         }
         start()
         _ = sidebar.nav.applyFilter(.working, appState: sidebar.state)
@@ -322,15 +341,13 @@ final class SidebarClickTests: XCTestCase {
             sidebar.nav.selectRow(id: "item:local:%a1")
             pump(sidebar.host, 60)
             for _ in 0..<5 { sidebar.nav.moveDown() }
-            // Until the row is ready for its raised look.
-            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         }
         start()
         XCTAssertNotNil(drop.motion)
         try fold()
         XCTAssertFalse(drop.isDrawn, "on its way")
         start()
-        for _ in 0..<60 { drop.advance(by: 1.0 / 60) }
+        for _ in 0 ..< 200 where drop.motion != nil { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
         XCTAssertNil(drop.motion)
         XCTAssertTrue(drop.isDrawn, "fades")
         try fold()
@@ -347,24 +364,31 @@ final class SidebarClickTests: XCTestCase {
             pump(sidebar.host, 2)
         }
         start()
-        let before = try XCTUnwrap(drop.motion).frame
+        let before = try XCTUnwrap(drop.motion).goal
         sidebar.window.setContentSize(NSSize(width: 380, height: 480))
-        sidebar.host.layoutSubtreeIfNeeded()
-        drop.advance(by: 1.0 / 240)
-        let row = try XCTUnwrap(sidebar.nav.selectedRowView)
-        XCTAssertGreaterThan(row.bounds.width, before.width + 40)
-        XCTAssertEqual(try XCTUnwrap(drop.motion).frame.maxX, drop.convert(row.bounds, from: row).maxX, accuracy: 1)
+        pump(sidebar.host, 1)
+        let after = try XCTUnwrap(drop.motion).goal
+        XCTAssertGreaterThan(after.width, before.width + 40)
+        XCTAssertEqual(after, sidebar.nav.places["item:local:%a6"])
+        XCTAssertEqual(drop.bar.bounds.width, after.width)
 
         start()
         XCTAssertNotNil(drop.motion)
-        drop.isEnabled = { false }
-        drop.advance(by: 1.0 / 240)
+        sidebar.chrome.focusZone = .terminal
+        pump(sidebar.host, 2)
         XCTAssertNil(drop.motion)
+        XCTAssertFalse(drop.isDrawn)
+        XCTAssertFalse(isAwaited(sidebar))
+        // The row draws it from the start there.
+        sidebar.nav.moveDown()
+        XCTAssertFalse(isAwaited(sidebar))
         XCTAssertFalse(drop.isDrawn)
     }
 
     func testClickHoldsTheListOnlyOnce() {
         let sidebar = makeSidebar(items(3, session: "a"))
+        // The highlight would go there without a word from the row.
+        sidebar.nav.selectionDrop = nil
         let row = "item:local:%a1"
         sidebar.nav.selectRow(id: row, clicked: true)
         XCTAssertTrue(sidebar.nav.takeClick(on: row))

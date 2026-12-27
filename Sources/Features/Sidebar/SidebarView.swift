@@ -9,59 +9,28 @@ final class NonHitTestingAnchorView: NSView {
     }
 }
 
-private struct RowScrollIntoViewAnchor: NSViewRepresentable {
+/// Tells where a row is, and that it has to be in sight once it draws the highlight.
+private struct RowPlace: ViewModifier {
+    nonisolated static let list = "sidebar list"
+
+    private struct Shown: Equatable {
+        let isSelected: Bool
+        let scrolls: Bool
+    }
+
     let rowID: String
     let navModel: SidebarNavigationModel
-    var isEnabled = true
-    /// What the headers that stay at the top cover of the list.
-    var coveredHeight: CGFloat = 0
+    let scrolls: Bool
 
-    final class Coordinator {
-        var lastScrolledRowID: String?
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeNSView(context _: Context) -> NSView {
-        let view = NonHitTestingAnchorView(frame: .zero)
-        view.wantsLayer = false
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        let targetID = rowID
-        let above = max(20, coveredHeight + 4)
-        navModel.show(nsView, for: targetID)
-        guard context.coordinator.lastScrolledRowID != targetID else { return }
-        let isClicked = navModel.takeClick(on: targetID)
-        guard isEnabled || isClicked else { return }
-        context.coordinator.lastScrolledRowID = targetID
-        DispatchQueue.main.async { [weak nsView, navModel] in
-            guard let nsView else { return }
-            if !isClicked { Self.scroll(to: nsView, above: above) }
-            navModel.selectionDrop?.go(to: nsView)
-        }
-    }
-
-    private static func scroll(to nsView: NSView, above: CGFloat) {
-        guard nsView.window != nil,
-              nsView.bounds.height > 0,
-              let scrollView = nsView.enclosingScrollView,
-              let documentView = scrollView.documentView,
-              documentView.bounds.height > 0
-        else { return }
-        let rectInDoc = documentView.convert(nsView.bounds, from: nsView)
-        // In a low window what is above matters more: headers can cover the row there.
-        let below = min(20, max(0, scrollView.documentVisibleRect.height - rectInDoc.height - above))
-        let padded = CGRect(
-            x: rectInDoc.minX, y: rectInDoc.minY - above, width: rectInDoc.width, height: rectInDoc.height + above + below
-        ).intersection(documentView.bounds)
-        guard !padded.isNull, !padded.isEmpty else { return }
-        if !scrollView.documentVisibleRect.contains(padded) {
-            documentView.scrollToVisible(padded)
-        }
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.list)) } action: { [navModel, rowID] in
+                navModel.place(rowID, at: $0)
+            }
+            .onChange(of: Shown(isSelected: navModel.selection(of: rowID).isSelected, scrolls: scrolls), initial: true) { old, new in
+                // The same twice: the row was just made.
+                if new.isSelected { navModel.show(rowID, scrolls: new.scrolls, isNew: old == new) }
+            }
     }
 }
 
@@ -71,18 +40,18 @@ private struct SelectableRow<Content: View>: View {
     @ViewBuilder let content: (_ isSelected: Bool, _ isSettled: Bool) -> Content
 
     var body: some View {
-        content(selection.isSelected, selection.isSettled).environment(\.isSelectionOnItsWay, selection.isAwaited)
+        content(selection.isSelected, selection.isSettled)
     }
 }
 
-/// The line between two rows, left out next to the selected one.
+/// The line between two rows, not to be seen next to the selected one. It keeps its room, so that no row moves.
 private struct RowDivider<Line: View>: View {
     let above: RowSelection
     let below: RowSelection
     let line: Line
 
     var body: some View {
-        if !above.isSelected, !below.isSelected { line }
+        line.opacity(above.isSelected || below.isSelected ? 0 : 1)
     }
 }
 
@@ -804,12 +773,8 @@ public struct SidebarView: View {
                             .contextMenu {
                                 itemContextMenu(for: projected, rowID: rowID)
                             }
-                            .background {
-                                if isSelected {
-                                    RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection)
-                                }
                             }
-                            }
+                            .modifier(place(of: rowID))
                             .id(rowID)
                         }
                     }
@@ -830,6 +795,9 @@ public struct SidebarView: View {
             .padding(.top, 2)
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .coordinateSpace(.named(RowPlace.list))
+            // Elsewhere the row draws it.
+            .onChange(of: isSidebarFocused) { _, isFocused in if !isFocused { navModel.landSelection() } }
             .overlay {
                 SelectionDrop(navModel: navModel, palette: palette) { [chromeState] in
                     chromeState.focusZone == .sidebar && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -856,7 +824,7 @@ public struct SidebarView: View {
                     onNewSession: { onNewSessionForHost(host.host) }
                 )
             }
-            .background { headerAnchor(rowID: rowID) }
+            .modifier(place(of: rowID))
             .id(rowID)
 
             if !host.isCollapsed && !host.sessions.isEmpty {
@@ -913,7 +881,7 @@ public struct SidebarView: View {
                 }
                 .frame(height: StickyHeaderMetrics.height)
             }
-            .background { headerAnchor(rowID: rowID) }
+            .modifier(place(of: rowID))
             .id(rowID)
             .zIndex(1)
 
@@ -925,13 +893,9 @@ public struct SidebarView: View {
         .coordinateSpace(.named(rowID))
     }
 
-    /// Outside the part that sticks: the cursor keys go to where the header belongs.
-    private func headerAnchor(rowID: String) -> some View {
-        SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, _ in
-            if isSelected {
-                RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection)
-            }
-        }
+    /// Outside the part of a header that sticks: the cursor keys go to where it belongs.
+    private func place(of rowID: String) -> RowPlace {
+        RowPlace(rowID: rowID, navModel: navModel, scrolls: scrollsToSelection)
     }
 
     @ViewBuilder
@@ -1094,12 +1058,8 @@ public struct SidebarView: View {
                 .contextMenu {
                     itemContextMenu(for: projected, rowID: rowID)
                 }
-                .background {
-                    if isSelected {
-                        RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection)
-                    }
                 }
-                }
+                .modifier(place(of: rowID))
                 .id(rowID)
 
                 if idx + 1 < items.count {
@@ -1180,12 +1140,8 @@ public struct SidebarView: View {
         .contextMenu {
             itemContextMenu(for: projected, rowID: rowID)
         }
-        .background {
-            if isSelected {
-                RowScrollIntoViewAnchor(rowID: rowID, navModel: navModel, isEnabled: scrollsToSelection, coveredHeight: StickyHeaderMetrics.coveredHeight)
-            }
         }
-        }
+        .modifier(place(of: rowID))
         .id(rowID)
     }
 
@@ -1654,8 +1610,6 @@ private struct SidebarHostRow: View {
             )
         )
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        // Only where the cursor stops. It leaves a row at once.
-        .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
@@ -1776,8 +1730,6 @@ private struct SidebarSessionRow: View {
             )
         )
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        // Only where the cursor stops. It leaves a row at once.
-        .animation(reduceMotion || !raised ? nil : .easeOut(duration: 0.16), value: raised)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
