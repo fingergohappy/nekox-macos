@@ -396,6 +396,24 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertTrue(dialog)
     }
 
+    func testManyLinesAreTypedInSecondsAndStopWhereTheFocusLeaves() async throws {
+        let control = makeControl { $0.settling = .milliseconds(150) }
+        try await allow(control)
+        let text = String(repeating: "line\n", count: 100), begin = ContinuousClock.now
+        _ = try await control.perform(.type(text), for: agent)
+        XCTAssertLessThan(ContinuousClock.now - begin, .seconds(5))
+        let count = await input.log.count
+        XCTAssertEqual(count, 201)
+
+        await input.whenPressing { [elements] in
+            Task { await elements.use([DesktopFocus(element: .init(pids: [7], windowID: 71, role: "AXTextArea", isTextInput: true))]) }
+        }
+        let result = await code(start(control, .type(text)))
+        XCTAssertEqual(result, .stale)
+        let log = await input.log
+        XCTAssertEqual(log.count, 203)
+    }
+
     func testWhatIsOpenedIsWhatTheUserSaw() async throws {
         let control = makeControl()
         launcher.applications = ["/tmp/A.app"]

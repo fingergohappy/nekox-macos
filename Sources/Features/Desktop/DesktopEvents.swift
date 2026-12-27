@@ -5,7 +5,7 @@ import Foundation
 /// call is cancelled meanwhile.
 struct DesktopEvents: DesktopInput {
     var post: @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
-    var pause: Duration = .milliseconds(12)
+    var pause: Duration = .milliseconds(8)
 
     /// Keys that the user holds down at the same time do not count.
     private var source: CGEventSource? { CGEventSource(stateID: .privateState) }

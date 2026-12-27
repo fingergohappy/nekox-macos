@@ -105,6 +105,8 @@ final class DesktopControl {
         var lingeringWhileAllowed: Duration = .seconds(30)
         /// For windows and input methods to follow, before the next step relies on it.
         var settling: Duration = .milliseconds(150)
+        /// The same in a text of many lines, where Return seldom goes anywhere.
+        var glance: Duration = .milliseconds(20)
     }
 
     /// Someone who clicks where the question comes up has not read it.
@@ -521,25 +523,31 @@ final class DesktopControl {
     /// Stops when the keyboard goes somewhere else, and so before a password field gets any of it.
     private func type(_ text: String, into target: DesktopTarget, _ pass: DesktopPass) async throws {
         try await withLatinKeyboard(pass) {
-            var hasPressed = false
+            var last: (key: DesktopKey, target: DesktopTarget)?
             for piece in DesktopTyping.pieces(of: text) {
-                let current = hasPressed ? try await steadyKeyboardTarget() : try await keyboardTarget()
+                let current = if let last { try await steadyKeyboardTarget(after: last.key, at: last.target) } else { try await keyboardTarget() }
                 switch piece {
                 case let .text(part):
                     try check(current, for: .type(part), since: target)
                     try await parts.input.type(part, pass: pass)
-                    hasPressed = false
+                    last = nil
                 case let .key(key):
                     try check(current, for: .key(key), since: target)
                     try await parts.input.press(key, pass: pass)
-                    hasPressed = true
+                    last = (key, current)
                 }
             }
         }
     }
 
     /// Tab and Return can move the focus, and the app takes a while for that.
-    private func steadyKeyboardTarget() async throws -> DesktopTarget {
+    private func steadyKeyboardTarget(after key: DesktopKey, at before: DesktopTarget) async throws -> DesktopTarget {
+        if key.isReturn, before.element?.hasLines == true {
+            try await Task.sleep(for: parts.glance)
+            let current = try await keyboardTarget()
+            // Should the focus leave later, the check before the next piece finds that.
+            if current.isSamePlace(as: before) { return current }
+        }
         var last: DesktopTarget?
         for _ in 0 ..< 10 {
             try await Task.sleep(for: parts.settling)
