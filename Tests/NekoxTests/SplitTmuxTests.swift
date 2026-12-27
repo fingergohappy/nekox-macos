@@ -82,7 +82,7 @@ final class SplitTmuxTests: SplitTestCase {
         let (rig, tmux) = try await start(command)
         var found: [Step: [Reveal]] = [:]
         for _ in 0 ..< 3 {
-            for step in [Step.split, .close] {
+            for step in Step.allCases {
                 found[step, default: []].append(try await follow(rig) { try? take(step, rig, tmux) })
                 try await wait("tmux has the size") { rig.check().isEmpty }
                 try await Task.sleep(for: .milliseconds(200))

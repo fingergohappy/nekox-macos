@@ -154,6 +154,8 @@ public final class ManagedTab: Identifiable {
     public var previousFocusedTmuxPaneID: String?
     public var pendingUserSplitAt: ContinuousClock.Instant?
     public var needsPostSplitRehydrate: Bool = false
+    var isTmuxZoomed = false
+    var tmuxLayoutUpdates = 0
 
     public func consumePendingUserSplit(now: ContinuousClock.Instant = .now) -> Bool {
         guard let markedAt = pendingUserSplitAt else { return false }
@@ -1619,6 +1621,15 @@ public final class TabSurfacePool {
             let obsID = await conn.addLayoutObserver(windowID: update.windowID) { [weak self, weak tab] liveUpdate in
                 Task { @MainActor [weak self, weak tab] in
                     guard let self, let tab, tab.tmuxWindowID == liveUpdate.windowID else { return }
+                    tab.tmuxLayoutUpdates += 1
+                    // To resize a zoomed window, tmux unzooms it and zooms it again, and tells both. Taken as the end of the zoom, the
+                    // first would bring the split back, whose sizes make tmux do it again, without end.
+                    if tab.isTmuxZoomed, !liveUpdate.isZoomed, let paneID = liveUpdate.layout.paneIDs.first {
+                        let number = tab.tmuxLayoutUpdates
+                        let isStillZoomed = await conn.fetchWindowLayout(paneID: paneID)?.isZoomed ?? false
+                        guard !isStillZoomed, tab.tmuxLayoutUpdates == number, tab.tmuxWindowID == liveUpdate.windowID else { return }
+                    }
+                    tab.isTmuxZoomed = liveUpdate.isZoomed
                     self.applyTmuxLayout(liveUpdate, toTabID: tab.id, connection: conn)
                 }
             }
