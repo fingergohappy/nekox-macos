@@ -410,7 +410,7 @@ private final class LoadingOverlayView: NSView {
         spinner.isDisplayedWhenStopped = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
 
-        label.font = .monospacedSystemFont(ofSize: 11.5, weight: .medium)
+        label.font = .systemFont(ofSize: 12, weight: .medium)
         label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
 
@@ -574,7 +574,7 @@ private final class LoadingOverlayView: NSView {
 
 private final class ReconnectingPillView: NSView {
     private let spinner = NSProgressIndicator()
-    private let label = NSTextField(labelWithString: "Reconnecting…")
+    private let label = NSTextField(labelWithString: "")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -587,7 +587,7 @@ private final class ReconnectingPillView: NSView {
         spinner.isDisplayedWhenStopped = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
 
-        label.font = .monospacedSystemFont(ofSize: 10.5, weight: .semibold)
+        label.font = .systemFont(ofSize: 11, weight: .medium)
         label.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView(views: [spinner, label])
@@ -621,6 +621,7 @@ private final class ReconnectingPillView: NSView {
         layer?.backgroundColor = palette.bgHeader.nsColor.withAlphaComponent(0.92).cgColor
         layer?.borderColor = accent.withAlphaComponent(0.42).cgColor
         label.textColor = accent
+        label.stringValue = L10n.s("正在重连…", "Reconnecting…")
         let targetChanged = (visible && isHidden) || (!visible && !isHidden)
         if !targetChanged {
             return
@@ -754,21 +755,15 @@ private final class NotificationToastView: NSView {
 
         closeButton.bezelStyle = .inline
         closeButton.isBordered = false
-        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss")
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.s("关闭", "Dismiss"))
         closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
         closeButton.target = self
         closeButton.action = #selector(handleClose)
         closeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let rowStack = NSStackView(views: [statusDot, textStack, closeButton])
-        rowStack.orientation = .horizontal
-        rowStack.alignment = .top
-        rowStack.spacing = 8
-        rowStack.translatesAutoresizingMaskIntoConstraints = false
-
         addSubview(effectView)
         effectView.addSubview(tintView)
-        effectView.addSubview(rowStack)
+        for view in [statusDot, textStack, closeButton] { effectView.addSubview(view) }
 
         NSLayoutConstraint.activate([
             effectView.topAnchor.constraint(equalTo: topAnchor),
@@ -783,14 +778,18 @@ private final class NotificationToastView: NSView {
 
             statusDot.widthAnchor.constraint(equalToConstant: 8),
             statusDot.heightAnchor.constraint(equalToConstant: 8),
+            statusDot.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
 
             closeButton.widthAnchor.constraint(equalToConstant: 18),
             closeButton.heightAnchor.constraint(equalToConstant: 18),
+            closeButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
 
-            rowStack.topAnchor.constraint(equalTo: effectView.topAnchor, constant: 10),
-            rowStack.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 12),
-            rowStack.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -10),
-            rowStack.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -10),
+            statusDot.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 12),
+            textStack.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 8),
+            textStack.topAnchor.constraint(equalTo: effectView.topAnchor, constant: 10),
+            textStack.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -10),
+            closeButton.leadingAnchor.constraint(equalTo: textStack.trailingAnchor, constant: 8),
+            closeButton.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -10),
         ])
     }
 
@@ -807,15 +806,8 @@ private final class NotificationToastView: NSView {
     }
 
     func applyTheme(palette: NekoxThemePalette) {
-        let border = palette.isDark
-            ? NSColor.white.withAlphaComponent(0.18)
-            : NSColor.black.withAlphaComponent(0.12)
-        effectView.layer?.borderColor = border.cgColor
-        tintView.layer?.backgroundColor = (
-            palette.isDark
-                ? palette.bgHeader.nsColor.withAlphaComponent(0.32)
-                : NSColor.white.withAlphaComponent(0.28)
-        ).cgColor
+        effectView.layer?.borderColor = palette.textPrimary.nsColor.withAlphaComponent(palette.isDark ? 0.18 : 0.12).cgColor
+        tintView.layer?.backgroundColor = palette.bgElevated.nsColor.withAlphaComponent(palette.isDark ? 0.32 : 0.28).cgColor
         titleLabel.textColor = palette.textPrimary.nsColor
         bodyLabel.textColor = palette.textSecondary.nsColor
         if let markdown = currentEvent?.markdown {
@@ -1027,7 +1019,7 @@ private final class EmptyStagePlaceholderView: NSView {
         wantsLayer = true
 
         titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-        hintLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        hintLabel.font = .systemFont(ofSize: 12)
         refreshCopy()
 
         let stack = NSStackView(views: [titleLabel, hintLabel])
@@ -1051,16 +1043,16 @@ private final class EmptyStagePlaceholderView: NSView {
     func refreshCopy() {
         titleLabel.stringValue = L10n.s("未打开任何终端", "No Open Terminal")
         hintLabel.stringValue = L10n.s(
-            "在左侧选择会话  ·  ⌘F 快速跳转  ·  ⌘T 新建本机终端",
-            "Select a session in sidebar  ·  ⌘F Quick Jump  ·  ⌘T New Local Tab"
+            "⌘F 快速跳转  ·  ⌘T 新建终端",
+            "⌘F Quick Jump  ·  ⌘T New Terminal"
         )
     }
 
     func applyPalette(_ palette: NekoxThemePalette) {
         refreshCopy()
         layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
-        titleLabel.textColor = palette.textSecondary.nsColor
-        hintLabel.textColor = palette.textMuted.nsColor
+        titleLabel.textColor = palette.textPrimary.nsColor
+        hintLabel.textColor = palette.textSecondary.nsColor
     }
 }
 
@@ -3252,13 +3244,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     guard (activeSlot?.isLoading ?? false) && !stillReconnecting else { return }
                     let label = activeTab.hostLabel.isEmpty ? "tmux" : activeTab.hostLabel
                     self.loadingOverlay.configure(
-                        text: "正在连接 \(label)…",
+                        text: L10n.s("正在连接 \(label)…", "Connecting to \(label)…"),
                         palette: self.themeRegistry.activePalette,
                         visible: true
                     )
                 }
             } else if !loadingOverlay.isHidden {
-                loadingOverlay.configure(text: "正在连接 \(hostLabel)…", palette: palette, visible: true)
+                loadingOverlay.configure(text: L10n.s("正在连接 \(hostLabel)…", "Connecting to \(hostLabel)…"), palette: palette, visible: true)
             }
         } else {
             loadingDelayTask?.cancel()

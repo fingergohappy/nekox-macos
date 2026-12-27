@@ -229,7 +229,7 @@ public struct TabBarView: View {
                 }
 
                 if isThemePreviewing {
-                    Text("Preview · \(palette.name)")
+                    Text(L10n.s("预览 · \(palette.name)", "Preview · \(palette.name)"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                         .padding(.horizontal, 10)
@@ -245,16 +245,16 @@ public struct TabBarView: View {
                             HeaderIconButton(
                                 systemName: "sidebar.left",
                                 palette: palette,
-                                helpText: "Expand Sidebar (⌥H)",
+                                helpText: L10n.s("展开侧边栏 (⌥H)", "Expand Sidebar (⌥H)"),
                                 size: 28,
-                                badgeColor: attentionCount > 0 ? palette.stateWaiting.swiftUIColor : nil,
+                                badgeColor: attentionCount > 0 ? palette.stateDanger.swiftUIColor : nil,
                                 action: onFocusSidebar
                             )
                             capsuleDivider
                             HeaderIconButton(
                                 systemName: "magnifyingglass",
                                 palette: palette,
-                                helpText: "Quick Jump (⌘F)",
+                                helpText: L10n.s("快速跳转 (⌘F)", "Quick Jump (⌘F)"),
                                 size: 28,
                                 action: onOpenSearch
                             )
@@ -262,7 +262,7 @@ public struct TabBarView: View {
                             HeaderIconButton(
                                 systemName: "magnifyingglass",
                                 palette: palette,
-                                helpText: "Quick Jump (⌘F)",
+                                helpText: L10n.s("快速跳转 (⌘F)", "Quick Jump (⌘F)"),
                                 size: 28,
                                 action: onOpenSearch
                             )
@@ -270,7 +270,7 @@ public struct TabBarView: View {
                             HeaderIconButton(
                                 systemName: "paintpalette",
                                 palette: palette,
-                                helpText: "Themes (T)",
+                                helpText: L10n.s("切换主题 (T)", "Change Theme (T)"),
                                 size: 28,
                                 action: { (onOpenThemePicker ?? onCycleAppearance)() }
                             )
@@ -316,7 +316,7 @@ public struct TabBarView: View {
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
             }
             .foregroundStyle(
-                isImagesPanelOpen ? (accent.relativeLuminance > 0.30 ? Color.black : .white) : palette.textSecondary.swiftUIColor
+                isImagesPanelOpen ? palette.textOnAccent.swiftUIColor : palette.textSecondary.swiftUIColor
             )
             .padding(.horizontal, 8)
             .frame(height: 23)
@@ -384,6 +384,7 @@ private struct PaneIDPillButton: View {
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(isHovered ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
                     .lineLimit(1)
+                    .fixedSize()
                 Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(didCopy ? palette.stateDone.swiftUIColor : palette.textMuted.swiftUIColor)
@@ -496,7 +497,7 @@ private struct TabChipView: View {
             if let tabIndex {
                 Text("\(tabIndex)")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.45))
+                    .foregroundStyle(palette.textMuted.swiftUIColor)
                     .opacity(showCommandBadges ? 0.15 : 1.0)
             }
 
@@ -518,7 +519,7 @@ private struct TabChipView: View {
             if !tab.subtitleHost.isEmpty && tab.kind != .preview {
                 Text("· \(tab.subtitleHost)")
                     .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(palette.textMuted.swiftUIColor.opacity(0.68))
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .fixedSize()
             }
 
@@ -566,7 +567,9 @@ private struct TabChipView: View {
                     isCloseHovered = hovering
                 }
             }
-            .help(tab.kind == .localNative ? "Close Tab (⌘W)" : "Detach Viewer Tab (⌘W)")
+            .help(tab.kind == .localNative
+                ? L10n.s("关闭标签页 (⌘W)", "Close Tab (⌘W)")
+                : L10n.s("关闭标签页，Pane 继续运行 (⌘W)", "Close Tab, Keep the Pane Running (⌘W)"))
         }
         .padding(.leading, 10)
         .padding(.trailing, 7)
@@ -592,12 +595,12 @@ private struct TabChipView: View {
                     Text("\(tabIndex)")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(palette.textOnAccent.swiftUIColor)
                 .padding(.horizontal, 6.5)
                 .padding(.vertical, 2.5)
                 .background(badgeShape.fill(palette.borderFocusSidebar.swiftUIColor))
                 .overlay(
-                    badgeShape.strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75)
+                    badgeShape.strokeBorder(palette.textOnAccent.swiftUIColor.opacity(0.32), lineWidth: 0.75)
                 )
                 .shadow(
                     color: Color.black.opacity(palette.isDark ? 0.50 : 0.24),
@@ -658,18 +661,9 @@ private struct TabChipView: View {
                     .opacity(0.82)
             } else {
                 Circle()
-                    .fill(previewDotColor)
+                    .fill(palette.color(of: tab.state ?? .idle).swiftUIColor)
                     .frame(width: 6, height: 6)
             }
-        }
-    }
-
-    private var previewDotColor: Color {
-        switch tab.state {
-        case .waiting: palette.stateWaiting.swiftUIColor
-        case .running: palette.stateRunning.swiftUIColor
-        case .done: palette.stateDone.swiftUIColor
-        case .idle, .none: palette.textMuted.swiftUIColor
         }
     }
 
@@ -693,7 +687,7 @@ private struct ToolbarCapsuleGlassModifier: ViewModifier {
             content
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.045))
+                        .fill(palette.veil(dark: 0.08, light: 0.045))
                 )
                 .overlay(
                     Capsule(style: .continuous)
@@ -730,8 +724,8 @@ private struct ActiveTabGlassModifier: ViewModifier {
                                         shape.fill(
                                             LinearGradient(
                                                 colors: palette.isDark
-                                                    ? [Color.white.opacity(0.10), Color.clear]
-                                                    : [Color.white.opacity(0.35), Color.clear],
+                                                    ? [palette.veil(0.10), Color.clear]
+                                                    : [palette.bgTerminal.swiftUIColor.opacity(0.35), Color.clear],
                                                 startPoint: .top,
                                                 endPoint: .bottom
                                             )
@@ -743,8 +737,8 @@ private struct ActiveTabGlassModifier: ViewModifier {
                                     .fill(
                                         LinearGradient(
                                             colors: palette.isDark
-                                                ? [Color.white.opacity(0.15), Color.white.opacity(0.09)]
-                                                : [Color.white.opacity(0.98), Color.white.opacity(0.86)],
+                                                ? [palette.veil(0.15), palette.veil(0.09)]
+                                                : [palette.bgTerminal.swiftUIColor.opacity(0.98), palette.bgTerminal.swiftUIColor.opacity(0.86)],
                                             startPoint: .top,
                                             endPoint: .bottom
                                         )
@@ -756,8 +750,8 @@ private struct ActiveTabGlassModifier: ViewModifier {
                             shape.strokeBorder(
                                 LinearGradient(
                                     colors: palette.isDark
-                                        ? [Color.white.opacity(0.28), Color.white.opacity(0.08), Color.black.opacity(0.28)]
-                                        : [Color.white.opacity(0.98), Color.white.opacity(0.50), Color.black.opacity(0.10)],
+                                        ? [palette.veil(0.28), palette.veil(0.08), Color.black.opacity(0.28)]
+                                        : [palette.bgTerminal.swiftUIColor.opacity(0.98), palette.bgTerminal.swiftUIColor.opacity(0.50), palette.veil(0.10)],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
@@ -771,7 +765,7 @@ private struct ActiveTabGlassModifier: ViewModifier {
                 content
                     .background(
                         shape
-                            .fill(Color.primary.opacity(palette.isDark ? 0.08 : 0.055))
+                            .fill(palette.veil(dark: 0.08, light: 0.055))
                             .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
                     )
                     .overlay(
