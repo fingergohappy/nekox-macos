@@ -102,6 +102,19 @@ final class SelectionDropTests: XCTestCase {
         XCTAssertFalse(motion.goesDown)
     }
 
+    /// The cursor went far down and one row back, and the bar is still above both.
+    func testGoesOnToARowThatIsStillAhead() {
+        var motion = SelectionDropMotion(at: row(0))
+        motion.advance(by: 1.0 / 120, to: row(10))
+        var longest = 0.0
+        while !motion.isAt(row(9)), longest < 1000 {
+            motion.advance(by: 1.0 / 120, to: row(9))
+            if motion.frame.midY < row(8).midY { XCTAssertTrue(motion.goesDown) }
+            longest = max(longest, motion.frame.height)
+        }
+        XCTAssertGreaterThan(longest, 80)
+    }
+
     func testKeepsUpWithAHeldKey() {
         var motion = SelectionDropMotion(at: row(0))
         for index in 1...60 {

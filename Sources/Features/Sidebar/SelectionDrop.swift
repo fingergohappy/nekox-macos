@@ -62,7 +62,8 @@ struct SelectionDropMotion {
     }
 
     mutating func advance(by time: Double, to rect: CGRect) {
-        if rect.midY != goal.midY { goesDown = rect.midY > goal.midY }
+        // Seen from the bar: it can still be above a row that the cursor came back to.
+        if rect.midY != goal.midY, abs(rect.midY - frame.midY) > 1 { goesDown = rect.midY > frame.midY }
         goal = rect
         var rest = time
         while rest > 0 {
@@ -84,6 +85,13 @@ struct SelectionDropMotion {
                 bottom = Value(place: top.place + allowed, speed: speed ?? bottom.speed)
             }
         }
+    }
+
+    /// The list got wider or narrower, and the bar with it.
+    mutating func follow(from old: CGRect, to new: CGRect) {
+        left.place += new.minX - old.minX
+        right.place += new.maxX - old.maxX
+        goal = new
     }
 
     /// Whether nobody could tell it from the highlight of the row.
@@ -218,8 +226,8 @@ final class SelectionDropView: NSView {
         goal = rect
     }
 
-    private func land() {
-        navModel?.landSelection()
+    private func land(arrived: Bool = false) {
+        navModel?.landSelection(arrived: arrived)
         // Nobody waits for it any more.
         if motion != nil { finish(fades: false) }
     }
@@ -233,9 +241,15 @@ final class SelectionDropView: NSView {
 
     func advance(by time: Double) {
         guard motion != nil else { return }
+        guard isEnabled() else { return land() }
         if let row {
             // The list changed below it.
-            guard row.window != nil, abs(convert(row.bounds, from: row).midY - goal.midY) < 1 else { return land() }
+            let rect = convert(row.bounds, from: row)
+            guard row.window != nil, abs(rect.midY - goal.midY) < 1 else { return land() }
+            if abs(rect.minX - goal.minX) >= 1 || abs(rect.maxX - goal.maxX) >= 1 {
+                motion?.follow(from: goal, to: rect)
+                goal = rect
+            }
         } else {
             framesWithoutRow += 1
             // The cursor came back before the next row was drawn, so none reports.
@@ -245,18 +259,24 @@ final class SelectionDropView: NSView {
         motion.advance(by: time, to: goal)
         self.motion = motion
         draw()
-        if row != nil, motion.isAt(goal) { land() }
+        if row != nil, motion.isAt(goal) { land(arrived: true) }
     }
 
-    /// `fades` while the row gets its raised look.
+    /// Whether anything of the highlight can be seen, also while it fades.
+    var isDrawn: Bool { shape.opacity > 0 || shape.animation(forKey: "fade") != nil }
+
+    /// `fades` while the row gets its raised look. Otherwise nothing stays, also not of the one before.
     func finish(fades: Bool) {
         link?.invalidate()
         link = nil
         row = nil
-        guard motion != nil else { return }
+        let wasMoving = motion != nil
         motion = nil
-        withoutAnimation { shape.opacity = 0 }
-        guard fades, isEnabled() else { return }
+        if wasMoving || !fades {
+            shape.removeAllAnimations()
+            withoutAnimation { shape.opacity = 0 }
+        }
+        guard wasMoving, fades, isEnabled() else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0

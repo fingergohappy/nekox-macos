@@ -196,7 +196,10 @@ public final class SidebarNavigationModel {
         }
 
         // It would go on over rows that are somewhere else now.
-        if awaitedRowID != nil, previousRows.map(\.id) != nextRows.map(\.id) { landSelection() }
+        if !previousRows.lazy.map(\.id).elementsEqual(nextRows.lazy.map(\.id)) {
+            landSelection()
+            selectionDrop?.finish(fades: false)
+        }
 
         if let currentID = selectedRowID,
            nextRows.contains(where: { $0.id == currentID })
@@ -315,10 +318,11 @@ public final class SidebarNavigationModel {
     }
 
     /// The highlight is there, or it goes no further. From now on the row draws it.
-    func landSelection() {
+    func landSelection(arrived: Bool = false) {
         guard let rowID = awaitedRowID else { return }
         awaitedRowID = nil
-        selectionDrop?.finish(fades: hasRested)
+        // Anywhere else it would fade over what is there now.
+        selectionDrop?.finish(fades: arrived && hasRested)
         guard let selection = selections[rowID] else { return }
         selection.isAwaited = false
         if hasRested {
