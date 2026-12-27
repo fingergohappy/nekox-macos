@@ -294,8 +294,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             // Otherwise the server would leave out next time what the page does not have.
             guard await display(tab, text: text) else { return false }
         }
-        await openNotes(of: tab)
+        // Before anything else is waited for: if the page goes away meanwhile, the version has to be forgotten with it.
         tab.version = document.version
+        let page = page
+        await openNotes(of: tab)
+        guard page === self.page else { return false }
         if document.text != nil { await restoreDraft(of: tab) }
         if tab.hasContent, tab.id == model.selectedID, let anchor = tab.anchor {
             tab.anchor = nil
