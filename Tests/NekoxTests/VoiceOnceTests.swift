@@ -257,8 +257,88 @@ final class VoiceOnceTests: XCTestCase {
         workspace.state.sessions = []
         try controller.tools.confirm(XCTUnwrap(controller.tools.action?.id))
         await waitUntil { transport.sent.last?.contains("error: This session is gone.") == true }
-        XCTAssertNil(controller.tools.action)
+        XCTAssertEqual(controller.tools.action?.stage, .held, "it stays")
+        XCTAssertEqual(controller.tools.action?.failure, L10n.s("会话已经关了", "The session is closed"))
         XCTAssertEqual(workspace.log.count, 1)
+        // The model tries it itself.
+        transport.emit(.toolCall([call("c")]))
+        _ = await output("c")
+        XCTAssertEqual(workspace.log.count, 1)
+    }
+
+    func testWhatFailsAfterTheConversationStaysAndCanBeTriedAgain() async throws {
+        let controller = await withHeld()
+        transport.emit(.serverError("offline"))
+        await waitUntil { !controller.isActive }
+        let id = try XCTUnwrap(controller.tools.action?.id)
+        workspace.error = .unclear("timeout")
+        controller.tools.confirm(id)
+        await waitUntil { controller.tools.action?.failure != nil }
+        XCTAssertEqual(controller.tools.action?.stage, .held)
+        workspace.error = .refused("offline")
+        controller.tools.confirm(id)
+        XCTAssertNil(controller.tools.action?.failure, "it is under way again")
+        await waitUntil { controller.tools.action?.failure == "offline" }
+        XCTAssertEqual(workspace.messageIDs.count, 3)
+        XCTAssertEqual(workspace.messageIDs[1], workspace.messageIDs[2], "nobody knows whether the first one has arrived")
+        // It is still there in the next conversation.
+        controller.start()
+        XCTAssertEqual(controller.tools.action?.failure, "offline")
+        workspace.error = nil
+        controller.tools.confirm(id)
+        await waitUntil { controller.tools.action == nil }
+        XCTAssertEqual(workspace.messageIDs.count, 4)
+        controller.end()
+    }
+
+    func testWhatFailsIsShownBeforeTheOthersThatWait() async throws {
+        let controller = await withHeld()
+        transport.emit(.toolCall([call("c", "interrupt_session", [:]), call("d", "interrupt_session", [:])]))
+        _ = await output("d")
+        XCTAssertEqual(held(controller).count, 2)
+        let id = try XCTUnwrap(controller.tools.action?.id)
+        workspace.error = .refused("offline")
+        controller.tools.confirm(id)
+        await waitUntil { held(controller).contains { $0.failure == "offline" } }
+        XCTAssertEqual(controller.tools.action?.id, id)
+        XCTAssertEqual(held(controller).count, 2)
+    }
+
+    func testWhatIsUnderWayAtTheEndIsShownIfItFails() async {
+        for isByUser in [true, false] {
+            workspace = FakeVoiceWorkspace()
+            transports = []
+            let controller = await started()
+            workspace.holds = true
+            await say("send go")
+            transport.emit(.toolCall([call("a")]))
+            await waitUntil { workspace.gate != nil }
+            if isByUser { controller.end() } else { transport.emit(.serverError("offline")) }
+            await waitUntil { !controller.isActive }
+            XCTAssertNil(controller.tools.action)
+            workspace.error = .refused("offline")
+            workspace.gate?.resume()
+            await waitUntil { controller.tools.action?.failure == "offline" }
+            XCTAssertEqual(controller.tools.action?.stage, .held)
+            controller.tools.callOff()
+            XCTAssertNil(controller.tools.action)
+        }
+    }
+
+    func testAnApprovalThatFailsKeepsItsChoices() async throws {
+        workspace.state.pendingApprovals = [approval("p", "make")]
+        let controller = await started()
+        transport.emit(.toolCall([call("a", "resolve_approval", ["permId": "p", "allow": true])]))
+        _ = await output("a")
+        let id = try XCTUnwrap(controller.tools.action?.id)
+        workspace.error = .refused("offline")
+        controller.tools.confirm(id, as: .allow)
+        await waitUntil { controller.tools.action?.failure == "offline" }
+        XCTAssertEqual(controller.tools.action?.choices, [.allow, .deny])
+        workspace.error = nil
+        controller.tools.confirm(id, as: .deny)
+        await waitUntil { controller.tools.action == nil }
+        XCTAssertEqual(workspace.log, ["allow p", "deny p"])
     }
 
     func testWhatIsHeldCanBeCalledOffOrAskedForAgain() async {

@@ -185,13 +185,7 @@ struct VoiceBar: View {
             .allowsHitTesting(false)
     }
 
-    private func symbol(_ name: String, _ color: Color) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(color)
-            .frame(width: 36, height: 36)
-            .background(Circle().fill(palette.veil(dark: 0.09, light: 0.07)))
-    }
+    private func symbol(_ name: String, _ color: Color) -> some View { VoiceSymbol(name: name, color: color, palette: palette) }
 
     private func button(_ name: String, _ color: Color, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { symbol(name, color).contentShape(Circle()) }
@@ -201,6 +195,20 @@ struct VoiceBar: View {
     }
 
     private func keycap(_ text: String) -> some View { VoiceKeycap(text: text, palette: palette) }
+}
+
+private struct VoiceSymbol: View {
+    let name: String
+    let color: Color
+    let palette: NekoxThemePalette
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(color)
+            .frame(width: 36, height: 36)
+            .background(Circle().fill(palette.veil(dark: 0.09, light: 0.07)))
+    }
 }
 
 private struct VoiceKeycap: View {
@@ -297,10 +305,15 @@ private struct VoiceActionRow: View {
 
     var body: some View {
         HStack(spacing: 13) {
-            ProviderIconView(kind: SidebarIconKind(rawValue: action.provider) ?? .shell, palette: palette, compact: true)
-                .scaleEffect(1.3)
-                .frame(width: 18)
-                .allowsHitTesting(false)
+            if action.failure == nil {
+                ProviderIconView(kind: SidebarIconKind(rawValue: action.provider) ?? .shell, palette: palette, compact: true)
+                    .scaleEffect(1.3)
+                    .frame(width: 18)
+                    .allowsHitTesting(false)
+            } else {
+                VoiceSymbol(name: "exclamationmark", color: palette.readable(palette.stateDanger).swiftUIColor, palette: palette)
+                    .allowsHitTesting(false)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text(verbatim: action.target)
@@ -314,6 +327,12 @@ private struct VoiceActionRow: View {
                         .fixedSize()
                 }
                 VoiceActionText(kind: isAsking ? .send : action.kind, text: action.text, verbColor: color(of: action.kind), color: palette.textSecondary.swiftUIColor)
+                if let failure = action.failure {
+                    Text(verbatim: failure)
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.textPrimary.swiftUIColor)
+                        .lineLimit(3)
+                }
             }
             .voiceTextWidth(VoiceActionText.width, least: 180)
             .allowsHitTesting(false)

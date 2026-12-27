@@ -24,6 +24,8 @@ struct VoiceAction: Sendable, Equatable, Identifiable {
     /// What the user can choose from if it is held. Empty if there is only yes or no.
     var choices: [Kind] = []
     var stage = Stage.waiting
+    /// Why it was not done although the user wanted it. It is held then.
+    var failure: String?
 }
 
 /// The tools of the model. What changes something is shown first and checked again. If it is not certain that the user wants it
@@ -31,7 +33,12 @@ struct VoiceAction: Sendable, Equatable, Identifiable {
 @MainActor
 @Observable
 final class VoiceTools {
-    private struct Refusal: Error { let reason: String }
+    private struct Refusal: Error {
+        /// For the model.
+        let reason: String
+        /// For the user, where an action that was on the screen can end with it.
+        var shown: String?
+    }
     private typealias Output = [String: String]
 
     private struct Plan {
@@ -99,8 +106,8 @@ final class VoiceTools {
         ledger.reset()
     }
 
-    /// The conversation is over. What has begun goes on, but it is not shown any more. If it was not the user who has ended it,
-    /// what was not done stays on the screen.
+    /// The conversation is over. What has begun goes on, but it is not shown any more unless it fails. If it was not the user who
+    /// has ended it, what was not done stays on the screen.
     func leave(byUser: Bool) {
         conversation += 1
         holdAll()
@@ -121,26 +128,30 @@ final class VoiceTools {
         if action.stage == .waiting { previewTask?.cancel() }
     }
 
-    /// What is held is to be done. `kind` is the choice, if there is one.
+    /// What is held is to be done. `kind` is the choice, if there is one. If it can't be done it is held again.
     func confirm(_ id: String, as kind: VoiceAction.Kind? = nil) {
         guard let index = plans.firstIndex(where: { $0.action.id == id && $0.action.stage == .held }) else { return }
         let action = plans[index].action
         guard action.choices.isEmpty ? kind == nil : kind.map(action.choices.contains) == true else { return }
         plans[index].action.kind = kind ?? action.kind
         plans[index].action.stage = .running
+        plans[index].action.failure = nil
         let plan = plans[index], conversation = conversation
         ledger.began(plan.signature, call: id, on: plan.connection)
         Task {
-            let output: Output
+            let output: Output, failure: String?
             do {
                 try await plan.check()
                 output = await perform(plan)
+                failure = output["error"]
             } catch {
                 output = ["error": Self.reason(error)]
-                over(plan)
+                failure = (error as? Refusal)?.shown ?? Self.reason(error)
             }
+            over(plan, failure: failure)
             if self.conversation == conversation {
-                onConfirmed("The user confirmed on the screen: \(Self.what(plan.action)). \(Self.line(output))")
+                let rest = failure == nil ? "" : " It is still on the screen, where the user can confirm it again."
+                onConfirmed("The user confirmed on the screen: \(Self.what(plan.action)). \(Self.line(output))\(rest)")
             }
         }
     }
@@ -207,7 +218,7 @@ final class VoiceTools {
     }
 
     private static func reason(_ error: any Error) -> String {
-        (error as? Refusal)?.reason ?? AxonControlClient.extractServerErrorMessage(from: error)
+        (error as? Refusal)?.reason ?? (error as? DocumentNotesError)?.message ?? AxonControlClient.extractServerErrorMessage(from: error)
     }
 
     private func act(_ plan: Plan, at moment: VoiceMoment, in conversation: Int) async throws -> Output {
@@ -233,7 +244,10 @@ final class VoiceTools {
             throw error
         }
         if let end = end(of: id) { return end }
-        return await perform(plan)
+        let output = await perform(plan)
+        // Once the conversation is over nobody else tells the user.
+        over(plan, failure: self.conversation == conversation ? nil : output["error"])
+        return output
     }
 
     /// Nil as long as it can go on.
@@ -250,7 +264,6 @@ final class VoiceTools {
         if let index = plans.firstIndex(where: { $0.action.id == plan.action.id }) { plans[index].action.stage = .running }
         ledger.began(plan.signature, call: plan.action.id, on: plan.connection)
         return await Task {
-            defer { over(plan) }
             do throws(DocumentNotesError) {
                 return try await plan.perform(plan.action.kind)
             } catch {
@@ -260,9 +273,16 @@ final class VoiceTools {
         }.value
     }
 
-    private func over(_ plan: Plan) {
+    /// With a `failure` it is on the screen again, in place of the same request that has come meanwhile.
+    private func over(_ plan: Plan, failure: String? = nil) {
         ledger.ended(plan.signature)
-        plans.removeAll { $0.action.id == plan.action.id }
+        plans.removeAll { $0.action.id == plan.action.id || failure != nil && $0.signature == plan.signature && $0.action.stage == .held }
+        guard let failure else { return }
+        var plan = plan
+        plan.action.stage = .held
+        plan.action.failure = failure
+        // In front of all others that wait, so that the user sees it.
+        plans.insert(plan, at: 0)
     }
 
     /// One action, for the model.
@@ -298,9 +318,9 @@ final class VoiceTools {
             let signature = "\(session.id)\u{1f}\(text)"
             // Stays the same until Axon has said yes or no, so a second try can't arrive twice.
             // Not for ever: later on the same words are another message.
-            let earlier = messageIDs[signature].flatMap { now() - $0.time < 600 ? $0.id : nil }
-            let messageID = earlier ?? UUID().uuidString
+            if let earlier = messageIDs[signature], now() - earlier.time >= 600 { messageIDs[signature] = nil }
             return plan(.send, title(session), text, key: [session.id, text], check: { _ = try await self.present(session) }) { _ async throws(DocumentNotesError) in
+                let messageID = self.messageIDs[signature]?.id ?? UUID().uuidString
                 self.messageIDs[signature] = (messageID, self.now())
                 do throws(DocumentNotesError) {
                     let isDelivered = try await workspace.send(text, to: session.id, messageID: messageID)
@@ -319,7 +339,7 @@ final class VoiceTools {
                 // The agent can hold messages itself, and has a key for this.
                 guard wanted.isEmpty, session.supportsSendNow, session.isRunning else { throw Refusal(reason: "Nothing waits in the queue of this session.") }
                 return plan(.sendNow, title(session), "", key: [session.id], check: {
-                    guard try await self.present(session).isRunning else { throw Refusal(reason: "The agent is not running any more.") }
+                    guard try await self.present(session).isRunning else { throw Refusal(reason: "The agent is not running any more.", shown: L10n.s("agent 已经停了", "The agent has stopped")) }
                 }) { _ async throws(DocumentNotesError) in
                     try await workspace.sendNow(sessionID: session.id, queueItemID: nil)
                     return ["result": "asked the agent to hurry with what it has"]
@@ -327,7 +347,7 @@ final class VoiceTools {
             }
             // The same request with an id and without one, whatever is first in the queue by now.
             return plan(.sendNow, title(session), item.text, key: [session.id], check: {
-                guard try await self.present(session).queue.contains(item) else { throw Refusal(reason: "This message is not in the queue any more.") }
+                guard try await self.present(session).queue.contains(item) else { throw Refusal(reason: "This message is not in the queue any more.", shown: L10n.s("已经不在队列里", "Not in the queue any more")) }
             }) { _ async throws(DocumentNotesError) in
                 try await workspace.sendNow(sessionID: session.id, queueItemID: item.id)
                 return ["result": "sent"]
@@ -337,7 +357,7 @@ final class VoiceTools {
             let session = try await session(args)
             let check: @MainActor () async throws -> Void = {
                 // Anywhere else the same key does something else.
-                guard try await self.present(session).isRunning else { throw Refusal(reason: "The agent is not running.") }
+                guard try await self.present(session).isRunning else { throw Refusal(reason: "The agent is not running.", shown: L10n.s("agent 已经停了", "The agent has stopped")) }
             }
             try await check()
             return plan(.interrupt, title(session), "", key: [session.id], check: check) { _ async throws(DocumentNotesError) in
@@ -353,7 +373,9 @@ final class VoiceTools {
             let check: @MainActor () async throws -> Void = {
                 let machines = try await workspace.overview().machines
                 guard machines.contains(where: { $0.id == host && $0.online }) else {
-                    throw Refusal(reason: "No such host online. Online: \(machines.filter(\.online).map(\.id).joined(separator: ", "))")
+                    throw Refusal(
+                        reason: "No such host online. Online: \(machines.filter(\.online).map(\.id).joined(separator: ", "))", shown: L10n.s("主机离线", "The host is offline")
+                    )
                 }
             }
             try await check()
@@ -368,9 +390,9 @@ final class VoiceTools {
             guard AxonHistoryResumeValidator.isValidResumeCommand(for: found) else { throw Refusal(reason: "The command to resume it is not safe.") }
             let check: @MainActor () async throws -> Void = {
                 let overview = try await workspace.overview()
-                guard overview.machines.contains(where: { $0.id == found.hostId && $0.online }) else { throw Refusal(reason: "The host is offline.") }
+                guard overview.machines.contains(where: { $0.id == found.hostId && $0.online }) else { throw Refusal(reason: "The host is offline.", shown: L10n.s("主机离线", "The host is offline")) }
                 if let key = found.activePaneKey, let session = overview.sessions.first(where: { $0.paneKey == key }) {
-                    throw Refusal(reason: "It is running already, as session \(session.id). Use focus_session.")
+                    throw Refusal(reason: "It is running already, as session \(session.id). Use focus_session.", shown: L10n.s("已经在运行", "Already running"))
                 }
             }
             try await check()
@@ -399,7 +421,7 @@ final class VoiceTools {
                 allow ? .allow : .deny, title(session), text, key: [permission], choices: isVisible ? [.allow, .deny] : [.deny], isDoubtful: !isAnswered,
                 check: {
                     guard try await workspace.overview().approvals(of: session.id).contains(approval) else {
-                        throw Refusal(reason: "It is not waiting any more, or has changed. Call get_session_progress again.")
+                        throw Refusal(reason: "It is not waiting any more, or has changed. Call get_session_progress again.", shown: L10n.s("审批已处理或有变化", "Already answered, or changed"))
                     }
                 }
             ) { kind async throws(DocumentNotesError) in
@@ -505,7 +527,7 @@ final class VoiceTools {
     /// The same session, still in the same pane.
     private func present(_ session: AxonOverview.Session) async throws -> AxonOverview.Session {
         guard let present = try await workspace.overview().session(session.id), present.paneKey == session.paneKey else {
-            throw Refusal(reason: "This session is gone.")
+            throw Refusal(reason: "This session is gone.", shown: L10n.s("会话已经关了", "The session is closed"))
         }
         return present
     }
