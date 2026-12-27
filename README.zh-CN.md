@@ -5,12 +5,14 @@
 
   <p>
     <a href="https://github.com/fingergohappy/nekox-macos/releases"><img src="https://img.shields.io/github/v/release/fingergohappy/nekox-macos?include_prereleases&style=flat-square" alt="Release" /></a>
+    <a href="https://github.com/fingergohappy/axon"><img src="https://img.shields.io/badge/backend-Axon%20(MIT)-22c55e?style=flat-square" alt="Axon Backend" /></a>
+    <a href="https://apps.apple.com/app/id6849102298"><img src="https://img.shields.io/badge/iOS-App%20Store-0d96f6?style=flat-square&logo=apple" alt="iOS App Store" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B-000000?style=flat-square&logo=apple" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-2f81f7?style=flat-square" alt="arm64 | x86_64" />
     <img src="https://img.shields.io/badge/Swift-6.0-f05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.0" />
   </p>
 
-  <p><a href="README.md">English</a> | <strong>简体中文</strong></p>
+  <p><a href="README.md">English</a> | <strong>简体中文</strong> · <a href="https://github.com/fingergohappy/axon">Axon 仓库</a> · <a href="https://apps.apple.com/app/id6849102298">iOS App Store</a></p>
 </div>
 
 ---
@@ -22,7 +24,7 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 ## 核心特性
 
 - **GPU 加速终端与灵活分屏**：基于 `libghostty` 渲染，支持原生标签页、左右/上下分屏（`⌃⌥V` / `⌃⌥S`）、分屏缩放（`⌃⌥Z`），以及跨主机/跨后端并排分屏（`⌃⌥P` / `⌃⌥B`）。
-- **Axon + `tmux -C` 双栈多主机引擎**：同时接入 **Axon** 原生 PTY pane（WebSocket 实时状态同步）与传统 SSH/Mosh **`tmux -C`** 控制模式 pane。
+- **Axon + `tmux -C` 双栈多主机引擎**：同时接入 **[Axon](https://github.com/fingergohappy/axon)** 原生 PTY pane（WebSocket 实时状态同步）与传统 SSH/Mosh **`tmux -C`** 控制模式 pane。
 - **3 个标签页与点击直达通知**：
   - 侧边栏有 3 个标签页：**`全部`（置顶和主机/会话树）｜ `待办`（先待处理、后未读，有待处理时带红点）｜ `工作中`**。
   - “待办”只列等你处理的。Agent 派出的 Agent 不在这里，仍在“全部”里派它的 Agent 下面。还没读又接着干活的，两页都有。
@@ -43,9 +45,11 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 - **中文输入法免疫的全键盘操作**：侧边栏单键 Vim 导航与非文本浮层基于物理 `keyCode` 匹配，激活中文输入法时照常秒响应。
 - **主题同步与手机配对**：
   - 12 套精选预设 + 约 485 套 Ghostty 内置主题，终端/侧栏/设置同步配色，支持独立 Light/Dark 配对及可配置荧光边框。
-  - 内置二维码配对，可快速连接配套 iOS 客户端（SiliGo）。
+  - 内置二维码配对，可快速连接已上架 App Store 的 **[Nekox iOS 版](https://apps.apple.com/app/id6849102298)**。
 
 ## 下载安装
+
+### 1. 安装 Nekox macOS 端
 
 前往 [**GitHub Releases**](https://github.com/fingergohappy/nekox-macos/releases) 下载对应架构的安装包：
 
@@ -62,6 +66,57 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Nekox.app
 > ```
+
+### 2. 安装并启动 Axon 后端（推荐）
+
+[**Axon**](https://github.com/fingergohappy/axon)（MIT 开源，Rust 编写）是去中心化对等守护进程与单 pane `axon-shim` PTY 宿主，负责多主机实时同步、Agent 状态检测、跨节点全局搜索/历史续聊、无头 Worker 以及 iOS 客户端直连。Nekox 启动后会自动连接本机 `~/.local/state/axon/axon.sock`。*（只使用传统 SSH `tmux -C` 主机时也可以不装 Axon。）*
+
+#### 方式 A：下载预编译包
+
+前往 [**Axon GitHub Releases**](https://github.com/fingergohappy/axon/releases) 下载对应平台产物（可用 `SHA256SUMS.txt` 校验）：
+
+```bash
+# macOS（以 Apple Silicon 为例；Intel 请选 x86_64-apple-darwin）
+tar -xzf axon-<version>-aarch64-apple-darwin.tar.gz
+install -m 755 axon-<version>-aarch64-apple-darwin/axon ~/.local/bin/axon
+
+# Fedora (.rpm)
+sudo dnf install ./axon-<version>-1.fc*.<arch>.rpm
+
+# Debian / Ubuntu / Raspberry Pi OS (.deb，静态 musl)
+sudo apt install ./axon_<version>_<arch>.deb
+```
+
+#### 方式 B：从源码构建（需 Rust 1.88+）
+
+```bash
+git clone https://github.com/fingergohappy/axon.git
+cd axon
+
+# macOS 推荐脚本：编译、稳定签名、安装到 ~/.local/bin/axon 并重启服务
+./scripts/install-macos.sh
+
+# 或在 macOS / Linux 手动编译安装
+cargo build --release --features quic -p axon-cli
+install -m 755 target/release/axon ~/.local/bin/axon
+```
+
+#### 启动服务并验证
+
+```bash
+axon service install    # macOS 注册 launchd / Linux 注册 systemd --user（自动安装 Agent hooks）
+axon service status
+axon peers              # 查看已连接的 Mesh 节点
+```
+
+- 如果不安装系统服务而是手动运行 `axon daemon`，请先执行一次 `axon setup` 安装 Agent hooks（支持 `claude`、`codex`、`agy`、`pi`）。
+- 如需**多机协同**，在每台同一局域网或 Tailscale 网络内的 Linux / macOS / WSL2 机器上安装 `axon` 即可；对等节点与 TLS/WSS/QUIC 配置详见 [**Axon README**](https://github.com/fingergohappy/axon)。
+
+### 3. 配对 Nekox iOS 端（可选）
+
+1. 在 iPhone 前往 App Store 下载 [**Nekox iOS 版**](https://apps.apple.com/app/id6849102298)。
+2. 确保 iPhone 与你的 Axon 节点处于同一局域网或 Tailscale 网络。
+3. 在终端执行 `axon pair`（或在 Nekox macOS **设置 `⌘,`** 中打开二维码），用 iOS 端扫码配对。
 
 ## 从源码构建
 
@@ -172,4 +227,4 @@ git push origin v0.2.0
 
 ## 许可证
 
-基于 [MIT License](./LICENSE) 开源。第三方内容沿用各自的许可证：`Resources/Fonts`、`Resources/DocumentViewer/vendor` 和 `.agents/skills`。`Resources/Providers` 里的标志归各自所有者所有。
+基于 [MIT License](./LICENSE) 开源。第三方内容沿用各自的许可证：`Resources/Fonts`、`site/assets/fonts`、`Resources/DocumentViewer/vendor` 和 `.agents/skills`。`Resources/Providers` 里的标志归各自所有者所有。

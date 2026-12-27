@@ -5,12 +5,14 @@
 
   <p>
     <a href="https://github.com/fingergohappy/nekox-macos/releases"><img src="https://img.shields.io/github/v/release/fingergohappy/nekox-macos?include_prereleases&style=flat-square" alt="Release" /></a>
+    <a href="https://github.com/fingergohappy/axon"><img src="https://img.shields.io/badge/backend-Axon%20(MIT)-22c55e?style=flat-square" alt="Axon Backend" /></a>
+    <a href="https://apps.apple.com/app/id6849102298"><img src="https://img.shields.io/badge/iOS-App%20Store-0d96f6?style=flat-square&logo=apple" alt="iOS App Store" /></a>
     <img src="https://img.shields.io/badge/macOS-14%2B-000000?style=flat-square&logo=apple" alt="macOS 14+" />
     <img src="https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-2f81f7?style=flat-square" alt="arm64 | x86_64" />
     <img src="https://img.shields.io/badge/Swift-6.0-f05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.0" />
   </p>
 
-  <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
+  <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/fingergohappy/axon">Axon Repo</a> · <a href="https://apps.apple.com/app/id6849102298">iOS App Store</a></p>
 </div>
 
 ---
@@ -22,7 +24,7 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
 ## Features
 
 - **GPU-Accelerated Terminal & Flexible Splits**: Built on `libghostty` with native tabs, horizontal/vertical splits (`⌃⌥V` / `⌃⌥S`), zoom (`⌃⌥Z`), and client-side docked splits (`⌃⌥P` / `⌃⌥B`) across hosts and backends.
-- **Dual-Stack Multi-Host Engine**: Seamlessly manages both **Axon** native PTY panes (with real-time WebSocket state sync) and traditional **`tmux -C`** control-mode panes over SSH/Mosh.
+- **Dual-Stack Multi-Host Engine**: Seamlessly manages both **[Axon](https://github.com/fingergohappy/axon)** native PTY panes (with real-time WebSocket state sync) and traditional **`tmux -C`** control-mode panes over SSH/Mosh.
 - **3-Tab Triage & Click-to-Jump Notifications**:
   - Permanent sidebar tabs: **`All` (pinned agents and the tree) | `To Do` (waiting, then unread, with a red dot while one waits) | `Working`**.
   - `To Do` has only what is yours to look at. What an agent opened stays below that agent in `All`. An agent that works again before you read it is on both tabs.
@@ -43,9 +45,11 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
 - **IME-Immune Full-Keyboard Workflow**: Physical `keyCode` matching for sidebar Vim navigation and non-text overlays so Chinese/Japanese/Korean input methods never block single-key shortcuts.
 - **Themes & Companion Pairing**:
   - 12 curated theme presets + ~485 built-in Ghostty themes synced across terminal, sidebar, and Settings, with independent Light/Dark pairing and configurable terminal focus glow.
-  - Built-in QR code pairing for the companion iOS app (SiliGo).
+  - Built-in QR code pairing for **[Nekox for iOS](https://apps.apple.com/app/id6849102298)** on the App Store.
 
 ## Download & Install
+
+### 1. Install Nekox for macOS
 
 Download the matching build from [**GitHub Releases**](https://github.com/fingergohappy/nekox-macos/releases):
 
@@ -62,6 +66,57 @@ Open the `.dmg` and drag **Nekox.app** into **Applications**.
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Nekox.app
 > ```
+
+### 2. Install & Start Axon (Recommended Backend)
+
+[**Axon**](https://github.com/fingergohappy/axon) (MIT, Rust) is the decentralized peer-to-peer daemon and per-pane `axon-shim` PTY host that powers multi-host sync, agent state detection, cross-node search/history, headless workers, and iOS connectivity. Nekox automatically connects to `~/.local/state/axon/axon.sock`. *(Traditional SSH `tmux -C` hosts also work without Axon.)*
+
+#### Option A: Prebuilt Binaries
+
+Download the matching archive or package from [**Axon GitHub Releases**](https://github.com/fingergohappy/axon/releases) (and verify with `SHA256SUMS.txt`):
+
+```bash
+# macOS (Apple Silicon example; use x86_64-apple-darwin for Intel)
+tar -xzf axon-<version>-aarch64-apple-darwin.tar.gz
+install -m 755 axon-<version>-aarch64-apple-darwin/axon ~/.local/bin/axon
+
+# Fedora (.rpm)
+sudo dnf install ./axon-<version>-1.fc*.<arch>.rpm
+
+# Debian / Ubuntu / Raspberry Pi OS (.deb, static musl)
+sudo apt install ./axon_<version>_<arch>.deb
+```
+
+#### Option B: Build from Source (Rust 1.88+)
+
+```bash
+git clone https://github.com/fingergohappy/axon.git
+cd axon
+
+# macOS: builds, signs with a stable identifier, installs to ~/.local/bin/axon, and restarts the service
+./scripts/install-macos.sh
+
+# Or build manually on macOS / Linux
+cargo build --release --features quic -p axon-cli
+install -m 755 target/release/axon ~/.local/bin/axon
+```
+
+#### Start the Service & Verify
+
+```bash
+axon service install    # launchd on macOS / systemd --user on Linux (auto-installs agent hooks)
+axon service status
+axon peers              # inspect connected mesh nodes
+```
+
+- If you run `axon daemon` manually without `axon service install`, run `axon setup` once to install agent hooks (`claude`, `codex`, `agy`, `pi`).
+- For **multiple machines**, install `axon` on each Linux / macOS / WSL2 host on your LAN or Tailscale network. See the [**Axon README**](https://github.com/fingergohappy/axon) for peer discovery, TLS/WSS, and QUIC setup.
+
+### 3. Pair Nekox for iOS (Optional)
+
+1. Install [**Nekox for iOS**](https://apps.apple.com/app/id6849102298) from the App Store.
+2. Make sure your iPhone shares a LAN or Tailscale network with your Axon node.
+3. Run `axon pair` (or view the QR code in Nekox macOS **Settings (`⌘,`)**) and scan it in the iOS app.
 
 ## Build from Source
 
@@ -172,4 +227,4 @@ git push origin v0.2.0
 
 ## License
 
-Licensed under the [MIT License](./LICENSE). Parts made by others keep their own licenses: `Resources/Fonts`, `Resources/DocumentViewer/vendor` and `.agents/skills`. The logos in `Resources/Providers` belong to their owners.
+Licensed under the [MIT License](./LICENSE). Parts made by others keep their own licenses: `Resources/Fonts`, `site/assets/fonts`, `Resources/DocumentViewer/vendor` and `.agents/skills`. The logos in `Resources/Providers` belong to their owners.
