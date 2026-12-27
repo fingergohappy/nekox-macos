@@ -81,6 +81,7 @@ enum DocumentMessage {
     case draft(String, id: String)
     /// "insert", "normal" or "command".
     case mode(String, id: String)
+    case note(DocumentNoteMessage, id: String)
 
     fileprivate init?(_ body: [String: Any]) {
         if let link = body["link"] as? String {
@@ -96,6 +97,8 @@ enum DocumentMessage {
             self = .draft(text, id: id)
         } else if let mode = body["mode"] as? String {
             self = .mode(mode, id: id)
+        } else if let message = DocumentNoteMessage(body) {
+            self = .note(message, id: id)
         } else {
             return nil
         }
@@ -187,7 +190,7 @@ final class DocumentPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 webView.load(URLRequest(url: ViewerFiles.index))
             }
             let names = ["markdown-it.min", "markdown-it-footnote.min", "texmath", "highlight.min", "purify.min"].map { "vendor/\($0).js" }
-            for name in names + ["viewer.js"] { try await run(script: name) }
+            for name in names + ["viewer.js", "align.js", "notes.js"] { try await run(script: name) }
             _ = try await webView.callAsyncJavaScript("await nekox.setTheme(values)", arguments: ["values": theme], contentWorld: Self.world)
             webView.isHidden = false
         }

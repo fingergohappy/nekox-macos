@@ -143,9 +143,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let loadedDocuments { return loadedDocuments }
         let controller = DocumentWindowController(theme: themeRegistry) { [appState] in appState.documentSource }
         controller.openInNvim = { [weak self] in try await self?.openInNvim($0) }
+        controller.agents = documentAgents
         controller.mainFrame = { [weak self] in self?.window.flatMap { $0.isVisible && !$0.isMiniaturized ? $0.frame : nil } }
         loadedDocuments = controller
         return controller
+    }
+
+    /// For the notes on documents.
+    private var documentAgents: DocumentAgents {
+        var agents = DocumentAgents()
+        agents.all = { [appState] in
+            appState.projection.allItems.filter { $0.isAxonBacked && $0.provider.isAgent && !$0.isWorker }.map { item in
+                let name = [item.displayName, item.pane.windowName, item.pane.paneID].first { !$0.isEmpty } ?? item.key
+                return DocumentAgent(id: item.key, name: name, hostID: item.pane.hostID, icon: .resolve(for: item))
+            }
+        }
+        agents.senders = { [appState] in appState.paneDocuments.senders(of: $0) }
+        agents.session = { [appState] key throws(DocumentNotesError) in
+            guard let client = appState.axonClient else { throw .refused(DocumentError.offline.message) }
+            let session: String?
+            // Nothing is sent yet.
+            do { session = try await client.runningSession(paneKey: key) } catch { throw .refused(AxonControlClient.extractServerErrorMessage(from: error)) }
+            guard let session else { throw .noAgent }
+            return session
+        }
+        agents.send = { [appState] session, text, id throws(DocumentNotesError) in
+            guard let client = appState.axonClient else { throw .refused(DocumentError.offline.message) }
+            return try await client.sendPrompt(sessionID: session, text: text, messageID: id)
+        }
+        return agents
     }
 
     private var nvimWindows = NvimWindows()
@@ -1609,6 +1635,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         loadedQuickTerminal?.shutdown()
         loadedDocuments?.close()
         loadedDocuments?.drafts.finish()
+        loadedDocuments?.finishNotes()
         quickTerminalHotKey = nil
         stageViewController.terminateAll()
         let ccManager = ccSessionManager

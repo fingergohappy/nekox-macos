@@ -18,6 +18,13 @@ enum DocumentCommand: Equatable {
     case save
     /// The document in the user's own Neovim.
     case nvim
+    /// About the selected text, or the paragraph.
+    case note
+    case editNote
+    case deleteNote
+    case toggleNotes
+    case sendNotes
+    case chooseAgent
 }
 
 /// The keys of the document window. Physical ones, as in the sidebar, so that they work with a Chinese input method.
@@ -31,18 +38,23 @@ struct DocumentKeys {
 
     private var first: (key: Int, time: TimeInterval)?
 
-    /// `isEditing` is for the editor, which gets every key that is not for the window.
-    mutating func read(_ key: KeyEventSnapshot, isTyping: Bool, isEditing: Bool = false, time: TimeInterval) -> Outcome {
+    /// `isEditing` is for the editor, which gets every key that is not for the window. `isWriting` is for the field of a note,
+    /// which does too. With `hasNote`, one of the notes is selected, and `e` is for that one. `i` still edits the document.
+    mutating func read(_ key: KeyEventSnapshot, isTyping: Bool, isEditing: Bool = false, isWriting: Bool = false, hasNote: Bool = false, time: TimeInterval) -> Outcome {
         let mods = key.modifierFlags.intersection([.command, .shift, .option, .control])
         let code = Int(key.keyCode)
         let before = first.flatMap { time - $0.time < 1 ? $0.key : nil }
         first = nil
         if key.hasMarkedText { return .ignored }
 
-        if mods.contains(.command) { return Self.withCommand(code, mods).map(Outcome.command) ?? .ignored }
+        if mods.contains(.command) {
+            let command = Self.withCommand(code, mods)
+            if command == .sendNotes, isEditing || isWriting { return .ignored }
+            return command.map(Outcome.command) ?? .ignored
+        }
         if mods == [.control], code == kVK_Tab { return .command(.cycleTab(1)) }
         if mods == [.control, .shift], code == kVK_Tab { return .command(.cycleTab(-1)) }
-        if isEditing, !isTyping { return .ignored }
+        if isEditing || isWriting, !isTyping { return .ignored }
         if isTyping {
             switch (code, mods) {
             case (kVK_Escape, []): return .command(.endFind)
@@ -65,6 +77,10 @@ struct DocumentKeys {
             first = (code, time)
             return .waiting
         }
+        if hasNote, mods.isEmpty {
+            if code == kVK_ANSI_E { return .command(.editNote) }
+            if code == kVK_ANSI_X { return .command(.deleteNote) }
+        }
         return Self.plain(code, mods).map(Outcome.command) ?? .ignored
     }
 
@@ -86,6 +102,9 @@ struct DocumentKeys {
         case (kVK_ANSI_Q, []): .closeTab
         case (kVK_ANSI_E, []), (kVK_ANSI_I, []): .edit
         case (kVK_ANSI_E, [.shift]): .nvim
+        case (kVK_ANSI_C, []): .note
+        case (kVK_ANSI_B, []): .toggleNotes
+        case (kVK_ANSI_A, []): .chooseAgent
         default: nil
         }
     }
@@ -99,6 +118,7 @@ struct DocumentKeys {
         case (kVK_ANSI_R, [.command]): return .refresh
         case (kVK_ANSI_S, [.command]): return .save
         case (kVK_ANSI_E, [.command]): return .nvim
+        case (kVK_Return, [.command]), (kVK_ANSI_KeypadEnter, [.command]): return .sendNotes
         case (kVK_ANSI_LeftBracket, [.command, .shift]): return .cycleTab(-1)
         case (kVK_ANSI_RightBracket, [.command, .shift]): return .cycleTab(1)
         case (kVK_ANSI_Equal, [.command]), (kVK_ANSI_Equal, [.command, .shift]), (kVK_ANSI_KeypadPlus, [.command]): return .zoom(1)

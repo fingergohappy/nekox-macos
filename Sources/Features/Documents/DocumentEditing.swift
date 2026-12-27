@@ -23,6 +23,7 @@ extension DocumentWindowController {
         guard !tab.isEditing, tab.saving == nil, tab.hasContent, tab.id == model.selectedID else { return }
         guard case .file = tab.location else { return notify(.readOnly, in: tab) }
         guard !tab.isLossy else { return notify(.notUTF8, in: tab) }
+        finishWriting()
         await openEditor(for: tab, draft: nil)
     }
 
@@ -116,6 +117,8 @@ extension DocumentWindowController {
             drafts.keep(.init(version: version, text: text), of: tab.location)
         case let .command(name, id, force):
             if let tab = tab(id) { run(name, force: force, in: tab) }
+        case let .note(message, id):
+            if let tab = tab(id) { take(message, in: tab) }
         }
     }
 
@@ -373,6 +376,7 @@ extension DocumentWindowController {
             guard await settleNow(tab) else { return false }
         }
         drafts.finish()
+        finishNotes()
         return true
     }
 

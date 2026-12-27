@@ -6,7 +6,11 @@ import SwiftUI
 @Observable
 final class DocumentTab: Identifiable {
     let id = UUID().uuidString
-    var location: DocumentLocation
+    var location: DocumentLocation {
+        didSet { if oldValue != location { names.insert(oldValue) } }
+    }
+    /// What else it was called, such as by a link.
+    @ObservationIgnored private(set) var names: Set<DocumentLocation> = []
     /// What to show if there is nothing at the location any more.
     @ObservationIgnored fileprivate var fallback: DocumentLocation?
     @ObservationIgnored var version: String?
@@ -27,6 +31,12 @@ final class DocumentTab: Identifiable {
     @ObservationIgnored var isLossy = false
     @ObservationIgnored var mode = "normal"
     @ObservationIgnored var saving: Task<DocumentError?, Never>?
+
+    // MARK: Notes
+
+    var notes: DocumentNotes?
+    /// The page that has them.
+    @ObservationIgnored weak var notesPage: DocumentPage?
 
     fileprivate init(location: DocumentLocation, fallback: DocumentLocation?) {
         self.location = location
@@ -49,6 +59,11 @@ final class DocumentWindowModel {
     var isSplit = true
     /// A short word on what did not work. It goes away by itself.
     var notice: String?
+    /// Whether the list is beside the document, once there are notes.
+    var showsNotes = true
+    /// The note in the field of the page.
+    var writing: DocumentNoteWriting?
+    var agents = DocumentAgents()
 
     fileprivate init(palette: NekoxThemePalette) {
         self.palette = palette
@@ -96,7 +111,7 @@ final class DocumentWindow: NSWindow {
 @MainActor
 final class DocumentWindowController: NSObject, NSWindowDelegate {
     private static let headerHeight: CGFloat = 40
-    private static let footerHeight: CGFloat = 24
+    static let footerHeight: CGFloat = 24
 
     let model: DocumentWindowModel
     private let theme: ThemeRegistry
@@ -120,6 +135,18 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     lazy var ask: (DocumentQuestion) async -> DocumentAnswer = { [weak self] in await self?.askWithSheet($0) ?? .cancel }
     let drafts: DocumentDrafts
     let inputMethod: InputMethodSwitch
+    let notesStore: DocumentNotesStore
+    /// One for each document, also while its tab is closed and its notes are still on their way.
+    let openNotes = NSMapTable<NSString, DocumentNotes>.strongToWeakObjects()
+    var noteViews: DocumentNoteViews?
+    /// What is typed until the field of a new note is there.
+    var heldKeys: [NSEvent]?
+    var agents: DocumentAgents {
+        get { model.agents }
+        set { model.agents = newValue }
+    }
+    /// Lets the user choose one of them.
+    lazy var askForAgent: ([DocumentAgent]) -> Void = { [weak self] in self?.showAgentMenu($0) }
     var noticeTimer: Task<Void, Never>?
     /// The user is being asked, or what they answered is still going on.
     var isSettling = false
@@ -130,9 +157,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         refreshInterval: Duration = .seconds(2),
         drafts: DocumentDrafts = DocumentDrafts(),
         inputSources: InputSources = .system,
+        notes: DocumentNotesStore = DocumentNotesStore(),
         source: @escaping () -> DocumentSource?
     ) {
         self.drafts = drafts
+        notesStore = notes
         inputMethod = InputMethodSwitch(sources: inputSources)
         self.theme = theme
         self.autosaveName = autosaveName
@@ -161,7 +190,9 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
 
     func select(_ tab: DocumentTab, loaded: LoadedDocument? = nil) {
+        finishWriting()
         model.selectedID = tab.id
+        updateNoteViews()
         window?.title = tab.location.name
         if tab.isEditing { clearFind() }
         focusPage()
@@ -186,6 +217,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
 
     private func remove(_ tab: DocumentTab) {
+        if tab.id == model.selectedID { finishWriting() }
         guard let index = model.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         model.tabs.remove(at: index)
         guard !model.tabs.isEmpty else {
@@ -240,6 +272,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             // Otherwise the server would leave out next time what the page does not have.
             guard await display(tab, text: text) else { return }
         }
+        await openNotes(of: tab)
         tab.version = document.version
         if document.text != nil { await restoreDraft(of: tab) }
         if tab.hasContent, tab.id == model.selectedID, let anchor = tab.anchor {
@@ -293,31 +326,42 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         let header = NSHostingView(rootView: DocumentHeader(model: model, actions: self))
         header.safeAreaRegions = []
         let state = NSHostingView(rootView: DocumentState(model: model))
-        let footer = NSHostingView(rootView: DocumentFooter(model: model))
+        let footer = NSHostingView(rootView: DocumentFooter(model: model, actions: self))
         footer.safeAreaRegions = []
+        // Their sizes are those of the constraints.
+        footer.sizingOptions = []
+        let notes = NSHostingView(rootView: DocumentNotesPanel(model: model, actions: self))
+        notes.safeAreaRegions = []
+        notes.sizingOptions = []
         let notice = DocumentNoticeHost(rootView: DocumentNotice(model: model))
         notice.safeAreaRegions = []
         let find = DocumentFindHost(rootView: DocumentFindBar(model: model, actions: self))
         find.safeAreaRegions = []
-        for view in [state, header, footer, find, notice] {
+        for view in [state, notes, header, footer, find, notice] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
+        let noteViews = DocumentNoteViews(list: notes, width: notes.widthAnchor.constraint(equalToConstant: 0), footerHeight: footer.heightAnchor.constraint(equalToConstant: Self.footerHeight))
+        self.noteViews = noteViews
         NSLayoutConstraint.activate([
+            notes.topAnchor.constraint(equalTo: header.bottomAnchor),
+            notes.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            notes.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            noteViews.width,
             header.topAnchor.constraint(equalTo: content.topAnchor),
             header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             header.heightAnchor.constraint(equalToConstant: Self.headerHeight),
             state.topAnchor.constraint(equalTo: header.bottomAnchor),
             state.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            state.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            state.trailingAnchor.constraint(equalTo: notes.leadingAnchor),
             state.bottomAnchor.constraint(equalTo: footer.topAnchor),
             footer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            footer.heightAnchor.constraint(equalToConstant: Self.footerHeight),
+            noteViews.footerHeight,
             find.topAnchor.constraint(equalTo: header.bottomAnchor),
-            find.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            find.trailingAnchor.constraint(equalTo: notes.leadingAnchor),
             notice.bottomAnchor.constraint(equalTo: footer.topAnchor),
             notice.centerXAnchor.constraint(equalTo: content.centerXAnchor),
         ])
@@ -335,7 +379,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makePage() {
-        guard let content = window?.contentView else { return }
+        guard let content = window?.contentView, let noteViews else { return }
         page?.close()
         let page = DocumentPage { [weak self] id, source in
             guard let self, let tab = model.tabs.first(where: { $0.id == id }), let documents = self.source() else { throw DocumentError.notFound }
@@ -350,14 +394,16 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         NSLayoutConstraint.activate([
             view.topAnchor.constraint(equalTo: content.topAnchor, constant: Self.headerHeight),
             view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            view.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -Self.footerHeight),
+            view.trailingAnchor.constraint(equalTo: noteViews.list.leadingAnchor),
+            view.bottomAnchor.constraint(equalTo: noteViews.list.bottomAnchor),
         ])
         self.page = page
         page.start(theme: theme.activePalette.documentTheme)
     }
 
     private func recover() {
+        finishWriting()
+        heldKeys = nil
         makePage()
         for tab in model.tabs {
             tab.hasContent = false
@@ -395,6 +441,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_: Notification) { updateInputMethod() }
 
+    func windowDidResize(_: Notification) { updateNoteViews() }
+
     func windowShouldClose(_: NSWindow) -> Bool {
         guard hasUnsavedChanges else { return true }
         Task { if await settleAll(), !hasUnsavedChanges { close() } }
@@ -402,6 +450,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_: Notification) {
+        finishNotes()
         refresher?.cancel()
         refresher = nil
         noticeTimer?.cancel()
@@ -414,6 +463,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         // The hosting views keep the model, and the window can outlive this call.
         window?.contentView = nil
         window = nil
+        noteViews = nil
+        heldKeys = nil
         model.tabs = []
         model.selectedID = nil
         model.isFloating = false
@@ -428,9 +479,17 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     // MARK: Keys and links
 
     private func handle(_ event: NSEvent) -> Bool {
+        if heldKeys != nil {
+            heldKeys?.append(event)
+            return true
+        }
         let isTyping = window?.firstResponder is NSTextView
-        let isEditing = model.selected?.isEditing == true
-        switch keys.read(KeyEventSnapshot(event: event), isTyping: isTyping, isEditing: isEditing, time: event.timestamp) {
+        let tab = model.selected
+        let outcome = keys.read(
+            KeyEventSnapshot(event: event), isTyping: isTyping, isEditing: tab?.isEditing == true,
+            isWriting: model.writing != nil, hasNote: tab?.notes?.currentID != nil, time: event.timestamp
+        )
+        switch outcome {
         case .waiting: return true
         case .ignored: return false
         case let .command(command):
@@ -450,8 +509,12 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         case .find:
             model.isFinding = true
             model.focusTrigger += 1
+        case let .findStep(offset) where model.query.isEmpty:
+            stepNote(offset)
         case let .findStep(offset):
             Task { await stepFind(offset) }
+        case .endFind where !model.isFinding && model.query.isEmpty:
+            selectNote(nil)
         case .endFind:
             clearFind()
             focusPage()
@@ -479,6 +542,12 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             if let tab = model.selected, tab.isEditing { Task { await save(tab) } }
         case .nvim:
             if let tab = model.selected { startNvim(for: tab) }
+        case .note: writeNote()
+        case .editNote: editNote()
+        case .deleteNote: deleteNote()
+        case .toggleNotes: toggleNotes()
+        case .sendNotes: if !isRepeat { sendNotes() }
+        case .chooseAgent: chooseAgent()
         case let .zoom(step):
             zoom = step == 0 ? 1 : min(max(zoom + Double(step) * 0.1, 0.5), 3)
             page?.webView.pageZoom = zoom

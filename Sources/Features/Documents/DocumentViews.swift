@@ -33,6 +33,9 @@ struct DocumentHeader: View {
                     button("pencil", tab.isEditing ? L10n.s("完成编辑", "Stop Editing") : L10n.s("编辑", "Edit"), isOn: tab.isEditing) { actions?.toggleEditing() }
                     button("terminal", "Neovim", isOn: false) { actions?.perform(.nvim) }
                 }
+                if model.selected?.notes?.isEmpty == false {
+                    button("sidebar.right", L10n.s("批注", "Notes"), isOn: model.showsNotes) { actions?.toggleNotes() }
+                }
                 button(model.isFloating ? "pin.fill" : "pin", L10n.s("窗口置顶", "Keep on Top"), isOn: model.isFloating) { actions?.toggleFloating() }
             }
             .padding(.trailing, 8)
@@ -119,6 +122,7 @@ private struct DocumentChip: View {
 /// Where the document is. A click copies the path.
 struct DocumentFooter: View {
     let model: DocumentWindowModel
+    weak var actions: DocumentWindowController?
     @State private var copied: String?
     @State private var isHovered = false
 
@@ -162,6 +166,10 @@ struct DocumentFooter: View {
                 .accessibilityLabel(L10n.s("复制路径 ", "Copy path ") + path)
             }
             Spacer(minLength: 0)
+            if let tab = model.selected, let notes = tab.notes, !notes.isEmpty {
+                DocumentNotesSender(model: model, tab: tab, notes: notes, actions: actions)
+                    .layoutPriority(1)
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
