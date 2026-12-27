@@ -13,16 +13,6 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    public var title: String {
-        switch self {
-        case .appearance: "外观"
-        case .general: "通用"
-        case .shortcuts: "快捷键"
-        case .presets: "Agent 预设"
-        case .hosts: "主机与同步"
-        }
-    }
-
     @MainActor
     public var localizedTitle: String {
         switch self {
@@ -41,16 +31,6 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .shortcuts: "command"
         case .presets: "sparkles"
         case .hosts: "server.rack"
-        }
-    }
-
-    public var badgeColor: Color {
-        switch self {
-        case .appearance: .indigo
-        case .general: .gray
-        case .shortcuts: .orange
-        case .presets: .purple
-        case .hosts: .blue
         }
     }
 }
@@ -136,10 +116,6 @@ public final class SettingsViewModel {
     public weak var settingsWindow: NSWindow?
 
     private let allCommunityThemes: [GhosttyThemeDefinition]
-
-    public var totalCommunityThemeCount: Int {
-        allCommunityThemes.count
-    }
 
     public init(
         initialTab: SettingsTab = .appearance,
@@ -255,6 +231,25 @@ private struct SettingsVisualEffectView: NSViewRepresentable {
     }
 }
 
+/// `.borderedProminent` drops its fill while the window is inactive, which leaves text made for the accent colour unreadable.
+private struct SettingsAccentButtonStyle: ButtonStyle {
+    let palette: NekoxThemePalette
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(palette.textOnAccent.swiftUIColor)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(palette.borderFocusSidebar.swiftUIColor)
+            )
+            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+    }
+}
+
 private struct SettingsWindowDragArea: NSViewRepresentable {
     func makeNSView(context _: Context) -> NSView {
         let view = DraggableView()
@@ -348,12 +343,9 @@ public struct SettingsView: View {
         (450, "450 ms"),
         (800, "800 ms"),
     ]
-    private static let pollChoices: [(ms: Int, label: String)] = [
-        (1000, "1.0 秒"),
-        (1500, "1.5 秒"),
-        (2500, "2.5 秒"),
-        (5000, "5.0 秒"),
-    ]
+    private static let pollChoices = [1000, 1500, 2500, 5000]
+
+    private var chrome: NekoxThemePalette { model.activePreviewPalette }
 
     public init(
         model: SettingsViewModel,
@@ -403,7 +395,7 @@ public struct SettingsView: View {
                 }
                 detailForm
                 if model.statusMessage != nil || model.errorMessage != nil {
-                    Divider()
+                    OverlayDivider(palette: chrome)
                     statusBanner
                 }
             }
@@ -530,62 +522,27 @@ public struct SettingsView: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    @ViewBuilder
     private func settingsTabRowLabel(tab: SettingsTab, isSelected: Bool) -> some View {
-        let rowContent = HStack(spacing: 9) {
+        HStack(spacing: 9) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    .fill(tab.badgeColor)
+                    .fill(chrome.veil(dark: 0.09, light: 0.06))
                 Image(systemName: tab.symbolName)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle((isSelected ? chrome.borderFocusSidebar : chrome.textSecondary).swiftUIColor)
             }
             .frame(width: 22, height: 22)
 
             Text(tab.localizedTitle)
                 .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(settingsTabTextColor(isSelected: isSelected))
+                .foregroundStyle(chrome.textPrimary.swiftUIColor)
 
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5.5)
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-        if isSelected {
-            let palette = model.activePreviewPalette
-            let accent = palette.borderFocusSidebar.swiftUIColor
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            if #available(macOS 26.0, *) {
-                rowContent
-                    .glassEffect(.clear, in: shape)
-                    .overlay(
-                        shape.strokeBorder(accent.opacity(0.45), lineWidth: 0.75)
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.32 : 0.10),
-                        radius: 5,
-                        x: 0,
-                        y: 2
-                    )
-            } else {
-                rowContent
-                    .background(
-                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .fill(accent)
-                    )
-            }
-        } else {
-            rowContent
-        }
-    }
-
-    private func settingsTabTextColor(isSelected: Bool) -> Color {
-        guard isSelected else { return .primary }
-        if #available(macOS 26.0, *) {
-            return .primary
-        }
-        return .white
+        .overlayRow(isSelected: isSelected, palette: chrome)
     }
 
     // MARK: - Detail Pane
@@ -626,13 +583,13 @@ public struct SettingsView: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.octagon.fill")
                 .font(.system(size: 12))
-                .foregroundStyle(.orange)
+                .foregroundStyle(chrome.stateWaiting.swiftUIColor)
             Text(L10n.s(
                 "config.toml 解析失败，已阻止覆盖保存：\(message)",
                 "Failed to parse config.toml; saving is blocked to protect your file: \(message)"
             ))
             .font(.system(size: 11.5))
-            .foregroundStyle(.primary)
+            .foregroundStyle(chrome.textPrimary.swiftUIColor)
             .lineLimit(2)
             Spacer(minLength: 4)
             Button(L10n.s("重新加载", "Reload")) {
@@ -648,7 +605,7 @@ public struct SettingsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.14))
+        .background(chrome.stateWaiting.swiftUIColor.opacity(0.14))
     }
 
     private var statusBanner: some View {
@@ -656,17 +613,17 @@ public struct SettingsView: View {
             if let error = model.errorMessage {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(chrome.stateDanger.swiftUIColor)
                 Text(error)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(chrome.stateDanger.swiftUIColor)
             } else if let message = model.statusMessage {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(chrome.stateDone.swiftUIColor)
                 Text(message)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
             }
             Spacer(minLength: 0)
         }
@@ -732,21 +689,21 @@ public struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                            .strokeBorder(chrome.veil(0.14), lineWidth: 0.5)
                     )
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     HStack(spacing: 4) {
                         Image(systemName: symbol)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(isTargetActive ? accent : .secondary)
+                            .foregroundStyle(isTargetActive ? accent : chrome.textSecondary.swiftUIColor)
                         Text(title)
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(isTargetActive ? accent : .secondary)
+                            .foregroundStyle(isTargetActive ? accent : chrome.textSecondary.swiftUIColor)
                     }
                     Text(palette.name)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(chrome.textPrimary.swiftUIColor)
                         .lineLimit(1)
                 }
 
@@ -762,12 +719,12 @@ public struct SettingsView: View {
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isTargetActive ? accent.opacity(0.10) : Color.primary.opacity(0.04))
+                    .fill(isTargetActive ? accent.opacity(0.10) : chrome.veil(0.04))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        isTargetActive ? accent : Color.primary.opacity(0.12),
+                        isTargetActive ? accent : chrome.veil(0.12),
                         lineWidth: isTargetActive ? 1.5 : 0.75
                     )
             )
@@ -858,13 +815,6 @@ public struct SettingsView: View {
 
                 if model.themeAssignTarget == .light || model.themeAssignTarget == .dark {
                     HStack(spacing: 6) {
-                        Text(
-                            model.themeAssignTarget == .light
-                                ? L10n.s("点下方任意主题即可替换「浅色模式」", "Click any theme below to set Light Mode")
-                                : L10n.s("点下方任意主题即可替换「深色模式」", "Click any theme below to set Dark Mode")
-                        )
-                        .font(.caption)
-                        .foregroundStyle(model.activePreviewPalette.borderFocusSidebar.swiftUIColor)
                         Spacer()
                         Button(L10n.s("完成", "Done")) {
                             model.themeAssignTarget = .single
@@ -872,13 +822,6 @@ public struct SettingsView: View {
                         .buttonStyle(.borderless)
                         .controlSize(.small)
                     }
-                } else {
-                    Text(L10n.s(
-                        "点击上方「浅色 / 深色」槽位，即可把任意精选或内置主题自由配对。",
-                        "Click either slot above to freely pair any curated or built-in theme for Light and Dark mode."
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 }
             }
             .padding(.top, 2)
@@ -896,12 +839,7 @@ public struct SettingsView: View {
                     }
                 )
             ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.s("开启荧光边框", "Enable Fluorescent Focus Border"))
-                    Text(L10n.s("聚焦终端或分屏时显示细荧光描边与柔和光晕", "Show a thin glowing halo around the focused terminal or split pane"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(L10n.s("荧光边框", "Glow Border"))
             }
 
             if model.config.terminalFocusGlow {
@@ -929,18 +867,18 @@ public struct SettingsView: View {
                                         )
                                     if isSelected {
                                         Circle()
-                                            .strokeBorder(Color.primary.opacity(0.85), lineWidth: 1.5)
+                                            .strokeBorder(chrome.veil(0.85), lineWidth: 1.5)
                                             .frame(width: 28, height: 28)
                                         Image(systemName: "checkmark")
                                             .font(.system(size: 9.5, weight: .bold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(chrome.text(on: preset.swatchHex(palette: activePalette)).swiftUIColor)
                                     }
                                 }
                                 .frame(width: 30, height: 30)
 
                                 Text(preset.localizedTitle)
                                     .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? .primary : .secondary)
+                                    .foregroundStyle(isSelected ? chrome.textPrimary.swiftUIColor : chrome.textSecondary.swiftUIColor)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
@@ -1035,13 +973,6 @@ public struct SettingsView: View {
         }
 
         Section(L10n.s("更多内置主题（\(model.filteredCommunityThemes.count)）", "More Built-in Themes (\(model.filteredCommunityThemes.count))")) {
-            Text(L10n.s(
-                "共 \(model.totalCommunityThemeCount) 套 Ghostty 配色均已内置在本地，无需下载。可直接点击行应用，或用右侧 ☀️ / 🌙 单独指定浅色与深色主题。",
-                "All \(model.totalCommunityThemeCount) Ghostty themes are bundled locally — no download required. Click a row to apply, or use ☀️ / 🌙 to pair Light and Dark independently."
-            ))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
             Picker(
                 L10n.s("点击应用到", "Apply click to"),
                 selection: $model.themeAssignTarget
@@ -1069,9 +1000,9 @@ public struct SettingsView: View {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
                 TextField(
-                    L10n.s("搜索主题…", "Search themes…"),
+                    L10n.s("搜索主题", "Search Themes"),
                     text: Binding(
                         get: { model.themeSearchQuery },
                         set: { model.updateThemeSearchQuery($0) }
@@ -1084,7 +1015,7 @@ public struct SettingsView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(chrome.textSecondary.swiftUIColor)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1093,11 +1024,11 @@ public struct SettingsView: View {
             .padding(.vertical, 5.5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color(nsColor: .textBackgroundColor))
+                    .fill(chrome.bgTerminal.swiftUIColor)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.75)
+                    .strokeBorder(chrome.borderSubtle.swiftUIColor, lineWidth: 0.75)
             )
 
             ScrollView(.vertical, showsIndicators: true) {
@@ -1131,15 +1062,15 @@ public struct SettingsView: View {
                         )
 
                         if idx < model.filteredCommunityThemes.count - 1 {
-                            Divider()
+                            OverlayDivider(palette: chrome)
                                 .padding(.leading, 56)
                         }
                     }
 
                     if model.filteredCommunityThemes.isEmpty {
-                        Text(L10n.s("没有匹配的内置主题", "No matching built-in themes"))
+                        Text(L10n.s("没有匹配项", "No Matches"))
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(chrome.textSecondary.swiftUIColor)
                             .padding(.vertical, 16)
                     }
                 }
@@ -1160,20 +1091,22 @@ public struct SettingsView: View {
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let light = ThemeRegistry.palette(for: model.activeSelection.resolvedLightSelection, systemIsDark: false)
+        let dark = ThemeRegistry.palette(for: model.activeSelection.resolvedDarkSelection, systemIsDark: true)
+        return Button(action: action) {
             VStack(spacing: 6) {
                 ZStack {
                     switch kind {
                     case .light:
-                        miniSystemWindow(isDark: false)
+                        miniSystemWindow(light)
                     case .dark:
-                        miniSystemWindow(isDark: true)
+                        miniSystemWindow(dark)
                     case .auto:
                         HStack(spacing: 0) {
-                            miniSystemWindow(isDark: false)
+                            miniSystemWindow(light)
                                 .frame(width: 44, alignment: .leading)
                                 .clipped()
-                            miniSystemWindow(isDark: true)
+                            miniSystemWindow(dark)
                                 .frame(width: 44, alignment: .trailing)
                                 .clipped()
                         }
@@ -1184,7 +1117,7 @@ public struct SettingsView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(
-                            isSelected ? Color.accentColor : Color.primary.opacity(0.16),
+                            isSelected ? chrome.borderFocusSidebar.swiftUIColor : chrome.veil(0.16),
                             lineWidth: isSelected ? 2 : 0.75
                         )
                 )
@@ -1192,24 +1125,22 @@ public struct SettingsView: View {
 
                 Text(title)
                     .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .foregroundStyle(isSelected ? chrome.textPrimary.swiftUIColor : chrome.textSecondary.swiftUIColor)
             }
         }
         .buttonStyle(.plain)
     }
 
-    private func miniSystemWindow(isDark: Bool) -> some View {
-        let sidebarColor = isDark ? Color(red: 0.14, green: 0.15, blue: 0.18) : Color(red: 0.93, green: 0.94, blue: 0.96)
-        let canvasColor = isDark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color.white
-        let lineColor = isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)
-        let accentLine = isDark ? Color.cyan.opacity(0.75) : Color.blue.opacity(0.65)
+    private func miniSystemWindow(_ preset: NekoxThemePalette) -> some View {
+        let lineColor = preset.textMuted.swiftUIColor.opacity(0.6)
+        let accentLine = preset.borderFocusSidebar.swiftUIColor.opacity(0.8)
 
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 2.5) {
-                    Circle().fill(Color(red: 1.0, green: 0.37, blue: 0.34)).frame(width: 4, height: 4)
-                    Circle().fill(Color(red: 1.0, green: 0.74, blue: 0.18)).frame(width: 4, height: 4)
-                    Circle().fill(Color(red: 0.16, green: 0.79, blue: 0.25)).frame(width: 4, height: 4)
+                    Circle().fill(preset.stateDanger.swiftUIColor).frame(width: 4, height: 4)
+                    Circle().fill(preset.stateWaiting.swiftUIColor).frame(width: 4, height: 4)
+                    Circle().fill(preset.stateDone.swiftUIColor).frame(width: 4, height: 4)
                 }
                 .padding(.top, 5)
                 RoundedRectangle(cornerRadius: 1).fill(lineColor).frame(width: 16, height: 2.5)
@@ -1220,7 +1151,7 @@ public struct SettingsView: View {
             .padding(.horizontal, 5)
             .frame(width: 28)
             .frame(maxHeight: .infinity)
-            .background(sidebarColor)
+            .background(preset.bgSidebar.swiftUIColor)
 
             VStack(alignment: .leading, spacing: 5) {
                 Spacer().frame(height: 8)
@@ -1233,7 +1164,7 @@ public struct SettingsView: View {
             .padding(.horizontal, 7)
             .frame(width: 60, alignment: .leading)
             .frame(maxHeight: .infinity)
-            .background(canvasColor)
+            .background(preset.bgTerminal.swiftUIColor)
         }
         .frame(width: 88, height: 56)
     }
@@ -1253,7 +1184,7 @@ public struct SettingsView: View {
                 }
                 .overlay {
                     Rectangle()
-                        .fill(Color.white.opacity(0.35))
+                        .fill(chrome.borderSubtle.swiftUIColor)
                         .frame(width: 0.75)
                 }
             }
@@ -1262,7 +1193,7 @@ public struct SettingsView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(
-                        isSelected ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.65),
+                        isSelected ? chrome.borderFocusSidebar.swiftUIColor : chrome.borderSubtle.swiftUIColor,
                         lineWidth: isSelected ? 2 : 0.75
                     )
             )
@@ -1270,16 +1201,16 @@ public struct SettingsView: View {
             HStack(spacing: 4) {
                 Image(systemName: "circle.lefthalf.filled")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .foregroundStyle(isSelected ? chrome.borderFocusSidebar.swiftUIColor : chrome.textSecondary.swiftUIColor)
                 Text(pair.name)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(chrome.textPrimary.swiftUIColor)
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 if isSelected {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(chrome.borderFocusSidebar.swiftUIColor)
                 }
             }
         }
@@ -1356,7 +1287,7 @@ public struct SettingsView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(
-                        isSelected ? accent : Color.primary.opacity(0.12),
+                        isSelected ? accent : chrome.veil(0.12),
                         lineWidth: isSelected ? 2 : 0.75
                     )
             )
@@ -1364,13 +1295,13 @@ public struct SettingsView: View {
             HStack(spacing: 3) {
                 Text(preset.name)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(chrome.textPrimary.swiftUIColor)
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 if isLightAssigned {
                     Image(systemName: "sun.max.fill")
                         .font(.system(size: 9))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(chrome.stateWaiting.swiftUIColor)
                 }
                 if isDarkAssigned {
                     Image(systemName: "moon.fill")
@@ -1405,21 +1336,21 @@ public struct SettingsView: View {
                             Circle()
                                 .fill(hex.swiftUIColor)
                                 .frame(width: 9, height: 9)
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
+                                .overlay(Circle().strokeBorder(chrome.veil(0.16), lineWidth: 0.5))
                         }
                     }
                     .frame(width: 44, alignment: .leading)
 
                     Text(theme.name)
                         .font(.system(size: 12.5, weight: (isSelected || isLightAssigned || isDarkAssigned) ? .medium : .regular))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(chrome.textPrimary.swiftUIColor)
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
 
                     Text(preview.isDark ? L10n.s("深色", "Dark") : L10n.s("浅色", "Light"))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
                 }
                 .contentShape(Rectangle())
             }
@@ -1428,11 +1359,11 @@ public struct SettingsView: View {
             Button(action: onAssignLight) {
                 Image(systemName: isLightAssigned ? "sun.max.fill" : "sun.max")
                     .font(.system(size: 10.5, weight: isLightAssigned ? .semibold : .regular))
-                    .foregroundStyle(isLightAssigned ? Color.orange : Color.secondary.opacity(0.75))
+                    .foregroundStyle(isLightAssigned ? chrome.stateWaiting.swiftUIColor : chrome.textSecondary.swiftUIColor.opacity(0.75))
                     .frame(width: 22, height: 22)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(isLightAssigned ? Color.orange.opacity(0.14) : Color.clear)
+                            .fill(isLightAssigned ? chrome.stateWaiting.swiftUIColor.opacity(0.14) : Color.clear)
                     )
             }
             .buttonStyle(.plain)
@@ -1441,7 +1372,7 @@ public struct SettingsView: View {
             Button(action: onAssignDark) {
                 Image(systemName: isDarkAssigned ? "moon.fill" : "moon")
                     .font(.system(size: 10.5, weight: isDarkAssigned ? .semibold : .regular))
-                    .foregroundStyle(isDarkAssigned ? accent : Color.secondary.opacity(0.75))
+                    .foregroundStyle(isDarkAssigned ? accent : chrome.textSecondary.swiftUIColor.opacity(0.75))
                     .frame(width: 22, height: 22)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -1492,26 +1423,21 @@ public struct SettingsView: View {
                     set: { newValue in
                         onUpdateConfig { $0.showBareShells = newValue }
                         model.statusMessage = newValue
-                            ? L10n.s("已开启显示普通终端", "Showing standard terminals")
+                            ? L10n.s("已开启显示普通终端", "Showing plain shells")
                             : L10n.s("已切换为仅显示 Agent", "Showing agents only")
                     }
                 )
             ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.s("显示普通终端", "Show Standard Terminals"))
-                    Text(L10n.s("在侧边栏中同时列出 zsh / nvim 等非 Agent 窗格（快捷键 s）", "Also list non-agent panes such as zsh / nvim (shortcut: s)"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(L10n.s("显示普通终端", "Show Plain Shells"))
             }
 
             Picker(
-                "预览防抖延迟",
+                L10n.s("预览延迟", "Preview Delay"),
                 selection: Binding(
                     get: { model.config.followDebounceMs },
                     set: { value in
                         onUpdateConfig { $0.followDebounceMs = value }
-                        model.statusMessage = "预览防抖已设为 \(value) ms"
+                        model.statusMessage = L10n.s("预览延迟已设为 \(value) ms", "Preview delay set to \(value) ms")
                     }
                 )
             ) {
@@ -1526,19 +1452,20 @@ public struct SettingsView: View {
                     get: { model.config.pollIntervalMs },
                     set: { value in
                         onUpdateConfig { $0.pollIntervalMs = value }
-                        model.statusMessage = "轮询刷新间隔已设为 \(value) ms（重启后生效）"
+                        model.statusMessage = L10n.s("刷新间隔已设为 \(value) ms，重启后生效", "Refresh interval set to \(value) ms, applies after a restart")
                     }
                 )
             ) {
-                ForEach(Self.pollChoices, id: \.ms) { choice in
-                    Text(choice.label).tag(choice.ms)
+                ForEach(Self.pollChoices, id: \.self) { ms in
+                    let seconds = (Double(ms) / 1000).formatted()
+                    Text(L10n.s("\(seconds) 秒", "\(seconds) s")).tag(ms)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("轮询刷新间隔")
-                    Text("重启后生效")
+                    Text(L10n.s("刷新间隔", "Refresh Interval"))
+                    Text(L10n.s("重启后生效", "Applies after a restart"))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
                 }
             }
             .pickerStyle(.menu)
@@ -1556,15 +1483,7 @@ public struct SettingsView: View {
                     }
                 )
             ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.s("启用通知提醒", "Enable Notifications"))
-                    Text(L10n.s(
-                        "当后台 Agent 完成任务或等待确认时，同时弹出应用内毛玻璃横幅与 macOS 系统通知",
-                        "Shows an in-app frosted banner and macOS notification when a background agent finishes or waits"
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
+                Text(L10n.s("启用通知", "Enable Notifications"))
             }
 
             Toggle(
@@ -1581,17 +1500,17 @@ public struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.s("在电脑旁自动暂停手机推送", "Pause Mobile Push While Using This Mac"))
                     Text(L10n.s(
-                        "键鼠活跃时向 Axon 续约在座状态，跳过普通完成推送；待确认（waiting）延迟 20 秒未处理再补推",
-                        "Reports HID activity to Axon to suppress routine mobile done pushes; waiting confirmations fall back after 20s"
+                        "待处理的 20 秒后仍会推送",
+                        "Waiting agents are still pushed after 20 s"
                     ))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
                 }
             }
 
             if model.config.muteMobilePushWhenDesktopActive {
                 Picker(
-                    L10n.s("判定离开空闲阈值", "Idle Timeout"),
+                    L10n.s("空闲多久算离开", "Away After"),
                     selection: Binding(
                         get: { model.config.desktopIdleThresholdSec },
                         set: { value in
@@ -1614,7 +1533,7 @@ public struct SettingsView: View {
                         .frame(width: 7, height: 7)
                     Text(notificationStatusLabel(model.notificationAuthStatus))
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
                 }
             }
 
@@ -1632,18 +1551,18 @@ public struct SettingsView: View {
                         model.isSendingTestNotification = false
                         if systemDelivered {
                             model.statusMessage = L10n.s(
-                                "已发送测试通知（应用内横幅 + 系统通知）",
-                                "Test notification sent (in-app banner + macOS alert)"
+                                "已发送测试通知",
+                                "Test notification sent"
                             )
                         } else {
                             model.statusMessage = L10n.s(
-                                "已弹出应用内毛玻璃横幅（系统通知当前未启用或受限于权限）",
-                                "In-app frosted banner shown (macOS alert disabled or unauthorized)"
+                                "只有应用内横幅，系统通知没有授权",
+                                "In-app banner only, macOS notifications are not allowed"
                             )
                         }
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
                 .disabled(model.isSendingTestNotification)
 
                 Button(L10n.s("打开系统通知设置", "Open System Notification Settings")) {
@@ -1655,18 +1574,13 @@ public struct SettingsView: View {
             }
         } header: {
             Text(L10n.s("通知", "Notifications"))
-        } footer: {
-            Text(L10n.s(
-                "本地自签构建重装后可能需要在系统设置里重新开启横幅通知；应用内毛玻璃悬浮横幅不受系统权限影响，随时可用。",
-                "Ad-hoc local rebuilds may require re-enabling macOS banner alerts in System Settings; in-app frosted banners always work."
-            ))
         }
     }
 
     private func notificationStatusLabel(_ status: NotificationAuthorizationSummary) -> String {
         switch status {
         case .authorized: L10n.s("已授权", "Authorized")
-        case .denied: L10n.s("已拒绝（仅应用内横幅生效）", "Denied (in-app banner only)")
+        case .denied: L10n.s("已拒绝，只有应用内横幅", "Denied, In-App Banner Only")
         case .notDetermined: L10n.s("未请求授权", "Not Requested")
         case .provisional: L10n.s("临时授权", "Provisional")
         case .unavailable: L10n.s("不可用", "Unavailable")
@@ -1675,11 +1589,11 @@ public struct SettingsView: View {
 
     private func notificationStatusColor(_ status: NotificationAuthorizationSummary) -> Color {
         switch status {
-        case .authorized: .green
-        case .provisional: .blue
-        case .notDetermined: .orange
-        case .denied: .red
-        case .unavailable: .gray
+        case .authorized: chrome.stateDone.swiftUIColor
+        case .provisional: chrome.stateRunning.swiftUIColor
+        case .notDetermined: chrome.stateWaiting.swiftUIColor
+        case .denied: chrome.stateDanger.swiftUIColor
+        case .unavailable: chrome.textMuted.swiftUIColor
         }
     }
 
@@ -1714,45 +1628,28 @@ public struct SettingsView: View {
             }
         }
 
-        Section("侧边栏与 tmux 快捷键参考") {
-            LabeledContent("上下移动") {
-                Text("j / k  ·  ↑ / ↓")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            LabeledContent("打开 / 进入终端") {
-                Text("↵ / l")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            LabeledContent("搜索 / 置顶 / 持久化 / 复制 ID / 结束进程") {
-                Text("/  ·  p  ·  P  ·  y  ·  K")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            LabeledContent("侧边栏按主机分组 / 按状态平铺") {
-                Text("o")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            LabeledContent("循环切换主机过滤") {
-                Text("f")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            LabeledContent("标签页：全部 / 待办 / 工作中，s 显示 Shell") {
-                Text("a  ·  b  ·  w  ·  s")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            LabeledContent("快捷键帮助") {
-                Text("?")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            Text("tmux 的分屏与关闭快捷键（如 F8 q、Ctrl+Option+Q）会直接从本机/远端 tmux 配置动态读取。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        Section(L10n.s("侧边栏", "Sidebar")) {
+            shortcutReferenceRow(L10n.s("上下移动", "Move Up / Down"), "j / k  ·  ↑ / ↓")
+            shortcutReferenceRow(L10n.s("打开 / 进入终端", "Open / Go to Terminal"), "↵ / l")
+            shortcutReferenceRow(
+                L10n.s("搜索 / 置顶 / 持久化 / 复制 ID / 关闭 Pane", "Search / Pin / Persist / Copy ID / Close Pane"),
+                "/  ·  p  ·  P  ·  y  ·  K"
+            )
+            shortcutReferenceRow(L10n.s("按主机 / 按状态", "By Host / By Status"), "o")
+            shortcutReferenceRow(L10n.s("切换主机", "Next Host"), "f")
+            shortcutReferenceRow(
+                L10n.s("全部 / 待办 / 工作中 / 普通终端", "All / To Do / Working / Plain Shells"),
+                "a  ·  b  ·  w  ·  s"
+            )
+            shortcutReferenceRow(L10n.s("快捷键帮助", "Keyboard Shortcuts"), "?")
+        }
+    }
+
+    private func shortcutReferenceRow(_ title: String, _ keys: String) -> some View {
+        LabeledContent(title) {
+            Text(keys)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(chrome.textSecondary.swiftUIColor)
         }
     }
 
@@ -1764,7 +1661,7 @@ public struct SettingsView: View {
         return HStack(spacing: 10) {
             Text(action.localizedTitle)
                 .font(.system(size: 13))
-                .foregroundStyle(.primary)
+                .foregroundStyle(chrome.textPrimary.swiftUIColor)
 
             Spacer(minLength: 8)
 
@@ -1782,7 +1679,7 @@ public struct SettingsView: View {
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -1800,25 +1697,25 @@ public struct SettingsView: View {
             } label: {
                 Text(isRecording ? L10n.s("按下快捷键…", "Press shortcut…") : currentShortcut.displayString)
                     .font(.system(size: 11.5, weight: .medium, design: isRecording ? .default : .monospaced))
-                    .foregroundStyle(isRecording ? Color.white : Color.primary)
+                    .foregroundStyle((isRecording ? chrome.textOnAccent : chrome.textPrimary).swiftUIColor)
                     .padding(.horizontal, 10)
                     .frame(minWidth: 88, minHeight: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isRecording ? Color.accentColor : Color(nsColor: .controlBackgroundColor))
+                            .fill(isRecording ? chrome.borderFocusSidebar.swiftUIColor : chrome.bgElevated.swiftUIColor)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .strokeBorder(
                                 isRecording
-                                    ? Color.accentColor
-                                    : (isCustomized ? Color.accentColor.opacity(0.55) : Color(nsColor: .separatorColor)),
+                                    ? chrome.borderFocusSidebar.swiftUIColor
+                                    : (isCustomized ? chrome.borderFocusSidebar.swiftUIColor.opacity(0.55) : chrome.borderSubtle.swiftUIColor),
                                 lineWidth: isRecording ? 1.5 : 0.75
                             )
                     )
             }
             .buttonStyle(.plain)
-            .help(isRecording ? "按下组合键录制，Esc 取消" : "点击修改快捷键")
+            .help(isRecording ? L10n.s("按下组合键，Esc 取消", "Press the keys, Esc to cancel") : L10n.s("修改快捷键", "Change Shortcut"))
         }
     }
 
@@ -1826,24 +1723,28 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private var hostsSections: some View {
-        Section("主机连接") {
+        Section(L10n.s("主机", "Hosts")) {
             ForEach(model.config.hosts) { host in
                 HStack(spacing: 10) {
                     Image(systemName: host.local ? "desktopcomputer" : "network")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
                         .frame(width: 20)
 
                     VStack(alignment: .leading, spacing: 1.5) {
                         Text(host.effectiveLabel)
                             .font(.system(size: 13, weight: .medium))
-                        Text(host.local ? "local" : (host.ssh.isEmpty ? host.effectiveTransport : "ssh: \(host.ssh)"))
+                        Text(host.local ? L10n.s("本机", "local") : (host.ssh.isEmpty ? host.effectiveTransport : "ssh: \(host.ssh)"))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(chrome.textSecondary.swiftUIColor)
                     }
 
                     Spacer(minLength: 8)
 
+                    // In a form the label of a switch would take all the room before it.
+                    Text(verbatim: "tmux -C")
+                        .font(.system(size: 12))
+                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
                     Toggle(
                         "tmux -C",
                         isOn: Binding(
@@ -1855,19 +1756,23 @@ public struct SettingsView: View {
                                         cfg.hosts[idx].controlMode = newValue
                                     }
                                 }
-                                model.statusMessage = "\(host.effectiveLabel) 的 tmux -C 已\(newValue ? "开启" : "关闭")（已重连）"
+                                model.statusMessage = newValue
+                                    ? L10n.s("\(host.effectiveLabel)：tmux -C 已开启并重连", "\(host.effectiveLabel): tmux -C on, reconnected")
+                                    : L10n.s("\(host.effectiveLabel)：tmux -C 已关闭并重连", "\(host.effectiveLabel): tmux -C off, reconnected")
                             }
                         )
                     )
                     .toggleStyle(.switch)
+                    .labelsHidden()
+                    .fixedSize()
                 }
             }
 
-            LabeledContent("配置文件") {
+            LabeledContent(L10n.s("配置文件", "Config File")) {
                 HStack(spacing: 8) {
-                    Button("在访达中显示", action: onRevealConfigFile)
+                    Button(L10n.s("在访达中显示", "Show in Finder"), action: onRevealConfigFile)
                         .buttonStyle(.bordered)
-                    Button("编辑 config.toml…", action: onOpenConfigFile)
+                    Button(L10n.s("编辑 config.toml…", "Edit config.toml…"), action: onOpenConfigFile)
                         .buttonStyle(.bordered)
                 }
             }
@@ -1909,7 +1814,7 @@ public struct SettingsView: View {
             if let result = model.axonTestResult {
                 Text(result)
                     .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
                     .textSelection(.enabled)
             }
             HStack(spacing: 8) {
@@ -1941,7 +1846,7 @@ public struct SettingsView: View {
                 .buttonStyle(.bordered)
                 .disabled(model.isTestingAxon)
                 Spacer()
-                Button(L10n.s("保存并热重连", "Save & Reconnect")) {
+                Button(L10n.s("保存并重连", "Save & Reconnect")) {
                     let sock = model.axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
                     let url = model.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
                     let token = model.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1955,18 +1860,13 @@ public struct SettingsView: View {
                         cfg.axonPreferQuic = prefer
                     }
                     model.statusMessage = (sock.isEmpty && url.isEmpty)
-                        ? L10n.s("已清空并关闭 Axon 后端", "Cleared and disabled Axon backend")
-                        : L10n.s("已保存 Axon / QUIC 配置并热重连", "Saved Axon / QUIC config and reconnected")
+                        ? L10n.s("已关闭 Axon", "Axon turned off")
+                        : L10n.s("已保存并重连", "Saved and reconnected")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
             }
         } header: {
-            Text(L10n.s("Axon 统一后端 (UDS / WSS / QUIC)", "Axon Unified Backend (UDS / WSS / QUIC)"))
-        } footer: {
-            Text(L10n.s(
-                "本机优先使用 Unix Socket；远端启用 QUIC 地址后按 900ms 超时自动回退到 TLS WSS。未配置的主机仍走 SSH/tmux。",
-                "Uses Unix socket locally. Remote QUIC falls back to TLS WSS after 900ms. Unconfigured hosts stay on SSH/tmux."
-            ))
+            Text("Axon")
         }
 
         Section {
@@ -2009,7 +1909,7 @@ public struct SettingsView: View {
                 ) {
                     model.showPairingQRCode.toggle()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
                 .disabled(pairingURI == nil)
 
                 Button(
@@ -2037,46 +1937,24 @@ public struct SettingsView: View {
                 Spacer()
             }
 
-            if pairingURI == nil {
-                Text(L10n.s(
-                    "请先填写以 http:// 或 https:// 开头的「手机可访问地址」与「访问令牌」，或点击「从本机 Axon 读取」。",
-                    "Enter an http:// or https:// reachable Hub URL and access token, or click “Load from Local Axon”."
-                ))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
             if model.showPairingQRCode,
                let uri = pairingURI,
                let qrImage = PairingURIHelper.generateQRCodeImage(for: uri.absoluteString, dimension: 200)
             {
-                VStack(spacing: 8) {
-                    Image(nsImage: qrImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .frame(width: 184, height: 184)
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75)
-                        )
-                    Text(L10n.s(
-                        "在 SiliGo iOS 中扫描此二维码，即可自动导入连接配置",
-                        "Scan this QR code in SiliGo iOS to import this connection automatically"
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                }
+                Image(nsImage: qrImage)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: 184, height: 184)
+                    .padding(12)
+                    // A code is read by a camera, so it is black on white in every theme.
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(chrome.borderSubtle.swiftUIColor, lineWidth: 0.75)
+                    )
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             }
-
-            Divider()
 
             HStack(spacing: 8) {
                 SecureField(
@@ -2108,37 +1986,34 @@ public struct SettingsView: View {
                 .disabled(model.importPairingURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         } header: {
-            Text(L10n.s("配对 SiliGo iOS（扫码连接）", "Pair SiliGo iOS (QR Code)"))
-        } footer: {
-            Text(L10n.s(
-                "二维码默认隐藏以免录屏泄露令牌。也可直接粘贴 `axon pair` 生成的 siligo://pair 链接导入到 Nekox。",
-                "QR code stays hidden by default to protect credentials during screen sharing. You can also paste a siligo://pair URI from `axon pair`."
-            ))
+            Text(L10n.s("配对 SiliGo iOS", "Pair SiliGo iOS"))
         }
 
-        Section("SiliGo Hub 同步") {
+        Section(L10n.s("SiliGo Hub 同步", "SiliGo Hub Sync")) {
             TextField(
-                "服务地址",
+                L10n.s("服务地址", "Server URL"),
                 text: $model.siligodURL,
-                prompt: Text("http://127.0.0.1:8787（留空不启用）")
+                prompt: Text(verbatim: "http://127.0.0.1:8787")
             )
             SecureField(
-                "访问令牌",
+                L10n.s("访问令牌", "Access Token"),
                 text: $model.siligodToken,
-                prompt: Text("可选，或通过 SILIGOD_TOKEN 提供")
+                prompt: Text(L10n.s("可选，或通过 SILIGOD_TOKEN 提供", "Optional, or set SILIGOD_TOKEN"))
             )
             HStack {
                 Spacer()
-                Button("保存") {
+                Button(L10n.s("保存", "Save")) {
                     let url = model.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
                     let token = model.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
                     onUpdateConfig { cfg in
                         cfg.siligodURL = url
                         cfg.siligodToken = token
                     }
-                    model.statusMessage = url.isEmpty ? "已清空并关闭 SiliGo 同步" : "已保存 SiliGo 配置（重启后重新建链）"
+                    model.statusMessage = url.isEmpty
+                        ? L10n.s("已关闭 SiliGo 同步", "SiliGo sync turned off")
+                        : L10n.s("已保存，重启后生效", "Saved, applies after a restart")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
                 .controlSize(.regular)
             }
         }
@@ -2181,13 +2056,8 @@ public struct SettingsView: View {
     private var presetsSections: some View {
         Section {
             if model.config.agentPresets.isEmpty {
-                Text(L10n.s(
-                    "还没有自定义预设，可在下方添加常用启动命令（如 claude --continue、codex）。",
-                    "No custom presets yet. Add launch commands below (e.g. claude --continue, codex)."
-                ))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
+                Text(L10n.s("没有预设", "No Presets"))
+                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
             } else {
                 ForEach(model.config.agentPresets) { preset in
                     HStack(spacing: 10) {
@@ -2197,11 +2067,11 @@ public struct SettingsView: View {
                             HStack(spacing: 6) {
                                 Text(preset.command)
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(chrome.textSecondary.swiftUIColor)
                                 if !preset.cwd.isEmpty {
                                     Text("· \(preset.cwd)")
                                         .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
                                 }
                             }
                         }
@@ -2220,21 +2090,14 @@ public struct SettingsView: View {
                     .padding(.vertical, 2)
                 }
             }
-        } header: {
-            Text(L10n.s("已注册命令预设", "Saved Command Presets"))
-        } footer: {
-            Text(L10n.s(
-                "在侧边栏按 ⇧A 或点击 Session 的 + 即可通过 1–9 一键启动这些命令，退出命令后 shell 仍保留。",
-                "Press ⇧A in the sidebar or click + on a session to launch with keys 1–9. The shell stays open after exit."
-            ))
         }
 
         Section(L10n.s("添加预设", "Add Preset")) {
-            TextField(L10n.s("名称（如 Claude 续聊）", "Name (e.g. Claude Resume)"), text: $model.newPresetName)
+            TextField(L10n.s("名称", "Name"), text: $model.newPresetName)
                 .textFieldStyle(.roundedBorder)
-            TextField(L10n.s("命令（如 claude --continue、codex）", "Command (e.g. claude --continue, codex)"), text: $model.newPresetCommand)
+            TextField(L10n.s("命令", "Command"), text: $model.newPresetCommand, prompt: Text(verbatim: "claude --continue"))
                 .textFieldStyle(.roundedBorder)
-            TextField(L10n.s("默认目录（可选，留空继承当前目录）", "Default directory (optional)"), text: $model.newPresetCwd)
+            TextField(L10n.s("目录", "Folder"), text: $model.newPresetCwd, prompt: Text(L10n.s("当前目录", "Current folder")))
                 .textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
@@ -2256,7 +2119,7 @@ public struct SettingsView: View {
                     model.errorMessage = nil
                     model.statusMessage = L10n.s("已添加预设「\(preset.name)」", "Added preset “\(preset.name)”")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
             }
         }
     }
