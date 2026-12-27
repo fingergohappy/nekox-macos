@@ -8,6 +8,7 @@ globalThis.nekox = (() => {
   const page = document.getElementById('nekox-page');
   const PREFIX = 'user-content-';
   const LINE = 'data-nekox-line';
+  const FROM = 'data-nekox-from';
 
   // MARK: Markdown
 
@@ -27,6 +28,8 @@ globalThis.nekox = (() => {
     state.tokens.forEach((token, i) => {
       // Where the block is in the source, for the editor beside it.
       if (token.level === 0 && token.map && token.nesting >= 0) token.attrSet(LINE, String(token.map[0]));
+      // The same for what is inside, for the notes. The text of a fence begins below it.
+      if (token.map && token.nesting >= 0) token.attrSet(FROM, String(token.map[0] + (token.type === 'fence' ? 1 : 0)));
       if (token.type === 'heading_open') {
         const text = state.tokens[i + 1].children.map((t) => (t.type === 'text' || t.type === 'code_inline' ? t.content : '')).join('');
         const slug = text.trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-');
@@ -47,7 +50,7 @@ globalThis.nekox = (() => {
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'dialog', 'audio', 'video', 'picture', 'source', 'map'],
     FORBID_ATTR: ['style', 'srcset', 'background', 'usemap', 'popover', 'popovertarget'],
     ALLOW_DATA_ATTR: false,
-    ADD_ATTR: [LINE],
+    ADD_ATTR: [LINE, FROM],
     SANITIZE_NAMED_PROPS: true,
   };
 
@@ -65,7 +68,12 @@ globalThis.nekox = (() => {
         if (own > line) line = own;
         marked.removeAttribute(LINE);
       });
-      return { node, line };
+      const marks = [];
+      each(node, `[${FROM}]`, (marked) => {
+        marks.push({ element: marked, line: above + Number(marked.getAttribute(FROM)) });
+        marked.removeAttribute(FROM);
+      });
+      return { node, line, marks };
     });
   }
 
@@ -87,6 +95,8 @@ globalThis.nekox = (() => {
   const sources = new WeakMap();
   /// What stands for a picture until it is loaded.
   const pictures = new WeakMap();
+  /// The source of each formula that is set.
+  const formulas = new WeakMap();
   const diagrams = (root) => [...root.querySelectorAll('.mermaid-source')].filter((e) => sources.has(e));
 
   /// `holder` is a detached parent, so that a block can be replaced or wrapped.
@@ -157,8 +167,16 @@ globalThis.nekox = (() => {
       const out = make('span', displayMode ? 'math-block' : 'math-inline');
       // KaTeX shows what it cannot read in red. `trust` stays off, so no links or styles from the document.
       katex.render(code.textContent, out, { displayMode, throwOnError: false, maxSize: 40, maxExpand: 1000 });
+      formulas.set(out, code.textContent);
       code.replaceWith(out);
     });
+  }
+
+  /// What stands in the text for something that is drawn, the same before and after. Null for all else.
+  function sourceOf(element) {
+    const picture = pictures.get(element) ?? loaded.get(element);
+    if (picture) return `![${picture.img.alt}](${picture.source})`;
+    return sources.get(element) ?? formulas.get(element) ?? (element.matches('code.math') ? element.textContent : null);
   }
 
   /// One after the other. The app gets them from the host of the document, if the document there shows them.
@@ -177,6 +195,7 @@ globalThis.nekox = (() => {
       loaded.set(img, picture);
       if (doc === current) keepingPlace(() => label.replaceWith(img));
       else label.replaceWith(img);
+      onDraw?.(doc);
     }
   }
   const loaded = new WeakMap();
@@ -195,6 +214,7 @@ globalThis.nekox = (() => {
         loaded.set(fresh, picture);
         if (doc === current) keepingPlace(() => img.replaceWith(fresh));
         else img.replaceWith(fresh);
+        onDraw?.(doc);
       });
     }
     loadPictures(doc);
@@ -206,6 +226,7 @@ globalThis.nekox = (() => {
     const put = (wrap, ...nodes) => {
       if (doc === current) keepingPlace(() => wrap.replaceChildren(...nodes));
       else wrap.replaceChildren(...nodes);
+      onDraw?.(doc);
     };
     for (const wrap of diagrams(doc.root)) {
       if (!again && wrap.dataset.drawn) continue;
@@ -280,7 +301,7 @@ globalThis.nekox = (() => {
 
   /// Only the blocks that differ are replaced. The others keep their diagrams.
   function fill(doc, text) {
-    const fresh = parse(text).map(({ node, line }) => ({ key: node.nodeType === 1 ? node.outerHTML : node.textContent, node, line }));
+    const fresh = parse(text).map(({ node, line, marks }) => ({ key: node.nodeType === 1 ? node.outerHTML : node.textContent, node, line, marks }));
     const old = doc.blocks;
     let start = 0;
     while (start < old.length && start < fresh.length && old[start].key === fresh[start].key) start++;
@@ -305,7 +326,12 @@ globalThis.nekox = (() => {
       middle.unshift(block);
     }
     doc.blocks = [...old.slice(0, start), ...middle, ...old.slice(old.length - end)];
-    doc.blocks.forEach((block, i) => { block.line = fresh[i].line; });
+    doc.blocks.forEach((block, i) => {
+      block.line = fresh[i].line;
+      // The same block can be on other lines now, but its elements are the old ones.
+      const { marks } = fresh[i];
+      block.marks = block.marks?.length === marks.length ? marks.map(({ line }, k) => ({ element: block.marks[k].element, line })) : marks;
+    });
     doc.lines = text.split('\n').length;
   }
 
@@ -313,7 +339,10 @@ globalThis.nekox = (() => {
   async function enhance() {
     const doc = current;
     if (!doc) return [];
-    if (globalThis.katex) keepingPlace(() => typeset(doc.root));
+    if (globalThis.katex) {
+      keepingPlace(() => typeset(doc.root));
+      onDraw?.(doc);
+    }
     loadPictures(doc);
     if (globalThis.mermaid) await draw(doc);
     if (find.query && doc === current) search(find.query, false);
@@ -337,8 +366,12 @@ globalThis.nekox = (() => {
       else keepingPlace(() => fill(doc, text));
       doc.text = text;
     }
+    if (text !== null) onFill?.(doc);
     if (isNew) scroller.scrollTop = doc.y;
-    if (isNew) onShow?.(id);
+    if (isNew) {
+      onShow?.(id);
+      nekox.notes?.paint();
+    }
     if (find.query) search(find.query, false);
     return enhance();
   }
@@ -350,10 +383,14 @@ globalThis.nekox = (() => {
     current = null;
     page.replaceChildren();
     onShow?.(null);
+    nekox.notes?.paint();
   }
 
   /// Called with each document that comes to the front.
   let onShow = null;
+  /// Called with a document that has another text, and with one where something was drawn.
+  let onFill = null;
+  let onDraw = null;
 
   // MARK: Lines of the source
 
@@ -382,6 +419,7 @@ globalThis.nekox = (() => {
   }
 
   function close(id) {
+    nekox.notes?.drop(id);
     if (docs.get(id) === current) {
       page.replaceChildren();
       current = null;
@@ -536,10 +574,14 @@ globalThis.nekox = (() => {
 
   function reveal() {
     const range = find.ranges[find.index];
-    if (!range) return;
+    if (range) bring(range);
+  }
+
+  /// Into sight, if it is not.
+  function bring(range) {
     unfold(range.startContainer.parentElement);
     const box = range.getBoundingClientRect();
-    if (box.top < 60 || box.bottom > innerHeight - 60) scroller.scrollBy({ top: box.top - innerHeight * 0.35, behavior: 'instant' });
+    if (box.top < 60 || (box.bottom > innerHeight - 60 && box.top > innerHeight * 0.4)) scroller.scrollBy({ top: box.top - innerHeight * 0.35, behavior: 'instant' });
     const wide = range.startContainer.parentElement.closest('.wide, pre');
     const frame = wide?.getBoundingClientRect();
     if (frame && (box.left < frame.left || box.right > frame.right)) wide.scrollLeft += box.left - frame.left - frame.width / 3;
@@ -579,10 +621,32 @@ globalThis.nekox = (() => {
     if (event.target.closest?.('a, img')) event.preventDefault();
   }, true);
 
+  // MARK: Width
+
+  // The list of notes beside the page comes and goes, and the text must not run away from the reader.
+  let top = null;
+  let topTimer = null;
+  const noteTop = () => {
+    const element = document.elementFromPoint(innerWidth / 2, 24)?.closest('article *');
+    top = element && scroller.scrollTop > 0 ? { element, y: element.getBoundingClientRect().top } : null;
+  };
+  addEventListener('scroll', () => {
+    clearTimeout(topTimer);
+    topTimer = setTimeout(noteTop, 80);
+  }, { passive: true });
+  let lastWidth = innerWidth;
+  addEventListener('resize', () => {
+    if (innerWidth === lastWidth) return;
+    lastWidth = innerWidth;
+    if (top?.element.isConnected) scroller.scrollBy({ top: top.element.getBoundingClientRect().top - top.y, behavior: 'instant' });
+  });
+
   return {
     show, hideAllBut, close, enhance, setTheme, move, search, step, jump, retryPictures,
     // For editor.js.
     inside: { post, docs, lineAtTop, scrollToLine, get current() { return current; }, set onShow(body) { onShow = body; } },
+    // For notes.js.
+    text: { sourceOf, bring, set onFill(body) { onFill = body; }, set onDraw(body) { onDraw = body; } },
     loaded: () => { if (globalThis.mermaid) setUpMermaid(); },
     // For the tests.
     state: () => ({ y: scroller.scrollTop, height: scroller.scrollHeight, text: current?.root.innerText ?? '' }),
