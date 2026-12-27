@@ -30,6 +30,8 @@ final class DesktopControlTests: XCTestCase {
         var isProtectedKey = false
         var hasKeyboard = false
         var isTerminalFocused = false
+        var taken: DesktopKey?
+        func takes(_ key: DesktopKey) -> Bool { key == taken }
         var leftOutOfScreenshots: [CGWindowID] = [99]
         var appearances: [CGWindowID] = []
         func isTerminal(at _: CGPoint) -> Bool { false }
@@ -668,6 +670,225 @@ final class DesktopControlTests: XCTestCase {
         await refused(.type("a"))
         let pressed = await elements.pressed
         XCTAssertEqual(pressed, [])
+    }
+
+    func testAKeyThatNekoxTakesMeanwhileIsNotPressed() async {
+        let escape = DesktopKey(parsing: "escape")!
+        let control = makeControl { [unowned self] parts in
+            parts.inputSources = InputSources(current: { "pinyin" }, latin: { "abc" }, select: { [unowned self] _ in
+                windows.taken = escape
+                return true
+            })
+        }
+        let call = start(control, .key(escape))
+        await answer(control, true)
+        let result = await code(call)
+        XCTAssertEqual(result, .denied)
+        let log = await input.log
+        XCTAssertEqual(log, [])
+    }
+
+    // MARK: - Together with the voice
+
+    private final class HotKey: VoiceHotKey {
+        var shortcut: KeyShortcut?
+        var isRegistered = false
+        let eventTime = 0.0
+        let press: () -> Void
+        init(_ press: @escaping () -> Void) { self.press = press }
+        func register(_ shortcut: KeyShortcut) -> Bool {
+            (self.shortcut, isRegistered) = (shortcut, true)
+            return true
+        }
+        func unregister() { isRegistered = false }
+    }
+
+    /// The real main window, with a voice that shows an action which waits for the user, and the windows that desktop control
+    /// gets from it.
+    @MainActor
+    private final class Voice {
+        let controller: MainWindowController
+        let voice: VoiceCoordinator
+        let workspace = FakeVoiceWorkspace(), transport = FakeVoiceTransport()
+        var keys: [HotKey] = []
+        var reported: [NSWindow] = []
+        private var calls = 0
+        private(set) var panel: VoicePanel?
+        var tools: VoiceTools { voice.controller.tools }
+        var escape: HotKey? { keys.first { $0.isRegistered && $0.shortcut?.displayString == KeyShortcut(keyCode: 53).displayString } }
+
+        init() throws {
+            var config = NekoxConfig.defaults()
+            config.hosts = []
+            config.disableNotifications = true
+            config.muteMobilePushWhenDesktopActive = false
+            config.desktopControl = false
+            (config.axonSocketPath, config.axonURL) = ("", "")
+            controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
+            var settings = NekoxConfig()
+            settings.axonURL = "http://127.0.0.1:1"
+            final class Box { weak var voice: Voice? }
+            let box = Box(), workspace = workspace, transport = transport
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "voice-panel-tests"))
+            voice = VoiceCoordinator(
+                settings: { settings }, fetch: { AxonVoiceConfig(geminiApiKey: "k", geminiLiveModel: "m") },
+                makeController: {
+                    VoiceController(
+                        workspace: workspace, config: $0, audio: FakeVoiceAudio(), tools: VoiceTools(workspace: workspace, wait: { _ in }),
+                        makeTransport: { transport }
+                    )
+                },
+                makePanel: { controller, onRetry in
+                    let panel = VoicePanel(controller: controller, theme: ThemeRegistry(mode: .crispDark), defaults: defaults, onRetry: onRetry, onEnd: {})
+                    let screen = NSRect(x: -20000, y: -20000, width: 1000, height: 800)
+                    panel.screens = { ([screen], screen) }
+                    box.voice?.panel = panel
+                    return panel
+                },
+                makeKey: { _, press in
+                    let key = HotKey(press)
+                    box.voice?.keys.append(key)
+                    return key
+                }
+            )
+            box.voice = self
+            controller.use(voice)
+            controller.startDesktopControl()
+            let report = controller.onSecret
+            controller.onSecret = { [unowned self] in
+                reported.append($0)
+                report($0)
+            }
+            voice.start()
+        }
+
+        /// The model asks for the same thing twice, so the second one waits for the user.
+        func hold() async {
+            if !voice.controller.isActive {
+                await waitUntil { voice.isAvailable }
+                voice.toggle()
+                await waitUntil { transport.config != nil }
+                transport.emit(.ready)
+            }
+            calls += 1
+            transport.emit(.toolCall(["a", "b"].map {
+                .init(id: "\($0)\(calls)", name: "send_to_session", argsJSON: Data(#"{"sessionId":"s1","message":"go"}"#.utf8))
+            }))
+            await waitUntil("held") { tools.action?.stage == .held && tools.running == nil && escape != nil }
+        }
+
+        func close() {
+            voice.shutdown()
+            controller.shutdown()
+        }
+    }
+
+    func testNoAgentCanTouchOrSeeTheVoice() async throws {
+        let voice = try Voice()
+        defer { voice.close() }
+        XCTAssertNil(voice.voice.window, "there is none before it is needed")
+        await voice.hold()
+        let window = try XCTUnwrap(voice.panel?.window)
+        XCTAssertEqual(voice.reported, [window], "a picture that is being taken is thrown away")
+        let own = try XCTUnwrap(voice.controller.desktopCenter?.windows)
+        let id = try XCTUnwrap(CGWindowID(exactly: window.windowNumber))
+        XCTAssertTrue(own.protected.contains(id))
+        XCTAssertEqual(own.appearances, [id])
+
+        let control = makeControl { $0.windows = own }
+        func refused(_ action: DesktopAction, line: UInt = #line) async {
+            let result = await code(start(control, action))
+            XCTAssertEqual(result, .denied, line: line)
+            XCTAssertNil(control.request, line: line)
+        }
+        mac.others[own.pid] = DesktopApp(pid: own.pid, bundleID: "com.nekox.app", name: "Nekox")
+        mac.owners[id] = own.pid
+        mac.windowAtPoint = (id, own.pid)
+        await refused(click)
+        await refused(.scroll(.zero, dx: 0, dy: 1))
+        await elements.use(DesktopElementFacts(pids: [own.pid], windowID: id, role: "AXButton"))
+        let press = DesktopAction.press(.init(snapshot: "s", id: "1"), action: nil)
+        await refused(press)
+        await refused(.screenshot(.window(id)))
+        await refused(.tree(windowID: id, depth: nil))
+        _ = try await control.perform(.screenshot(.display(1)), for: agent)
+        let hidden = await screen.hidden
+        XCTAssertTrue(hidden.contains(id))
+
+        // These would not get to the app in front.
+        let escape = DesktopKey(parsing: "escape")!, shortcut = DesktopKey(parsing: "opt+shift+space")!
+        await refused(.key(escape))
+        await refused(.key(shortcut))
+        XCTAssertEqual(voice.tools.action?.stage, .held)
+        XCTAssertEqual(voice.workspace.log.count, 1)
+
+        voice.escape?.press()
+        XCTAssertNil(voice.tools.action)
+        let isAsked = await isAsked(control, .key(escape))
+        XCTAssertTrue(isAsked, "Esc is a key like any other again")
+        let log = await input.log
+        XCTAssertEqual(log, [])
+    }
+
+    func testOnlyARealClickConfirmsWhatTheVoiceHolds() async throws {
+        let voice = try Voice()
+        defer { voice.close() }
+        await voice.hold()
+        func button(in view: NSView?) -> DesktopClickView? {
+            (view as? DesktopClickView) ?? view?.subviews.lazy.compactMap { button(in: $0) }.first
+        }
+        await wait("for the button") { button(in: voice.panel?.content)?.action != nil }
+        let confirm = try XCTUnwrap(button(in: voice.panel?.content))
+        confirm.action?(DesktopEventOrigin(processID: 4242, stateID: 1))
+        confirm.action?(nil)
+        XCTAssertFalse(confirm.accessibilityPerformPress())
+        XCTAssertEqual(voice.tools.action?.stage, .held)
+        confirm.action?(device)
+        await wait { voice.workspace.log.count == 2 }
+    }
+
+    /// The question of desktop control and that of the voice are on the screen at the same time.
+    func testDesktopControlAndTheVoiceKeepToTheirOwn() async throws {
+        let voice = try Voice()
+        defer { voice.close() }
+        await voice.hold()
+        let own = try XCTUnwrap(voice.controller.desktopCenter?.windows)
+        let control = makeControl { $0.windows = own }
+        let call = start(control, click)
+        await wait { control.request != nil }
+
+        // Esc is for the voice.
+        voice.escape?.press()
+        XCTAssertNil(voice.tools.action)
+        XCTAssertNotNil(control.request)
+
+        // The answer is for the agent.
+        voice.voice.controller.send(text: "again")
+        await voice.hold()
+        let sent = voice.workspace.log.count
+        await answer(control, true)
+        _ = try await call.value
+        XCTAssertEqual(voice.tools.action?.stage, .held)
+        XCTAssertEqual(voice.workspace.log.count, sent)
+
+        // So is the emergency stop.
+        let next = start(control, .script("wait"))
+        await wait { control.request != nil }
+        control.stop()
+        let result = await code(next)
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertEqual(voice.tools.action?.stage, .held)
+        XCTAssertTrue(voice.voice.controller.isActive)
+
+        // And what the user confirms for the voice allows no agent anything.
+        let last = start(control, click)
+        await wait { control.request != nil }
+        try voice.tools.confirm(XCTUnwrap(voice.tools.action?.id))
+        await wait { voice.workspace.log.count == sent + 1 }
+        XCTAssertNotNil(control.request)
+        await answer(control, false)
+        let denied = await code(last)
+        XCTAssertEqual(denied, .denied)
     }
 
     func testTheRestOfNekoxCanBeOperated() async throws {

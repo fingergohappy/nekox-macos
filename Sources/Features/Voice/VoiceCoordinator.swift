@@ -23,6 +23,8 @@ final class VoiceCoordinator {
     private(set) var isEnabled = false
     let controller: VoiceController
 
+    /// Its window has just come on the screen.
+    @ObservationIgnored var onShow: (NSWindow) -> Void = { _ in }
     @ObservationIgnored private let settings: () -> NekoxConfig
     @ObservationIgnored private let fetch: @MainActor () async throws -> AxonVoiceConfig
     typealias MakeKey = @MainActor (_ onRelease: @escaping () -> Void, _ action: @escaping () -> Void) -> any VoiceHotKey
@@ -94,6 +96,10 @@ final class VoiceCoordinator {
     var isAvailable: Bool { isEnabled && isConfigured }
     /// In the app the shortcut works the same way, unless it is that of another action.
     var takesShortcut: Bool { isAvailable && conflict == nil }
+    /// Nil until it has been on the screen.
+    var window: NSWindow? { panelIsLoaded ? panel?.window : nil }
+    /// What it has taken from all apps right now.
+    var shortcuts: [KeyShortcut] { [hotKey, escapeKey].compactMap { $0?.isRegistered == true ? $0?.shortcut : nil } }
     var model: String {
         let model = service?.geminiLiveModel ?? ""
         return model.isEmpty ? GeminiLiveClient.defaultModel : model
@@ -276,7 +282,10 @@ final class VoiceCoordinator {
         if isShown {
             panelIsLoaded = true
             panel?.setTakesKeyboard(text: takesText, held: isHeld)
-            panel?.show()
+            if let panel, !panel.isShown {
+                panel.show()
+                if panel.isShown { onShow(panel.window) }
+            }
         } else if panelIsLoaded {
             panel?.hide()
         }

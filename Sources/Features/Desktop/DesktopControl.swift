@@ -385,7 +385,7 @@ final class DesktopControl {
         case .type, .key:
             target = try await keyboardTarget()
             if case let .key(key) = action {
-                if key.matches(Self.stopShortcut) { target.isOwnControl = true }
+                if key.matches(Self.stopShortcut) || windows.takes(key) { target.isOwnControl = true }
                 if key.isWithoutSaving, let front = target.apps.first?.pid { target.dialogLabels = await parts.elements.dialogButtons(in: front) }
             }
         case let .open(opening):
@@ -513,13 +513,18 @@ final class DesktopControl {
             try await parts.input.scroll(point, dx: dx, dy: dy, pass: pass)
         case let .type(text): try await type(text, into: target, pass)
         case let .key(key):
+            func press() async throws {
+                // Nekox can have taken it since.
+                guard !parts.windows.takes(key) else { throw DesktopError.ownControl }
+                try await parts.input.press(key, pass: pass)
+            }
             // An input method would take plain letters. It leaves shortcuts alone.
-            if key.command || key.control { try await parts.input.press(key, pass: pass) } else {
+            if key.command || key.control { try await press() } else {
                 try await withLatinKeyboard(pass) {
                     guard isStill(try await keyboardTarget(), for: action, since: target, in: target.element) else {
                         throw DesktopError(.stale, "The keyboard focus moved, so the key was not pressed.")
                     }
-                    try await parts.input.press(key, pass: pass)
+                    try await press()
                 }
             }
         case .open:

@@ -31,6 +31,8 @@ protocol DesktopOwnWindows {
     var protected: Set<CGWindowID> { get }
     /// A menu would act on one of these.
     var isProtectedBehindMenus: Bool { get }
+    /// Nekox takes this key from all apps right now, so it would never get to where it is meant to go.
+    func takes(_ key: DesktopKey) -> Bool
     /// The settings of Nekox.
     func isOwnFile(_ file: URL) -> Bool
     /// One of these has the keyboard.

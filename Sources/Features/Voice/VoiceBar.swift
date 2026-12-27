@@ -344,13 +344,12 @@ private struct VoiceActionRow: View {
                 HStack(spacing: 7) {
                     if isAsking {
                         ForEach(action.choices, id: \.self) { kind in
-                            Button { onConfirm(kind) } label: { VoiceKeycap(text: VoiceActionText.verb(kind), palette: palette, color: color(of: kind)) }
-                                .buttonStyle(.plain)
+                            VoiceKeycap(text: VoiceActionText.verb(kind), palette: palette, color: color(of: kind))
+                                .onDeviceClick(VoiceActionText.verb(kind)) { confirm(kind, from: $0) }
                         }
                     } else {
-                        Button { onConfirm(nil) } label: { VoiceKeycap(text: "↩", palette: palette) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(L10n.s("确认", "Confirm"))
+                        VoiceKeycap(text: "↩", palette: palette)
+                            .onDeviceClick(L10n.s("确认", "Confirm")) { confirm(nil, from: $0) }
                     }
                     cancel
                 }
@@ -359,6 +358,11 @@ private struct VoiceActionRow: View {
             }
         }
         .frame(minHeight: 44)
+    }
+
+    /// No program may do it for the user.
+    private func confirm(_ kind: VoiceAction.Kind?, from origin: DesktopEventOrigin?) {
+        if origin?.isDevice == true { onConfirm(kind) }
     }
 
     /// The user is the one who answers.

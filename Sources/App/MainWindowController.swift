@@ -233,7 +233,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return QuickTerminalHost(id: "", name: appState.resolveLocalAxonHostID() ?? "")
     }
     private var quickTerminalHotKey: GlobalHotKey?
-    private var desktopCenter: DesktopCenter?
+    private(set) var desktopCenter: DesktopCenter?
     /// Where the user stepped with "next" or "previous". They may only be on their way to another one.
     private var steppedKey: String?
     private var isProgrammaticResize = false
@@ -827,7 +827,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private(set) var voice: VoiceCoordinator?
 
     func startVoice() {
-        let voice = VoiceCoordinator(
+        use(VoiceCoordinator(
             appState: appState, theme: themeRegistry,
             select: { [weak self] in self?.activateAndSelectItem(key: $0) },
             onTaken: { [weak self] shortcut, action in
@@ -837,8 +837,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     body: L10n.s("语音可以在设置里换一个快捷键", "Choose another shortcut for the voice in the settings")
                 )
             }
-        )
+        ))
+    }
+
+    func use(_ voice: VoiceCoordinator) {
         self.voice = voice
+        voice.onShow = { [weak self] in self?.onSecret($0) }
         activeFocusRouter?.isVoiceAvailable = { [weak voice] in voice?.takesShortcut ?? false }
         appState.onAxonConnected = { [weak voice] in voice?.axonConnected() }
         voice.start()
@@ -847,7 +851,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Lets agents operate this Mac, if the user has turned that on.
     func startDesktopControl() {
         let center = desktopCenter ?? DesktopCenter(
-            theme: themeRegistry, protected: { [weak self] in self?.windowsForTheUserAlone ?? [] }, secret: { [weak self] in self?.windowsWithSecrets ?? [] }
+            theme: themeRegistry, protected: { [weak self] in self?.windowsForTheUserAlone ?? [] }, secret: { [weak self] in self?.windowsWithSecrets ?? [] },
+            shortcuts: { [weak self] in self?.voice?.shortcuts ?? [] }
         )
         desktopCenter = center
         onSecret = { [weak center] in center?.secretAppeared(in: $0) }
@@ -863,9 +868,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return windowsWithSecrets + (runs ? [window].compactMap { $0 } : [])
     }
 
-    /// The settings and `config.toml` have tokens and the code for a phone.
+    /// The settings and `config.toml` have tokens and the code for a phone. The voice shows what it hears, and what the user is to
+    /// confirm.
     var windowsWithSecrets: [NSWindow] {
-        var windows = [settingsWindowController?.window]
+        var windows = [settingsWindowController?.window, voice?.window]
         // The page needs a moment to show the next document.
         if isConfigSelected || configLeft.map({ .now - $0 < .seconds(1) }) == true { windows.append(loadedDocuments?.window) }
         return windows.compactMap { $0 }

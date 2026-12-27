@@ -5,15 +5,20 @@ import AppKit
 @MainActor
 final class DesktopCenter {
     let control: DesktopControl
-    private let windows: DesktopNekoxWindows
+    let windows: DesktopNekoxWindows
     private let panels: DesktopPanels
     private let adapter: AxonDesktopAdapter
     private let stopKey: GlobalHotKey
     private var socket: AxonDesktopSocket?
 
     /// `protected` has the windows where the user tells Nekox what to run, and `secret` those that no agent may see either.
-    init(theme: ThemeRegistry, protected: @escaping () -> [NSWindow], secret: @escaping () -> [NSWindow]) {
+    /// `shortcuts` has the keys that Nekox takes from all apps to ask the user.
+    init(
+        theme: ThemeRegistry, protected: @escaping () -> [NSWindow], secret: @escaping () -> [NSWindow],
+        shortcuts: @escaping () -> [KeyShortcut]
+    ) {
         let windows = DesktopNekoxWindows()
+        windows.shortcuts = shortcuts
         let control = DesktopControl(parts: .init(
             system: DesktopMac(), windows: windows, elements: DesktopAccessibility(), screen: DesktopScreenshots(),
             input: DesktopEvents(), launcher: DesktopApps()

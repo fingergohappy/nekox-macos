@@ -203,7 +203,7 @@ struct DesktopError: Error, Equatable, Sendable {
     }
 
     static let cancelled = DesktopError(.cancelled, "The call was cancelled.")
-    static let ownControl = DesktopError(.denied, "Only the user can operate the controls that allow or stop desktop control.")
+    static let ownControl = DesktopError(.denied, "Only the user can operate this. Nekox needs this window or key for what it asks the user.")
 
     static func missing(_ permission: DesktopPermission) -> DesktopError {
         switch permission {

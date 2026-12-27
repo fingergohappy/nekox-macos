@@ -77,6 +77,8 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
     var protectedWindows: () -> [NSWindow] = { [] }
     /// What no agent sees.
     var hiddenWindows: () -> [NSWindow] = { [] }
+    /// With these the user decides, whatever app is in front.
+    var shortcuts: () -> [KeyShortcut] = { [] }
 
     let pid = ProcessInfo.processInfo.processIdentifier
     private(set) var appearances: [CGWindowID] = []
@@ -100,6 +102,7 @@ final class DesktopNekoxWindows: DesktopOwnWindows {
     }
 
     func isOwnFile(_ file: URL) -> Bool { Self.isConfig(file.path) }
+    func takes(_ key: DesktopKey) -> Bool { shortcuts().contains(where: key.matches) }
 
     /// By the path that is really used, and without a difference that the disk does not make.
     static func isConfig(_ path: String, _ config: URL = ConfigStore.defaultConfigPath()) -> Bool {
