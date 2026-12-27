@@ -339,9 +339,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
-    private var outputSequence: UInt64 = 0
-    private var lastOutputAt: ContinuousClock.Instant?
-    private var isSyncingSplitViewport = false
+    /// The size that the server has once it has read everything, and whether its snapshot for that is still to come.
+    private var expectedSize: (columns: Int, rows: Int)?
+    private var awaitsSnapshot = false
+    /// While the size is sent for a split, nothing else sends it.
+    private var splitSyncs = 0
     public private(set) var leaseMachine = AxonLeaseStateMachine()
 
     public private(set) var endpoint: AxonEndpoint
@@ -542,79 +544,65 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         syncViewportToServerIfNeeded(immediate: true)
     }
 
-    public func syncViewportNowAndWait(isEntering: Bool = false, onSettled: (@MainActor () -> Void)? = nil) {
+    /// Gives the server the size at once, and calls back when the pane can be seen with it.
+    public func syncViewportNowAndWait(onSettled: (@MainActor () -> Void)? = nil) {
         guard !didTerminate else {
             onSettled?()
             return
         }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
-        isSyncingSplitViewport = true
+        splitSyncs += 1
+        let end = ContinuousClock.now + Repaint.limit
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isSyncingSplitViewport = false
+                self.splitSyncs -= 1
                 onSettled?()
             }
             try? await Task.sleep(for: .milliseconds(16))
-            if self.isLoading || !self.leaseMachine.canSendInteractive {
-                for _ in 0 ..< 18 {
-                    if self.didTerminate { return }
-                    if !self.isLoading && self.leaseMachine.canSendInteractive {
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(25))
-                }
+            guard !self.didTerminate else { return }
+            self.terminalView.fitToSize()
+            // A new pane has its connection to make first.
+            while !self.didTerminate, self.isLoading || !self.leaseMachine.canSendInteractive, .now < end {
+                try? await Task.sleep(for: .milliseconds(10))
             }
             guard !self.didTerminate else { return }
-            let beforeSeq = self.outputSequence
             self.terminalView.fitToSize()
             self.resizeDebounceTask?.cancel()
             self.resizeDebounceTask = nil
-            if self.leaseMachine.canSendInteractive,
-               let sender = self.outboundSender,
-               self.lastViewportSize.columns >= 2,
-               self.lastViewportSize.rows >= 2
-            {
-                let targetSize = self.lastViewportSize
-                let streamID = self.leaseMachine.activeStreamID
-                if let server = self.serverViewportSize,
-                   server != targetSize,
-                   let requested = self.lastRequestedServerSize,
-                   requested == targetSize
-                {
-                    _ = await sender.sendAndWait(AxonTermFrame(
-                        streamID: streamID,
-                        payload: .resize(cols: UInt16(server.columns), rows: UInt16(server.rows))
-                    ))
-                }
-                self.lastRequestedServerSize = targetSize
-                _ = await sender.sendAndWait(AxonTermFrame(
-                    streamID: streamID,
-                    payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
-                ))
-                let waitStart = ContinuousClock.now
-                let maxWaitMs = isEntering ? 1050 : 950
-                let noOutputTimeoutMs = isEntering ? 450 : 300
-                while !self.didTerminate {
-                    let now = ContinuousClock.now
-                    if waitStart.duration(to: now) >= .milliseconds(maxWaitMs) {
-                        break
-                    }
-                    if self.outputSequence > beforeSeq || (isEntering && self.outputSequence > 0) {
-                        if let last = self.lastOutputAt, last.duration(to: now) >= .milliseconds(150) {
-                            break
-                        }
-                    } else if waitStart.duration(to: now) >= .milliseconds(noOutputTimeoutMs) {
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(20))
-                }
-                if !self.didTerminate {
-                    try? await Task.sleep(for: .milliseconds(32))
-                }
-            }
+            await self.sendViewportSize()
+            await Repaint.wait(until: end) { self.didTerminate || self.isDrawn }
+            // If it has not come by now, the size is sent again next time.
+            if .now >= end { self.awaitsSnapshot = false }
         }
+    }
+
+    private func sendViewportSize() async {
+        let target = lastViewportSize
+        guard leaseMachine.canSendInteractive, let sender = outboundSender, target.columns >= 2, target.rows >= 2 else { return }
+        // Each size makes the program paint once more, so one that is on its way is not sent again.
+        if awaitsSnapshot, let expectedSize, expectedSize == target { return }
+        let streamID = leaseMachine.activeStreamID
+        if let server = serverViewportSize, server != target, let requested = lastRequestedServerSize, requested == target {
+            _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: resize(to: server)))
+        }
+        lastRequestedServerSize = target
+        _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: resize(to: target)))
+    }
+
+    /// Everything that is sent goes through here, so that it is known which snapshot is still to come.
+    private func resize(to size: (columns: Int, rows: Int)) -> AxonTermPayload {
+        // The server does nothing about a size that it has already.
+        if (expectedSize ?? serverViewportSize).map({ $0 == size }) != true { awaitsSnapshot = true }
+        expectedSize = size
+        return .resize(cols: UInt16(size.columns), rows: UInt16(size.rows))
+    }
+
+    /// The server, Ghostty and the view have the same size, and what the server sent for it is in the terminal.
+    var isDrawn: Bool {
+        guard !awaitsSnapshot, heldOutput == nil, let serverViewportSize, let appliedGrid, let reportedGrid else { return false }
+        return serverViewportSize == lastViewportSize && appliedGrid == serverViewportSize && reportedGrid == serverViewportSize
     }
 
     var isInCopyMode: Bool { copyModeView != nil }
@@ -997,6 +985,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         serverViewportSize = nil
         pendingReclaim = nil
         lastRequestedServerSize = (Int(cols), Int(rows))
+        expectedSize = lastRequestedServerSize
+        awaitsSnapshot = true
         leaseMachine.beginSubscription(streamID: streamID)
         let sub = AxonSubscribePayload(
             paneKey: item.key,
@@ -1303,12 +1293,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if let requested = lastRequestedServerSize, requested == lastViewportSize {
             sender.enqueue(AxonTermFrame(
                 streamID: streamID,
-                payload: .resize(cols: UInt16(server.columns), rows: UInt16(server.rows))
+                payload: resize(to: server)
             ))
         }
         sender.enqueue(AxonTermFrame(
             streamID: streamID,
-            payload: .resize(cols: UInt16(lastViewportSize.columns), rows: UInt16(lastViewportSize.rows))
+            payload: resize(to: lastViewportSize)
         ))
         lastRequestedServerSize = lastViewportSize
     }
@@ -1343,11 +1333,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             let streamID = leaseMachine.activeStreamID
             sender.enqueue(AxonTermFrame(
                 streamID: streamID,
-                payload: .resize(cols: UInt16(targetSize.columns), rows: UInt16(targetSize.rows))
+                payload: resize(to: targetSize)
             ))
             return
         }
-        if isSyncingSplitViewport {
+        if splitSyncs > 0 {
             return
         }
         resizeDebounceTask?.cancel()
@@ -1408,9 +1398,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
             // Render strictly at server dimensions (leaving blank margin on mismatch) and NEVER echo Resize,
             // except once for a focus that came before this snapshot.
-            outputSequence &+= 1
-            lastOutputAt = .now
             serverViewportSize = (Int(cols), Int(rows))
+            if let expectedSize, expectedSize == (Int(cols), Int(rows)) { awaitsSnapshot = false }
+            // Somebody else has changed it.
+            if !awaitsSnapshot { expectedSize = serverViewportSize }
             pendingReclaim = nil
             applyTerminalViewportLayout()
             checkGridAfterSnapshot()
@@ -1425,8 +1416,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             if heldOutput == nil { setLoading(false) }
             return (.continue, true)
         case let .output(bytes):
-            outputSequence &+= 1
-            lastOutputAt = .now
             receiveInOrder(bytes)
             if isLoading, heldOutput == nil {
                 setLoading(false)

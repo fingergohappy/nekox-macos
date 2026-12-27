@@ -12,8 +12,6 @@ private final class CCSlotIOBridge: @unchecked Sendable {
     private var epoch: UInt64 = 0
     private var lastColumns: Int = 0
     private var lastRows: Int = 0
-    private var outputSeq: UInt64 = 0
-    private var lastOutputAt: ContinuousClock.Instant?
     private var pendingInput = Data()
     private var queryFilter = TerminalQueryResponseFilter()
     private var flushWorkItem: DispatchWorkItem?
@@ -226,18 +224,6 @@ private final class CCSlotIOBridge: @unchecked Sendable {
         }
     }
 
-    func recordOutput() {
-        lock.withLock {
-            outputSeq &+= 1
-            lastOutputAt = .now
-        }
-    }
-
-    func outputSnapshot() -> (seq: UInt64, lastOutputAt: ContinuousClock.Instant?) {
-        lock.withLock {
-            (outputSeq, lastOutputAt)
-        }
-    }
 }
 
 /// Single-pane terminal slot backed by a shared `TmuxCCConnection` (Control Mode),
@@ -295,7 +281,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     private var lifecycleTask: Task<Void, Never>?
     private var resizeDebounceTask: Task<Void, Never>?
     private var switchEpoch: UInt64 = 0
-    private var isSyncingSplitViewport = false
+    private var splitSyncs = 0
     private var didStart = false
     private var didTerminate = false
     private var isVisibleNow = false
@@ -521,8 +507,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         terminalView.fitToSize()
     }
 
-    /// Immediately flushes the current view's cell grid to tmux, awaits tmux's ACK, waits for
-    /// PTY SIGWINCH output quiescence, and performs an atomic DEC 2026 repaint before `onSettled`.
+    /// Gives tmux the size at once, waits until the pane has it, and paints it again before `onSettled`.
     public func syncViewportNowAndRehydrate(isEntering: Bool = false, onSettled: (@MainActor () -> Void)? = nil) {
         guard !didTerminate, fallbackSlot == nil else {
             onSettled?()
@@ -530,54 +515,37 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
-        isSyncingSplitViewport = true
+        splitSyncs += 1
+        let end = ContinuousClock.now + Repaint.limit
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isSyncingSplitViewport = false
+                self.splitSyncs -= 1
                 onSettled?()
             }
             // Wait 1 runloop frame so NSSplitView divider positions finish settling.
             try? await Task.sleep(for: .milliseconds(16))
-            if self.ioBridge.snapshot().connection == nil || self.isLoading {
-                for _ in 0 ..< 18 {
-                    if self.didTerminate { return }
-                    if !self.isLoading && self.ioBridge.snapshot().connection != nil {
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(25))
-                }
+            while !self.didTerminate, self.isLoading || self.ioBridge.snapshot().connection == nil, .now < end {
+                try? await Task.sleep(for: .milliseconds(10))
             }
             guard !self.didTerminate else { return }
-            let beforeSeq = self.ioBridge.outputSnapshot().seq
             self.terminalView.fitToSize()
             self.resizeDebounceTask?.cancel()
             self.resizeDebounceTask = nil
-            let snap = self.ioBridge.snapshot()
-            if self.managesWindowSize {
-                if let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 {
+            // Ghostty's parser gets the size of the view a little later, so it can still change here. In a split of tmux itself,
+            // TabSurfacePool.syncSplitSizes sends the sizes, and tmux is only asked what the pane has.
+            var sent = (columns: 0, rows: 0)
+            var start: ContinuousClock.Instant?
+            while !self.didTerminate {
+                let snap = self.ioBridge.snapshot()
+                if self.managesWindowSize, sent != (snap.columns, snap.rows), let conn = snap.connection, !snap.paneID.isEmpty, snap.columns > 1, snap.rows > 1 {
+                    sent = (snap.columns, snap.rows)
+                    start = nil
                     await conn.setPaneViewportSizeAndWait(paneID: snap.paneID, columns: snap.columns, rows: snap.rows)
                 }
-            } else {
-                // Native tmux split: TabSurfacePool.syncSplitSizes sends setSplitWindowLayoutSize.
-                try? await Task.sleep(for: .milliseconds(60))
-            }
-            let waitStart = ContinuousClock.now
-            let maxWaitMs = isEntering ? 1050 : 950
-            let noOutputTimeoutMs = 450
-            while !self.didTerminate {
-                let now = ContinuousClock.now
-                if waitStart.duration(to: now) >= .milliseconds(maxWaitMs) {
-                    break
-                }
-                let out = self.ioBridge.outputSnapshot()
-                if out.seq > beforeSeq || (isEntering && out.seq > 0) {
-                    if let last = out.lastOutputAt, last.duration(to: now) >= .milliseconds(150) {
-                        break
-                    }
-                } else if waitStart.duration(to: now) >= .milliseconds(noOutputTimeoutMs) {
-                    break
-                }
+                start = await self.hasSizeInTmux() ? start ?? .now : nil
+                if let start, start.duration(to: .now) >= Repaint.moment { break }
+                guard .now < end else { break }
                 try? await Task.sleep(for: .milliseconds(20))
             }
             if !self.didTerminate {
@@ -587,6 +555,15 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 try? await Task.sleep(for: .milliseconds(32))
             }
         }
+    }
+
+    private func hasSizeInTmux() async -> Bool {
+        let snap = ioBridge.snapshot()
+        guard let conn = snap.connection, DiscoveryScripts.isValidPaneID(snap.paneID),
+              let size = try? await conn.sendCommand("display-message -p -t \(snap.paneID) \"#{pane_width}x#{pane_height}\"", timeout: 0.6)
+        else { return false }
+        let now = ioBridge.snapshot()
+        return size.trimmingCharacters(in: .whitespacesAndNewlines) == "\(now.columns)x\(now.rows)"
     }
 
     public func focus(in window: NSWindow?) {
@@ -689,7 +666,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                     if !snap.paneID.isEmpty {
                         self.onViewportSizeChange?(snap.paneID, cols, rows)
                     }
-                    guard self.managesWindowSize, !self.isSyncingSplitViewport, let conn = snap.connection, !snap.paneID.isEmpty else { return }
+                    guard self.managesWindowSize, self.splitSyncs == 0, let conn = snap.connection, !snap.paneID.isEmpty else { return }
                     self.resizeDebounceTask?.cancel()
                     self.resizeDebounceTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(for: .milliseconds(120))
@@ -768,7 +745,6 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 initialViewport: initialViewport,
                 onOutput: { [weak output, bridge] data in
                     guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
-                    bridge.recordOutput()
                     output?.receive(data)
                 },
                 onPauseChange: { [weak self, bridge] paused in
