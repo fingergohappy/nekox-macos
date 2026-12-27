@@ -163,4 +163,17 @@ final class VoiceCaptureTests: XCTestCase {
         XCTAssertGreaterThan(levels[0], 0.8)
         XCTAssertEqual(VoiceCapture.levels(Data(count: 1600), sampleRate: 16_000), [0])
     }
+
+    /// With no devices at all, so that nothing is opened in a test.
+    @MainActor
+    func testNothingIsLeftAfterTheEnd() {
+        let audio = VoiceAudioIO(devices: { VoiceDevices() })
+        XCTAssertTrue(audio.isAtRest)
+        audio.start(isMuted: false, uplink: { _ in }, onEvent: { _ in })
+        audio.setHeld(true)
+        audio.setHeld(false)
+        XCTAssertFalse(audio.isAtRest)
+        audio.stop()
+        XCTAssertTrue(audio.isAtRest)
+    }
 }

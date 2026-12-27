@@ -1767,6 +1767,11 @@ public struct SettingsView: View {
 
     // MARK: - Voice Sections
 
+    private func lookAtVoice() {
+        model.microphone.watch()
+        model.voice?.look()
+    }
+
     @ViewBuilder
     private var voiceSections: some View {
         let isConfigured = model.voice?.isConfigured ?? false
@@ -1795,8 +1800,15 @@ public struct SettingsView: View {
                 }
             }
         }
-        .onAppear { model.microphone.watch() }
+        .onAppear(perform: lookAtVoice)
         .onDisappear { model.microphone.stop() }
+        // The closed window keeps its views.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            if $0.object as? NSWindow === model.settingsWindow { model.microphone.stop() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+            if $0.object as? NSWindow === model.settingsWindow { lookAtVoice() }
+        }
 
         Section {
             LabeledContent("Gemini") {

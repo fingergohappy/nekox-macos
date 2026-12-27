@@ -824,6 +824,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         self.voice = voice
         activeFocusRouter?.isVoiceAvailable = { [weak voice] in voice?.isAvailable ?? false }
+        appState.onAxonConnected = { [weak voice] in voice?.axonConnected() }
         voice.start()
     }
 

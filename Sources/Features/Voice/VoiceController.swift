@@ -221,6 +221,12 @@ final class VoiceController {
         for call in calls where VoiceTools.changesSomething(call.call.name) { call.stop() }
     }
 
+    /// Nothing is open, and nothing waits for its time.
+    var isAtRest: Bool {
+        transport == nil && connection == .none && calls.isEmpty
+            && [connectTask, uplinkTask, idleTask, goAwayTask, callsTask].allSatisfy { $0 == nil }
+    }
+
     // MARK: - Idle
 
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -464,6 +470,7 @@ final class VoiceController {
     private func close() {
         generation += 1
         for task in [connectTask, uplinkTask, idleTask, goAwayTask] { task?.cancel() }
+        (connectTask, uplinkTask, idleTask, goAwayTask) = (nil, nil, nil, nil)
         audio.stop()
         for call in calls { call.stop() }
         if let transport { Task { await transport.disconnect() } }

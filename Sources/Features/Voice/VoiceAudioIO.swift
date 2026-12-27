@@ -162,6 +162,9 @@ final class VoiceAudioIO: VoiceAudio {
     private var ownMute: Bool?
     /// Counts sessions, so that what comes late from an earlier one is recognized.
     private var run = 0
+    private let currentDevices: () -> VoiceDevices
+
+    init(devices: @escaping () -> VoiceDevices = { .current() }) { currentDevices = devices }
 
     func start(isMuted: Bool, uplink: @escaping @Sendable (VoiceUplink) -> Void, onEvent: @escaping @MainActor (VoiceAudioEvent) -> Void) {
         stop()
@@ -176,13 +179,14 @@ final class VoiceAudioIO: VoiceAudio {
             guard self?.run == run else { return }
             self?.scheduleRebuild()
         })
-        devices = .current()
+        devices = currentDevices()
         rebuild()
     }
 
     func stop() {
         run += 1
         for task in [rebuildTask, checkTask, tailTask, releaseTask] { task?.cancel() }
+        (rebuildTask, checkTask, tailTask, releaseTask) = (nil, nil, nil, nil)
         watch = nil
         tearDown()
         capture = nil
@@ -191,6 +195,12 @@ final class VoiceAudioIO: VoiceAudio {
         isPlaying = false
         givenUp = GivenUp()
         rebuilds = []
+    }
+
+    /// Nothing is open, listened to or waited for.
+    var isAtRest: Bool {
+        engine == nil && player == nil && engineObserver == nil && watch == nil && capture == nil
+            && [rebuildTask, checkTask, tailTask, releaseTask].allSatisfy { $0 == nil }
     }
 
     func setHeld(_ held: Bool) {
@@ -284,7 +294,7 @@ final class VoiceAudioIO: VoiceAudio {
         // One change of device comes as several notifications.
         rebuildTask = Task { [weak self] in
             guard (try? await Task.sleep(for: .milliseconds(300))) != nil, let self, onEvent != nil else { return }
-            if VoiceDevices.current() == devices {
+            if currentDevices() == devices {
                 if engine?.isRunning == true { return }
                 let time = ProcessInfo.processInfo.systemUptime
                 rebuilds = rebuilds.filter { time - $0 < 10 } + [time]
@@ -308,7 +318,7 @@ final class VoiceAudioIO: VoiceAudio {
         while true {
             tearDown()
             // Every time anew: a microphone that is gone must not be asked for.
-            let now = VoiceDevices.current()
+            let now = currentDevices()
             if now != devices {
                 devices = now
                 givenUp = GivenUp()

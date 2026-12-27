@@ -23,7 +23,9 @@ final class VoiceCoordinator {
     /// Only while something can be called off. Any other time Esc belongs to the app in front.
     @ObservationIgnored private var escapeKey: GlobalHotKey?
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
-    @ObservationIgnored private var fetchedAt: TimeInterval = 0
+    @ObservationIgnored private var askedAt: TimeInterval = 0
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private let sleep: @Sendable (Double) async throws -> Void
     @ObservationIgnored private var endpoint: AxonEndpoint?
     @ObservationIgnored private var activation: (any NSObjectProtocol)?
     @ObservationIgnored private let registersKeys: Bool
@@ -34,11 +36,13 @@ final class VoiceCoordinator {
         makeController: (@escaping @MainActor () -> AxonVoiceConfig?) -> VoiceController,
         makePanel: @escaping @MainActor (VoiceController, _ onRetry: @escaping () -> Void) -> VoicePanel?,
         registersKeys: Bool = true,
+        sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0), tolerance: .seconds($0 / 10)) },
         onTaken: @escaping (KeyShortcut) -> Void = { _ in }
     ) {
         self.settings = settings
         self.fetch = fetch
         self.registersKeys = registersKeys
+        self.sleep = sleep
         self.onTaken = onTaken
         final class Box { weak var coordinator: VoiceCoordinator? }
         let box = Box()
@@ -74,15 +78,14 @@ final class VoiceCoordinator {
 
     func start() {
         activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            // The key may have been entered meanwhile.
-            MainActor.assumeIsolated { self?.refresh(ifOlderThan: 60) }
+            MainActor.assumeIsolated { self?.appBecameActive() }
         }
         settingsChanged()
         follow()
     }
 
     func shutdown() {
-        fetchTask?.cancel()
+        stopAsking()
         if let activation { NotificationCenter.default.removeObserver(activation) }
         controller.end()
         key.cancel()
@@ -93,16 +96,20 @@ final class VoiceCoordinator {
 
     func settingsChanged() {
         let settings = settings()
+        let wasEnabled = isEnabled
         isEnabled = settings.voice
         let endpoint = AxonEndpoint.fromConfig(settings)
-        if endpoint != self.endpoint || fetchTask == nil {
-            if endpoint != self.endpoint {
-                // It is about the agents of the other one.
-                controller.end()
-                service = nil
-            }
+        let isOther = endpoint != self.endpoint
+        if isOther {
+            // The conversation is about the agents of the other one.
+            controller.end()
+            service = nil
             self.endpoint = endpoint
-            refresh()
+        }
+        if isOther || wasEnabled != isEnabled {
+            stopAsking()
+            // Switched off, it leaves Axon alone.
+            if isEnabled { ask(again: true) }
         }
         availabilityChanged()
     }
@@ -117,29 +124,66 @@ final class VoiceCoordinator {
 
     // MARK: - Key of the service
 
-    func refresh(ifOlderThan age: TimeInterval = 0) {
-        guard ProcessInfo.processInfo.systemUptime - fetchedAt >= age else { return }
+    /// For the settings, which show whether there is a key also while voice is off.
+    func look() {
+        guard service == nil || Self.now - askedAt >= 60 else { return }
+        ask(again: isEnabled)
+    }
+
+    func axonConnected() {
+        guard isEnabled else { return }
+        failures = 0
+        ask(again: true)
+    }
+
+    /// The key may have been entered meanwhile.
+    func appBecameActive() {
+        guard isEnabled, Self.now - askedAt >= 60 else { return }
+        ask(again: true)
+    }
+
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// Rarer and rarer, up to five minutes. When Axon is back it says so.
+    static func pause(afterFailures count: Int) -> Double { min(300, 30 * pow(2, Double(count - 1))) }
+
+    private func ask(again: Bool) {
         fetchTask?.cancel()
-        fetchTask = Task { [weak self] in
+        askedAt = Self.now
+        fetchTask = Task { [weak self, sleep] in
             while !Task.isCancelled {
-                guard let self else { return }
-                do {
-                    let answer = try await fetch()
-                    guard !Task.isCancelled else { return }
-                    set(answer)
-                    return
-                } catch AxonTransportError.httpStatus(404, _) {
-                    // An older Axon.
-                    if !Task.isCancelled { set(AxonVoiceConfig(geminiApiKey: "")) }
-                    return
-                } catch {}
-                guard (try? await Task.sleep(for: .seconds(30))) != nil else { return }
+                guard let pause = await self?.askOnce(), again else { return }
+                guard (try? await sleep(pause)) != nil else { return }
             }
         }
     }
 
+    /// How long to wait before the next time, or nil if there was an answer.
+    private func askOnce() async -> Double? {
+        askedAt = Self.now
+        do {
+            let answer = try await fetch()
+            if !Task.isCancelled { set(answer) }
+            return nil
+        } catch AxonTransportError.httpStatus(404, _) {
+            // An older Axon.
+            if !Task.isCancelled { set(AxonVoiceConfig(geminiApiKey: "")) }
+            return nil
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            failures += 1
+            return Self.pause(afterFailures: failures)
+        }
+    }
+
+    private func stopAsking() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        failures = 0
+    }
+
     private func set(_ answer: AxonVoiceConfig) {
-        fetchedAt = ProcessInfo.processInfo.systemUptime
+        failures = 0
         if service != answer { service = answer }
         availabilityChanged()
     }

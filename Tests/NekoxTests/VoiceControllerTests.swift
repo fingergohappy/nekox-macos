@@ -311,6 +311,29 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(workspace.log, [])
     }
 
+    func testNothingGoesOnAfterTheEnd() async {
+        let controller = makeController(preview: 30)
+        XCTAssertTrue(controller.isAtRest)
+        await started(controller)
+        // With the call under way it stays on this connection, and waits for the announced end.
+        transports[0].emit(.resumptionHandle("h1"), send(), .reconnectRequested("30s"))
+        await waitUntil { controller.tools.action != nil }
+        XCTAssertFalse(controller.isAtRest)
+        controller.end()
+        await waitUntil { controller.isAtRest && transports[0].isDisconnected }
+        XCTAssertFalse(audio.isOpen)
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(transports.count, 1)
+
+        // The same after an error, while the bar still shows it.
+        controller.start()
+        await connected(2)
+        transports[1].emit(.ready, .serverError("quota"))
+        await waitUntil { controller.phase == .failed("quota") }
+        await waitUntil { controller.isAtRest && transports[1].isDisconnected }
+        XCTAssertFalse(audio.isOpen)
+    }
+
     func testEndingStopsAnActionThatWaits() async {
         let controller = makeController(preview: 30)
         await started(controller)

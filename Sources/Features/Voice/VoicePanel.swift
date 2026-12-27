@@ -45,11 +45,13 @@ final class VoicePanel: NSObject, NSWindowDelegate {
     private let model = Model()
     private let controller: VoiceController
     private let defaults: UserDefaults
+    private var makeContent: () -> NSView = { NSView() }
     private var size = CGSize.zero
     private var isPlacing = false
     /// The middle of the lower edge. It stays where it is while the bar grows.
     private var anchor = NSPoint.zero
     private(set) var isShown = false
+    var content: NSView? { window.contentView }
     /// The screen without menu bar and Dock.
     var screens: () -> (all: [NSRect], current: NSRect)? = {
         let current = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -71,10 +73,12 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         window.animationBehavior = .none
         window.title = L10n.s("语音", "Voice")
         window.delegate = self
-        window.contentView = VoiceHostingView(rootView: AnyView(Content(
-            controller: controller, theme: theme, model: model, onRetry: onRetry, onEnd: onEnd,
-            onSize: { [weak self] in self?.resize($0) }
-        )))
+        makeContent = { [weak self, model] in
+            VoiceHostingView(rootView: AnyView(Content(
+                controller: controller, theme: theme, model: model, onRetry: onRetry, onEnd: onEnd,
+                onSize: { self?.resize($0) }
+            )))
+        }
     }
 
     func show() {
@@ -82,14 +86,19 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         isShown = true
         let saved = (defaults.array(forKey: Self.positionKey) as? [Double]).flatMap { $0.count == 2 ? NSPoint(x: $0[0], y: $0[1]) : nil }
         anchor = Self.anchor(saved: saved, screens: screens.all, current: screens.current)
-        place()
+        let content = makeContent()
+        window.contentView = content
+        size = .zero
+        resize(content.fittingSize)
         window.orderFrontRegardless()
     }
 
+    /// The views go as well, so there is nothing left that could be drawn.
     func hide() {
         guard isShown else { return }
         isShown = false
         leaveScreen()
+        window.contentView = nil
         model.draft = ""
         model.focusRequest = 0
     }
