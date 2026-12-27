@@ -308,6 +308,7 @@ final class DesktopPartsTests: XCTestCase {
         part(.staticText, "Order 17", in: card)
         part(.button, "Edit", in: card)
         part(.textField, "Note", in: card)
+        part(.textField, "Note", in: card)
         part(.staticText, "Trash", in: part(.button, "Bin", in: card))
         for index in 0 ..< 70 { part(.staticText, "Line \(index)", in: card) }
         let countries = part(.menu, "Countries", in: part(.popUpButton, "Country", in: nil))
@@ -337,6 +338,15 @@ final class DesktopPartsTests: XCTestCase {
             let result = try await verdict(role, title, action)
             XCTAssertEqual(result, .allow, "\(role) \(title)")
         }
+        // Two controls with the same name are not the same, and one is the same each time.
+        let note = try XCTUnwrap(nodes.first { $0.role == "AXTextField" && $0.title == "Note" })
+        let twin = try XCTUnwrap(nodes.last { $0.role == "AXTextField" && $0.title == "Note" })
+        XCTAssertNotEqual(note.id, twin.id)
+        let one = try await elements.facts(of: .init(snapshot: tree.snapshot, id: note.id))
+        let again = try await elements.facts(of: .init(snapshot: tree.snapshot, id: note.id))
+        let other = try await elements.facts(of: .init(snapshot: tree.snapshot, id: twin.id))
+        XCTAssertTrue(one.isSameText(as: again))
+        XCTAssertFalse(one.isSameText(as: other))
         // What Return would take in the open menu.
         let popUp = try XCTUnwrap(nodes.first { $0.role == "AXPopUpButton" })
         for (item, chosen) in [("Land 3", ["Land 3"]), ("Delete All", ["Delete All"])] {

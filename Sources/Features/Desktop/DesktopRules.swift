@@ -7,6 +7,14 @@ struct DesktopApp: Equatable, Sendable {
     var name: String
 }
 
+/// Which control it is, where two can have the same name.
+struct DesktopIdentity: Equatable, @unchecked Sendable {
+    /// Never changes. An `AXUIElement` is equal to another one of the same control.
+    let reference: CFTypeRef
+
+    static func == (one: Self, other: Self) -> Bool { CFEqual(one.reference, other.reference) }
+}
+
 /// What the rules need to know about a control on the screen.
 struct DesktopElementFacts: Equatable, Sendable {
     /// Its own process, and the one of the window when another process draws a part of it.
@@ -22,6 +30,8 @@ struct DesktopElementFacts: Equatable, Sendable {
     var labels: [String] = []
     var isSecure = false
     var isTextInput = false
+    /// Of a text input, or of all of the text that it is a paragraph of.
+    var text: DesktopIdentity?
     /// The file that the window shows.
     var document: URL?
 
@@ -38,6 +48,9 @@ struct DesktopElementFacts: Equatable, Sendable {
     var isOpening: Bool { button == "AXPopUpButton" || button == "AXMenuBarItem" }
     /// Return makes a new line in it.
     var hasLines: Bool { isTextInput && role != "AXTextField" && role != "AXComboBox" }
+
+    /// Two paragraphs of one text are the same.
+    func isSameText(as other: Self?) -> Bool { isTextInput && other?.isTextInput == true && text == other?.text }
 }
 
 /// The title of a window. Many have a spinner in them, which makes no difference.

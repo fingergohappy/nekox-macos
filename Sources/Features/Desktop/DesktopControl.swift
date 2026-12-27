@@ -500,7 +500,9 @@ final class DesktopControl {
             // An input method would take plain letters. It leaves shortcuts alone.
             if key.command || key.control { try await parts.input.press(key, pass: pass) } else {
                 try await withLatinKeyboard(pass) {
-                    try check(try await keyboardTarget(), for: action, since: target)
+                    guard isStill(try await keyboardTarget(), for: action, since: target, in: target.element) else {
+                        throw DesktopError(.stale, "The keyboard focus moved, so the key was not pressed.")
+                    }
                     try await parts.input.press(key, pass: pass)
                 }
             }
@@ -524,29 +526,38 @@ final class DesktopControl {
     private func type(_ text: String, into target: DesktopTarget, _ pass: DesktopPass) async throws {
         try await withLatinKeyboard(pass) {
             var last: (key: DesktopKey, target: DesktopTarget)?
+            var place = target.element
+            var typed = 0
             for piece in DesktopTyping.pieces(of: text) {
                 let current = if let last { try await steadyKeyboardTarget(after: last.key, at: last.target) } else { try await keyboardTarget() }
+                // Only a Tab of the text itself leads to another field.
+                if last?.key == .tab, place?.isTextInput == true, let next = current?.element, next.isTextInput { place = next }
+                let step: DesktopAction = switch piece {
+                case let .text(part): .type(part)
+                case let .key(key): .key(key)
+                }
+                guard let current, isStill(current, for: step, since: target, in: place) else {
+                    throw DesktopError(.stale, "The keyboard focus moved, so only the first \(typed) of \(text.count) characters were typed.")
+                }
                 switch piece {
                 case let .text(part):
-                    try check(current, for: .type(part), since: target)
                     try await parts.input.type(part, pass: pass)
-                    last = nil
+                    (last, typed) = (nil, typed + part.count)
                 case let .key(key):
-                    try check(current, for: .key(key), since: target)
                     try await parts.input.press(key, pass: pass)
-                    last = (key, current)
+                    (last, typed) = ((key, current), typed + 1)
                 }
             }
         }
     }
 
-    /// Tab and Return can move the focus, and the app takes a while for that.
-    private func steadyKeyboardTarget(after key: DesktopKey, at before: DesktopTarget) async throws -> DesktopTarget {
-        if key.isReturn, before.element?.hasLines == true {
+    /// Tab and Return can move the focus, and the app takes a while for that. Nil when it does not come to rest.
+    private func steadyKeyboardTarget(after key: DesktopKey, at before: DesktopTarget) async throws -> DesktopTarget? {
+        if key.isReturn, let element = before.element, element.hasLines {
             try await Task.sleep(for: parts.glance)
             let current = try await keyboardTarget()
             // Should the focus leave later, the check before the next piece finds that.
-            if current.isSamePlace(as: before) { return current }
+            if current.windowID == before.windowID, element.isSameText(as: current.element) { return current }
         }
         var last: DesktopTarget?
         for _ in 0 ..< 10 {
@@ -555,18 +566,18 @@ final class DesktopControl {
             if let last, current.isSamePlace(as: last) { return current }
             last = current
         }
-        throw Self.moved
+        return nil
     }
 
-    private static let moved = DesktopError(.stale, "The keyboard focus moved, so not all of it was typed.")
-
-    /// The consent was for one place. In others of the same window only what needs none may go on.
-    private func check(_ current: DesktopTarget, for step: DesktopAction, since target: DesktopTarget) throws {
-        guard current.apps == target.apps, current.windowID == target.windowID else { throw Self.moved }
-        switch DesktopRules.verdict(for: step, at: current, isGranted: true) {
-        case .allow: return
-        case .ask where current.isSamePlace(as: target): return
-        case .ask, .refuse: throw Self.moved
+    /// The consent was for one place. What began in a text field stays there. In others of the same window only what needs no
+    /// consent of its own may go on.
+    private func isStill(_ current: DesktopTarget, for step: DesktopAction, since target: DesktopTarget, in place: DesktopElementFacts?) -> Bool {
+        guard current.apps == target.apps, current.windowID == target.windowID else { return false }
+        if let place, place.isTextInput, !place.isSameText(as: current.element) { return false }
+        return switch DesktopRules.verdict(for: step, at: current, isGranted: true) {
+        case .allow: true
+        case .ask: current.isSamePlace(as: target)
+        case .refuse: false
         }
     }
 

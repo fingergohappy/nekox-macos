@@ -291,8 +291,12 @@ actor DesktopAccessibility: DesktopElements {
         facts.labels = names(of: raw, patience)
         guard !DesktopElementFacts.buttons.contains(raw.role) else { return facts }
         // In a page, a text for editing can have any role.
-        facts.isTextInput = DesktopElementFacts.textFields.contains(raw.role) || patience.element(element, "AXHighestEditableAncestor") != nil
-        guard !facts.isTextInput else { return facts }
+        let text = patience.element(element, "AXHighestEditableAncestor") ?? (DesktopElementFacts.textFields.contains(raw.role) ? element : nil)
+        if let text {
+            facts.isTextInput = true
+            facts.text = DesktopIdentity(reference: text)
+            return facts
+        }
 
         // A click on the text in a button presses the button. Only the nearest one counts, and not what else can be clicked around it.
         var parent = patience.element(element, kAXParentAttribute)

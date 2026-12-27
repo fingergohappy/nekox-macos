@@ -756,6 +756,88 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertEqual(selected, ["abc", "pinyin"], "shortcuts do not go through it")
     }
 
+    private func field(_ name: String, _ role: String = "AXTextField", in window: CGWindowID = 70, isSecure: Bool = false) -> DesktopFocus {
+        DesktopFocus(element: .init(
+            pids: [7], windowID: window, role: role, labels: ["Text"], isSecure: isSecure, isTextInput: true, text: .init(reference: name as CFString)
+        ))
+    }
+
+    /// What is typed and what comes of it, when the focus goes there with the first Return or Tab.
+    private func type(_ text: String, from start: DesktopFocus, to next: DesktopFocus) async throws -> (error: DesktopError?, log: [String]) {
+        let input = Input(), elements = Elements()
+        let control = makeControl { ($0.input, $0.elements) = (input, elements) }
+        await elements.use([start])
+        try await allow(control)
+        await input.whenPressing { Task { await elements.use([next]) } }
+        var error: DesktopError?
+        do { _ = try await control.perform(.type(text), for: agent) } catch let failure { error = failure }
+        return (error, Array(await input.log.dropFirst()))
+    }
+
+    func testTypingStopsWhenTheFocusLeavesTheTextInTheSameWindow() async throws {
+        let area = field("body", "AXTextArea")
+        let places: [(String, DesktopFocus)] = [
+            ("the page", DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXWebArea"))),
+            ("a button", DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXButton", labels: ["Submit"]))),
+            ("another field with the same name", field("search")),
+            ("another text with the same name", field("other", "AXTextArea")),
+            ("nothing", DesktopFocus()),
+        ]
+        for (what, place) in places {
+            let (error, log) = try await type("one\ntwo\nthree", from: area, to: place)
+            XCTAssertEqual(error?.code, .stale, what)
+            XCTAssertEqual(log, ["one", "<return>"], what)
+            XCTAssertTrue(error?.message.contains("4 of 13 characters") == true, "\(what): \(error?.message ?? "")")
+        }
+    }
+
+    func testOnlyATabOfTheTextLeadsToTheNextField() async throws {
+        let first = field("first"), second = field("second")
+        let toField = try await type("Ada\tLovelace\t", from: first, to: second)
+        XCTAssertNil(toField.error)
+        XCTAssertEqual(toField.log, ["Ada", "<tab>", "Lovelace", "<tab>"])
+        let toRichText = try await type("Ada\tHello", from: first, to: field("body", "AXGroup"))
+        XCTAssertNil(toRichText.error)
+        for (what, place) in [
+            ("a password", field("second", isSecure: true)), ("another window", field("second", in: 71)),
+            ("a button", DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXButton", labels: ["OK"]))),
+        ] {
+            let (error, log) = try await type("Ada\tLovelace", from: first, to: place)
+            XCTAssertEqual(error?.code, .stale, what)
+            XCTAssertEqual(log, ["Ada", "<tab>"], what)
+        }
+        // The tab has done its work: from the second field nothing but another one leads on.
+        let elements = Elements(), input = Input()
+        let control = makeControl { ($0.input, $0.elements) = (input, elements) }
+        await elements.use([first])
+        try await allow(control)
+        await elements.use([first, first, first, second, second, second, first])
+        let result = await code(start(control, .type("a\t" + String(repeating: "b", count: 60))))
+        XCTAssertEqual(result, .stale)
+    }
+
+    func testTypingGoesOnInTheSameTextAndWhereThereWasNone() async throws {
+        // Every paragraph is an element of its own, in one text for editing.
+        var paragraph = field("body", "AXGroup")
+        paragraph.element?.labels = ["The second paragraph"]
+        let rich = try await type("one\ntwo", from: field("body", "AXTextArea"), to: paragraph)
+        XCTAssertNil(rich.error)
+        XCTAssertEqual(rich.log, ["one", "<return>", "two"])
+        // A canvas has no text field at all.
+        let canvas = DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXGroup"))
+        let drawn = try await type("one\ntwo", from: canvas, to: DesktopFocus(element: .init(pids: [7], windowID: 70, role: "AXWebArea")))
+        XCTAssertNil(drawn.error)
+    }
+
+    func testAKeyForATextFieldIsNotPressedElsewhere() async throws {
+        let control = makeControl()
+        await elements.use([field("first")])
+        try await allow(control)
+        await elements.use([field("first"), field("second")])
+        let result = await code(start(control, .key(DesktopKey(parsing: "a")!)))
+        XCTAssertEqual(result, .stale)
+    }
+
     // MARK: - The note on the screen
 
     func testTheNoteStaysLongerForAnAgentThatIsAllowed() async throws {
