@@ -41,6 +41,7 @@ final class AxonDesktopAdapterTests: XCTestCase {
         init(isNew: Bool = true) { self.isNew = isNew }
         var connections: [Connection] { lock.withLock { all } }
         func update() { lock.withLock { isNew = true } }
+        func forget() { lock.withLock { all = [] } }
         func isSupported() async throws -> Bool { lock.withLock { isNew } }
         func connect() async throws -> any AxonDesktopConnection {
             let connection = Connection()
@@ -215,6 +216,28 @@ final class AxonDesktopAdapterTests: XCTestCase {
         XCTAssertNil(biggest?["error"])
         XCTAssertEqual((biggest?["value"] as? [String: Any])?["mimeType"] as? String, "image/png")
         XCTAssertNotNil(try result(10 * 1024 * 1024)?["error"])
+    }
+
+    func testACallThatGoesOnDoesNotKeepTheConnection() async throws {
+        let release = AsyncStream<Void>.makeStream()
+        let adapter = AxonDesktopAdapter(delays: delays) { _, _, _ throws(DesktopError) in
+            // Like an app that does not answer: it does not listen to a stop.
+            await Task.detached { for await _ in release.stream {} }.value
+            return .done
+        }
+        let link = Link()
+        weak var gone: Connection?
+        try await {
+            let connection = try await connected(adapter, link)
+            gone = connection
+            connection.receive(invoke("a", "windows"))
+        }()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNotNil(gone)
+        adapter.stop()
+        link.forget()
+        await wait("to be let go") { gone == nil }
+        release.continuation.finish()
     }
 
     /// The number of a file that is closed can go to another one, which a thread that still reads would then read from.

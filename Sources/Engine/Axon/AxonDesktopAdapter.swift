@@ -8,7 +8,7 @@ protocol AxonDesktopLink: Sendable {
     func connect() async throws -> any AxonDesktopConnection
 }
 
-protocol AxonDesktopConnection: Sendable {
+protocol AxonDesktopConnection: AnyObject, Sendable {
     /// Ends when the connection does.
     var messages: AsyncThrowingStream<Data, any Error> { get }
     func send(_ message: Data) async throws
@@ -136,7 +136,7 @@ final class AxonDesktopAdapter {
         if let id = incoming.cancel?.id { calls.removeValue(forKey: id)?.cancel() }
         guard let invoke = incoming.invoke, remember(invoke.id) else { return }
 
-        calls[invoke.id] = Task { [weak self, perform] in
+        calls[invoke.id] = Task { [weak self, weak connection, perform] in
             var result: Result<DesktopValue, DesktopError>
             do throws(DesktopError) {
                 guard invoke.capability == AxonDesktopMessage.capability else { throw DesktopError(.invalid, "There is no such capability.") }
@@ -150,7 +150,8 @@ final class AxonDesktopAdapter {
             let answer = await Self.encode(invoke.id, result)
             guard !Task.isCancelled else { return }
             self?.calls[invoke.id] = nil
-            do { try await connection.send(answer) } catch { connection.close() }
+            // A call that takes long does not keep a connection that is gone.
+            do { try await connection?.send(answer) } catch { connection?.close() }
         }
     }
 
