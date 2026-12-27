@@ -410,9 +410,9 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         shortcutMenuItems[.openDocument] = openDocument
 
         // Appearance menu (Choose Theme… + Auto / Crisp Light / Crisp Dark)
-        let appearanceMenu = NSMenu(title: "Appearance")
+        let appearanceMenu = NSMenu(title: L10n.s("外观", "Appearance"))
         let chooseTheme = appearanceMenu.addItem(
-            withTitle: "Choose Theme…",
+            withTitle: L10n.s("选择主题…", "Choose Theme…"),
             action: #selector(openThemePickerAction(_:)),
             keyEquivalent: ""
         )
@@ -431,27 +431,27 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Window menu
-        let windowMenu = NSMenu(title: "Window")
+        let windowMenu = NSMenu(title: L10n.s("窗口", "Window"))
         windowMenu.addItem(
-            withTitle: "Minimize",
+            withTitle: L10n.s("最小化", "Minimize"),
             action: #selector(NSWindow.performMiniaturize(_:)),
             keyEquivalent: "m"
         )
         windowMenu.addItem(
-            withTitle: "Zoom",
+            withTitle: L10n.s("缩放", "Zoom"),
             action: #selector(NSWindow.performZoom(_:)),
             keyEquivalent: ""
         )
         windowMenu.addItem(.separator())
         let prevTab = windowMenu.addItem(
-            withTitle: "Previous Tab",
+            withTitle: L10n.s("上一个标签页", "Previous Tab"),
             action: #selector(previousTabAction(_:)),
             keyEquivalent: "["
         )
         prevTab.keyEquivalentModifierMask = [.command, .shift]
         prevTab.target = self
         let nextTab = windowMenu.addItem(
-            withTitle: "Next Tab",
+            withTitle: L10n.s("下一个标签页", "Next Tab"),
             action: #selector(nextTabAction(_:)),
             keyEquivalent: "]"
         )

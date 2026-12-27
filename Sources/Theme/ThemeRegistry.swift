@@ -9,9 +9,10 @@ public enum ThemeAppearanceMode: String, CaseIterable, Sendable {
     case crispLight
     case crispDark
 
+    @MainActor
     public var menuTitle: String {
         switch self {
-        case .auto: "Auto (System)"
+        case .auto: L10n.s("跟随系统", "Match System")
         case .crispLight: "Crisp Light"
         case .crispDark: "Crisp Dark"
         }

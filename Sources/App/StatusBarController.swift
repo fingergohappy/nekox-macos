@@ -60,22 +60,13 @@ public struct StatusBarSummary: Equatable, Sendable {
         return ""
     }
 
+    @MainActor
     public var tooltip: String {
         var parts: [String] = []
-        if waitingCount > 0 { parts.append("\(waitingCount) Confirm") }
-        if unreadCount > 0 { parts.append("\(unreadCount) Unread") }
-        if workingCount > 0 { parts.append("\(workingCount) Working") }
-        let status = parts.isEmpty ? "All Clear" : parts.joined(separator: " · ")
-        return isMuted ? "Nekox · \(status) (Muted)" : "Nekox · \(status)"
-    }
-
-    @MainActor
-    public var localizedTooltip: String {
-        var parts: [String] = []
-        if waitingCount > 0 { parts.append("\(waitingCount) \(L10n.s("待确认", "Confirm"))") }
-        if unreadCount > 0 { parts.append("\(unreadCount) \(L10n.s("未读", "Unread"))") }
-        if workingCount > 0 { parts.append("\(workingCount) \(L10n.s("运行中", "Working"))") }
-        let status = parts.isEmpty ? L10n.s("全部已读", "All Clear") : parts.joined(separator: " · ")
+        if waitingCount > 0 { parts.append("\(waitingCount) \(AgentState.waiting.title)") }
+        if unreadCount > 0 { parts.append("\(unreadCount) \(AgentState.done.title)") }
+        if workingCount > 0 { parts.append("\(workingCount) \(AgentState.running.title)") }
+        let status = parts.isEmpty ? L10n.s("没有待办", "Nothing to Do") : parts.joined(separator: " · ")
         return isMuted ? "Nekox · \(status) (\(L10n.s("已静音", "Muted")))" : "Nekox · \(status)"
     }
 }
@@ -288,7 +279,7 @@ public final class StatusBarController: NSObject {
     public func update(summary: StatusBarSummary) {
         popoverModel.summary = summary
         guard let button = statusItem?.button else { return }
-        button.toolTip = summary.localizedTooltip
+        button.toolTip = summary.tooltip
 
         if summary.waitingCount > 0 {
             let attr = NSMutableAttributedString(string: " ")
@@ -399,7 +390,7 @@ private struct StatusBarPopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().opacity(0.45)
+            OverlayDivider(palette: palette)
 
             if summary.waitingItems.isEmpty && summary.unreadItems.isEmpty && summary.workingItems.isEmpty {
                 emptyState
@@ -408,29 +399,29 @@ private struct StatusBarPopoverView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if !summary.waitingItems.isEmpty {
                             sectionBlock(
-                                title: L10n.s("待确认", "Confirm"),
+                                title: AgentState.waiting.title,
                                 count: summary.waitingCount,
                                 tint: palette.stateDanger.swiftUIColor,
                                 items: summary.waitingItems,
-                                actionTitle: summary.waitingCount > 4 ? L10n.s("查看全部", "Queue") : nil,
+                                actionTitle: summary.waitingCount > 4 ? L10n.s("查看全部", "Show All") : nil,
                                 onSectionAction: onOpenAttentionQueue
                             )
                         }
 
                         if !summary.unreadItems.isEmpty {
                             sectionBlock(
-                                title: L10n.s("未读", "Unread"),
+                                title: AgentState.done.title,
                                 count: summary.unreadCount,
                                 tint: palette.stateDone.swiftUIColor,
                                 items: summary.unreadItems,
-                                actionTitle: summary.waitingItems.isEmpty && summary.unreadCount > 4 ? L10n.s("查看全部", "Queue") : nil,
+                                actionTitle: summary.waitingItems.isEmpty && summary.unreadCount > 4 ? L10n.s("查看全部", "Show All") : nil,
                                 onSectionAction: onOpenAttentionQueue
                             )
                         }
 
                         if !summary.workingItems.isEmpty {
                             sectionBlock(
-                                title: L10n.s("运行中", "Working"),
+                                title: AgentState.running.title,
                                 count: summary.workingCount,
                                 tint: palette.stateRunning.swiftUIColor,
                                 items: summary.workingItems,
@@ -444,7 +435,7 @@ private struct StatusBarPopoverView: View {
                 .frame(maxHeight: 360)
             }
 
-            Divider().opacity(0.45)
+            OverlayDivider(palette: palette)
             footer
         }
         .frame(width: 324)
@@ -454,7 +445,7 @@ private struct StatusBarPopoverView: View {
                 LinearGradient(
                     colors: palette.isDark
                         ? [palette.bgSidebar.swiftUIColor.opacity(0.72), palette.bgTerminal.swiftUIColor.opacity(0.60)]
-                        : [palette.bgSidebar.swiftUIColor.opacity(0.55), Color.white.opacity(0.40)],
+                        : [palette.bgSidebar.swiftUIColor.opacity(0.55), palette.bgTerminal.swiftUIColor.opacity(0.40)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -503,12 +494,6 @@ private struct StatusBarPopoverView: View {
                     help: L10n.s("快速跳转 (⌘F)", "Quick Jump (⌘F)"),
                     action: onOpenSearch
                 )
-                headerIconButton(
-                    systemName: "macwindow",
-                    active: false,
-                    help: L10n.s("打开 Nekox 主窗口", "Show Nekox Window"),
-                    action: onShowWindow
-                )
             }
         }
         .padding(.horizontal, 12)
@@ -552,7 +537,7 @@ private struct StatusBarPopoverView: View {
                         .fill(
                             active
                                 ? palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
-                                : Color.primary.opacity(palette.isDark ? 0.08 : 0.05)
+                                : palette.veil(dark: 0.08, light: 0.05)
                         )
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -613,25 +598,9 @@ private struct StatusBarPopoverView: View {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 26, weight: .light))
                 .foregroundStyle(palette.stateDone.swiftUIColor.opacity(0.85))
-            Text(L10n.s("全部 Agent 均已就绪", "All Agents Clear"))
+            Text(L10n.s("没有待办", "Nothing to Do"))
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
-            Text(L10n.s("当前没有未读或运行中的任务", "No unread or working tasks right now"))
-                .font(.system(size: 11))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-            Button(action: onShowWindow) {
-                Text(L10n.s("打开 Nekox", "Open Nekox"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12))
-                    )
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 2)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
@@ -655,7 +624,7 @@ private struct StatusBarPopoverView: View {
             Button(action: onQuit) {
                 Text(L10n.s("退出", "Quit"))
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textMuted.swiftUIColor)
+                    .foregroundStyle(palette.textSecondary.swiftUIColor)
             }
             .buttonStyle(.plain)
         }
@@ -681,18 +650,17 @@ private struct StatusBarPopoverRow: View {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                         .fill(
                             palette.isDark
-                                ? Color.white.opacity(0.10)
-                                : Color.white.opacity(0.88)
+                                ? palette.veil(0.10)
+                                : palette.bgTerminal.swiftUIColor.opacity(0.88)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                                 .strokeBorder(
-                                    palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.06),
+                                    palette.isDark ? palette.veil(0.12) : palette.veil(0.06),
                                     lineWidth: 0.5
                                 )
                         )
-                    ProviderIconView(kind: entry.iconKind, palette: palette)
-                        .frame(width: 14, height: 14)
+                    ProviderIconView(kind: entry.iconKind, palette: palette, compact: true)
                 }
                 .frame(width: 24, height: 24)
 
@@ -724,7 +692,7 @@ private struct StatusBarPopoverRow: View {
                             .padding(.vertical, 2)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(Color.primary.opacity(palette.isDark ? 0.10 : 0.06))
+                                    .fill(palette.veil(dark: 0.10, light: 0.06))
                             )
                     }
                 }
@@ -735,16 +703,16 @@ private struct StatusBarPopoverRow: View {
             .background(
                 shape.fill(
                     palette.isDark
-                        ? Color.white.opacity(isHovered ? 0.14 : 0.06)
-                        : Color.white.opacity(isHovered ? 0.85 : 0.48)
+                        ? palette.veil(isHovered ? 0.14 : 0.06)
+                        : palette.bgTerminal.swiftUIColor.opacity(isHovered ? 0.85 : 0.48)
                 )
             )
             .overlay(
                 shape.strokeBorder(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color.white.opacity(isHovered ? 0.28 : 0.14), Color.white.opacity(0.04)]
-                            : [Color.white.opacity(isHovered ? 0.98 : 0.82), Color.black.opacity(isHovered ? 0.08 : 0.04)],
+                            ? [palette.veil(isHovered ? 0.28 : 0.14), palette.veil(0.04)]
+                            : [palette.bgTerminal.swiftUIColor.opacity(isHovered ? 0.98 : 0.82), palette.veil(isHovered ? 0.08 : 0.04)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),

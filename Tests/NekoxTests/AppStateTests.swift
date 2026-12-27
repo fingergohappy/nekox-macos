@@ -503,10 +503,10 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(summary.workingItems.map(\.key), ["linux:%10"])
         XCTAssertEqual(summary.badgeText, "1")
         XCTAssertTrue(summary.isMuted)
-        XCTAssertTrue(summary.tooltip.contains("1 Confirm"))
-        XCTAssertTrue(summary.tooltip.contains("1 Unread"))
-        XCTAssertTrue(summary.tooltip.contains("1 Working"))
-        XCTAssertTrue(summary.tooltip.contains("Muted"))
+        XCTAssertTrue(summary.tooltip.contains("1 \(AgentState.waiting.title)"))
+        XCTAssertTrue(summary.tooltip.contains("1 \(AgentState.done.title)"))
+        XCTAssertTrue(summary.tooltip.contains("1 \(AgentState.running.title)"))
+        XCTAssertTrue(summary.tooltip.contains(L10n.s("已静音", "Muted")))
 
         // Hiding linux:%10 and local:%1 must exclude them from the menu bar counts.
         try state.hidePane(key: "local:%1", persist: false)
@@ -521,8 +521,8 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(filtered.pendingItems.map(\.key), ["linux:%11"])
         XCTAssertTrue(filtered.workingItems.isEmpty)
         XCTAssertEqual(filtered.badgeText, "1")
-        XCTAssertTrue(filtered.tooltip.contains("1 Unread"))
-        XCTAssertFalse(filtered.tooltip.contains("Confirm"))
+        XCTAssertTrue(filtered.tooltip.contains("1 \(AgentState.done.title)"))
+        XCTAssertFalse(filtered.tooltip.contains(AgentState.waiting.title))
         XCTAssertFalse(filtered.isMuted)
     }
 

@@ -177,6 +177,7 @@ final class DiscoveryParserTests: XCTestCase {
         XCTAssertEqual(fmt2.contextSuffix, "")
     }
 
+    @MainActor
     func testAgyBackgroundStopSuppressesPrematureDoneAndFallsBackAfterTenMinutes() async {
         let engine = DiscoveryEngine(controlDir: "/tmp")
         let host = HostConfig(id: "local", label: "mini", local: true)

@@ -68,6 +68,7 @@ public struct NotificationEvaluator: Sendable {
         }
     }
 
+    @MainActor
     public mutating func evaluate(
         items: [AgentItem],
         isMuted: Bool,
@@ -124,7 +125,7 @@ public struct NotificationEvaluator: Sendable {
                 events.append(NotificationEvent(
                     itemKey: item.key,
                     title: "\(item.provider.rawValue) @ \(hostLabel) / \(item.pane.session)",
-                    body: summary.isEmpty ? "\(item.displayName) 等待你的确认 (\(item.pane.paneID))" : summary,
+                    body: summary.isEmpty ? L10n.s("\(item.displayName) 等待你的确认", "\(item.displayName) is waiting for you") + " (\(item.pane.paneID))" : summary,
                     reason: .waiting,
                     paneID: item.pane.paneID
                 ))
@@ -134,7 +135,7 @@ public struct NotificationEvaluator: Sendable {
                 events.append(NotificationEvent(
                     itemKey: item.key,
                     title: "\(item.provider.rawValue) @ \(hostLabel) / \(item.pane.session)",
-                    body: summary.isEmpty ? "\(item.displayName) 已完成 (\(item.pane.paneID))" : summary,
+                    body: summary.isEmpty ? L10n.s("\(item.displayName) 已完成", "\(item.displayName) is done") + " (\(item.pane.paneID))" : summary,
                     reason: .unreadDone,
                     paneID: item.pane.paneID,
                     markdown: summary.isEmpty ? nil : item.summary
