@@ -207,13 +207,17 @@ class LinkTerminalView: TerminalView {
 
     // MARK: Losing the keyboard or the window
 
+    private var isFocused: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) == true }
+
     override func resignFirstResponder() -> Bool {
+        if window?.isKeyWindow == true { NekoxClipboardConfirmation.didLeave(self) }
         endPress()
         return super.resignFirstResponder()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let window, newWindow !== window {
+            if window.isKeyWindow, isFocused { NekoxClipboardConfirmation.didLeave(self) }
             endPress()
         }
         super.viewWillMove(toWindow: newWindow)
@@ -228,7 +232,8 @@ class LinkTerminalView: TerminalView {
         NotificationCenter.default.addObserver(self, selector: #selector(leave), name: NSApplication.didResignActiveNotification, object: nil)
     }
 
-    @objc private func leave(_: Notification) {
+    @objc private func leave(_ notification: Notification) {
+        if notification.name == NSWindow.didResignKeyNotification, isFocused { NekoxClipboardConfirmation.didLeave(self) }
         endPress()
         // ⌘ goes up elsewhere.
         if hoverLink != nil || hasLentShift {

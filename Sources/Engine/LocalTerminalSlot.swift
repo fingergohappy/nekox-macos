@@ -303,8 +303,28 @@ public enum NekoxClipboardConfirmation {
 
     /// A program may set the clipboard (OSC 52) only while the user is in its pane. Agents that take the mouse copy that way.
     static func mayWriteClipboard(_ terminal: NSView) -> Bool {
-        guard let window = terminal.window, window.isKeyWindow, let focused = window.firstResponder as? NSView else { return false }
-        return focused.isDescendant(of: terminal)
+        if let window = terminal.window, window.isKeyWindow, let focused = window.firstResponder as? NSView, focused.isDescendant(of: terminal) {
+            // A card over the terminals can leave them the keyboard focus.
+            return (window.windowController as? MainWindowController)?.isShowingOverlay != true
+        }
+        guard let left, left.terminal === terminal else { return false }
+        return left.at.duration(to: .now) < graceAfterLeaving && left.changeCount == NSPasteboard.general.changeCount
+    }
+
+    /// What the user copied just before they went on to another pane or app is still under way from the other host.
+    /// It must not replace anything that was copied since.
+    private struct Left {
+        weak var terminal: NSView?
+        let at = ContinuousClock.now
+        var changeCount = NSPasteboard.general.changeCount
+    }
+
+    private static var left: Left?
+    static let graceAfterLeaving: Duration = .milliseconds(500)
+
+    /// The user was in this terminal until now.
+    static func didLeave(_ terminal: NSView) {
+        left = Left(terminal: terminal)
     }
 
     static func handle(_ request: TerminalClipboardConfirmationRequest, for terminal: NSView) {
@@ -312,7 +332,10 @@ public enum NekoxClipboardConfirmation {
         case .paste:
             break
         case .osc52Write:
-            request.respond(allow: mayWriteClipboard(terminal))
+            let isAllowed = mayWriteClipboard(terminal)
+            request.respond(allow: isAllowed)
+            // One that came late is no reason to refuse the next one from there.
+            if isAllowed, left?.terminal === terminal { left?.changeCount = NSPasteboard.general.changeCount }
             return
         // No program reads the clipboard.
         case .osc52Read:

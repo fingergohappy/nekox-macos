@@ -50,6 +50,32 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         XCTAssertEqual(copied?.hasPrefix("hello wond"), true, copied ?? "nothing")
     }
 
+    /// Copied on another host, and the user went on to paste it before it was here.
+    func testWhatWasCopiedJustBeforeLeavingStillArrives() async throws {
+        let pane = try await makePane("hello\r\n")
+        func write(_ text: String) { pane.output("\u{1B}]52;c;\(Data(text.utf8).base64EncodedString())\u{07}") }
+        pane.window.makeFirstResponder(nil)
+        write("late")
+        try await wait("late") { self.copied == "late" }
+        write("again")
+        try await wait("again") { self.copied == "again" }
+
+        pane.slot.focus(in: pane.window)
+        pane.window.isInFront = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: pane.window)
+        write("other app")
+        try await wait("other app") { self.copied == "other app" }
+
+        // Something else was copied since.
+        pane.window.isInFront = true
+        pane.window.makeFirstResponder(nil)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("newer", forType: .string)
+        write("too late")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(copied, "newer")
+    }
+
     func testColoursWideCharactersAndLinksAreCopiedAsText() async throws {
         let pane = try await makePane(
             "\u{1B}[1;32m➜\u{1B}[0m ~ \u{1B}[34m中文目录\u{1B}[0m 🎉 \u{1B}]8;;https://example.com\u{1B}\\link\u{1B}]8;;\u{1B}\\\r\nword1 word2\r\n第三行 end\r\n"
@@ -87,6 +113,17 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         try await Task.sleep(for: .milliseconds(100))
         try await drag(in: slot.terminalView)
         XCTAssertEqual(copied?.hasPrefix("hello wond"), true, copied ?? "nothing")
+
+        // A card over the terminals leaves them the focus, but the user is not in them.
+        let method = try XCTUnwrap(class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.isKeyWindow)))
+        let yes: @convention(block) (AnyObject) -> Bool = { _ in true }
+        let original = method_setImplementation(method, imp_implementationWithBlock(yes))
+        defer { method_setImplementation(method, original) }
+        XCTAssertTrue(NekoxClipboardConfirmation.mayWriteClipboard(slot.terminalView))
+        main.toggleAttentionQueue()
+        XCTAssertFalse(NekoxClipboardConfirmation.mayWriteClipboard(slot.terminalView))
+        main.dismissOverlay()
+        method_setImplementation(method, original)
 
         NSPasteboard.general.clearContents()
         let factory = ShellFactory()
@@ -129,6 +166,7 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         // In the sidebar or in another pane.
         pane.window.isInFront = true
         pane.window.makeFirstResponder(nil)
+        try await Task.sleep(for: NekoxClipboardConfirmation.graceAfterLeaving)
         text = try await write("three")
         XCTAssertNil(text)
         pane.slot.focus(in: pane.window)
