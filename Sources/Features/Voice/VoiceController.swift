@@ -32,16 +32,15 @@ final class VoiceController {
     /// A call of the model that has not been answered.
     private final class Call {
         let call: RealtimeVoiceFunctionCall
-        let generation: Int
         var isStopped = false
+        var isDone = false
+        /// Stopped by the server's word, which can take the call back in the next message.
+        var awaitsWithdrawal = false
         /// The server does not want to know any more.
         var isWithdrawn = false
         var task: Task<RealtimeVoiceToolResponse, Never>?
 
-        init(_ call: RealtimeVoiceFunctionCall, generation: Int) {
-            self.call = call
-            self.generation = generation
-        }
+        init(_ call: RealtimeVoiceFunctionCall) { self.call = call }
 
         func stop() {
             isStopped = true
@@ -49,12 +48,27 @@ final class VoiceController {
         }
     }
 
+    /// Calls that came together. They are answered together.
+    private struct Batch {
+        let calls: [Call]
+        let moment: VoiceMoment
+        let generation: Int
+    }
+
+    /// What was said, and in which input of the user.
+    private struct Said: Equatable {
+        let item: VoiceUplink
+        let input: Int
+    }
+
     struct Timing {
         /// Without a word, and without anything at work.
         var idle = 120.0
         var backoff = [0.6, 1.5, 3.0]
-        /// A withdrawal can follow an interruption.
-        var withdrawal = 0.15
+        /// How long to wait for the withdrawal that can follow an interruption.
+        var withdrawal = 2.0
+        /// The server hangs up after two minutes in which it gets nothing.
+        var silence = 100.0
         /// A connection that lasted this long was a good one.
         var stable = 10.0
     }
@@ -74,6 +88,8 @@ final class VoiceController {
     let levels = VoiceLevels()
     let tools: VoiceTools
 
+    /// Called at once when a conversation is over, however it ends.
+    @ObservationIgnored var onEnd: () -> Void = {}
     @ObservationIgnored weak var screenProvider: (any VoiceScreenProvider)?
     @ObservationIgnored private let workspace: any VoiceWorkspace
     @ObservationIgnored private let audio: any VoiceAudio
@@ -89,12 +105,19 @@ final class VoiceController {
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     @ObservationIgnored private var goAwayTask: Task<Void, Never>?
     @ObservationIgnored private var callsTask: Task<Void, Never>?
-    @ObservationIgnored private var calls: [Call] = []
+    @ObservationIgnored private var batches: [Batch] = []
+    /// Counts conversations. What an earlier one left running must not touch this one.
+    @ObservationIgnored private var conversation = 0
     /// What was said or written while there was no connection.
-    @ObservationIgnored private var waiting: [VoiceUplink] = []
+    @ObservationIgnored private var waiting: [Said] = []
     /// What was sent and is not part of the saved conversation yet. If the connection breaks it has to be sent again.
-    @ObservationIgnored private var unsaved: [VoiceUplink] = []
+    @ObservationIgnored private var unsaved: [Said] = []
     @ObservationIgnored private var isSpeaking = false
+    /// Whether the next sound belongs to the same input as the last.
+    @ObservationIgnored private var continuesInput = false
+    /// When something last went to the server or came from the model.
+    @ObservationIgnored private var lastExchange: TimeInterval = 0
+    @ObservationIgnored private var hasSaidAnything = false
     @ObservationIgnored private var wasInterrupted = false
     @ObservationIgnored private var resumptionHandle: String?
     @ObservationIgnored private var isResumable = false
@@ -159,7 +182,7 @@ final class VoiceController {
         // From the first word on, before the connection is there.
         let (uplink, continuation) = AsyncStream.makeStream(of: VoiceUplink.self)
         uplinkTask = Task { [weak self] in
-            for await item in uplink { await self?.send(item) }
+            for await item in uplink { await self?.said(item) }
         }
         audio.start(isMuted: isMuted, uplink: { continuation.yield($0) }, onEvent: { [weak self] in self?.handle($0) })
         connect()
@@ -197,7 +220,10 @@ final class VoiceController {
         startsNewHeard = true
         awaitsAnswer = true
         noteActivity()
-        Task { await send(.text(text)) }
+        tools.userBegan()
+        tools.userWasHeard()
+        let said = Said(item: .text(text), input: tools.input)
+        Task { await send(said) }
     }
 
     /// Typing counts as well.
@@ -206,6 +232,7 @@ final class VoiceController {
     /// Shows the model what the provider sees now.
     func shareScreen() async -> Bool {
         guard connection == .ready, let transport, let image = await screenProvider?.image(), connection == .ready else { return false }
+        lastExchange = Self.now
         return await (try? transport.sendImage(image)) != nil
     }
 
@@ -214,16 +241,23 @@ final class VoiceController {
         // The rest of the answer is on its way.
         dropsAnswer = isAnswering
         audio.stopPlaying()
-        stopActions()
+        stopActions(isSaid: false)
+        continuesInput = false
     }
 
-    private func stopActions() {
-        for call in calls where VoiceTools.changesSomething(call.call.name) { call.stop() }
+    /// `isSaid` if the words that stop them have begun already.
+    private func stopActions(isSaid: Bool) {
+        let actions = batches.flatMap(\.calls).filter { !$0.isStopped && !$0.isDone && VoiceTools.changesSomething($0.call.name) }
+        if !isSaid || !actions.isEmpty { tools.stopAll(isSaid: isSaid, hitAction: !actions.isEmpty) }
+        for call in actions {
+            call.awaitsWithdrawal = isSaid
+            call.stop()
+        }
     }
 
     /// Nothing is open, and nothing waits for its time.
     var isAtRest: Bool {
-        transport == nil && connection == .none && calls.isEmpty
+        transport == nil && connection == .none && batches.isEmpty
             && [connectTask, uplinkTask, idleTask, goAwayTask, callsTask].allSatisfy { $0 == nil }
     }
 
@@ -236,7 +270,7 @@ final class VoiceController {
         idleTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if isPlaying || isHeld || !calls.isEmpty { noteActivity() }
+                if isPlaying || isHeld || !batches.isEmpty { noteActivity() }
                 let rest = timing.idle - idleFor
                 if rest <= 0 { return end() }
                 let pause = min(rest, 1)
@@ -260,22 +294,32 @@ final class VoiceController {
         }
     }
 
-    private func send(_ item: VoiceUplink) async {
-        switch item {
-        case .audio: isSpeaking = true
-        case .end: isSpeaking = false
-        case .text: break
-        }
+    /// By the microphone.
+    private func said(_ item: VoiceUplink) async {
+        let isSound = if case .audio = item { true } else { false }
+        if isSound, !isSpeaking || !continuesInput { tools.userBegan() }
+        isSpeaking = isSound
+        continuesInput = isSound
+        await send(Said(item: item, input: tools.input))
+    }
+
+    private func send(_ said: Said) async {
         guard connection == .ready, waiting.isEmpty, let transport else {
-            waiting = Self.limited(waiting + [item])
+            waiting = Self.limited(waiting + [said])
             return
         }
-        unsaved = Self.limited(unsaved + [item])
-        await Self.send(item, on: transport)
+        await send(said, on: transport)
+    }
+
+    private func send(_ said: Said, on transport: any RealtimeVoiceTransport) async {
+        unsaved = Self.limited(unsaved + [said])
+        lastExchange = Self.now
+        hasSaidAnything = true
+        await Self.send(said.item, on: transport)
     }
 
     /// The last half minute.
-    private static func limited(_ items: [VoiceUplink]) -> [VoiceUplink] { items.count > 750 ? Array(items.dropFirst()) : items }
+    private static func limited(_ items: [Said]) -> [Said] { items.count > 750 ? Array(items.dropFirst()) : items }
 
     private static func send(_ item: VoiceUplink, on transport: any RealtimeVoiceTransport) async {
         // A broken connection reports itself.
@@ -290,9 +334,8 @@ final class VoiceController {
         guard let transport else { return }
         Task { [weak self, generation] in
             // What is said meanwhile goes to the end of the line.
-            while let self, self.generation == generation, connection == .ready, let item = waiting.first {
-                unsaved = Self.limited(unsaved + [item])
-                await Self.send(item, on: transport)
+            while let self, self.generation == generation, connection == .ready, let said = waiting.first {
+                await send(said, on: transport)
                 // After a break it is in the line again, from what is not saved.
                 if self.generation == generation, !waiting.isEmpty { waiting.removeFirst() }
             }
@@ -313,7 +356,8 @@ final class VoiceController {
         tools.connectionChanged()
         // The first in the line may have been on its way.
         let isRepeated = waiting.first != nil && waiting.first == unsaved.last
-        waiting = unsaved + waiting.dropFirst(isRepeated ? 1 : 0)
+        // What has led to an action is not said again, as it could lead to the same one.
+        waiting = unsaved.filter { $0.input > tools.settledInput } + waiting.dropFirst(isRepeated ? 1 : 0)
         unsaved = []
         let earlier = transport
         let transport = makeTransport()
@@ -327,7 +371,7 @@ final class VoiceController {
         dropsAnswer = false
         isAnswering = false
         // Their connection is gone. An action that has begun goes on, and its result is kept.
-        for call in calls { call.stop() }
+        for call in batches.flatMap(\.calls) { call.stop() }
 
         let session = RealtimeVoiceSessionConfig(
             apiKey: config.geminiApiKey, model: config.geminiLiveModel, voiceName: "Charon",
@@ -338,6 +382,7 @@ final class VoiceController {
         connectTask?.cancel()
         connectTask = Task { [weak self] in
             await earlier?.disconnect()
+            guard !Task.isCancelled else { return }
             if delay > 0, (try? await Task.sleep(for: .seconds(delay))) == nil { return }
             do throws(RealtimeVoiceError) {
                 try await transport.connect(
@@ -363,11 +408,13 @@ final class VoiceController {
         case .ready:
             connection = .ready
             readySince = Self.now
+            lastExchange = Self.now
             flush()
 
         case let .audioChunk(pcm):
             isAnswering = true
             awaitsAnswer = false
+            lastExchange = Self.now
             if !dropsAnswer { audio.play(pcm) }
 
         case let .outputTranscription(text), let .modelText(text):
@@ -379,6 +426,7 @@ final class VoiceController {
         case let .inputTranscription(text):
             heard = startsNewHeard ? text : heard + text
             startsNewHeard = false
+            if Self.hasWords(text) { tools.userWasHeard() }
             noteActivity()
 
         case .interrupted:
@@ -386,7 +434,7 @@ final class VoiceController {
             audio.stopPlaying()
             endTurn()
             wasInterrupted = true
-            stopActions()
+            stopActions(isSaid: true)
 
         case .turnComplete:
             endTurn()
@@ -395,13 +443,20 @@ final class VoiceController {
             wasInterrupted = false
             reconnectBeforeEnd()
 
+        case .turnPaused:
+            // The model goes on thinking, and more can come.
+            endTurn()
+            awaitsAnswer = true
+            wasInterrupted = false
+
         case let .toolCall(new):
             awaitsAnswer = false
-            calls += new.map { Call($0, generation: generation) }
+            batches.append(Batch(calls: new.map { Call($0) }, moment: tools.arrival(), generation: generation))
             runCalls()
 
         case let .toolCallCancellation(ids):
-            for call in calls where ids.contains(call.call.id) {
+            tools.withdraw(ids)
+            for call in batches.flatMap(\.calls) where ids.contains(call.call.id) {
                 call.isWithdrawn = true
                 call.stop()
             }
@@ -410,7 +465,6 @@ final class VoiceController {
             resumptionHandle = handle
             isResumable = true
             unsaved = []
-            tools.conversationSaved()
             reconnectBeforeEnd()
 
         case .resumptionInvalidated:
@@ -444,7 +498,7 @@ final class VoiceController {
 
     /// The server closes the connection soon. The best moment is when nothing is under way.
     private func reconnectBeforeEnd() {
-        guard isGoingAway, isResumable, resumptionHandle != nil, calls.isEmpty, unsaved.isEmpty, waiting.isEmpty,
+        guard isGoingAway, isResumable, resumptionHandle != nil, batches.isEmpty, unsaved.isEmpty, waiting.isEmpty,
               !isSpeaking, !isHeld, !isAnswering, !awaitsAnswer else { return }
         guard let readySince, Self.now - readySince > timing.stable else { return lost(.closed(code: 1001, reason: "")) }
         connect()
@@ -453,10 +507,13 @@ final class VoiceController {
     private func lost(_ error: RealtimeVoiceError) {
         let wasReady = connection == .ready
         if let readySince, Self.now - readySince > timing.stable { attempts = 0 }
-        // The server hangs up on silence, a moment before this end would.
-        if wasReady, case .closed(1008, _) = error, idleFor > timing.idle * 0.8 { return end() }
+        // The server hangs up when it gets nothing for a while. The user may be writing or thinking.
+        if wasReady, case .closed(1008, _) = error, Self.now - lastExchange > timing.silence {
+            if idleFor > timing.idle * 0.8 { return end() }
+            if resumptionHandle != nil || !hasSaidAnything { return connect() }
+        }
         // A refusal does not get better by asking again.
-        let isRefused = if case .closed = error { !wasReady } else { false }
+        let isRefused = if case let .closed(code, _) = error { !wasReady || code == 1007 } else { false }
         guard !isRefused, resumptionHandle != nil, attempts < timing.backoff.count else { return fail(error.message) }
         attempts += 1
         connect(after: timing.backoff[attempts - 1])
@@ -469,23 +526,33 @@ final class VoiceController {
 
     private func close() {
         generation += 1
-        for task in [connectTask, uplinkTask, idleTask, goAwayTask] { task?.cancel() }
-        (connectTask, uplinkTask, idleTask, goAwayTask) = (nil, nil, nil, nil)
+        conversation += 1
+        for call in batches.flatMap(\.calls) { call.stop() }
+        batches = []
+        for task in [connectTask, uplinkTask, idleTask, goAwayTask, callsTask] { task?.cancel() }
+        (connectTask, uplinkTask, idleTask, goAwayTask, callsTask) = (nil, nil, nil, nil, nil)
         audio.stop()
-        for call in calls { call.stop() }
+        // What has begun goes on by itself.
+        tools.leave()
         if let transport { Task { await transport.disconnect() } }
         transport = nil
         connection = .none
         resumptionHandle = nil
         waiting = []
         unsaved = []
-        isSpeaking = false
+        (isSpeaking, continuesInput, hasSaidAnything) = (false, false, false)
         attempts = 0
         (isMuted, isHeld, isPlaying, awaitsAnswer) = (false, false, false, false)
         (isAnswering, dropsAnswer, startsNewHeard, startsNewSpoken) = (false, false, false, false)
         (heard, spoken) = ("", "")
         startedAt = nil
         levels.clear()
+        onEnd()
+    }
+
+    /// Whether it is more than the mark for a sound, such as "<noise>".
+    static func hasWords(_ text: String) -> Bool {
+        text.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression).contains { $0.isLetter || $0.isNumber }
     }
 
     /// Such as "9s", "1.5s" or "150ms".
@@ -500,21 +567,42 @@ final class VoiceController {
     /// One after the other: the user can only look at one.
     private func runCalls() {
         guard callsTask == nil else { return }
-        callsTask = Task { [weak self] in
-            while let self, let call = calls.first {
-                let task = Task { [tools] in await tools.run(call.call) }
-                call.task = task
-                if call.isStopped { task.cancel() }
-                let response = await task.value
-                if call.isStopped { try? await Task.sleep(for: .seconds(timing.withdrawal)) }
-                if !call.isWithdrawn, call.generation == generation, connection == .ready, let transport {
-                    if await (try? transport.sendToolResponses([response])) != nil { tools.reported(call.call.id) }
+        callsTask = Task { [weak self, conversation] in
+            while let self, self.conversation == conversation, let batch = batches.first {
+                var responses: [(call: Call, response: RealtimeVoiceToolResponse)] = []
+                for call in batch.calls {
+                    let task = Task { [tools] in await tools.run(call.call, at: batch.moment) }
+                    call.task = task
+                    if call.isStopped { task.cancel() }
+                    await responses.append((call, task.value))
+                    call.isDone = true
+                    // It can have ended, and another one begun, while this ran.
+                    guard self.conversation == conversation else { return }
                 }
-                calls.removeFirst()
+                await waitForWithdrawal(batch)
+                guard self.conversation == conversation else { return }
+                await answer(batch, responses.filter { !$0.call.isWithdrawn }.map(\.response))
+                guard self.conversation == conversation else { return }
+                batches.removeFirst()
                 noteActivity()
                 reconnectBeforeEnd()
             }
-            self?.callsTask = nil
+            guard let self, self.conversation == conversation else { return }
+            callsTask = nil
+        }
+    }
+
+    private func answer(_ batch: Batch, _ responses: [RealtimeVoiceToolResponse]) async {
+        guard !responses.isEmpty, batch.generation == generation, connection == .ready, let transport else { return }
+        lastExchange = Self.now
+        if await (try? transport.sendToolResponses(responses)) != nil, batch.generation == generation { tools.told(responses.map(\.callId)) }
+    }
+
+    /// An answer to a call that the server takes back would be one too many.
+    private func waitForWithdrawal(_ batch: Batch) async {
+        let end = Self.now + timing.withdrawal
+        while batch.calls.contains(where: { $0.awaitsWithdrawal && !$0.isWithdrawn }), batch.generation == generation, batches.count == 1, Self.now < end {
+            guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return }
         }
     }
 

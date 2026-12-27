@@ -51,6 +51,8 @@ final class VoiceTransportTests: XCTestCase {
         XCTAssertEqual(declarations.first?["behavior"] as? String, "BLOCKING")
         XCTAssertEqual((declarations.first?["parameters"] as? [String: Any])?["required"] as? [String], ["text"])
 
+        setup = try self.setup(config(model: "gemini-3.1-flash-live-preview", tools: [tool]))
+        XCTAssertNil((setup["tools"] as? [[String: [[String: Any]]]])?.first?["functionDeclarations"]?.first?["behavior"])
         setup = try self.setup(config(model: "gemini-3.8-live-extended-thinking", tools: [tool]))
         XCTAssertEqual((setup["sessionResumption"] as? [String: String]), [:])
         XCTAssertNil((setup["tools"] as? [[String: [[String: Any]]]])?.first?["functionDeclarations"]?.first?["behavior"])
@@ -80,7 +82,10 @@ final class VoiceTransportTests: XCTestCase {
             events(#"{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"EAAg\nADAA"}}]},"outputTranscription":{"text":"Hi"},"turnComplete":true}}"#),
             [.audioChunk(Data([0x10, 0, 0x20, 0, 0x30, 0])), .outputTranscription("Hi"), .turnComplete]
         )
-        XCTAssertEqual(events(#"{"serverContent":{"interrupted":true,"inputTranscription":{"text":"stop"}}}"#), [.inputTranscription("stop"), .interrupted])
+        XCTAssertEqual(events(#"{"serverContent":{"turnComplete":true,"interactionStatus":"IDLE"}}"#), [.turnComplete])
+        XCTAssertEqual(events(#"{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}"#), [.turnPaused])
+        XCTAssertEqual(events(#"{"sessionResumptionUpdate":{"newHandle":"h"}}"#), [.resumptionInvalidated])
+        XCTAssertEqual(events(#"{"serverContent":{"interrupted":true,"inputTranscription":{"text":"stop"}}}"#), [.interrupted, .inputTranscription("stop")])
         XCTAssertEqual(
             events(#"{"toolCall":{"functionCalls":[{"id":"a","name":"list_sessions"}]}}"#),
             [.toolCall([.init(id: "a", name: "list_sessions", argsJSON: Data("{}".utf8))])]

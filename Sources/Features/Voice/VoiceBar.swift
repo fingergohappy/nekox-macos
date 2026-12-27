@@ -237,16 +237,18 @@ private struct VoiceWave: View {
     }
 }
 
-/// What will be done unless the user stops it.
-private struct VoiceActionRow: View {
-    let action: VoiceAction
-    let palette: NekoxThemePalette
-    let accent: Color
-    let onCancel: () -> Void
-    @State private var isRunningOut = false
+/// What is done, and the text that it is about.
+struct VoiceActionText: View {
+    static let width: CGFloat = 320
+
+    let kind: VoiceAction.Kind
+    let text: String
+    var verbColor = Color.primary
+    var color = Color.primary
+    var lines: Int? = VoiceTools.previewLines
 
     private var verb: String {
-        switch action.kind {
+        switch kind {
         case .send: ""
         case .sendNow: L10n.s("立即发送", "Send Now")
         case .interrupt: L10n.s("打断", "Interrupt")
@@ -256,6 +258,35 @@ private struct VoiceActionRow: View {
         case .deny: L10n.s("拒绝", "Deny")
         }
     }
+
+    var body: some View {
+        (Text(verbatim: verb).foregroundStyle(verbColor).fontWeight(.semibold)
+            + Text(verbatim: verb.isEmpty || text.isEmpty ? "" : "  ")
+            + Text(verbatim: text).foregroundStyle(color))
+            .font(.system(size: 14))
+            .lineLimit(lines)
+    }
+
+    /// Whether nothing is cut off. Laid out by the same view, and never wider than it is on the screen.
+    @MainActor
+    static func fits(_ kind: VoiceAction.Kind, _ text: String) -> Bool {
+        // More than there is room for, and slow to lay out.
+        guard text.utf8.count < 4000 else { return false }
+        func height(_ lines: Int?) -> CGFloat {
+            NSHostingController(rootView: VoiceActionText(kind: kind, text: text, lines: lines).voiceTextWidth(width))
+                .sizeThatFits(in: CGSize(width: 2000, height: 100_000)).height
+        }
+        return height(nil) <= height(VoiceTools.previewLines)
+    }
+}
+
+/// What will be done unless the user stops it.
+private struct VoiceActionRow: View {
+    let action: VoiceAction
+    let palette: NekoxThemePalette
+    let accent: Color
+    let onCancel: () -> Void
+    @State private var isRunningOut = false
 
     var body: some View {
         HStack(spacing: 13) {
@@ -275,13 +306,9 @@ private struct VoiceActionRow: View {
                         .foregroundStyle(palette.textSecondary.swiftUIColor)
                         .fixedSize()
                 }
-                (Text(verbatim: verb).foregroundStyle(verbColor).fontWeight(.semibold)
-                    + Text(verbatim: verb.isEmpty || action.text.isEmpty ? "" : "  ")
-                    + Text(verbatim: action.text).foregroundStyle(palette.textSecondary.swiftUIColor))
-                    .font(.system(size: 14))
-                    .lineLimit(VoiceTools.previewLines)
+                VoiceActionText(kind: action.kind, text: action.text, verbColor: verbColor, color: palette.textSecondary.swiftUIColor)
             }
-            .voiceTextWidth(320, least: 180)
+            .voiceTextWidth(VoiceActionText.width, least: 180)
             .allowsHitTesting(false)
             if action.stage == .waiting {
                 ring

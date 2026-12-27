@@ -94,8 +94,8 @@ actor GeminiLiveClient: RealtimeVoiceTransport {
         setup["sessionResumption"] = handle.isEmpty ? [String: Any]() : ["handle": handle]
         if !config.tools.isEmpty {
             // Newer models go on talking during a call by default, and then never say that the user has called it off. Those that
-            // think for longer have no other way.
-            let isBlocking: Bool? = model.contains("extended-thinking") ? nil : true
+            // think for longer have no other way, and 3.1 always waits and does not know the setting.
+            let isBlocking: Bool? = ["extended-thinking", "gemini-3.1-flash-live"].contains(where: model.contains) ? nil : true
             setup["tools"] = [["functionDeclarations": config.tools.map { $0.toGeminiDeclaration(isBlocking: isBlocking) }]]
         }
         return ["setup": setup]
@@ -148,10 +148,13 @@ actor GeminiLiveClient: RealtimeVoiceTransport {
                 let text = (content[key] as? [String: Any])?["text"] as? String
                 return text?.isEmpty == false ? text : nil
             }
-            if let text = transcript("inputTranscription") { events.append(.inputTranscription(text)) }
             if let text = transcript("outputTranscription") { events.append(.outputTranscription(text)) }
             if content["interrupted"] as? Bool == true { events.append(.interrupted) }
-            if content["turnComplete"] as? Bool == true { events.append(.turnComplete) }
+            // The words that have interrupted the answer belong to what comes after it.
+            if let text = transcript("inputTranscription") { events.append(.inputTranscription(text)) }
+            if content["turnComplete"] as? Bool == true {
+                events.append(content["interactionStatus"] as? String == "IN_PROGRESS" ? .turnPaused : .turnComplete)
+            }
         }
 
         let calls = ((root["toolCall"] as? [String: Any])?["functionCalls"] as? [[String: Any]] ?? []).compactMap { item -> RealtimeVoiceFunctionCall? in
@@ -170,7 +173,7 @@ actor GeminiLiveClient: RealtimeVoiceTransport {
 
         if let update = root["sessionResumptionUpdate"] as? [String: Any] {
             // The server leaves out what is false or empty.
-            if update["resumable"] as? Bool != false, let handle = update["newHandle"] as? String, !handle.isEmpty {
+            if update["resumable"] as? Bool == true, let handle = update["newHandle"] as? String, !handle.isEmpty {
                 events.append(.resumptionHandle(handle))
             } else {
                 events.append(.resumptionInvalidated)
@@ -206,6 +209,7 @@ actor GeminiLiveClient: RealtimeVoiceTransport {
         }
         guard self.task === task else { throw .notConnected }
         try await send(Self.buildSetupPayload(config))
+        guard self.task === task else { throw .notConnected }
 
         receiveTask = Task {
             while !Task.isCancelled {

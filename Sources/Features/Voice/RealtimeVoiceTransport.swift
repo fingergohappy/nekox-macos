@@ -106,6 +106,8 @@ enum RealtimeVoiceEvent: Sendable, Equatable {
     case outputTranscription(String)
     case interrupted
     case turnComplete
+    /// The end of a turn after which the model still thinks or works, and will say more.
+    case turnPaused
     case toolCall([RealtimeVoiceFunctionCall])
     case toolCallCancellation([String])
     case resumptionHandle(String)

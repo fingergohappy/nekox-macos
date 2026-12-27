@@ -29,20 +29,19 @@ final class VoiceTools {
     private struct Refusal: Error { let reason: String }
     private typealias Output = [String: String]
 
-    /// Something that has been done, and that the model may not know about: it was interrupted, or the connection was lost.
-    private struct Done {
-        let output: Output
-        /// The connection on which the model was told. The next one can go back to before that.
-        var toldOn: Int?
-        let time: TimeInterval
-    }
-
     private struct Plan {
         let action: VoiceAction
         /// The same for the same request.
         let signature: String
+        /// The input that the user has to have followed with an answer.
+        let after: Int?
         let check: @MainActor () async throws -> Void
         let perform: @MainActor @Sendable () async throws(DocumentNotesError) -> Output
+    }
+
+    private struct Waiting {
+        let plan: Plan
+        let moment: VoiceMoment
     }
 
     static let previewSeconds = 2.0
@@ -56,15 +55,17 @@ final class VoiceTools {
     @ObservationIgnored private let wait: @Sendable (Double) async throws -> Void
     @ObservationIgnored private let now: @MainActor () -> TimeInterval
     @ObservationIgnored private var previewTask: Task<Void, any Error>?
-    @ObservationIgnored private var isCalledOff = false
-    /// What the model has been shown, by the id of the approval.
-    @ObservationIgnored private var seenApprovals: [String: AxonOverview.Approval] = [:]
+    /// What the user can still call off.
+    @ObservationIgnored private var waiting: Waiting?
+    @ObservationIgnored private var calledOffID: String?
+    @ObservationIgnored private var runningID: String?
+    @ObservationIgnored private var ledger = VoiceLedger()
+    @ObservationIgnored private var conversation = 0
+    /// What the model has been shown, by the id of the approval, and what the user had said until then.
+    @ObservationIgnored private var seenApprovals: [String: (approval: AxonOverview.Approval, input: Int)] = [:]
     @ObservationIgnored private var foundHistory: [String: AxonHistorySession] = [:]
     @ObservationIgnored private var messageIDs: [String: (id: String, time: TimeInterval)] = [:]
     @ObservationIgnored private var performing: [String: Task<Output, Never>] = [:]
-    @ObservationIgnored private var done: [String: Done] = [:]
-    @ObservationIgnored private var signatures: [String: String] = [:]
-    @ObservationIgnored private var connection = 0
 
     init(
         workspace: any VoiceWorkspace,
@@ -80,7 +81,14 @@ final class VoiceTools {
     func reset() {
         seenApprovals = [:]
         foundHistory = [:]
-        signatures = [:]
+        ledger.reset()
+        leave()
+    }
+
+    /// The conversation is over. What has begun goes on, but it is not shown any more.
+    func leave() {
+        conversation += 1
+        (action, waiting, running, runningID, calledOffID) = (nil, nil, nil, nil, nil)
     }
 
     static func changesSomething(_ name: String) -> Bool {
@@ -89,34 +97,57 @@ final class VoiceTools {
 
     /// By the user, during the two seconds.
     func callOff() {
-        guard action?.stage == .waiting else { return }
-        isCalledOff = true
+        if let waiting { callOff(waiting, input: ledger.now.input) }
+    }
+
+    /// The user has stopped all that was asked for, by speaking or writing instead. `isSaid` if those words are the present input.
+    func stopAll(isSaid: Bool, hitAction: Bool) {
+        let input = isSaid ? ledger.interrupted() : ledger.now.input
+        if let waiting { callOff(waiting, input: input) }
+        ledger.stopAll(input: input, hitAction: hitAction)
+    }
+
+    /// By the server, because the user has interrupted the model.
+    func withdraw(_ calls: [String]) {
+        if let waiting, calls.contains(waiting.plan.action.id) { callOff(waiting, input: ledger.interrupted()) }
+        ledger.withdrawn(calls)
+    }
+
+    private func callOff(_ waiting: Waiting, input: Int) {
+        ledger.callOff(
+            waiting.plan.signature, call: waiting.plan.action.id, what: Self.what(waiting.plan.action, "stopped by the user, not done"),
+            at: waiting.moment, input: input, time: now()
+        )
+        calledOffID = waiting.plan.action.id
         previewTask?.cancel()
+        // At once, as the check can take a while.
+        self.waiting = nil
+        action = nil
     }
 
-    /// The answer to this call is on its way. Asking for the same again on this connection means it.
-    func reported(_ callID: String) {
-        guard let signature = signatures.removeValue(forKey: callID) else { return }
-        done[signature]?.toldOn = connection
-    }
+    // What the user says, and what the model gets to hear.
+    func userBegan() { ledger.userBegan() }
+    func userWasHeard() { ledger.userWasHeard() }
+    func connectionChanged() { ledger.connectionChanged() }
+    func arrival() -> VoiceMoment { ledger.arrival() }
+    func told(_ calls: [String]) { ledger.told(calls) }
+    var input: Int { ledger.now.input }
+    var settledInput: Int { ledger.settledInput }
 
-    func connectionChanged() { connection += 1 }
-
-    /// A later connection goes on from here, where the model knows all that it has been told.
-    func conversationSaved() { done = done.filter { $0.value.toldOn == nil } }
-
-    /// Cancelling the task stops an action that has not begun. One that has goes on to its end.
-    func run(_ call: RealtimeVoiceFunctionCall) async -> RealtimeVoiceToolResponse {
+    /// Cancelling the task stops an action that has not begun. One that has goes on to its end. `moment` is when the call came.
+    func run(_ call: RealtimeVoiceFunctionCall, at moment: VoiceMoment? = nil) async -> RealtimeVoiceToolResponse {
+        let moment = moment ?? ledger.arrival(), conversation = conversation
         running = call.name
-        defer { running = nil }
+        runningID = call.id
+        defer { if self.conversation == conversation, runningID == call.id { (running, runningID) = (nil, nil) } }
         var output: [String: Any]
         do {
             try Task.checkCancellation()
-            output = if let plan = try await plan(call) { try await carryOut(plan) } else { try await read(call) }
+            output = if let plan = try await plan(call, at: moment) { try await carryOut(plan, at: moment) } else { try await read(call) }
         } catch let refusal as Refusal {
             output = ["error": refusal.reason]
         } catch where error is CancellationError || Task.isCancelled {
-            output = ["cancelled": true, "note": "The user stopped this. Nothing was done. Do not try again unless asked to."]
+            output = VoiceLedger.calledOff
         } catch {
             output = ["error": AxonControlClient.extractServerErrorMessage(from: error)]
         }
@@ -125,39 +156,57 @@ final class VoiceTools {
 
     // MARK: - Actions
 
-    private func carryOut(_ plan: Plan) async throws -> Output {
-        let signature = plan.signature
-        signatures[plan.action.id] = signature
-        if let task = performing[signature] { return await task.value.merging(["alreadyDone": "true"]) { $1 } }
-        if let earlier = done[signature], earlier.toldOn != connection, now() - earlier.time < 120 { return earlier.output.merging(["alreadyDone": "true"]) { $1 } }
+    private func carryOut(_ plan: Plan, at moment: VoiceMoment) async throws -> Output {
+        let signature = plan.signature, id = plan.action.id, conversation = conversation
+        if let task = performing[signature] {
+            // Begun in an earlier conversation, or for a call that has lost its connection.
+            let output = await task.value
+            if Self.isSettled(output), self.conversation == conversation {
+                ledger.settle(signature, call: id, what: Self.what(plan.action, "done before"), output: output, at: moment, time: now())
+            }
+            return Self.again(output)
+        }
+        var after = plan.after
+        switch ledger.judge(signature, call: id, at: moment, time: now()) {
+        case let .known(output): return Self.again(output)
+        case let .refuse(reason): throw Refusal(reason: reason)
+        case let .go(input): after = [after, input].compactMap { $0 }.max()
+        }
 
         try Task.checkCancellation()
-        isCalledOff = false
+        calledOffID = nil
         action = plan.action
-        defer { action = nil }
+        waiting = Waiting(plan: plan, moment: moment)
+        // By now it can be that of a later conversation.
+        defer { if self.conversation == conversation, action?.id == id { (action, waiting) = (nil, nil) } }
         let wait = wait
         let preview = Task { try await wait(Self.previewSeconds) }
         previewTask = preview
         try await withTaskCancellationHandler { try await preview.value } onCancel: { preview.cancel() }
-        try stopIfCalledOff()
+        try stopIfCalledOff(id, conversation)
         // Much can have changed since the model looked.
         try await plan.check()
-        try stopIfCalledOff()
+        try stopIfCalledOff(id, conversation)
+        // By now the words are here, if it was more than a noise.
+        if let after, !ledger.hasHeard(after: after) { throw Refusal(reason: "It is not clear that the user has said so. Ask, and wait for the answer.") }
 
         // From here on it can't be taken back, so nothing cancels it.
+        ledger.begin(at: moment)
+        waiting = nil
         action?.stage = .running
         let task = Task { @MainActor [plan] () -> Output in
-            self.done[signature] = nil
-            do throws(DocumentNotesError) {
-                let output = try await plan.perform()
-                self.done[signature] = Done(output: output, time: self.now())
+            @MainActor func settle(_ output: Output, _ end: String) -> Output {
+                // The model of a later conversation knows nothing of this one.
+                if self.conversation == conversation {
+                    self.ledger.settle(signature, call: id, what: Self.what(plan.action, end), output: output, at: moment, time: self.now())
+                }
                 return output
+            }
+            do throws(DocumentNotesError) {
+                return try await settle(plan.perform(), "done")
             } catch {
                 switch error {
-                case .unclear:
-                    let output = ["error": error.message, "note": "It may have happened. Look before doing it again."]
-                    self.done[signature] = Done(output: output, time: self.now())
-                    return output
+                case .unclear: return settle(["error": error.message, "note": "It may have happened. Look before doing it again."], "may have happened")
                 default: return ["error": error.message]
                 }
             }
@@ -168,23 +217,37 @@ final class VoiceTools {
         return output
     }
 
-    private func stopIfCalledOff() throws {
+    private func stopIfCalledOff(_ id: String, _ conversation: Int) throws {
         try Task.checkCancellation()
-        if isCalledOff { throw CancellationError() }
+        if calledOffID == id || self.conversation != conversation { throw CancellationError() }
+    }
+
+    /// Whether it was done, or may have been. If it was refused nothing has happened.
+    private static func isSettled(_ output: Output) -> Bool { output["error"] == nil || output["note"] != nil }
+
+    /// The answer to a repeated request.
+    private static func again(_ output: Output) -> Output {
+        isSettled(output) && output["cancelled"] == nil ? output.merging(["alreadyDone": "true"]) { $1 } : output
+    }
+
+    /// One action and its end, for the model.
+    private static func what(_ action: VoiceAction, _ end: String) -> String {
+        let text = action.text.isEmpty ? "" : " \"\(clipped(action.text, 200))\""
+        return "\(action.kind.rawValue) \(action.target)\(text) (\(end))"
     }
 
     /// Nil for a tool that only reads.
-    private func plan(_ call: RealtimeVoiceFunctionCall) async throws -> Plan? {
+    private func plan(_ call: RealtimeVoiceFunctionCall, at moment: VoiceMoment) async throws -> Plan? {
         guard Self.changesSomething(call.name) else { return nil }
         let args = call.argsDictionary()
         func plan(
-            _ kind: VoiceAction.Kind, _ target: (provider: String, name: String, host: String), _ text: String, key: [String],
+            _ kind: VoiceAction.Kind, _ target: (provider: String, name: String, host: String), _ text: String, key: [String], after: Int? = nil,
             check: @escaping @MainActor () async throws -> Void,
             perform: @escaping @MainActor @Sendable () async throws(DocumentNotesError) -> Output
         ) -> Plan {
             Plan(
                 action: VoiceAction(id: call.id, kind: kind, provider: target.provider, target: target.name, host: target.host, text: text),
-                signature: ([kind.rawValue] + key).joined(separator: "\u{1f}"), check: check, perform: perform
+                signature: ([kind.rawValue] + key).joined(separator: "\u{1f}"), after: after, check: check, perform: perform
             )
         }
         let workspace = workspace
@@ -223,8 +286,8 @@ final class VoiceTools {
                     return ["result": "asked the agent to hurry with what it has"]
                 }
             }
-            // Without an id the next one in the queue would look like another request.
-            return plan(.sendNow, title(session), item.text, key: [session.id, wanted], check: {
+            // Without an id it is the same request, whatever is first in the queue by now.
+            return plan(.sendNow, title(session), item.text, key: wanted.isEmpty ? [session.id] : [session.id, wanted], check: {
                 guard try await self.present(session).queue.contains(item) else { throw Refusal(reason: "This message is not in the queue any more.") }
             }) { () async throws(DocumentNotesError) in
                 try await workspace.sendNow(sessionID: session.id, queueItemID: item.id)
@@ -281,12 +344,16 @@ final class VoiceTools {
             let id = try Self.text(args, "permId")
             guard let allow = args["allow"] as? Bool else { throw Refusal(reason: "allow must be true or false.") }
             let session = try await session(args)
-            guard let seen = seenApprovals[id], seen.sessionId == session.id else {
+            guard let (seen, input) = seenApprovals[id], seen.sessionId == session.id else {
                 throw Refusal(reason: "This approval has not been looked at. Call get_session_progress first and tell the user what it is about.")
             }
-            let text = seen.command.isEmpty ? seen.summary : seen.command
-            guard !allow || Self.fitsPreview(text) else {
-                throw Refusal(reason: "This is too long to allow by voice, as the user could not see all of it. Show the session with focus_session and let the user answer there.")
+            guard moment.input > input else {
+                throw Refusal(reason: "The user has not answered yet. Say what it is about, ask, and wait for the answer.")
+            }
+            let command = seen.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = command.isEmpty ? seen.summary.trimmingCharacters(in: .whitespacesAndNewlines) : command
+            guard !allow || Self.isAllVisible(text) else {
+                throw Refusal(reason: "This can't be allowed by voice, as the user could not see all of it. Show the session with focus_session and let the user answer there.")
             }
             let check: @MainActor () async throws -> Void = {
                 guard try await workspace.overview().approvals(of: session.id).contains(seen) else {
@@ -295,9 +362,10 @@ final class VoiceTools {
                 }
             }
             try await check()
-            return plan(allow ? .allow : .deny, title(session), text, key: [id], check: check) { () async throws(DocumentNotesError) in
-                try await workspace.answer(seen, allow: allow)
+            return plan(allow ? .allow : .deny, title(session), text, key: [id], after: input, check: check) { () async throws(DocumentNotesError) in
+                // However it ends, the model has to look again before the next answer.
                 self.seenApprovals[id] = nil
+                try await workspace.answer(seen, allow: allow)
                 return ["result": allow ? "allowed" : "denied"]
             }
 
@@ -328,7 +396,9 @@ final class VoiceTools {
             let session = try Self.session(args, in: overview)
             let messages = try await workspace.conversation(sessionID: session.id).filter { $0.isMessage || !$0.labels.isEmpty }.suffix(12)
             let approvals = overview.approvals(of: session.id)
-            for approval in approvals { seenApprovals[approval.permId] = approval }
+            for approval in approvals where seenApprovals[approval.permId]?.approval != approval {
+                seenApprovals[approval.permId] = (approval, ledger.now.input)
+            }
             var output = describe(session, in: overview)
             output["recent"] = messages.map { item -> [String: String] in
                 ["type": item.type, "text": item.isMessage ? Self.clipped(item.message, 800) : Self.clipped(item.labels.joined(separator: " "), 200)]
@@ -408,9 +478,17 @@ final class VoiceTools {
 
     static let previewLines = 14
 
-    /// Whether the user sees all of it before it is done.
-    static func fitsPreview(_ text: String) -> Bool {
-        text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + 1 + $1.utf8.count / 36 } <= previewLines
+    /// Whether the user sees all of it before it is allowed: something, all lines, and nothing that has no shape of its own or
+    /// turns the order of the letters around.
+    static func isAllVisible(_ text: String) -> Bool {
+        let isPlain = text.unicodeScalars.allSatisfy {
+            switch $0.properties.generalCategory {
+            case .control: "\n\r\t".unicodeScalars.contains($0)
+            case .format, .privateUse, .unassigned, .surrogate, .lineSeparator, .paragraphSeparator: false
+            default: true
+            }
+        }
+        return isPlain && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && VoiceActionText.fits(.allow, text)
     }
 
     /// The end of a message says how it stands.

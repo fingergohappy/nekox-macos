@@ -8,7 +8,7 @@ final class VoiceControllerTests: XCTestCase {
     private var transports: [FakeVoiceTransport] = []
     private var service: AxonVoiceConfig? = AxonVoiceConfig(geminiApiKey: "test-key", geminiLiveModel: "m")
 
-    private func makeController(idle: Double = 60, stable: Double = 0, preview: Double = 0) -> VoiceController {
+    private func makeController(idle: Double = 60, stable: Double = 0, preview: Double = 0, silence: Double = 100) -> VoiceController {
         VoiceController(
             workspace: workspace, config: { [unowned self] in service }, audio: audio,
             tools: VoiceTools(workspace: workspace, wait: { _ in try await Task.sleep(for: .seconds(preview)) }),
@@ -16,7 +16,7 @@ final class VoiceControllerTests: XCTestCase {
                 transports.append(FakeVoiceTransport())
                 return transports[transports.count - 1]
             },
-            timing: .init(idle: idle, backoff: [0.01, 0.01], withdrawal: 0.05, stable: stable)
+            timing: .init(idle: idle, backoff: [0.01, 0.01], withdrawal: 0.05, silence: silence, stable: stable)
         )
     }
 
@@ -359,6 +359,69 @@ final class VoiceControllerTests: XCTestCase {
         await waitUntil { !transports[1].sent.isEmpty }
         XCTAssertEqual(transports[1].sent, ["tool b alreadyDone,result"])
         XCTAssertEqual(workspace.log, ["send s1 go"])
+    }
+
+    func testWhatStillRunsAtTheEndDoesNotTouchTheNextConversation() async {
+        let controller = makeController()
+        await started(controller)
+        workspace.holds = true
+        transports[0].emit(send("a"))
+        await waitUntil { workspace.gate != nil }
+        controller.end()
+        XCTAssertNil(controller.tools.action)
+        XCTAssertNil(controller.tools.running)
+        XCTAssertTrue(controller.isAtRest)
+
+        workspace.holds = false
+        controller.start()
+        await connected(2)
+        transports[1].emit(.ready, .toolCall([.init(id: "b", name: "list_sessions", argsJSON: Data("{}".utf8))]))
+        await waitUntil("not held up") { transports[1].sent == ["tool b count,hosts,sessions"] }
+        workspace.gate?.resume()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(transports[1].sent.count, 1)
+        XCTAssertEqual(workspace.log, ["send s1 go"])
+    }
+
+    // MARK: - Ends of a turn and of a connection
+
+    func testAModelThatStillThinksHasNotAnsweredYet() async {
+        let controller = makeController()
+        await started(controller)
+        transports[0].emit(.resumptionHandle("h1"))
+        controller.send(text: "look into it")
+        await waitUntil { transports[0].sent.count == 1 }
+        transports[0].emit(.audioChunk(Data(count: 4)), .reconnectRequested("30s"), .turnPaused)
+        await waitUntil { controller.phase == .speaking }
+        audio.stopPlaying()
+        XCTAssertEqual(controller.phase, .thinking)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(transports.count, 1, "it does not move while the model works")
+        transports[0].close()
+        await connected(2)
+        transports[1].emit(.ready)
+        await waitUntil { transports[1].sent == ["text look into it"] }
+    }
+
+    func testTheServerHangsUpOnSilenceWhileTheUserWrites() async {
+        let controller = makeController(silence: 0)
+        await started(controller)
+        try? await Task.sleep(for: .milliseconds(20))
+        controller.noteActivity()
+        transports[0].close(.closed(code: 1008, reason: ""))
+        await connected(2)
+        XCTAssertTrue(controller.isActive)
+        controller.end()
+    }
+
+    func testARefusalAfterTheStartIsNotTriedAgain() async {
+        let controller = makeController()
+        await started(controller)
+        transports[0].emit(.resumptionHandle("h1"))
+        try? await Task.sleep(for: .milliseconds(20))
+        transports[0].close(.closed(code: 1007, reason: "bad"))
+        await waitUntil { if case .failed = controller.phase { true } else { false } }
+        XCTAssertEqual(transports.count, 1)
     }
 
     // MARK: - Screen

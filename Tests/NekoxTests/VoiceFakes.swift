@@ -21,7 +21,17 @@ final class FakeVoiceWorkspace: VoiceWorkspace {
     var names: [String] { ["notes"] }
     var currentPaneKey: String? { "ffl:p-s1" }
     func name(of session: AxonOverview.Session) -> String { session.title }
-    func overview() async throws -> AxonOverview { state }
+    var holdsOverview = false
+    private(set) var overviewGate: CheckedContinuation<Void, Never>?
+    func overview() async throws -> AxonOverview {
+        if holdsOverview { await withCheckedContinuation { overviewGate = $0 } }
+        return state
+    }
+    func letGoOfOverview() {
+        let gate = overviewGate
+        overviewGate = nil
+        gate?.resume()
+    }
     func conversation(sessionID _: String) async throws -> [AxonChatItem] { [] }
     func diff(sessionID _: String) async throws -> AxonDiff {
         AxonDiff(isGitRepo: true, branch: "main", additions: 3, deletions: 1, files: [.init(path: "a.swift", additions: 3, deletions: 1)])
@@ -70,11 +80,14 @@ final class FakeVoiceTransport: RealtimeVoiceTransport, @unchecked Sendable {
     private var onEvent: (@Sendable (RealtimeVoiceEvent) -> Void)?
     private var onClose: (@Sendable (RealtimeVoiceError) -> Void)?
     private var items: [String] = []
+    private var responses: [[RealtimeVoiceToolResponse]] = []
     private var used: RealtimeVoiceSessionConfig?
     var error: RealtimeVoiceError?
 
     var sent: [String] { lock.withLock { items } }
     var config: RealtimeVoiceSessionConfig? { lock.withLock { used } }
+    /// Those of one message together.
+    var answers: [[RealtimeVoiceToolResponse]] { lock.withLock { responses } }
     var isDisconnected: Bool { sent.contains("disconnect") }
     private func add(_ text: String) { lock.withLock { items.append(text) } }
 
@@ -93,6 +106,7 @@ final class FakeVoiceTransport: RealtimeVoiceTransport, @unchecked Sendable {
     func sendTextTurn(_ text: String) async throws(RealtimeVoiceError) { add("text \(text)") }
     func sendImage(_ image: RealtimeVoiceImage) async throws(RealtimeVoiceError) { add("image \(image.mimeType)") }
     func sendToolResponses(_ responses: [RealtimeVoiceToolResponse]) async throws(RealtimeVoiceError) {
+        lock.withLock { self.responses.append(responses) }
         for response in responses { add("tool \(response.callId) \(response.outputDictionary().keys.sorted().joined(separator: ","))") }
     }
     func disconnect() async { add("disconnect") }
