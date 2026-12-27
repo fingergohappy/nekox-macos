@@ -94,6 +94,9 @@ final class ShortcutBindingsTests: XCTestCase {
             XCTAssertEqual(FocusRouter.route(press, zone: .terminal), action.focusAction, action.rawValue)
         }
         XCTAssertNil(registry.conflictingAction(for: cmdShiftK, excluding: .openSearchPalette))
+        let voice = ShortcutActionID.voice.defaultBinding
+        XCTAssertEqual(registry.conflictingAction(for: voice, excluding: .newLocalTab), .voice)
+        XCTAssertNil(registry.conflictingAction(for: voice, excluding: .newLocalTab, isVoiceAvailable: false))
         XCTAssertEqual(registry.conflictingAction(for: cmdShiftK, excluding: .newLocalTab), .openSearchPalette)
         XCTAssertEqual(registry.conflictingAction(for: cmdT, excluding: .openSearchPalette), .newLocalTab)
 

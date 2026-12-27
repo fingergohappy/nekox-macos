@@ -18,11 +18,12 @@ final class SettingsTests: XCTestCase {
     func testHostsAndPhoneAreTwoPages() {
         let language = L10n.shared.language
         defer { L10n.shared.language = language }
-        XCTAssertEqual(SettingsTab.allCases.suffix(2), [.hosts, .phone])
+        let pages = Array(SettingsTab.allCases.drop { $0 != .hosts }.prefix(2))
+        XCTAssertEqual(pages, [.hosts, .phone])
         L10n.shared.language = .zhHans
-        XCTAssertEqual(SettingsTab.allCases.suffix(2).map(\.localizedTitle), ["主机", "手机"])
+        XCTAssertEqual(pages.map(\.localizedTitle), ["主机", "手机"])
         L10n.shared.language = .en
-        XCTAssertEqual(SettingsTab.allCases.suffix(2).map(\.localizedTitle), ["Hosts", "Phone"])
+        XCTAssertEqual(pages.map(\.localizedTitle), ["Hosts", "Phone"])
     }
 
     func testAxonIsConnectedOnlyAfterATestOfTheSameEndpoint() async {

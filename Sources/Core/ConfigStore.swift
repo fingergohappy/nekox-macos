@@ -130,6 +130,9 @@ public struct ConfigStore: Sendable {
         if let glowEnabled = try optionalBool(table, key: "terminal_focus_glow") {
             config.terminalFocusGlow = glowEnabled
         }
+        if let voice = try optionalBool(table, key: "voice") {
+            config.voice = voice
+        }
         if let glowColor = try optionalString(table, key: "terminal_focus_glow_color") {
             config.terminalFocusGlowColor = glowColor
         }
@@ -275,6 +278,9 @@ public struct ConfigStore: Sendable {
         }
         if !normalized.terminalFocusGlow {
             lines.append("terminal_focus_glow = false")
+        }
+        if !normalized.voice {
+            lines.append("voice = false")
         }
         if normalized.terminalFocusGlowColor != NekoxConfig.defaultTerminalFocusGlowColor {
             lines.append("terminal_focus_glow_color = \(tomlQuote(normalized.terminalFocusGlowColor))")

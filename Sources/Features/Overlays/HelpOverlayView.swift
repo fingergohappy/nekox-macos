@@ -13,16 +13,18 @@ public struct HelpOverlayView: View {
 
     public let palette: NekoxThemePalette
     public let shortcuts: ShortcutRegistry
+    public let showsVoice: Bool
     public let onDismiss: () -> Void
 
-    public init(palette: NekoxThemePalette, shortcuts: ShortcutRegistry = .empty, onDismiss: @escaping () -> Void) {
+    public init(palette: NekoxThemePalette, shortcuts: ShortcutRegistry = .empty, showsVoice: Bool = false, onDismiss: @escaping () -> Void) {
         self.palette = palette
         self.shortcuts = shortcuts
+        self.showsVoice = showsVoice
         self.onDismiss = onDismiss
     }
 
     public var body: some View {
-        let global = Self.globalSections(shortcuts: shortcuts) + [Self.copyModeSection]
+        let global = Self.globalSections(shortcuts: shortcuts, showsVoice: showsVoice) + [Self.copyModeSection]
         let others = Self.sidebarSections + [Self.overlaySection]
         OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
             OverlayGlassCard(palette: palette) {
@@ -113,12 +115,13 @@ extension HelpOverlayView {
         (.tabsSplits, [.copyPaneID]),
         (.tabsSplits, [.togglePersist]),
         (.app, [.quickTerminal]),
+        (.app, [.voice]),
         (.app, [.openSettings]),
     ]
 
-    static func globalSections(shortcuts: ShortcutRegistry) -> [Section] {
+    static func globalSections(shortcuts: ShortcutRegistry, showsVoice: Bool = false) -> [Section] {
         ShortcutCategory.allCases.map { category in
-            var rows = globalGroups.filter { $0.category == category }.map { group in
+            var rows = globalGroups.filter { $0.category == category && (showsVoice || $0.actions != [.voice]) }.map { group in
                 Row(keys: keys(of: group.actions, shortcuts: shortcuts), text: title(of: group.actions))
             }
             switch category {
