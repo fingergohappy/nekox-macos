@@ -77,8 +77,10 @@ function roll() {
 }
 $("hold").onclick = () => { held = !held; roll(); };
 /* What the Mac allows, the phone shows at the same moment. */
-const ALLOWED = 5;
-film.addEventListener("timeupdate", () => $("pocket").classList.toggle("done", film.currentTime >= ALLOWED));
+const ALLOWED = 4.75;
+const answer = () => $("pocket").classList.toggle("done", film.currentTime >= ALLOWED);
+film.addEventListener("timeupdate", answer); // only about four times a second
+if (film.requestVideoFrameCallback) (function frame() { answer(); film.requestVideoFrameCallback(frame); })();
 
 /* ---------- The work goes on ---------- */
 
