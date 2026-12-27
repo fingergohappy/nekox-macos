@@ -169,3 +169,7 @@ git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
 ./scripts/release.sh --publish v0.2.0
 ```
+
+## 许可证
+
+基于 [MIT License](./LICENSE) 开源。第三方内容沿用各自的许可证：`Resources/Fonts`、`Resources/DocumentViewer/vendor` 和 `.agents/skills`。`Resources/Providers` 里的标志归各自所有者所有。

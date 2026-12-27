@@ -169,3 +169,7 @@ git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
 ./scripts/release.sh --publish v0.2.0
 ```
+
+## License
+
+Licensed under the [MIT License](./LICENSE). Parts made by others keep their own licenses: `Resources/Fonts`, `Resources/DocumentViewer/vendor` and `.agents/skills`. The logos in `Resources/Providers` belong to their owners.
