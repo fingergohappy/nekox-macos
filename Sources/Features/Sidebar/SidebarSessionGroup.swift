@@ -6,22 +6,13 @@ struct SidebarSessionRow: View {
     let showsHost: Bool
     let palette: NekoxThemePalette
     let isSelected: Bool
-    let isSettled: Bool
-    let isSidebarFocused: Bool
-    let onSelect: () -> Void
-    let onToggle: () -> Void
+    let isRaised: Bool
+    let onClick: () -> Void
     let onNewWindow: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    private var isRaisedGlass: Bool {
-        isSelected && isSettled && isSidebarFocused && !session.isHidden
-    }
-
     var body: some View {
-        let raised = isRaisedGlass
-
         HStack(spacing: 5) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 7.5, weight: .semibold))
@@ -67,20 +58,8 @@ struct SidebarSessionRow: View {
 
             Spacer(minLength: 4)
 
-            Button(action: onNewWindow) {
-                Image(systemName: "plus")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    .frame(width: 17, height: 17)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(palette.veil(dark: 0.10, light: 0.07))
-                    )
-            }
-            .buttonStyle(.plain)
-            .opacity(isHovered || isSelected ? 1 : 0)
-            .allowsHitTesting(isHovered || isSelected)
-            .help(L10n.s("新建 Agent / Window (⇧A)", "New Agent / Window (⇧A)"))
+            SidebarAddButton(palette: palette, size: 17, isShown: isHovered || isSelected, action: onNewWindow)
+                .help(L10n.s("新建 Agent / Window (⇧A)", "New Agent / Window (⇧A)"))
 
             if session.isHidden {
                 HiddenBadgeView(palette: palette)
@@ -96,26 +75,8 @@ struct SidebarSessionRow: View {
         .padding(.trailing, 6)
         .padding(.vertical, 3)
         .frame(minHeight: 24)
-        .modifier(
-            LiquidGlassSelectionModifier(
-                isRaisedGlass: raised,
-                isSelected: isSelected,
-                isHidden: session.isHidden,
-                isHovered: isHovered,
-                palette: palette,
-                cornerRadius: 9,
-                reduceMotion: reduceMotion
-            )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
-                isHovered = hovering
-            }
-        }
-        .onTapGesture {
-            onSelect()
-            onToggle()
-        }
+        .modifier(SidebarGroupSurface(
+            isRaised: isRaised, isSelected: isSelected, isHidden: session.isHidden, palette: palette, isHovered: $isHovered, onClick: onClick
+        ))
     }
 }

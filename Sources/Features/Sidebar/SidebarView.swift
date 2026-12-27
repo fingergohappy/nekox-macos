@@ -9,52 +9,6 @@ final class NonHitTestingAnchorView: NSView {
     }
 }
 
-/// Tells where a row is, and that it has to be in sight once it draws the highlight.
-private struct RowPlace: ViewModifier {
-    nonisolated static let list = "sidebar list"
-
-    private struct Shown: Equatable {
-        let isSelected: Bool
-        let scrolls: Bool
-    }
-
-    let rowID: String
-    let navModel: SidebarNavigationModel
-    let scrolls: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.list)) } action: { [navModel, rowID] in
-                navModel.place(rowID, at: $0)
-            }
-            .onChange(of: Shown(isSelected: navModel.selection(of: rowID).isSelected, scrolls: scrolls), initial: true) { old, new in
-                // The same twice: the row was just made.
-                if new.isSelected { navModel.show(rowID, scrolls: new.scrolls, isNew: old == new) }
-            }
-    }
-}
-
-/// Draws its content again when the selection comes to this row or leaves it, and on no other move.
-private struct SelectableRow<Content: View>: View {
-    let selection: RowSelection
-    @ViewBuilder let content: (_ isSelected: Bool, _ isSettled: Bool) -> Content
-
-    var body: some View {
-        content(selection.isSelected, selection.isSettled)
-    }
-}
-
-/// The line between two rows, not to be seen next to the selected one. It keeps its room, so that no row moves.
-private struct RowDivider<Line: View>: View {
-    let above: RowSelection
-    let below: RowSelection
-    let line: Line
-
-    var body: some View {
-        line.opacity(above.isSelected || below.isSelected ? 0 : 1)
-    }
-}
-
 @MainActor
 @Observable
 public final class SidebarChromeState {
@@ -146,21 +100,17 @@ public struct SidebarView: View {
         chromeState.palette
     }
 
-    private var focusZone: FocusZone {
-        chromeState.focusZone
-    }
-
-    private var sidebarWidth: CGFloat {
-        chromeState.sidebarWidth
-    }
-
-    private var isSidebarFocused: Bool {
-        focusZone == .sidebar
-    }
-
-    /// While someone works in the terminal, the list stays where it is when a read agent leaves it.
-    private var scrollsToSelection: Bool {
-        isSidebarFocused || !navModel.wentOnByItself
+    private var rowActions: SidebarRowActions {
+        SidebarRowActions(
+            onSelectRow: onSelectRow,
+            onCommitItem: onCommitItem,
+            onToggleHost: onToggleHost,
+            onToggleSession: onToggleSession,
+            onNewSessionForHost: onNewSessionForHost,
+            onNewWindowForSession: onNewWindowForSession,
+            onToggleChildren: onToggleChildren,
+            context: contextActions
+        )
     }
 
     public init(
@@ -335,7 +285,7 @@ public struct SidebarView: View {
                 projection.pinnedItems,
                 idPrefix: "pin",
                 tint: palette.borderFocusSidebar.swiftUIColor,
-                childSummaries: projection.childSummaries
+                children: children(in: projection)
             )
         }
 
@@ -379,28 +329,10 @@ public struct SidebarView: View {
                             topPadding: index == 0 && projection.pinnedItems.isEmpty ? 6 : 12
                         )
                         ForEach(group.items) { projected in
-                            let rowID = "sitem:\(projected.id)"
-                            SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in AgentRowView(
-                                projected: projected,
-                                palette: palette,
-                                isSelected: isSelected,
-                                isSettled: isSettled,
-                                isSidebarFocused: isSidebarFocused,
-                                sidebarWidth: sidebarWidth,
-                                includeHost: true,
-                                indented: false,
-                                showSubtitle: true,
-                                childSummary: projection.childSummaries[projected.item.key],
-                                isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
-                                onToggleChildren: { onToggleChildren(projected.item.key) },
-                                onClick: { clickRow(projected.item, rowID: rowID, count: $0) }
+                            SidebarItemRow(
+                                rowID: "sitem:\(projected.id)", projected: projected, children: children(in: projection),
+                                navModel: navModel, chromeState: chromeState, actions: rowActions
                             )
-                            .contextMenu {
-                                itemContextMenu(for: projected, rowID: rowID)
-                            }
-                            }
-                            .modifier(place(of: rowID))
-                            .id(rowID)
                         }
                     }
                 } else {
@@ -422,7 +354,7 @@ public struct SidebarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .coordinateSpace(.named(RowPlace.list))
             // Elsewhere the row draws it.
-            .onChange(of: isSidebarFocused) { _, isFocused in if !isFocused { navModel.landSelection() } }
+            .onChange(of: chromeState.focusZone == .sidebar) { _, isFocused in if !isFocused { navModel.landSelection() } }
             .overlay {
                 SelectionDrop(navModel: navModel, palette: palette) { [chromeState] in
                     chromeState.focusZone == .sidebar && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -436,20 +368,21 @@ public struct SidebarView: View {
     private func hostCard(_ host: HostGroup, in projection: SidebarProjection) -> some View {
         let rowID = "host:\(host.id)"
         return VStack(alignment: .leading, spacing: 3) {
-            SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in
+            SelectableRow(selection: navModel.selection(of: rowID), chromeState: chromeState) { isSelected, isRaised in
                 SidebarHostRow(
                     host: host,
                     palette: palette,
-                    sidebarWidth: sidebarWidth,
+                    showsTransport: chromeState.sidebarWidth >= 245,
                     isSelected: isSelected,
-                    isSettled: isSettled,
-                    isSidebarFocused: isSidebarFocused,
-                    onSelect: { onSelectRow(rowID) },
-                    onToggle: { onToggleHost(host.id) },
+                    isRaised: isRaised,
+                    onClick: {
+                        onSelectRow(rowID)
+                        onToggleHost(host.id)
+                    },
                     onNewSession: { onNewSessionForHost(host.host) }
                 )
             }
-            .modifier(place(of: rowID))
+            .modifier(RowPlace(rowID: rowID, navModel: navModel, chromeState: chromeState))
             .id(rowID)
 
             if !host.isCollapsed && !host.sessions.isEmpty {
@@ -488,16 +421,17 @@ public struct SidebarView: View {
                 onCover: { navModel.headerCover[rowID] = $0 > 0 ? $0 : nil },
                 palette: palette
             ) { isStuck in
-                SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in
+                SelectableRow(selection: navModel.selection(of: rowID), chromeState: chromeState) { isSelected, isRaised in
                     SidebarSessionRow(
                         session: session,
                         showsHost: isStuck,
                         palette: palette,
                         isSelected: isSelected,
-                        isSettled: isSettled,
-                        isSidebarFocused: isSidebarFocused,
-                        onSelect: { onSelectRow(rowID) },
-                        onToggle: { onToggleSession(session.id) },
+                        isRaised: isRaised,
+                        onClick: {
+                            onSelectRow(rowID)
+                            onToggleSession(session.id)
+                        },
                         onNewWindow: { onNewWindowForSession(session) }
                     )
                     .contextMenu {
@@ -506,113 +440,16 @@ public struct SidebarView: View {
                 }
                 .frame(height: StickyHeaderMetrics.height)
             }
-            .modifier(place(of: rowID))
+            .modifier(RowPlace(rowID: rowID, navModel: navModel, chromeState: chromeState))
             .id(rowID)
             .zIndex(1)
 
             if !session.isCollapsed && !session.items.isEmpty {
-                rowBlocks(SidebarRowBlock.blocks(of: session.items), depth: 0, in: projection, isSidebarFocused: isSidebarFocused)
+                rowBlocks(SidebarRowBlock.blocks(of: session.items), depth: 0, in: projection)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
         }
         .coordinateSpace(.named(rowID))
-    }
-
-    /// Outside the part of a header that sticks: the cursor keys go to where it belongs.
-    private func place(of rowID: String) -> RowPlace {
-        RowPlace(rowID: rowID, navModel: navModel, scrolls: scrollsToSelection)
-    }
-
-    @ViewBuilder
-    private func itemContextMenu(for projected: ProjectedItem, rowID: String) -> some View {
-        let item = projected.item
-        let shortID = AgentRowView.displayPaneID(for: item.pane.paneID)
-        Button {
-            onCommitItem(item, rowID)
-        } label: {
-            if item.isWorker {
-                Label(L10n.s("查看步骤", "Show Steps"), systemImage: "list.bullet")
-            } else {
-                Label(L10n.s("打开终端", "Open Terminal"), systemImage: "terminal")
-            }
-        }
-        if !item.isWorker {
-            Button {
-                contextActions.onOpenItemInBackground(item)
-            } label: {
-                Label(L10n.s("在后台标签页打开", "Open in Background Tab"), systemImage: "plus.rectangle.on.rectangle")
-            }
-        }
-        if item.needsAttention || item.unreadDone {
-            Button {
-                contextActions.onMarkItemRead(item)
-            } label: {
-                Label(L10n.s("标为已读 (Space)", "Mark as Read (Space)"), systemImage: "checkmark.circle")
-            }
-        }
-        Button {
-            contextActions.onOpenDispatchGraph(item)
-        } label: {
-            Label(L10n.s("派单关系 (d)", "Dispatch Graph (d)"), systemImage: "point.3.connected.trianglepath.dotted")
-        }
-
-        Divider()
-
-        if !item.isWorker {
-            Button {
-                contextActions.onTogglePinItem(item)
-            } label: {
-                Label(
-                    projected.isPinned ? L10n.s("取消置顶", "Unpin") : L10n.s("置顶", "Pin"),
-                    systemImage: projected.isPinned ? "pin.slash" : "pin"
-                )
-            }
-        }
-        if item.canPersist {
-            Button {
-                contextActions.onTogglePersistItem(item)
-            } label: {
-                Label(
-                    item.persisted
-                        ? L10n.s("取消持久化", "Disable Persistence")
-                        : L10n.s("持久化（重启自动恢复）", "Persist Across Reboot"),
-                    systemImage: item.persisted ? "bookmark.slash" : "bookmark.fill"
-                )
-            }
-        }
-        if !item.isWorker {
-            Button {
-                contextActions.onRenameItem(item)
-            } label: {
-                Label(L10n.s("重命名…", "Rename…"), systemImage: "pencil")
-            }
-        }
-        Button {
-            contextActions.onCopyItemID(item)
-        } label: {
-            Label(
-                shortID.isEmpty
-                    ? L10n.s("复制 ID", "Copy ID")
-                    : L10n.s("复制 Pane ID (\(shortID))", "Copy Pane ID (\(shortID))"),
-                systemImage: "doc.on.doc"
-            )
-        }
-
-        Divider()
-
-        Button {
-            contextActions.onToggleHideItem(item)
-        } label: {
-            Label(
-                projected.isHidden ? L10n.s("取消隐藏", "Unhide") : L10n.s("隐藏", "Hide"),
-                systemImage: projected.isHidden ? "eye" : "eye.slash"
-            )
-        }
-        Button(role: .destructive) {
-            contextActions.onKillItem(item)
-        } label: {
-            Label(L10n.s("结束进程…", "Kill Process…"), systemImage: "trash")
-        }
     }
 
     @ViewBuilder
@@ -645,50 +482,25 @@ public struct SidebarView: View {
         }
     }
 
-    /// The first click shows the agent, the second one goes to its terminal.
-    private func clickRow(_ item: AgentItem, rowID: String, count: Int) {
-        // Only where the first click went. The list can have moved in between.
-        if count > 1, navModel.selectedRowID == rowID {
-            onCommitItem(item, rowID)
-        } else {
-            onSelectRow(rowID)
-        }
-    }
-
     /// The rows of a section that is not part of the tree, in a card of their own.
     private func rowCard(
         _ items: [ProjectedItem],
         idPrefix: String,
         tint: Color,
-        childSummaries: [String: ChildAgentSummary] = [:]
+        children: SidebarChildren = SidebarChildren()
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, projected in
                 let rowID = "\(idPrefix):\(projected.id)"
-                SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in AgentRowView(
-                    projected: projected,
-                    palette: palette,
-                    isSelected: isSelected,
-                    isSettled: isSettled,
-                    isSidebarFocused: isSidebarFocused,
-                    sidebarWidth: sidebarWidth,
-                    includeHost: true,
-                    indented: false,
-                    showSubtitle: true,
-                    childSummary: childSummaries[projected.item.key],
-                    isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
-                    onToggleChildren: { onToggleChildren(projected.item.key) },
-                    onClick: { clickRow(projected.item, rowID: rowID, count: $0) }
+                SidebarItemRow(
+                    rowID: rowID, projected: projected, children: children, navModel: navModel, chromeState: chromeState, actions: rowActions
                 )
-                .contextMenu {
-                    itemContextMenu(for: projected, rowID: rowID)
-                }
-                }
-                .modifier(place(of: rowID))
-                .id(rowID)
 
                 if idx + 1 < items.count {
-                    rowDivider(between: rowID, and: "\(idPrefix):\(items[idx + 1].id)", leading: 38)
+                    SidebarRowDivider(
+                        above: navModel.selection(of: rowID), below: navModel.selection(of: "\(idPrefix):\(items[idx + 1].id)"),
+                        leading: 38, palette: palette
+                    )
                 }
             }
         }
@@ -703,17 +515,25 @@ public struct SidebarView: View {
     }
 
     /// `depth` is the one of the box around the rows. It is already indented.
-    private func rowBlocks(_ blocks: [SidebarRowBlock], depth: Int, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
+    private func rowBlocks(_ blocks: [SidebarRowBlock], depth: Int, in projection: SidebarProjection) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                 if block.isSplit {
-                    splitBox(block, depth: depth, in: projection, isSidebarFocused: isSidebarFocused)
+                    splitBox(block, depth: depth, in: projection)
                         .padding(.top, index > 0 ? 3 : 0)
                         .padding(.bottom, index + 1 < blocks.count ? 3 : 0)
                 } else {
-                    treeRow(block.rows[0], indent: block.rows[0].indentLevel - depth, in: projection, isSidebarFocused: isSidebarFocused)
+                    let row = block.rows[0]
+                    let rowID = "item:\(row.id)"
+                    SidebarItemRow(
+                        rowID: rowID, projected: row, treeIndent: row.indentLevel - depth, children: children(in: projection),
+                        navModel: navModel, chromeState: chromeState, actions: rowActions
+                    )
                     if index + 1 < blocks.count, !blocks[index + 1].isSplit {
-                        rowDivider(between: "item:\(block.rows[0].id)", and: "item:\(blocks[index + 1].rows[0].id)", leading: 40)
+                        SidebarRowDivider(
+                            above: navModel.selection(of: rowID), below: navModel.selection(of: "item:\(blocks[index + 1].rows[0].id)"),
+                            leading: 40, palette: palette
+                        )
                     }
                 }
             }
@@ -721,12 +541,12 @@ public struct SidebarView: View {
     }
 
     /// The panes of a split window in a common box. A box can hold others, so its type has to be erased.
-    private func splitBox(_ block: SidebarRowBlock, depth: Int, in projection: SidebarProjection, isSidebarFocused: Bool) -> AnyView {
+    private func splitBox(_ block: SidebarRowBlock, depth: Int, in projection: SidebarProjection) -> AnyView {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let gutter: CGFloat = 18
         let ownDepth = block.rows[0].indentLevel
         return AnyView(
-            rowBlocks(block.parts, depth: ownDepth, in: projection, isSidebarFocused: isSidebarFocused)
+            rowBlocks(block.parts, depth: ownDepth, in: projection)
                 .padding(.leading, gutter)
                 .background {
                     shape.fill(palette.veil(dark: 0.06, light: 0.035))
@@ -743,45 +563,8 @@ public struct SidebarView: View {
         )
     }
 
-    private func treeRow(_ projected: ProjectedItem, indent: Int, in projection: SidebarProjection, isSidebarFocused: Bool) -> some View {
-        let rowID = "item:\(projected.id)"
-        return SelectableRow(selection: navModel.selection(of: rowID)) { isSelected, isSettled in AgentRowView(
-            projected: projected,
-            palette: palette,
-            isSelected: isSelected,
-            isSettled: isSettled,
-            isSidebarFocused: isSidebarFocused,
-            sidebarWidth: sidebarWidth,
-            // A child can run on another host than its parent.
-            includeHost: projected.depth > 0,
-            indented: true,
-            indentLevel: indent,
-            showSubtitle: false,
-            childSummary: projection.childSummaries[projected.item.key],
-            isExpanded: !appState.foldedParentKeys.contains(projected.item.key),
-            onToggleChildren: { onToggleChildren(projected.item.key) },
-            onClick: { clickRow(projected.item, rowID: rowID, count: $0) }
-        )
-        .contextMenu {
-            itemContextMenu(for: projected, rowID: rowID)
-        }
-        }
-        .modifier(place(of: rowID))
-        .id(rowID)
-    }
-
-    private func rowDivider(between rowID: String, and nextID: String, leading: CGFloat) -> some View {
-        RowDivider(
-            above: navModel.selection(of: rowID), below: navModel.selection(of: nextID), line: insetRowDivider(leading: leading)
-        )
-    }
-
-    private func insetRowDivider(leading: CGFloat) -> some View {
-        Rectangle()
-            .fill(palette.veil(dark: 0.10, light: 0.075))
-            .frame(height: 0.5)
-            .padding(.leading, leading)
-            .padding(.trailing, 8)
+    private func children(in projection: SidebarProjection) -> SidebarChildren {
+        SidebarChildren(summaries: projection.childSummaries, folded: appState.foldedParentKeys)
     }
 
     private func sectionHeader(

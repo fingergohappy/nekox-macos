@@ -56,20 +56,13 @@ enum HostIconStyle {
 struct SidebarHostRow: View {
     let host: HostGroup
     let palette: NekoxThemePalette
-    let sidebarWidth: CGFloat
+    let showsTransport: Bool
     let isSelected: Bool
-    let isSettled: Bool
-    let isSidebarFocused: Bool
-    let onSelect: () -> Void
-    let onToggle: () -> Void
+    let isRaised: Bool
+    let onClick: () -> Void
     let onNewSession: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
-
-    private var isRaisedGlass: Bool {
-        isSelected && isSettled && isSidebarFocused && !host.isHidden
-    }
 
     var body: some View {
         let hostTag: String = {
@@ -80,7 +73,6 @@ struct SidebarHostRow: View {
         let iconStyle = HostIconStyle.resolve(for: host.host)
         let iconTint = iconStyle.tintColor(palette: palette)
         let iconBadgeShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        let raised = isRaisedGlass
 
         HStack(spacing: 7) {
             ZStack(alignment: .bottomTrailing) {
@@ -133,7 +125,7 @@ struct SidebarHostRow: View {
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
                 .lineLimit(1)
 
-            if sidebarWidth >= 245 {
+            if showsTransport {
                 Text(hostTag)
                     .font(.system(size: 9.5, weight: .regular))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
@@ -142,20 +134,8 @@ struct SidebarHostRow: View {
 
             Spacer(minLength: 4)
 
-            Button(action: onNewSession) {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    .frame(width: 18, height: 18)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(palette.veil(dark: 0.10, light: 0.07))
-                    )
-            }
-            .buttonStyle(.plain)
-            .opacity(isHovered || isSelected ? 1 : 0)
-            .allowsHitTesting(isHovered || isSelected)
-            .help(L10n.s("新建 Session (n / ⇧N)", "New Session (n / ⇧N)"))
+            SidebarAddButton(palette: palette, size: 18, isShown: isHovered || isSelected, action: onNewSession)
+                .help(L10n.s("新建 Session (n / ⇧N)", "New Session (n / ⇧N)"))
 
             if host.isHidden {
                 HiddenBadgeView(palette: palette)
@@ -182,26 +162,66 @@ struct SidebarHostRow: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
         .frame(minHeight: 28)
-        .modifier(
-            LiquidGlassSelectionModifier(
-                isRaisedGlass: raised,
-                isSelected: isSelected,
-                isHidden: host.isHidden,
-                isHovered: isHovered,
-                palette: palette,
-                cornerRadius: 9,
-                reduceMotion: reduceMotion
+        .modifier(SidebarGroupSurface(
+            isRaised: isRaised, isSelected: isSelected, isHidden: host.isHidden, palette: palette, isHovered: $isHovered, onClick: onClick
+        ))
+    }
+}
+
+/// The "+" of a host or a session, there only while somebody is at the row.
+struct SidebarAddButton: View {
+    let palette: NekoxThemePalette
+    let size: CGFloat
+    let isShown: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(.system(size: size / 2 + 1, weight: .semibold))
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                .frame(width: size, height: size)
+                .background(
+                    RoundedRectangle(cornerRadius: size == 18 ? 4.5 : 4, style: .continuous)
+                        .fill(palette.veil(dark: 0.10, light: 0.07))
+                )
+        }
+        .buttonStyle(.plain)
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
+    }
+}
+
+/// What the rows of hosts and sessions are drawn on, and how they are clicked.
+struct SidebarGroupSurface: ViewModifier {
+    let isRaised: Bool
+    let isSelected: Bool
+    let isHidden: Bool
+    let palette: NekoxThemePalette
+    @Binding var isHovered: Bool
+    let onClick: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(
+                LiquidGlassSelectionModifier(
+                    isRaisedGlass: isRaised,
+                    isSelected: isSelected,
+                    isHidden: isHidden,
+                    isHovered: isHovered,
+                    palette: palette,
+                    cornerRadius: 9,
+                    reduceMotion: reduceMotion
+                )
             )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
-                isHovered = hovering
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isHovered = hovering
+                }
             }
-        }
-        .onTapGesture {
-            onSelect()
-            onToggle()
-        }
+            .onTapGesture(perform: onClick)
     }
 }

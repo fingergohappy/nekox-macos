@@ -529,15 +529,10 @@ public struct AgentRowView: View {
     public let projected: ProjectedItem
     public let palette: NekoxThemePalette
     public let isSelected: Bool
-    /// The cursor is not just passing by.
-    public let isSettled: Bool
-    public let isSidebarFocused: Bool
-    public let sidebarWidth: CGFloat
-    public let includeHost: Bool
-    public let indented: Bool
-    /// Instead of the depth of the row, when what is around it is indented already.
-    public let indentLevel: Int?
-    public let showSubtitle: Bool
+    /// The cursor is not just passing by, and the sidebar has the keys.
+    public let isRaised: Bool
+    /// How far it is indented in the tree. Nil in a list without hosts and sessions, where the row tells more.
+    public let treeIndent: Int?
     public let childSummary: ChildAgentSummary?
     public let isExpanded: Bool
     public let onToggleChildren: (() -> Void)?
@@ -551,13 +546,8 @@ public struct AgentRowView: View {
         projected: ProjectedItem,
         palette: NekoxThemePalette,
         isSelected: Bool,
-        isSettled: Bool = true,
-        isSidebarFocused: Bool,
-        sidebarWidth: CGFloat,
-        includeHost: Bool,
-        indented: Bool = false,
-        indentLevel: Int? = nil,
-        showSubtitle: Bool = true,
+        isRaised: Bool,
+        treeIndent: Int?,
         childSummary: ChildAgentSummary? = nil,
         isExpanded: Bool = false,
         onToggleChildren: (() -> Void)? = nil,
@@ -566,13 +556,8 @@ public struct AgentRowView: View {
         self.projected = projected
         self.palette = palette
         self.isSelected = isSelected
-        self.isSettled = isSettled
-        self.isSidebarFocused = isSidebarFocused
-        self.sidebarWidth = sidebarWidth
-        self.includeHost = includeHost
-        self.indented = indented
-        self.indentLevel = indentLevel
-        self.showSubtitle = showSubtitle
+        self.isRaised = isRaised
+        self.treeIndent = treeIndent
         self.childSummary = childSummary
         self.isExpanded = isExpanded
         self.onToggleChildren = onToggleChildren
@@ -665,22 +650,23 @@ public struct AgentRowView: View {
     }
 
     private var isRaisedGlass: Bool {
-        isSelected && isSettled && isSidebarFocused && !projected.isHidden
+        isRaised && !projected.isHidden
     }
 
     public var body: some View {
         let item = projected.item
         let iconKind = SidebarIconKind.resolve(for: item)
         let isAgent = item.provider.isAgent
-        let subtitle = showSubtitle && isAgent ? item.plainSummary : ""
+        let subtitle = treeIndent == nil && isAgent ? item.plainSummary : ""
         let hostKey = item.key.prefix { $0 != ":" }
         let isOnOtherHost = projected.listedUnder.map { $0.prefix { $0 != ":" } != hostKey }
             ?? (item.isWorker && item.pane.hostID != hostKey)
-        let hostTag = isOnOtherHost || includeHost && projected.depth == 0
+        let hostTag = isOnOtherHost || treeIndent == nil && projected.depth == 0
             ? (item.pane.hostLabel.isEmpty ? item.pane.hostID : item.pane.hostLabel)
             : ""
         let paneTag = Self.displayPaneID(for: item.pane.paneID)
         let raised = isRaisedGlass
+        let leading: CGFloat = (treeIndent == nil ? 8 : 10) + CGFloat(treeIndent ?? projected.indentLevel) * 16
         let title = [item.displayName, item.pane.windowName, projected.record?.headline ?? "", item.pane.paneID].first { !$0.isEmpty } ?? ""
 
         HStack(spacing: 8.5) {
@@ -743,7 +729,7 @@ public struct AgentRowView: View {
             .layoutPriority(0)
 
             HStack(spacing: 5) {
-                if indented && projected.isPinned {
+                if treeIndent != nil && projected.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(0.82))
@@ -823,7 +809,7 @@ public struct AgentRowView: View {
                     HiddenBadgeView(palette: palette)
                         .fixedSize()
                 } else {
-                    if !indented && item.isAxonBacked {
+                    if treeIndent == nil && item.isAxonBacked {
                         Image(systemName: "bolt.horizontal.fill")
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundStyle(palette.borderFocusSidebar.swiftUIColor.opacity(0.82))
@@ -850,7 +836,7 @@ public struct AgentRowView: View {
             ? [L10n.s("无头 Agent，打开看它的步骤", "Headless agent, open it to see its steps"), projected.record?.headline ?? "", item.summary]
                 .filter { !$0.isEmpty }.joined(separator: "\n")
             : projected.record?.headline ?? "")
-        .padding(.leading, (indented ? 10 : 8) + CGFloat(indentLevel ?? projected.indentLevel) * 16)
+        .padding(.leading, leading)
         .padding(.trailing, 8)
         .padding(.vertical, subtitle.isEmpty ? 5 : 6)
         .frame(minHeight: subtitle.isEmpty ? 32 : 42)
