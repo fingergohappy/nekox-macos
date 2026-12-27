@@ -35,8 +35,14 @@ final class DocumentTab: Identifiable {
     // MARK: Notes
 
     var notes: DocumentNotes?
-    /// The page that has them.
+    /// The page that has them, and as of when.
     @ObservationIgnored weak var notesPage: DocumentPage?
+    @ObservationIgnored var notesRevision = 0
+    /// What the server calls the file, also if another tab has it by that name.
+    @ObservationIgnored fileprivate(set) var canonical: DocumentLocation?
+    /// Where notes of this document were looked for besides that.
+    @ObservationIgnored var searchedNames: Set<DocumentLocation> = []
+    var allNames: Set<DocumentLocation> { names.union([location, canonical ?? location]) }
 
     fileprivate init(location: DocumentLocation, fallback: DocumentLocation?) {
         self.location = location
@@ -85,6 +91,12 @@ final class DocumentWindow: NSWindow {
     /// Off in tests: the window would take what the user types in another app.
     var takesKeyboard = true
     private var offered: TimeInterval = -1
+
+    /// Like a key that nobody has asked for yet, after `onKey` did not want it.
+    func deliver(_ event: NSEvent) {
+        if event.modifierFlags.contains(.command), super.performKeyEquivalent(with: event) || NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return }
+        super.sendEvent(event)
+    }
 
     override var canBecomeKey: Bool { takesKeyboard && super.canBecomeKey }
     override var canBecomeMain: Bool { takesKeyboard && super.canBecomeMain }
@@ -141,6 +153,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     var noteViews: DocumentNoteViews?
     /// What is typed until the field of a new note is there.
     var heldKeys: [NSEvent]?
+    /// The writing that the window has ended by itself, and the note it became. The page may still have the last few letters.
+    var finished: (id: String, tab: DocumentTab, note: String?)?
     var agents: DocumentAgents {
         get { model.agents }
         set { model.agents = newValue }
@@ -148,6 +162,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     /// Lets the user choose one of them.
     lazy var askForAgent: ([DocumentAgent]) -> Void = { [weak self] in self?.showAgentMenu($0) }
     var noticeTimer: Task<Void, Never>?
+    /// How long sending waits for a load that is already under way. A request to Axon ends after 15 seconds.
+    var loadTimeout: TimeInterval = 20
     /// The user is being asked, or what they answered is still going on.
     var isSettling = false
 
@@ -235,9 +251,10 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     /// At once and without a question. What is not saved stays as a draft.
     func close() { window?.close() }
 
-    /// Loads it again, unless it is still the same.
-    func refresh(_ tab: DocumentTab) async {
-        guard tab.load == nil, tab.saving == nil, let source = source() else { return }
+    /// Loads it again, unless it is still the same. Returns whether the page has the latest version now.
+    @discardableResult
+    func refresh(_ tab: DocumentTab) async -> Bool {
+        guard tab.load == nil, tab.saving == nil, let source = source() else { return false }
         let version = tab.version
         let load = UUID()
         tab.load = load
@@ -245,32 +262,37 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         do {
             let document = try await source.load(tab.location, tab.hasContent ? tab.newerVersion ?? tab.version : nil)
             // While it was on its way, the user can have saved the document.
-            guard tab.load == load, tab.saving == nil, tab.version == version else { return }
-            await take(document, for: tab)
+            guard tab.load == load, tab.saving == nil, tab.version == version else { return false }
+            return await take(document, for: tab)
         } catch {
             let copy: LoadedDocument? = if !tab.hasContent, let fallback = tab.fallback { try? await source.load(fallback, nil) } else { nil }
-            guard tab.load == load else { return }
+            guard tab.load == load else { return false }
             guard let copy else {
                 tab.problem = error as? DocumentError ?? .other(error.localizedDescription)
-                return
+                return false
             }
             tab.fallback = nil
-            await take(copy, for: tab)
+            return await take(copy, for: tab)
         }
     }
 
-    private func take(_ document: LoadedDocument, for tab: DocumentTab) async {
-        guard model.tabs.contains(where: { $0.id == tab.id }) else { return }
+    @discardableResult
+    private func take(_ document: LoadedDocument, for tab: DocumentTab) async -> Bool {
+        guard model.tabs.contains(where: { $0.id == tab.id }) else { return false }
         tab.problem = nil
+        tab.canonical = document.location
         // A link and the file it leads to are one document, and it is open already.
         if document.location != tab.location, !model.tabs.contains(where: { $0.location == document.location }) {
             tab.location = document.location
         }
-        if tab.isEditing { return await takeWhileEditing(document, for: tab) }
+        if tab.isEditing {
+            await takeWhileEditing(document, for: tab)
+            return false
+        }
         if document.text != nil { tab.isLossy = document.isLossy }
         if let text = document.text {
             // Otherwise the server would leave out next time what the page does not have.
-            guard await display(tab, text: text) else { return }
+            guard await display(tab, text: text) else { return false }
         }
         await openNotes(of: tab)
         tab.version = document.version
@@ -279,13 +301,18 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             tab.anchor = nil
             _ = try? await page?.call("nekox.jump(name)", ["name": anchor])
         }
+        return true
     }
 
-    /// Not if the user has gone on to another tab meanwhile. It is loaded once they get back.
+    /// If the user has gone on to another tab meanwhile, the page only takes the text. A document that it does not have yet is
+    /// loaded once they get back.
     private func display(_ tab: DocumentTab, text: String?) async -> Bool {
         guard let page else { return false }
         do {
-            let isShown = try await page.show(tab.id, text: text) { page === self.page && tab.id == model.selectedID }
+            var isShown = try await page.show(tab.id, text: text) { page === self.page && tab.id == model.selectedID }
+            if !isShown, let text, page === self.page, tab.hasContent, tab.id != model.selectedID {
+                isShown = try await page.call("return nekox.update(id, text)", ["id": tab.id, "text": text]) as? Bool == true
+            }
             guard isShown, page === self.page else { return false }
             if text != nil { tab.hasContent = true }
             if !model.query.isEmpty { await search(moves: false) }
@@ -478,7 +505,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     // MARK: Keys and links
 
-    private func handle(_ event: NSEvent) -> Bool {
+    /// Returns whether the key was for the window.
+    func handle(_ event: NSEvent) -> Bool {
         if heldKeys != nil {
             heldKeys?.append(event)
             return true
@@ -499,6 +527,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
 
     func perform(_ command: DocumentCommand, isRepeat: Bool = false) {
+        switch command {
+        // They leave the place of the note, so it is done.
+        case .keepNote, .find, .findStep, .selectTab, .cycleTab, .closeTab, .edit, .nvim: finishWriting()
+        default: break
+        }
         switch command {
         case let .move(name):
             page?.send("nekox.move(name, isRepeat)", ["name": name, "isRepeat": isRepeat])
@@ -542,9 +575,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             if let tab = model.selected, tab.isEditing { Task { await save(tab) } }
         case .nvim:
             if let tab = model.selected { startNvim(for: tab) }
+        case .keepNote: break
         case .note: writeNote()
         case .editNote: editNote()
         case .deleteNote: deleteNote()
+        case .restoreNote: restoreNote()
         case .toggleNotes: toggleNotes()
         case .sendNotes: if !isRepeat { sendNotes() }
         case .chooseAgent: chooseAgent()

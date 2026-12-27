@@ -3,6 +3,10 @@ import SwiftUI
 
 /// The note that is being written, as the page has it.
 struct DocumentNoteWriting: Decodable, Equatable {
+    /// Another one each time the field opens.
+    var id: String
+    /// Where it was opened. Not from the page.
+    var tab: String?
     /// The one that is changed, or nil for a new one.
     var note: String?
     var text: String
@@ -17,7 +21,8 @@ enum DocumentNoteMessage {
     case writing(DocumentNoteWriting)
     /// The same, and the user is done.
     case written(DocumentNoteWriting)
-    case stopped
+    /// The writing with this ID.
+    case stopped(String)
 
     init?(_ body: [String: Any]) {
         func decode<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
@@ -25,8 +30,8 @@ enum DocumentNoteMessage {
         }
         if let id = body["select"] as? String {
             self = .select(id)
-        } else if body["stopped"] != nil {
-            self = .stopped
+        } else if let id = body["stopped"] as? String {
+            self = .stopped(id)
         } else if let places = decode([DocumentNotes.Place].self, "placed") {
             self = .placed(places)
         } else if let writing = decode(DocumentNoteWriting.self, "writing") {
@@ -47,6 +52,8 @@ struct DocumentNoteViews {
     static let footerHeight: CGFloat = 40
 
     let list: NSView
+    /// Whether the list is there when there are notes.
+    var hasRoom = true
     let width: NSLayoutConstraint
     let footerHeight: NSLayoutConstraint
 }
@@ -55,11 +62,28 @@ extension DocumentWindowModel {
     /// The one the user has chosen, or the one that has sent the document. Nil if that is not clear: then the user has to say it.
     func agent(for tab: DocumentTab) -> DocumentAgent? {
         let all = agents.all()
-        if let batch = tab.notes?.batch, let agent = all.first(where: { $0.id == batch.paneKey }) { return agent }
+        // That message goes nowhere else, even if its pane is closed.
+        if let batch = tab.notes?.batch {
+            return all.first { $0.id == batch.paneKey } ?? batch.agent
+                ?? DocumentAgent(id: batch.paneKey, name: batch.paneKey, hostID: String(batch.paneKey.prefix { $0 != ":" }), icon: .shell)
+        }
         if let chosen = tab.notes?.chosenPane, let agent = all.first(where: { $0.id == chosen }) { return agent }
-        let senders = tab.names.union([tab.location]).reduce(into: Set<String>()) { $0.formUnion(agents.senders($1)) }
+        // One that has not been asked may have sent it as well.
+        guard unasked(all).isEmpty else { return nil }
+        let senders = tab.allNames.reduce(into: Set<String>()) { $0.formUnion(agents.senders($1)) }
         let found = all.filter { senders.contains($0.id) }
         return found.count == 1 ? found[0] : nil
+    }
+
+    private func unasked(_ all: [DocumentAgent]) -> Set<String> { Set(all.map(\.id)).subtracting(agents.asked()) }
+
+    /// Only for a document with notes to send, and only as long as nobody has said who gets them.
+    func askForSenders(of tab: DocumentTab) {
+        guard let notes = tab.notes, notes.batch == nil, !notes.drafts.isEmpty else { return }
+        let all = agents.all()
+        guard !all.contains(where: { $0.id == notes.chosenPane }) else { return }
+        let missing = unasked(all)
+        if !missing.isEmpty { agents.ask(missing) }
     }
 }
 
@@ -70,33 +94,51 @@ extension DocumentWindowController {
     /// Gives the page the notes, unless it has them.
     func openNotes(of tab: DocumentTab) async {
         guard tab.hasContent, model.tabs.contains(where: { $0.id == tab.id }) else { return }
-        if tab.notes?.location != tab.location {
-            let key = String(describing: tab.location) as NSString
-            let notes = openNotes.object(forKey: key) ?? DocumentNotes(location: tab.location, store: notesStore)
+        // By the name that the server has for it, so that there is one set of notes whatever the user calls the file.
+        let location = tab.canonical ?? tab.location
+        if tab.notes?.location != location {
+            let key = String(describing: location) as NSString
+            let notes = openNotes.object(forKey: key) ?? DocumentNotes(location: location, store: notesStore)
             openNotes.setObject(notes, forKey: key)
             tab.notes = notes
             tab.notesPage = nil
+            tab.searchedNames = []
         }
-        if tab.notesPage !== page {
+        guard let notes = tab.notes else { return }
+        notes.saveAgain()
+        if case let .file(host, _) = location {
+            for name in tab.allNames.subtracting(tab.searchedNames) {
+                // The copy that an agent has sent is a document of its own.
+                if case .file(host, _) = name { notes.takeOver(from: name) }
+                tab.searchedNames.insert(name)
+            }
+        }
+        if tab.notesPage !== page || tab.notesRevision != notes.revision {
+            let isNew = tab.notesPage !== page
             tab.notesPage = page
-            if tab.notes?.isEmpty == false { await place(tab) }
-            if let id = tab.notes?.currentID, tab.id == model.selectedID { page?.send("nekox.notes.select(id, false)", ["id": id]) }
+            await place(tab)
+            if isNew, let id = notes.currentID, tab.id == model.selectedID { page?.send("nekox.notes.select(id, false)", ["id": id]) }
         }
         updateNoteViews()
+        model.askForSenders(of: tab)
     }
 
-    /// Gives the page the notes as they are now, and takes where they are.
-    func place(_ tab: DocumentTab) async {
-        guard let notes = tab.notes, let page, let data = try? JSONEncoder().encode(notes.all.map(PageNote.init)) else { return }
+    /// Gives the page the notes as they are now, and takes where they are. Returns whether that worked.
+    @discardableResult
+    func place(_ tab: DocumentTab) async -> Bool {
+        guard let notes = tab.notes, let page, let data = try? JSONEncoder().encode(notes.all.map(PageNote.init)) else { return false }
+        tab.notesRevision = notes.revision
         let result = try? await page.call("return nekox.notes.set(id, JSON.parse(notes))", ["id": tab.id, "notes": String(decoding: data, as: UTF8.self)])
-        guard !tab.isEditing, let text = result as? String, let places = try? JSONDecoder().decode([DocumentNotes.Place].self, from: Data(text.utf8)) else { return }
+        guard !tab.isEditing, let text = result as? String, let places = try? JSONDecoder().decode([DocumentNotes.Place].self, from: Data(text.utf8)) else { return false }
         notes.take(places)
+        return true
     }
 
     /// What the page needs of a note.
     private struct PageNote: Encodable {
         let id: String
         let phase: DocumentNote.Phase
+        let isLost: Bool
         let anchor: DocumentNote.Anchor
         let now: DocumentNote.Anchor?
         let showsChange: Bool
@@ -104,6 +146,7 @@ extension DocumentWindowController {
         init(_ note: DocumentNote) {
             id = note.id
             phase = note.phase
+            isLost = note.isLost
             anchor = note.anchor
             now = note.now
             showsChange = note.showsChange
@@ -113,34 +156,55 @@ extension DocumentWindowController {
     func updateNoteViews() {
         guard let window, let noteViews else { return }
         let hasNotes = model.selected?.notes?.isEmpty == false
-        let width = hasNotes && model.showsNotes && window.frame.width >= DocumentNoteViews.leastWindow ? DocumentNoteViews.listWidth : 0
+        let hasRoom = model.showsNotes && window.frame.width >= DocumentNoteViews.leastWindow
+        if noteViews.hasRoom, !hasRoom { selectNone() }
+        self.noteViews?.hasRoom = hasRoom
+        let width = hasNotes && hasRoom ? DocumentNoteViews.listWidth : 0
         if noteViews.width.constant != width { noteViews.width.constant = width }
         noteViews.list.isHidden = width == 0
-        let height = hasNotes ? DocumentNoteViews.footerHeight : Self.footerHeight
+        let height = hasNotes || model.selected?.notes?.problem != nil ? DocumentNoteViews.footerHeight : Self.footerHeight
         if noteViews.footerHeight.constant != height { noteViews.footerHeight.constant = height }
     }
 
     func toggleNotes() {
         model.showsNotes.toggle()
         updateNoteViews()
+        // Also in a narrow window, where the list was not there before.
+        if noteViews?.hasRoom == false { selectNone() }
         focusPage()
     }
 
-    func take(_ message: DocumentNoteMessage, in tab: DocumentTab) {
+    /// Nobody sees which note the keys would be for, so they are for the document again.
+    private func selectNone() {
+        for tab in model.tabs { tab.notes?.currentID = nil }
+        page?.send("nekox.notes.select(null, false)")
+    }
+
+    /// The tab is nil if it is closed by now.
+    func take(_ message: DocumentNoteMessage, in tab: DocumentTab?) {
         switch message {
         case let .placed(places):
-            if !tab.isEditing { tab.notes?.take(places) }
+            if let tab, !tab.isEditing { tab.notes?.take(places) }
         case let .select(id):
-            if tab.id == model.selectedID { selectNote(id, moves: false) }
+            if let tab, tab.id == model.selectedID { selectNote(id, moves: false) }
         case let .writing(writing):
-            if model.writing != nil, tab.id == model.selectedID { model.writing = writing }
+            guard var known = model.writing, known.id == writing.id else { return }
+            known = writing
+            known.tab = tab?.id
+            model.writing = known
         case let .written(writing):
-            // Not if the window has taken it already.
-            guard model.writing != nil else { return }
-            model.writing = nil
-            keep(writing, in: tab)
-        case .stopped:
-            model.writing = nil
+            if model.writing?.id == writing.id {
+                model.writing = nil
+                if let tab { keep(writing, in: tab) }
+            } else if let finished, finished.id == writing.id {
+                // The window has taken it already, but this has all of it.
+                self.finished = nil
+                var writing = writing
+                writing.note = finished.note ?? writing.note
+                keep(writing, in: finished.tab)
+            }
+        case let .stopped(id):
+            if model.writing?.id == id { model.writing = nil }
         }
     }
 
@@ -168,11 +232,18 @@ extension DocumentWindowController {
         heldKeys = []
         Task {
             let result = try? await page?.call(script, arguments) as? String
-            if let result, tab.id == model.selectedID { model.writing = try? JSONDecoder().decode(DocumentNoteWriting.self, from: Data(result.utf8)) }
+            if let result, tab.id == model.selectedID {
+                model.writing = try? JSONDecoder().decode(DocumentNoteWriting.self, from: Data(result.utf8))
+                model.writing?.tab = tab.id
+            }
             if result != nil, model.writing == nil { page?.send("nekox.notes.stop()") }
             let held = heldKeys ?? []
             heldKeys = nil
-            held.forEach { window?.sendEvent($0) }
+            for event in held {
+                // They were meant for the field. If there is none, or not any more, they must not become commands.
+                guard model.writing != nil || event.modifierFlags.contains(.command) else { continue }
+                if !handle(event) { window?.deliver(event) }
+            }
         }
     }
 
@@ -180,8 +251,9 @@ extension DocumentWindowController {
     func finishWriting() {
         guard let writing = model.writing else { return }
         model.writing = nil
-        page?.send("nekox.notes.stop()")
-        if let tab = model.selected { keep(writing, in: tab) }
+        page?.send("nekox.notes.finish(id)", ["id": writing.id])
+        guard let tab = model.tabs.first(where: { $0.id == writing.tab }) else { return }
+        finished = (writing.id, tab, keep(writing, in: tab))
     }
 
     /// Before the window or the app closes.
@@ -190,11 +262,14 @@ extension DocumentWindowController {
         notesStore.finish()
     }
 
-    private func keep(_ writing: DocumentNoteWriting, in tab: DocumentTab) {
+    /// Returns the ID of the note.
+    @discardableResult
+    private func keep(_ writing: DocumentNoteWriting, in tab: DocumentTab) -> String? {
         let text = writing.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let notes = tab.notes else { return }
-        if let id = writing.note {
-            guard var note = notes.note(id), note.phase != .pending, note.text != text else { return }
+        guard !text.isEmpty, let notes = tab.notes else { return writing.note }
+        var id = writing.note
+        if let id {
+            guard var note = notes.note(id), note.phase != .pending, note.text != text else { return id }
             note.text = text
             // The agent does not know the new words.
             note.phase = .draft
@@ -209,10 +284,15 @@ extension DocumentWindowController {
             let note = DocumentNote(text: text, anchor: anchor, line: writing.line, endLine: writing.endLine)
             notes.put(note)
             notes.currentID = note.id
-            page?.send("nekox.notes.select(id, false)", ["id": note.id])
+            id = note.id
+            if tab.id == model.selectedID { page?.send("nekox.notes.select(id, false)", ["id": note.id]) }
         }
         updateNoteViews()
-        Task { await place(tab) }
+        Task {
+            await place(tab)
+            model.askForSenders(of: tab)
+        }
+        return id
     }
 
     // MARK: Going through them
@@ -236,6 +316,22 @@ extension DocumentWindowController {
     func deleteNote() {
         guard let tab = tabForNotes, let notes = tab.notes, let id = notes.currentID else { return }
         guard notes.remove(id) else { return NSSound.beep() }
+        // Its field goes with it.
+        if model.writing?.note == id {
+            model.writing = nil
+            page?.send("nekox.notes.stop()")
+        }
+        updateNoteViews()
+        Task {
+            await place(tab)
+            if tab.id == model.selectedID { selectNote(notes.currentID) }
+        }
+    }
+
+    /// Brings back the one that was deleted last, since the document was opened.
+    func restoreNote() {
+        guard let tab = tabForNotes, let notes = tab.notes, model.writing == nil else { return }
+        guard notes.restore() else { return NSSound.beep() }
         updateNoteViews()
         Task {
             await place(tab)
@@ -246,12 +342,12 @@ extension DocumentWindowController {
     // MARK: Sending
 
     func chooseAgent() {
-        guard let tab = model.selected, tab.notes?.isEmpty == false else { return }
+        guard let tab = model.selected, let notes = tab.notes, !notes.isEmpty, !notes.isSending else { return }
         askForAgent(model.agents.all())
     }
 
     func choose(_ agent: DocumentAgent) {
-        guard let notes = model.selected?.notes, notes.batch == nil else { return }
+        guard let notes = model.selected?.notes, notes.batch == nil, !notes.isSending else { return }
         notes.chosenPane = agent.id
         notes.problem = nil
     }
@@ -269,7 +365,7 @@ extension DocumentWindowController {
         // The one that is written now belongs to it.
         finishWriting()
         let agent = model.agent(for: tab)
-        guard notes.batch != nil || agent != nil else { return chooseAgent() }
+        guard let agent else { return chooseAgent() }
         notes.isSending = true
         notes.problem = nil
         Task {
@@ -284,19 +380,17 @@ extension DocumentWindowController {
         }
     }
 
-    private func send(_ notes: DocumentNotes, of tab: DocumentTab, to agent: DocumentAgent?) async throws(DocumentNotesError) -> Bool {
+    private func send(_ notes: DocumentNotes, of tab: DocumentTab, to agent: DocumentAgent) async throws(DocumentNotesError) -> Bool {
         let isRetry = notes.batch != nil
         if !isRetry {
-            guard let agent else { throw .noAgent }
-            // What the agent changes from here on is its answer. What it has changed before is not.
-            await loadLatest(tab)
-            await place(tab)
             let session = try await agents.session(agent.id)
+            // What the agent changes from here on is its answer. What it has changed before is not.
+            try await loadLatest(tab)
             let drafts = notes.drafts
             guard !drafts.isEmpty else { throw .refused(L10n.s("没有要发送的批注", "There is nothing to send")) }
             try notes.begin(DocumentNotesBatch(
                 id: UUID().uuidString.lowercased(), paneKey: agent.id, sessionID: session,
-                notes: drafts.map(\.id), text: DocumentNotes.message(for: drafts, in: notes.location)
+                notes: drafts.map(\.id), text: DocumentNotes.message(for: drafts, in: notes.location), agent: agent
             ))
             await place(tab)
         }
@@ -314,10 +408,21 @@ extension DocumentWindowController {
         }
     }
 
-    private func loadLatest(_ tab: DocumentTab) async {
-        let end = Date.now + 5
-        while tab.load != nil, Date.now < end { try? await Task.sleep(for: .milliseconds(50)) }
-        await refresh(tab)
+    /// The page has the file as it is now, with the notes in their places, or this throws. Also if the user goes on to another
+    /// tab meanwhile.
+    private func loadLatest(_ tab: DocumentTab) async throws(DocumentNotesError) {
+        // Once more if something came in between, such as another load or the user going back and forth.
+        for _ in 0 ..< 2 {
+            let end = Date.now + loadTimeout
+            while tab.load != nil || tab.saving != nil {
+                guard Date.now < end else { throw .notLatest(L10n.s("超时", "timed out")) }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if tab.isEditing { throw .notLatest(L10n.s("正在编辑", "it is being edited")) }
+            if await refresh(tab), await place(tab) { return }
+            if let problem = tab.problem { throw .notLatest(problem.message) }
+        }
+        throw .notLatest(source() == nil ? DocumentError.offline.message : L10n.s("文档没有打开", "the document is not open"))
     }
 
     private func show(_ text: String) {

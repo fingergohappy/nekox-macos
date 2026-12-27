@@ -304,6 +304,7 @@ globalThis.nekox.editor = (() => {
 
   return {
     open, leave, drop, take, saved, reload, reloadIfClean, compare,
+    isOpen: (id) => edits.has(id),
     isDirty: (id) => edits.has(id) && isDirty(edits.get(id)),
     focus: () => shown?.view.focus(),
     find: () => {

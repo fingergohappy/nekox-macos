@@ -14,7 +14,18 @@ nekox.notes = (() => {
   let writing = null;
   let clicked = null;
 
-  const isEditing = () => document.body.classList.contains('editing');
+  /// Only this document, not the one that happens to be in front.
+  const isEditing = (doc) => nekox.editor?.isOpen(doc.id) === true;
+  /// The first in a sorted list that is not less than `value`.
+  function firstFrom(sorted, value) {
+    let low = 0, high = sorted.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (sorted[middle] < value) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
 
   // MARK: Text of the page
 
@@ -85,15 +96,7 @@ nekox.notes = (() => {
   }
 
   /// Between two characters of the text without white space.
-  function placeOf(model, offset) {
-    let low = 0, high = model.at.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (model.at[middle] < offset) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  }
+  const placeOf = (model, offset) => firstFrom(model.at, offset);
 
   /// `isEnd`: what is drawn counts as a whole.
   function offsetOf(model, range, isEnd) {
@@ -116,13 +119,50 @@ nekox.notes = (() => {
 
   // MARK: Lines
 
+  /// Without what Markdown and the page do not have in common. A link is there with and without its address.
+  const plain = (text) => text.replace(/[*_`~\\|\s]/g, '');
+  const plainLine = (line) => {
+    const text = plain(line);
+    return line.includes('](') ? `${text}\n${plain(line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1'))}` : text;
+  };
+
+  /// The only line with this text, or null. Looked up in pieces of the source, not in each line.
+  const PIECE = 8;
+  function onlyLine(doc, text) {
+    if (text.length < 2 * PIECE - 1) return null;
+    const { source } = doc;
+    if (!source.pieces) {
+      source.pieces = new Map();
+      source.starts = [];
+      source.all = source.lines.join('\n');
+      let start = 0;
+      for (const line of source.lines) { source.starts.push(start); start += line.length + 1; }
+      for (let i = 0; i + PIECE <= source.all.length; i += PIECE) {
+        const piece = source.all.slice(i, i + PIECE), found = source.pieces.get(piece);
+        if (found) found.push(i);
+        else source.pieces.set(piece, [i]);
+      }
+    }
+    let only = null;
+    // Wherever the text is, one of the pieces begins in its first few letters.
+    for (let i = 0; i < PIECE; i++) {
+      const places = source.pieces.get(text.slice(i, i + PIECE)) ?? [];
+      if (places.length > 50) return null;
+      for (const place of places) {
+        if (!source.all.startsWith(text, place - i)) continue;
+        const line = firstFrom(source.starts, place - i + 1) - 1;
+        if (only !== null && only !== line) return null;
+        only = line;
+      }
+    }
+    return only;
+  }
+
   /// The lines of the source, from 1. What the blocks know is not exact everywhere, such as in HTML, so the text is looked for
   /// around there.
   function linesOf(doc, model, { from, to }) {
-    if (doc.sourceText !== doc.text) {
-      doc.sourceText = doc.text;
-      doc.source = doc.text.replace(/^\uFEFF/, '').split('\n').map((line) => line.replace(/[*_`~\\\s]/g, ''));
-    }
+    if (doc.source?.text !== doc.text) doc.source = { text: doc.text, lines: doc.text.replace(/^\uFEFF/, '').split('\n').map(plainLine) };
+    const { lines } = doc.source;
     if (doc.linesModel !== model) {
       doc.linesModel = model;
       doc.lineOf = new Map();
@@ -130,26 +170,28 @@ nekox.notes = (() => {
         for (const node of block.nodes) doc.lineOf.set(node, block.line);
         for (const { element, line } of block.marks ?? []) doc.lineOf.set(element, Math.max(line, 0));
       }
+      model.breaks = [];
+      for (let i = model.raw.indexOf('\n'); i >= 0; i = model.raw.indexOf('\n', i + 1)) model.breaks.push(i);
     }
     const line = (place) => {
       const offset = model.at[place];
       const part = model.parts[partAt(model, offset)];
       let element = part.node;
       while (element && element !== doc.root && !doc.lineOf.has(element)) element = element.parentNode;
-      const base = Math.min(doc.lineOf.get(element) ?? 0, doc.source.length - 1);
+      const base = Math.min(doc.lineOf.get(element) ?? 0, lines.length - 1);
       const first = element && firstPart(model, element);
-      const near = base + (first ? model.raw.slice(first.start, offset).split('\n').length - 1 : 0);
+      const next = firstFrom(model.breaks, offset);
+      const near = base + (first ? next - firstFrom(model.breaks, first.start) : 0);
       // As much of its line as is before and behind it.
-      const start = model.raw.lastIndexOf('\n', offset - 1) + 1, stop = model.raw.indexOf('\n', offset);
-      const own = model.raw.slice(Math.max(start, offset - 12), Math.min(stop < 0 ? model.raw.length : stop, offset + 24)).replace(/[*_`~\\\s]/g, '');
-      const has = (i) => doc.source[i]?.includes(own);
+      const start = (model.breaks[next - 1] ?? -1) + 1, stop = model.breaks[next] ?? model.raw.length;
+      const own = plain(model.raw.slice(Math.max(start, offset - 12), Math.min(stop, offset + 24)));
+      const has = (i) => lines[i]?.includes(own);
       if (!own || has(near)) return near + 1;
       for (let i = 1; i <= 60; i++) {
         if (has(near + i)) return near + i + 1;
         if (has(near - i)) return near - i + 1;
       }
-      const only = doc.source.findIndex((_, i) => has(i));
-      return (only >= 0 && doc.source.findLastIndex((_, i) => has(i)) === only ? only : Math.min(near, doc.source.length - 1)) + 1;
+      return (onlyLine(doc, own) ?? Math.min(near, lines.length - 1)) + 1;
     };
     const [a, b] = [line(from), line(to - 1)];
     return [a, Math.max(a, b)];
@@ -175,14 +217,18 @@ nekox.notes = (() => {
     if (!state) return [];
     const model = modelOf(doc);
     state.model = model;
+    // The version in which each note was seen last. What was there already is not what became of its text.
+    const seen = doc.seen ??= new Map();
+    const isFile = !isEditing(doc);
     const found = state.notes.map((note) => {
-      const place = follow(model, note);
+      const place = follow(model, note, seen.get(note.id));
+      if (isFile && place.from !== null) seen.set(note.id, model.byText);
       const [line, endLine] = place.from === null ? [null, null] : linesOf(doc, model, place);
       return { id: note.id, was: note.phase, line, endLine, ...place };
     });
     state.places = found;
-    if (isEditing()) return [];
-    found.forEach((place, i) => Object.assign(state.notes[i], { phase: place.phase, anchor: place.anchor, now: place.now }));
+    if (!isFile) return [];
+    found.forEach((place, i) => Object.assign(state.notes[i], { phase: place.phase, isLost: place.isLost, anchor: place.anchor, now: place.now }));
     return found.map(({ changes, to, ...rest }) => rest);
   }
 
@@ -408,19 +454,23 @@ nekox.notes = (() => {
     return whole(model, unitBelow(model, innerHeight / 3));
   }
 
-  const tell = (name) => post({
-    id: writing.doc.id,
-    [name]: JSON.stringify({ note: writing.note, text: input.value, anchor: writing.anchor, line: writing.lines?.[0] ?? null, endLine: writing.lines?.[1] ?? null }),
-  });
+  /// `id` is for this one time in the field: a message can come late, when there is another.
+  const state = () => JSON.stringify({ id: writing.id, note: writing.note, text: input.value, anchor: writing.anchor, line: writing.lines?.[0] ?? null, endLine: writing.lines?.[1] ?? null });
+  const tell = (name) => post({ id: writing.doc.id, [name]: state() });
+  const loaded = Date.now().toString(36);
+  let count = 0;
   function aim(model, place) {
     writing.place = place;
+    writing.seen = model.byText;
     writing.anchor = capture(model, place.from, place.to);
     writing.lines = linesOf(writing.doc, model, place);
   }
 
   function open(doc, options, text) {
     stop();
-    writing = { doc, note: null, place: null, anchor: null, isWhole: false, ...options };
+    writing = { id: `${loaded}-${++count}`, doc, note: null, place: null, anchor: null, isWhole: false, ...options };
+    isComposing = false;
+    composedAt = null;
     input.value = text;
     document.body.append(field);
     if (writing.place) aim(modelOf(doc), writing.place);
@@ -429,19 +479,19 @@ nekox.notes = (() => {
     put(true);
     input.focus({ preventScroll: true });
     input.setSelectionRange(text.length, text.length);
-    return JSON.stringify({ note: writing.note, text, anchor: writing.anchor, line: writing.lines?.[0] ?? null, endLine: writing.lines?.[1] ?? null });
+    return state();
   }
   /// A new one. Null if there is nothing to write about.
   function write() {
     const doc = nekox.inside.current;
     const model = doc && modelOf(doc);
-    if (!model?.units.length || isEditing()) return null;
+    if (!model?.units.length || isEditing(doc)) return null;
     const place = selected(doc, model);
     return open(doc, { place: place ?? here(model), isWhole: !place }, '');
   }
   function edit(id, text) {
     const doc = nekox.inside.current;
-    if (!doc || isEditing()) return null;
+    if (!doc || isEditing(doc)) return null;
     const place = placeFor(id);
     return open(doc, { note: id, place: place && { from: place.from, to: place.to } }, text);
   }
@@ -491,11 +541,15 @@ nekox.notes = (() => {
     field.remove();
     paint();
   }
-  /// What was written goes to the app. Nothing is no note.
-  function finish() {
-    if (!writing) return;
-    if (input.value.trim()) tell('written');
-    else post({ id: writing.doc.id, stopped: true });
+  function cancel() {
+    post({ id: writing.doc.id, stopped: writing.id });
+    stop();
+  }
+  /// What was written goes to the app. Nothing is no note. With an ID, only that one.
+  function finish(id = null) {
+    if (!writing || (id !== null && writing.id !== id)) return;
+    if (!input.value.trim()) return cancel();
+    tell('written');
     stop();
   }
 
@@ -504,7 +558,7 @@ nekox.notes = (() => {
     giveBack();
     if (!writing.anchor) return;
     const model = modelOf(writing.doc);
-    const { from, to } = follow(model, { phase: 'draft', anchor: writing.anchor });
+    const { from, to } = follow(model, { phase: 'draft', anchor: writing.anchor }, writing.seen);
     if (from === null) writing.place = null;
     else aim(model, { from, to });
     tell('writing');
@@ -512,6 +566,8 @@ nekox.notes = (() => {
   }
 
   function step(offset) {
+    // Its paragraph can have gone away.
+    if (!writing.place) return;
     const model = modelOf(writing.doc);
     const { first, last } = whole(model, unitAt(model, writing.place.from));
     const next = offset > 0 ? last + 1 : first - 1;
@@ -522,15 +578,32 @@ nekox.notes = (() => {
     tell('writing');
   }
 
-  input.addEventListener('input', () => { put(); tell('writing'); });
+  /// The input method takes keys for itself while it puts a word together, and the one that ends the word as well. In WebKit
+  /// the end of the word comes before that key.
+  let isComposing = false, composedAt = null;
+  input.addEventListener('compositionstart', () => { isComposing = true; });
+  input.addEventListener('compositionend', () => {
+    isComposing = false;
+    composedAt = performance.now();
+  });
+  function isForInputMethod(event) {
+    const endsWord = composedAt !== null && performance.now() - composedAt < 100;
+    composedAt = null;
+    // 229 is what WebKit sends with the key that ends a word.
+    return isComposing || endsWord || event.isComposing || event.keyCode === 229;
+  }
+
+  input.addEventListener('input', () => {
+    put();
+    tell('writing');
+    if (composedAt !== null) composedAt = performance.now();
+  });
   input.addEventListener('keydown', (event) => {
-    // The input method takes these for itself. 229 is what WebKit sends with the key that ends a word.
-    if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Enter' && !event.shiftKey) finish();
-    else if (event.key === 'Escape') {
-      post({ id: writing.doc.id, stopped: true });
-      stop();
-    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && writing.isWhole && !input.value) step(event.key === 'ArrowDown' ? 1 : -1);
+    if (isForInputMethod(event)) return;
+    if (event.key === 'Enter' && event.altKey) document.execCommand('insertText', false, '\n');
+    else if (event.key === 'Enter' && !event.shiftKey) finish();
+    else if (event.key === 'Escape') cancel();
+    else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && writing.isWhole && !input.value) step(event.key === 'ArrowDown' ? 1 : -1);
     else return;
     event.preventDefault();
   });
@@ -540,12 +613,14 @@ nekox.notes = (() => {
   addEventListener('resize', () => { put(); moved(); });
 
   return {
-    set, write, edit, select, nearest, stop, paint,
+    set, write, edit, select, nearest, stop, finish, paint,
     drop: (id) => { all.delete(id); },
     // For the tests.
     writing: () => (writing ? { text: input.value, quote: writing.anchor?.quote ?? null } : null),
     type: (text) => { input.value = text; input.dispatchEvent(new Event('input')); },
-    press: (key) => input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })),
+    press: (key, more) => input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more })),
+    compose: (name) => input.dispatchEvent(new CompositionEvent(name, { bubbles: true })),
+    linesOf: (place) => linesOf(nekox.inside.current, modelOf(nekox.inside.current), place),
     ranges: (group) => painted.filter((p) => p.group === group).map((p) => p.range.toString()),
     colored: () => Object.values(names).flatMap((name) => [...CSS.highlights.get(name) ?? []]).map(String),
     withoutHighlights: () => { hasHighlights = false; Object.values(names).forEach((name) => CSS.highlights?.delete(name)); paint(); },

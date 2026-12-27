@@ -20,8 +20,11 @@ enum DocumentCommand: Equatable {
     case nvim
     /// About the selected text, or the paragraph.
     case note
+    /// The one in the field is done.
+    case keepNote
     case editNote
     case deleteNote
+    case restoreNote
     case toggleNotes
     case sendNotes
     case chooseAgent
@@ -48,10 +51,13 @@ struct DocumentKeys {
         if key.hasMarkedText { return .ignored }
 
         if mods.contains(.command) {
-            let command = Self.withCommand(code, mods)
-            if command == .sendNotes, isEditing || isWriting { return .ignored }
-            return command.map(Outcome.command) ?? .ignored
+            switch Self.withCommand(code, mods) {
+            case .sendNotes where isWriting && !isTyping: return .command(.keepNote)
+            case .sendNotes where isTyping || isEditing || isWriting, .restoreNote where isTyping || isEditing || isWriting: return .ignored
+            case let command: return command.map(Outcome.command) ?? .ignored
+            }
         }
+        if mods == [.control], code == kVK_Return || code == kVK_ANSI_KeypadEnter, isWriting, !isTyping { return .command(.keepNote) }
         if mods == [.control], code == kVK_Tab { return .command(.cycleTab(1)) }
         if mods == [.control, .shift], code == kVK_Tab { return .command(.cycleTab(-1)) }
         if isEditing || isWriting, !isTyping { return .ignored }
@@ -119,6 +125,7 @@ struct DocumentKeys {
         case (kVK_ANSI_S, [.command]): return .save
         case (kVK_ANSI_E, [.command]): return .nvim
         case (kVK_Return, [.command]), (kVK_ANSI_KeypadEnter, [.command]): return .sendNotes
+        case (kVK_ANSI_Z, [.command]): return .restoreNote
         case (kVK_ANSI_LeftBracket, [.command, .shift]): return .cycleTab(-1)
         case (kVK_ANSI_RightBracket, [.command, .shift]): return .cycleTab(1)
         case (kVK_ANSI_Equal, [.command]), (kVK_ANSI_Equal, [.command, .shift]), (kVK_ANSI_KeypadPlus, [.command]): return .zoom(1)

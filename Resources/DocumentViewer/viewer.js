@@ -56,6 +56,12 @@ globalThis.nekox = (() => {
 
   function parse(text) {
     text = text.replace(/^\uFEFF/, '');
+    const count = text.split('\n').length;
+    // A document can use the names as well, with anything in them.
+    const lineIn = (value) => {
+      const line = /^\d{1,9}$/.test(value) ? above + Number(value) : NaN;
+      return line < count ? line : null;
+    };
     const front = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
     const html = front ? `<pre class="front"><code class="language-yaml">${escape(front[1])}</code></pre>` : '';
     const fragment = DOMPurify.sanitize(html + md.render(front ? text.slice(front[0].length) : text), clean);
@@ -63,14 +69,15 @@ globalThis.nekox = (() => {
     let line = 0;
     return [...fragment.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim()).map((node) => {
       each(node, `[${LINE}]`, (marked) => {
-        const own = above + Number(marked.getAttribute(LINE));
-        // A document can use the name as well, but the lines only go up.
-        if (own > line) line = own;
+        const own = lineIn(marked.getAttribute(LINE));
+        // The lines only go up.
+        if (own !== null && own > line) line = own;
         marked.removeAttribute(LINE);
       });
       const marks = [];
       each(node, `[${FROM}]`, (marked) => {
-        marks.push({ element: marked, line: above + Number(marked.getAttribute(FROM)) });
+        const own = lineIn(marked.getAttribute(FROM));
+        if (own !== null) marks.push({ element: marked, line: own });
         marked.removeAttribute(FROM);
       });
       return { node, line, marks };
@@ -376,6 +383,18 @@ globalThis.nekox = (() => {
     return enhance();
   }
 
+  /// Another text for a document that is not in front. It is there for the notes on it, and drawn once it is shown.
+  function update(id, text) {
+    const doc = docs.get(id);
+    if (!doc || doc === current) return false;
+    if (text !== doc.text) {
+      fill(doc, text);
+      doc.text = text;
+      onFill?.(doc);
+    }
+    return true;
+  }
+
   /// Until the document with this id is there, no other is, neither to see nor to write in.
   function hideAllBut(id) {
     if (!current || current.id === id) return;
@@ -642,7 +661,7 @@ globalThis.nekox = (() => {
   });
 
   return {
-    show, hideAllBut, close, enhance, setTheme, move, search, step, jump, retryPictures,
+    show, update, hideAllBut, close, enhance, setTheme, move, search, step, jump, retryPictures,
     // For editor.js.
     inside: { post, docs, lineAtTop, scrollToLine, get current() { return current; }, set onShow(body) { onShow = body; } },
     // For notes.js.

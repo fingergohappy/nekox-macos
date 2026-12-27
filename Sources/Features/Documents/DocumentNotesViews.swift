@@ -194,32 +194,39 @@ struct DocumentNotesSender: View {
                 .frame(maxWidth: 260, alignment: .trailing)
                 .help(problem.message)
             }
-            Button { actions?.chooseAgent() } label: {
-                HStack(spacing: 5) {
-                    if let agent {
-                        ProviderIconView(kind: agent.icon, palette: palette, compact: true)
-                        Text(agent.name).truncationMode(.middle)
-                    } else {
-                        Text(L10n.s("选择 agent", "Choose Agent"))
-                    }
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
-                }
-                .font(.system(size: 12))
-                .foregroundStyle((agent == nil ? palette.readable(palette.stateWaiting) : palette.textPrimary).swiftUIColor)
-                .lineLimit(1)
-                .frame(maxWidth: 190)
-                .fixedSize()
-                .frame(height: 28)
-                .contentShape(Rectangle())
+            if !notes.isEmpty {
+                target(agent)
+                OverlayButton(
+                    title: notes.batch == nil ? L10n.s("发送 \(count)", "Send \(count)") : L10n.s("重试 \(count)", "Retry \(count)"),
+                    key: "⌘↵", isPrimary: count > 0, isBusy: notes.isSending, palette: palette
+                ) { actions?.sendNotes() }
+                    .disabled(count == 0 || notes.isSending || tab.isEditing)
             }
-            .buttonStyle(.plain)
-            .disabled(notes.isSending)
-            .help(agent.map { "\($0.hostID) · \($0.name)" } ?? L10n.s("选择 agent", "Choose Agent"))
-            OverlayButton(
-                title: notes.batch == nil ? L10n.s("发送 \(count)", "Send \(count)") : L10n.s("重试 \(count)", "Retry \(count)"),
-                key: "⌘↵", isPrimary: count > 0, isBusy: notes.isSending, palette: palette
-            ) { actions?.sendNotes() }
-                .disabled(count == 0 || notes.isSending || tab.isEditing)
         }
+    }
+
+    private func target(_ agent: DocumentAgent?) -> some View {
+        let palette = model.palette
+        return Button { actions?.chooseAgent() } label: {
+            HStack(spacing: 5) {
+                if let agent {
+                    ProviderIconView(kind: agent.icon, palette: palette, compact: true)
+                    Text(agent.name).truncationMode(.middle)
+                } else {
+                    Text(L10n.s("选择 agent", "Choose Agent"))
+                }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+            .font(.system(size: 12))
+            .foregroundStyle((agent == nil ? palette.readable(palette.stateWaiting) : palette.textPrimary).swiftUIColor)
+            .lineLimit(1)
+            .frame(maxWidth: 190)
+            .fixedSize()
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(notes.isSending)
+        .help(agent.map { "\($0.hostID) · \($0.name)" } ?? L10n.s("选择 agent", "Choose Agent"))
     }
 }

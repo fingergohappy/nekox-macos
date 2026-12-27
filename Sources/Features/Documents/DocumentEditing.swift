@@ -118,7 +118,7 @@ extension DocumentWindowController {
         case let .command(name, id, force):
             if let tab = tab(id) { run(name, force: force, in: tab) }
         case let .note(message, id):
-            if let tab = tab(id) { take(message, in: tab) }
+            take(message, in: tab(id))
         }
     }
 

@@ -166,7 +166,7 @@ struct DocumentFooter: View {
                 .accessibilityLabel(L10n.s("复制路径 ", "Copy path ") + path)
             }
             Spacer(minLength: 0)
-            if let tab = model.selected, let notes = tab.notes, !notes.isEmpty {
+            if let tab = model.selected, let notes = tab.notes, !notes.isEmpty || notes.problem != nil {
                 DocumentNotesSender(model: model, tab: tab, notes: notes, actions: actions)
                     .layoutPriority(1)
             }

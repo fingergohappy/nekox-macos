@@ -159,6 +159,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         agents.senders = { [appState] in appState.paneDocuments.senders(of: $0) }
+        agents.asked = { [appState] in appState.paneDocuments.asked }
+        agents.ask = { [appState] in appState.askForDocuments(of: $0) }
         agents.session = { [appState] key throws(DocumentNotesError) in
             guard let client = appState.axonClient else { throw .refused(DocumentError.offline.message) }
             let session: String?

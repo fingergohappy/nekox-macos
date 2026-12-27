@@ -8,11 +8,20 @@ import XCTest
 final class DocumentNotesTests: XCTestCase {
     private actor Files {
         var texts: [String: String] = [:]
+        private var problem: DocumentError?
+        private var isHeld = false
         func set(_ text: String, at path: String) { texts[path] = text }
-        func load(_ location: DocumentLocation, _ known: String?) throws -> LoadedDocument {
-            guard case let .file(_, path) = location, let text = texts[path] else { throw DocumentError.notFound }
+        func fail(_ problem: DocumentError?) { self.problem = problem }
+        func hold(_ isHeld: Bool) { self.isHeld = isHeld }
+        /// Like Axon, which gives the path without "~".
+        func load(_ location: DocumentLocation, _ known: String?) async throws -> LoadedDocument {
+            while isHeld { try await Task.sleep(for: .milliseconds(5)) }
+            if let problem { throw problem }
+            guard case let .file(host, asked) = location else { throw DocumentError.notFound }
+            let path = asked.hasPrefix("~/") ? "/w/" + asked.dropFirst(2) : asked
+            guard let text = texts[path] else { throw DocumentError.notFound }
             let version = String(text.hashValue)
-            return LoadedDocument(location: location, version: version, text: version == known ? nil : text)
+            return LoadedDocument(location: .file(hostID: host, path: path), version: version, text: version == known ? nil : text)
         }
         func save(_ location: DocumentLocation, _ text: String) -> String {
             if case let .file(_, path) = location { texts[path] = text }
@@ -32,6 +41,12 @@ final class DocumentNotesTests: XCTestCase {
     private let claude = DocumentAgent(id: "h:p-1", name: "axon-rename", hostID: "h", icon: .claude)
     private let codex = DocumentAgent(id: "h:p-2", name: "review", hostID: "h", icon: .codex)
     private var senders: Set<String> = ["h:p-1"]
+    private var known: Set<String> = ["h:p-1", "h:p-2"]
+    private var askedFor: [Set<String>] = []
+    /// Runs while a message is on its way.
+    private var whileSending: (() -> Void)?
+    private var notesFolder: URL { folder.appending(path: "Notes") }
+    private var plan: DocumentLocation { .file(hostID: "h", path: "/w/plan.md") }
 
     private static let before = """
     # 手机重连变慢的处理方案
@@ -100,11 +115,14 @@ final class DocumentNotesTests: XCTestCase {
         var agents = DocumentAgents()
         agents.all = { [claude, codex] in [claude, codex] }
         agents.senders = { [weak self] _ in self?.senders ?? [] }
+        agents.asked = { [weak self] in self?.known ?? [] }
+        agents.ask = { [weak self] in self?.askedFor.append($0) }
         agents.session = { key throws(DocumentNotesError) in "session-of-\(key)" }
         agents.send = { [weak self] session, text, id throws(DocumentNotesError) in
             guard let self else { throw .noAgent }
             sent.append(Sent(session: session, text: text, id: id))
             await Task.yield()
+            whileSending?()
             if !answers.isEmpty, let error = answers.removeFirst() { throw error }
             return true
         }
@@ -241,7 +259,7 @@ final class DocumentNotesTests: XCTestCase {
         try await js("nekox.notes.type('半句')")
         try await wait { controller.model.writing?.text == "半句" }
         controller.finishNotes()
-        XCTAssertEqual(try DocumentNotesStore(folder: folder.appending(path: "Notes")).content(of: tab.location).notes.map(\.text), ["半句"])
+        XCTAssertEqual(try stored().notes.map(\.text), ["半句"])
 
         controller.perform(.editNote)
         try await wait { controller.model.writing != nil }
@@ -274,8 +292,16 @@ final class DocumentNotesTests: XCTestCase {
             XCTAssertEqual(read(code, writing: true, note: true), .ignored)
             XCTAssertEqual(read(code, editing: true, note: true), .ignored)
         }
-        XCTAssertEqual(read(kVK_Return, [.command], writing: true), .ignored)
+        for mods in [[.command], [.control]] as [NSEvent.ModifierFlags] { XCTAssertEqual(read(kVK_Return, mods, writing: true), .command(.keepNote)) }
         XCTAssertEqual(read(kVK_Return, [.command], editing: true), .ignored)
+        XCTAssertEqual(read(kVK_ANSI_Z, [.command]), .command(.restoreNote))
+        XCTAssertEqual(read(kVK_ANSI_Z, [.command], writing: true), .ignored)
+        XCTAssertEqual(read(kVK_ANSI_Z, [.command], editing: true), .ignored)
+        // In the find field they are not for the notes.
+        for code in [kVK_Return, kVK_ANSI_Z] {
+            let snapshot = KeyEventSnapshot(keyCode: UInt16(code), modifierFlags: [.command])
+            XCTAssertEqual(keys.read(snapshot, isTyping: true, time: 0), .ignored)
+        }
     }
 
     func testGoingThroughThem() async throws {
@@ -595,6 +621,462 @@ final class DocumentNotesTests: XCTestCase {
         XCTAssertEqual(model.senders(of: .file(hostID: "h", path: "/w/b.md")), [])
     }
 
+    // MARK: The disk
+
+    private func stored(_ location: DocumentLocation? = nil) throws -> DocumentNotesStore.Content {
+        try DocumentNotesStore(folder: notesFolder).content(of: location ?? plan)
+    }
+
+    private func allowWriting(_ isAllowed: Bool) {
+        try? FileManager.default.setAttributes([.posixPermissions: isAllowed ? 0o700 : 0o500], ofItemAtPath: notesFolder.path)
+    }
+
+    func testNotesThatCouldNotBeStored() async throws {
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        try await write("一", on: "先连上的那个留下", in: tab)
+        try await wait { try stored().notes.count == 1 }
+        allowWriting(false)
+        defer { allowWriting(true) }
+        try await write("二", on: "记住上次成功的地址", in: tab)
+        try await wait { notes.problem == .notStored }
+        XCTAssertEqual(try stored().notes.count, 1)
+        // With the next change.
+        allowWriting(true)
+        try await write("三", on: "预计改 3 个文件", in: tab)
+        try await wait { notes.problem == nil }
+        XCTAssertEqual(try stored().notes.map(\.text), ["一", "二", "三"])
+
+        // It arrived, but the disk does not know that yet.
+        whileSending = { [weak self] in self?.allowWriting(false) }
+        try await send(tab)
+        whileSending = nil
+        try await wait { notes.problem == .notStored }
+        XCTAssertNil(notes.batch)
+        XCTAssertNotNil(try stored().batch)
+        // Not even a closed tab loses it.
+        controller.closeSelectedTab()
+        allowWriting(true)
+        controller.finishNotes()
+        XCTAssertNil(try stored().batch)
+        XCTAssertEqual(try stored().notes.map(\.phase), [.sent, .sent, .sent])
+    }
+
+    func testNotesThatCannotBeReadAreNotReplaced() async throws {
+        var content = DocumentNotesStore.Content()
+        content.notes = [DocumentNote(text: "以前的", anchor: .init(quote: "做法", units: ["做法"], offset: 0, length: 2, before: "", after: "", place: 0))]
+        try DocumentNotesStore(folder: notesFolder).keepNow(content, of: plan)
+        let name = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: notesFolder.path).first)
+        let file = notesFolder.appending(path: name)
+        let data = try Data(contentsOf: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        XCTAssertEqual(notes.problem, .notStored)
+        // It can be seen without a note.
+        try await wait { controller.noteViews?.footerHeight.constant == DocumentNoteViews.footerHeight }
+        try await write("新的", on: "先连上的那个留下", in: tab)
+        try await send(tab)
+        XCTAssertTrue(sent.isEmpty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        XCTAssertEqual(try Data(contentsOf: file), data)
+        await controller.refresh(tab)
+        try await wait { notes.problem == nil }
+        XCTAssertEqual(Set(notes.all.map(\.text)), ["以前的", "新的"])
+        XCTAssertEqual(Set(try stored().notes.map(\.text)), ["以前的", "新的"])
+    }
+
+    func testOneFileWithTwoNames() async throws {
+        // From when the other name had notes of its own, with a message under way for each.
+        let alias = DocumentLocation.file(hostID: "h", path: "~/plan.md")
+        func content(_ text: String, _ quote: String) -> DocumentNotesStore.Content {
+            var content = DocumentNotesStore.Content()
+            content.notes = [DocumentNote(id: text, text: text, phase: .pending, anchor: .init(quote: quote, units: [quote], offset: 0, length: quote.count, before: "", after: "", place: 0))]
+            content.batch = DocumentNotesBatch(id: "m-\(text)", paneKey: "h:p-1", sessionID: "s", notes: [text], text: text)
+            return content
+        }
+        let store = DocumentNotesStore(folder: notesFolder)
+        try store.keepNow(content("别名", "做法"), of: alias)
+        try store.keepNow(content("本名", "影响范围"), of: plan)
+
+        let first = try await open(Self.before)
+        XCTAssertEqual(first.notes?.all.map(\.text), ["本名"])
+        let second = try await open(at: "~/plan.md")
+        XCTAssertFalse(first === second)
+        XCTAssertEqual(second.location, alias, "the other tab has the name")
+        let notes = try XCTUnwrap(second.notes)
+        XCTAssertTrue(first.notes === notes)
+        XCTAssertEqual(notes.all.map(\.text), ["本名", "别名"])
+        XCTAssertEqual(try stored(alias), .init())
+        XCTAssertEqual(try stored().notes.count, 2)
+        // Neither message is forgotten, and each keeps its ID.
+        try await send(second)
+        try await send(second)
+        XCTAssertEqual(sent.map(\.id), ["m-本名", "m-别名"])
+        XCTAssertNil(notes.batch)
+
+        try await write("三", on: "先连上的那个留下", in: second)
+        controller.select(first)
+        try await wait { try await ranges("current") == ["先连上的那个留下"] }
+        controller.close(first)
+        await controller.refresh(second)
+        try await wait { second.location == plan }
+        XCTAssertTrue(second.notes === notes)
+        controller.finishNotes()
+        XCTAssertEqual(try stored().notes.map(\.text), ["本名", "别名", "三"])
+    }
+
+    // MARK: The field
+
+    func testALateMessageOfAnotherField() async throws {
+        let first = try await open(Self.before)
+        controller.perform(.note)
+        try await wait { controller.model.writing != nil }
+        let old = try XCTUnwrap(controller.model.writing)
+        let second = try await open("# B\n\ntext", at: "/w/b.md")
+        controller.perform(.note)
+        try await wait { controller.model.writing != nil }
+        let writing = try XCTUnwrap(controller.model.writing)
+        XCTAssertNotEqual(writing.id, old.id)
+        XCTAssertEqual(writing.tab, second.id)
+        controller.take(.stopped(old.id), in: first)
+        var late = old
+        late.text = "late"
+        controller.take(.writing(late), in: first)
+        XCTAssertEqual(controller.model.writing, writing)
+        // These words are in no other place any more.
+        controller.take(.written(late), in: first)
+        XCTAssertEqual(controller.model.writing, writing)
+        XCTAssertEqual(first.notes?.all.map(\.text), ["late"])
+        XCTAssertEqual(second.notes?.isEmpty, true)
+        controller.take(.written(late), in: first)
+        XCTAssertEqual(first.notes?.all.count, 1)
+    }
+
+    func testLeavingTheFieldKeepsAllOfTheNote() async throws {
+        let tab = try await open(Self.before)
+        for (count, command) in [DocumentCommand.find, .findStep(1), .nvim, .keepNote].enumerated() {
+            try await select("先连上的那个留下")
+            controller.perform(.note)
+            try await wait { controller.model.writing != nil }
+            // The window does not wait for the page, but the page has the last word.
+            try await js("nekox.notes.type(text)", ["text": "第 \(count) 条"])
+            try await wait { controller.model.writing?.text.isEmpty == false }
+            controller.model.writing?.text = count == 1 ? "" : "第"
+            controller.perform(command)
+            XCTAssertNil(controller.model.writing, "\(command)")
+            try await wait { tab.notes?.all.map(\.text) == (0 ... count).map { "第 \($0) 条" } }
+            controller.clearFind()
+            controller.focusPage()
+        }
+        let isGone = try await js("return !document.getElementById('nekox-note')") as? Bool
+        XCTAssertEqual(isGone, true)
+    }
+
+    private func key(_ code: Int, _ characters: String, _ mods: NSEvent.ModifierFlags = [], at time: TimeInterval) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: mods, timestamp: time, windowNumber: controller.window?.windowNumber ?? 0, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: UInt16(code)
+        ))
+    }
+
+    func testWhatIsTypedBeforeTheFieldIsThere() async throws {
+        let tab = try await open(Self.before)
+        let window = try XCTUnwrap(controller.window)
+        controller.perform(.note)
+        XCTAssertNotNil(controller.heldKeys)
+        try window.sendEvent(key(kVK_ANSI_B, "b", at: 1))
+        try window.sendEvent(key(kVK_ANSI_X, "x", at: 2))
+        try await wait { controller.model.writing?.text == "bx" }
+        XCTAssertTrue(controller.model.showsNotes, "b is no command here")
+        try await js("nekox.notes.press('Escape')")
+        try await wait { controller.model.writing == nil }
+
+        // A command among them, also as the last one.
+        controller.perform(.note)
+        try window.sendEvent(key(kVK_ANSI_B, "b", at: 3))
+        try window.sendEvent(key(kVK_ANSI_F, "f", [.command], at: 4))
+        try await wait { controller.model.isFinding }
+        try await wait { tab.notes?.all.map(\.text) == ["b"] }
+        controller.clearFind()
+        controller.focusPage()
+
+        // Nothing to write about.
+        _ = try await open("", at: "/w/empty.md")
+        controller.perform(.note)
+        try window.sendEvent(key(kVK_ANSI_B, "b", at: 5))
+        try await wait { controller.heldKeys == nil }
+        XCTAssertTrue(controller.model.showsNotes)
+        XCTAssertNil(controller.model.writing)
+    }
+
+    func testTheKeysOfTheField() async throws {
+        let tab = try await open(Self.before)
+        func start() async throws {
+            controller.perform(.note)
+            try await wait { controller.model.writing != nil }
+        }
+        try await start()
+        try await js("nekox.notes.type('一'); nekox.notes.press('Enter', { altKey: true })")
+        try await wait { controller.model.writing?.text == "一\n" }
+        try await js("nekox.notes.type('一\\n二'); nekox.notes.press('Enter', { ctrlKey: true })")
+        try await wait { tab.notes?.all.map(\.text) == ["一\n二"] }
+
+        // The input method has these keys, and the one that ends the word as well.
+        try await start()
+        try await js("""
+        nekox.notes.compose('compositionstart');
+        nekox.notes.type('ni');
+        nekox.notes.press('Enter'); nekox.notes.press('Escape');
+        nekox.notes.compose('compositionend');
+        nekox.notes.type('你');
+        nekox.notes.press('Enter');
+        """)
+        try await wait { controller.model.writing?.text == "你" }
+        try await js("nekox.notes.press('Enter')")
+        try await wait { tab.notes?.all.map(\.text) == ["一\n二", "你"] }
+
+        // Its paragraph goes away meanwhile.
+        try await js("document.querySelectorAll('li')[2].click()")
+        try await start()
+        XCTAssertEqual(controller.model.writing?.anchor?.quote.hasPrefix("断开后立即重试一次"), true)
+        try await change(Self.after, in: tab)
+        try await js("nekox.notes.press('ArrowDown'); nekox.notes.press('ArrowUp')")
+        try await js("nekox.notes.type('还在'); nekox.notes.press('Enter')")
+        try await wait { tab.notes?.all.count == 3 }
+        XCTAssertEqual(tab.notes?.all.last?.text, "还在")
+    }
+
+    func testDeletingAndBringingBack() async throws {
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        try await writeFour(in: tab)
+        let all = notes.open
+        controller.selectNote(all[1].id)
+        // The one in the field, from its card.
+        controller.perform(.editNote)
+        try await wait { controller.model.writing != nil }
+        controller.deleteNote()
+        XCTAssertNil(controller.model.writing)
+        try await wait { try await js("return nekox.notes.writing() === null") as? Bool == true }
+        controller.selectNote(all[3].id)
+        controller.perform(.deleteNote)
+        XCTAssertEqual(notes.all.count, 2)
+        controller.perform(.restoreNote)
+        XCTAssertEqual(notes.currentID, all[3].id, "the last one first")
+        controller.perform(.restoreNote)
+        controller.perform(.restoreNote)
+        XCTAssertEqual(notes.open.map(\.id), all.map(\.id))
+        try await wait { try await ranges("current") == ["先连上的那个留下"] }
+    }
+
+    func testWithoutTheListNoNoteIsCurrent() async throws {
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        try await write("一", on: "先连上的那个留下", in: tab)
+        XCTAssertNotNil(notes.currentID)
+        controller.perform(.toggleNotes)
+        XCTAssertNil(notes.currentID, "e edits the document again")
+        controller.perform(.findStep(1))
+        try await wait { notes.current?.text == "一" }
+        try await wait { try await ranges("current") == ["先连上的那个留下"] }
+        controller.perform(.editNote)
+        try await wait { controller.model.writing?.note == notes.currentID }
+        try await js("nekox.notes.press('Escape')")
+        try await wait { controller.model.writing == nil }
+        // It comes back, and then the window is too narrow for it.
+        controller.perform(.toggleNotes)
+        XCTAssertNotNil(notes.currentID)
+        controller.window?.setContentSize(NSSize(width: 500, height: 700))
+        try await wait { notes.currentID == nil }
+        controller.selectNote(notes.all.first?.id)
+        controller.perform(.toggleNotes)
+        XCTAssertNil(notes.currentID)
+    }
+
+    // MARK: The latest file
+
+    func testNothingGoesOutWithoutTheLatestFile() async throws {
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        try await write("一", on: "先连上的那个留下", in: tab)
+        await files.fail(.offline)
+        try await send(tab)
+        XCTAssertEqual(notes.problem, .notLatest(DocumentError.offline.message))
+        await files.fail(nil)
+        // One that does not come to an end.
+        controller.loadTimeout = 0.1
+        tab.load = UUID()
+        try await send(tab)
+        guard case .notLatest = notes.problem else { return XCTFail("\(String(describing: notes.problem))") }
+        tab.load = nil
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(notes.drafts.count, 1)
+        try await send(tab)
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertNil(notes.problem)
+    }
+
+    func testAnotherTabWhileItIsSent() async throws {
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        try await write("一", on: "先连上的那个留下", in: tab)
+        XCTAssertEqual(notes.current?.line, 7)
+        _ = try await open("# B", at: "/w/b.md")
+        controller.select(tab)
+        try await wait { tab.load == nil }
+        await files.set("新的开头。\n\n" + Self.before.replacingOccurrences(of: "其余取消", with: "其余都取消"), at: "/w/plan.md")
+        await files.hold(true)
+        controller.perform(.sendNotes)
+        try await wait { tab.load != nil }
+        // The agent stays the one it goes to.
+        controller.choose(codex)
+        XCTAssertNil(notes.chosenPane)
+        controller.perform(.chooseAgent)
+        XCTAssertEqual(asked, 0)
+        controller.perform(.cycleTab(1))
+        XCTAssertNotEqual(controller.model.selectedID, tab.id)
+        await files.hold(false)
+        try await wait { !notes.isSending }
+        XCTAssertNil(notes.problem)
+        XCTAssertEqual(sent.map(\.session), ["session-of-h:p-1"])
+        XCTAssertEqual(sent.first?.text.contains("9"), true, "\(sent)")
+        XCTAssertEqual(notes.all.first?.line, 9)
+        // What had changed before is no answer.
+        XCTAssertEqual(notes.open.map(\.phase), [.sent])
+        controller.select(tab)
+        try await wait { try await js("return document.querySelector('article').innerText.startsWith('新的开头')") as? Bool == true }
+        XCTAssertEqual(notes.open.map(\.phase), [.sent])
+    }
+
+    func testEditingOneDocumentIsNothingToAnother() async throws {
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        try await write("一", on: "先连上的那个留下", in: tab)
+        try await send(tab)
+        let other = try await open("# B\n\ntext", at: "/w/b.md")
+        await controller.edit(other)
+        XCTAssertTrue(other.isEditing)
+        try await change(Self.after, in: tab)
+        try await wait { notes.done.count == 1 }
+        // And that one can be edited, with its own notes left alone.
+        controller.select(tab)
+        controller.perform(.note)
+        try await wait { controller.model.writing != nil }
+    }
+
+    // MARK: Who gets them
+
+    func testAClosedTargetKeepsItsName() async throws {
+        var tab = try await open(Self.before)
+        try await write("一", on: "先连上的那个留下", in: tab)
+        answers = [.unclear("timeout"), .refused("session not found")]
+        try await send(tab)
+        for _ in 0 ..< 2 {
+            controller.agents.all = { [codex] in [codex] }
+            senders = ["h:p-2"]
+            XCTAssertEqual(controller.model.agent(for: tab), claude)
+            controller.close()
+            makeController()
+            tab = try await open()
+        }
+        controller.agents.all = { [codex] in [codex] }
+        try await send(tab)
+        XCTAssertEqual(sent.map(\.session), ["session-of-h:p-1", "session-of-h:p-1"])
+        XCTAssertNotNil(tab.notes?.batch)
+        // One from before the name was kept.
+        var old = try XCTUnwrap(tab.notes?.batch)
+        old.agent = nil
+        let decoded = try JSONDecoder().decode(DocumentNotesBatch.self, from: JSONEncoder().encode(old))
+        XCTAssertNil(decoded.agent)
+    }
+
+    func testNoGuessUntilAllAreAsked() async throws {
+        known = ["h:p-1"]
+        let tab = try await open(Self.before)
+        XCTAssertTrue(askedFor.isEmpty, "not for a document without notes")
+        try await write("一", on: "先连上的那个留下", in: tab)
+        try await wait { askedFor.last == ["h:p-2"] }
+        XCTAssertNil(controller.model.agent(for: tab))
+        controller.perform(.sendNotes)
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(sent.isEmpty)
+        known = ["h:p-1", "h:p-2"]
+        XCTAssertEqual(controller.model.agent(for: tab), claude)
+        controller.choose(codex)
+        known = []
+        let count = askedFor.count
+        controller.model.askForSenders(of: tab)
+        XCTAssertEqual(askedFor.count, count, "the user has said it")
+    }
+
+    func testAskingThePanes() async throws {
+        actor Log {
+            var keys: [String] = [], prepared = 0
+            func add(_ key: String) { keys.append(key) }
+            func prepare() -> Int { prepared += 1; return prepared }
+        }
+        struct Gone: Error {}
+        let model = PaneDocumentsModel(), log = Log(), file = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        let load: @Sendable (Int, String) async throws -> [SentDocument]? = { _, key in
+            await log.add(key)
+            if key == "gone" { throw Gone() }
+            return key == "long" ? nil : [SentDocument(id: key, name: "a.md", url: "/v1/media/\(key)", date: .distantPast, source: file)]
+        }
+        func ask(_ keys: Set<String>) { model.ask(keys, prepare: { await log.prepare() }, load: load) }
+        ask(["a", "gone", "long"])
+        ask(["a", "b"])
+        try await wait { model.asked == ["a", "b"] && !model.senders(of: file).isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        ask(["a", "b", "gone", "long"])
+        try await Task.sleep(for: .milliseconds(50))
+        let keys = await log.keys
+        XCTAssertEqual(keys.sorted(), ["a", "b", "gone", "long"], "each once, and not again at once")
+        let prepared = await log.prepared
+        XCTAssertEqual(prepared, 2)
+        XCTAssertEqual(model.senders(of: file), ["a", "b"])
+        model.forgetAsked()
+        XCTAssertTrue(model.asked.isEmpty)
+        ask(["a"])
+        try await wait { model.asked == ["a"] }
+    }
+
+    // MARK: Lines
+
+    func testForgedLines() async throws {
+        let tab = try await open("""
+        # 标题
+
+        <p data-nekox-from="x">第一段文字</p>
+
+        <p data-nekox-from="999999">第二段文字</p>
+
+        <p data-nekox-from="-3">第三段文字</p>
+
+        <p data-nekox-line="1e9">第四段文字</p>
+
+        最后一段
+        """)
+        for (quote, line) in [("第一段文字", 3), ("第二段文字", 5), ("第三段文字", 7), ("第四段文字", 9), ("最后一段", 11)] {
+            try await write("?", on: quote, in: tab)
+            XCTAssertEqual(tab.notes?.current?.line, line, quote)
+        }
+    }
+
+    func testLinesFarDown() async throws {
+        let rows = (0 ..< 300).map { "| 名称 \($0) | 说明 \($0 * 7919 % 10007) |" }
+        let links = (0 ..< 100).map { "- 见 [第 \($0) 页](https://example.com/\($0)) 的**说明**" }
+        let html = (0 ..< 200).map { "<li>这是列表里的第 \($0) 项，编号 \($0 * 7919 % 10007) 号</li>" }
+        let code = (0 ..< 300).map { "let value\($0) = \($0)" }
+        let lines = ["| a | b |", "|---|---|"] + rows + [""] + links + ["", "<ul>"] + html + ["</ul>", "", "```"] + code + ["```"]
+        let tab = try await open(lines.joined(separator: "\n"))
+        for quote in ["名称 250", "第 77 页", "第 150 项，编号", "value222 "] {
+            try await write("?", on: quote, in: tab)
+            let line = try XCTUnwrap(tab.notes?.current?.line)
+            XCTAssertTrue(lines[line - 1].contains(quote), "\(quote): \(line)")
+        }
+    }
+
     // MARK: Look
 
     func testTheListComesWithTheFirstNote() async throws {
@@ -609,8 +1091,7 @@ final class DocumentNotesTests: XCTestCase {
         controller.perform(.toggleNotes)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(web.frame.width, 900)
-        let colored = try await ranges("current")
-        XCTAssertEqual(colored, ["先连上的那个留下"], "the colour stays")
+        try await wait { try await ranges("open") == ["先连上的那个留下"] }
         controller.perform(.toggleNotes)
         controller.window?.setContentSize(NSSize(width: 500, height: 700))
         content.layoutSubtreeIfNeeded()
