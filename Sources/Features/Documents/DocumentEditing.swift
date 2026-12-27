@@ -62,12 +62,11 @@ extension DocumentWindowController {
             }
             updateInputMethod()
             // The file can have come to say the same as the draft.
-            guard draft != nil, await askWhetherDirty(tab) == false, tab.isEditing, tab.saving == nil else { return }
+            guard draft != nil, await askWhetherDirty(tab) == false, page === self.page, tab.isEditing, tab.saving == nil else { return }
             tab.version = tab.newerVersion ?? tab.version
             tab.newerVersion = nil
-            tab.isDirty = false
-            drafts.remove(tab.location)
-            updateEdited()
+            // The user can have gone on writing since the page answered.
+            if !tab.isDirty { drafts.remove(tab.location) }
         } catch {
             if page === self.page { notify(.other(error.localizedDescription), in: tab) }
         }

@@ -727,6 +727,28 @@ final class DocumentEditingTests: XCTestCase {
         XCTAssertEqual(now, "one\n")
     }
 
+    func testWritingWhileADraftIsFoundToBeTheFile() async throws {
+        let location = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        await files.set("one\n", at: "/w/a.md")
+        let other = try await edit("b\n", at: "/w/b.md")
+        drafts.keep(.init(version: Files.version("older\n"), text: "one\n"), of: location)
+        try await slow("isDirty", answer: true)
+        controller.open(location)
+        let tab = try XCTUnwrap(controller.model.selected)
+        try await wait { tab.isEditing }
+        try await type("x")
+        try await wait { tab.load == nil && tab.opening == nil }
+        XCTAssertTrue(tab.isDirty)
+        try await wait { drafts.draft(of: location)?.text == "xone\n" }
+        controller.perform(.closeTab)
+        try await wait { questions == [.save(name: "a.md")] }
+        // It is made from the file as it is now.
+        let isSaved = await controller.save(tab)
+        XCTAssertTrue(isSaved)
+        XCTAssertEqual(questions.count, 1)
+        XCTAssertFalse(other.isDirty)
+    }
+
     func testOneAnswerForAllTheKeysBeforeIt() async throws {
         let tab = try await edit("one\n")
         try await write("x", in: tab)
