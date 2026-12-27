@@ -413,7 +413,7 @@ final class DesktopControlTests: XCTestCase {
         detail.contentView.scroll(to: NSPoint(x: 0, y: height / 2))
         XCTAssertFalse(panels.reading.isAtEnd)
         detail.contentView.scroll(to: NSPoint(x: 0, y: height - detail.contentView.bounds.height))
-        XCTAssertTrue(panels.reading.isAtEnd)
+        await wait("for the end") { panels.reading.isAtEnd }
         try allow()
         XCTAssertNil(control.request)
         _ = try await long.value
@@ -422,6 +422,7 @@ final class DesktopControlTests: XCTestCase {
         await wait { control.request != nil }
         panels.question.contentView?.layoutSubtreeIfNeeded()
         now += .seconds(1)
+        await wait("for the end of a short one") { panels.reading.isAtEnd }
         try allow()
         XCTAssertNil(control.request)
         _ = try await short.value

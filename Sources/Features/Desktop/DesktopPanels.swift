@@ -60,7 +60,7 @@ final class DesktopPanels {
         }
         guard shownRequest != request.id, let area = place(nil) else { return }
         shownRequest = request.id
-        let reading = DesktopReading()
+        let reading = DesktopReading(isAtEnd: request.sentence.detail?.isEmpty ?? true)
         self.reading = reading
         let size = fill(question, DesktopQuestionView(request: request, reading: reading, palette: theme.activePalette) { [control] isAllowed, origin in
             guard !isAllowed || reading.isAtEnd else { return }
@@ -125,7 +125,9 @@ final class DesktopPanels {
 @MainActor
 @Observable
 final class DesktopReading {
-    var isAtEnd = true
+    fileprivate(set) var isAtEnd: Bool
+
+    init(isAtEnd: Bool = true) { self.isAtEnd = isAtEnd }
 }
 
 /// The text that the user decides by. It is all there, and one can see that it goes on.
@@ -199,7 +201,6 @@ final class DesktopDetailView: NSScrollView {
         verticalScrollElasticity = .none
         contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(look), name: NSView.boundsDidChangeNotification, object: contentView)
-        if !text.isEmpty { reading.isAtEnd = false }
     }
 
     @available(*, unavailable)
@@ -246,7 +247,9 @@ final class DesktopDetailView: NSScrollView {
         guard !reading.isAtEnd, window != nil, contentView.bounds.height > 0, let container = textView.textContainer,
               let layout = textView.layoutManager else { return }
         layout.ensureLayout(for: container)
-        if contentView.bounds.maxY >= textView.frame.height - 1 { reading.isAtEnd = true }
+        guard contentView.bounds.maxY >= textView.frame.height - 1 else { return }
+        // Not in the middle of a layout, which would miss it.
+        DispatchQueue.main.async { [reading] in reading.isAtEnd = true }
     }
 }
 
