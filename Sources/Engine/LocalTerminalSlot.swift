@@ -304,11 +304,15 @@ public enum NekoxClipboardConfirmation {
     /// A program may set the clipboard (OSC 52) only while the user is in its pane. Agents that take the mouse copy that way.
     static func mayWriteClipboard(_ terminal: NSView) -> Bool {
         if let window = terminal.window, window.isKeyWindow, let focused = window.firstResponder as? NSView, focused.isDescendant(of: terminal) {
-            // A card over the terminals can leave them the keyboard focus.
-            return (window.windowController as? MainWindowController)?.isShowingOverlay != true
+            return !isCovered(terminal)
         }
         guard let left, left.terminal === terminal else { return false }
         return left.at.duration(to: .now) < graceAfterLeaving && left.changeCount == NSPasteboard.general.changeCount
+    }
+
+    /// A card over the terminals can leave them the keyboard focus, but the user is not in them.
+    private static func isCovered(_ terminal: NSView) -> Bool {
+        (terminal.window?.windowController as? MainWindowController)?.isShowingOverlay == true
     }
 
     /// What the user copied just before they went on to another pane or app is still under way from the other host.
@@ -322,9 +326,9 @@ public enum NekoxClipboardConfirmation {
     private static var left: Left?
     static let graceAfterLeaving: Duration = .milliseconds(500)
 
-    /// The user was in this terminal until now.
+    /// The terminal had the keyboard until now.
     static func didLeave(_ terminal: NSView) {
-        left = Left(terminal: terminal)
+        left = isCovered(terminal) ? nil : Left(terminal: terminal)
     }
 
     static func handle(_ request: TerminalClipboardConfirmationRequest, for terminal: NSView) {

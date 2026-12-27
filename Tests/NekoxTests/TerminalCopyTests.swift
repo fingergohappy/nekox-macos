@@ -196,7 +196,14 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         XCTAssertTrue(NekoxClipboardConfirmation.mayWriteClipboard(slot.terminalView))
         main.toggleAttentionQueue()
         XCTAssertFalse(NekoxClipboardConfirmation.mayWriteClipboard(slot.terminalView))
+        // Leaving from below the card gives no time either.
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(NekoxClipboardConfirmation.mayWriteClipboard(slot.terminalView))
         main.dismissOverlay()
+        window.makeFirstResponder(slot.terminalView)
+        XCTAssertTrue(NekoxClipboardConfirmation.mayWriteClipboard(slot.terminalView))
+        window.makeFirstResponder(nil)
+        XCTAssertTrue(NekoxClipboardConfirmation.mayWriteClipboard(slot.terminalView))
         method_setImplementation(method, original)
 
         NSPasteboard.general.clearContents()
