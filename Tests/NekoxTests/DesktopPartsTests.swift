@@ -236,6 +236,25 @@ final class DesktopPartsTests: XCTestCase {
         XCTAssertEqual(all(small.root).count, 2)
     }
 
+    func testAStopReachesAChildThatDoesNotListen() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("nekox-stubborn-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The child ignores SIGTERM, and the one that started it does not.
+        let script = "(trap '' TERM; echo $(exec sh -c 'echo $PPID') > '\(file.path)'; while :; do sleep 0.2; done) & wait"
+        let call = Task { try await DesktopProgram.run("/bin/sh", ["-c", script]) }
+        var child: pid_t?
+        for _ in 0 ..< 200 where child == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            child = (try? String(contentsOf: file, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        let pid = try XCTUnwrap(child)
+        call.cancel()
+        _ = try? await call.value
+        for _ in 0 ..< 250 where kill(pid, 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(kill(pid, 0), -1)
+        kill(pid, SIGKILL)
+    }
+
     @MainActor
     private func code(_ code: DesktopError.Code, line: UInt = #line, _ body: () async throws -> Void) async {
         do {

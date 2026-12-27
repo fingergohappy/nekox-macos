@@ -24,8 +24,13 @@ enum DesktopProgram {
             }
         }
 
-        /// From here on the number can belong to another process.
-        func ended() { lock.withLock { pid = nil } }
+        /// From here on the number can belong to another process. Those that it has started and that do not listen to a stop go now.
+        func ended() {
+            lock.withLock {
+                if isStopped, let pid { kill(-pid, SIGKILL) }
+                pid = nil
+            }
+        }
 
         func signal(_ signal: Int32) {
             lock.withLock {
@@ -67,7 +72,7 @@ enum DesktopProgram {
         return Result(status: status, output: try text(files[1]), error: try text(files[2]))
     }
 
-    private static func text(_ file: URL) throws -> String {
+    static func text(_ file: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: maxOutput + 1) ?? Data()
@@ -86,12 +91,16 @@ enum DesktopProgram {
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF))
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
         posix_spawnattr_setpgroup(&attributes, 0)
         var signals = sigset_t()
         sigemptyset(&signals)
         for signal in [SIGPIPE, SIGTERM, SIGINT, SIGHUP, SIGCHLD] { sigaddset(&signals, signal) }
         posix_spawnattr_setsigdefault(&attributes, &signals)
+        // The threads of Swift block most signals, and the program would inherit that.
+        var blocked = sigset_t()
+        sigemptyset(&blocked)
+        posix_spawnattr_setsigmask(&attributes, &blocked)
 
         var argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
@@ -181,7 +190,7 @@ struct DesktopApps: DesktopLauncher {
                 ? DesktopError(.notFound, "There is no such shortcut.") : DesktopError(.failed, "The shortcut failed.")
         }
         // Without a result there is no file.
-        return (try? String(decoding: Data(contentsOf: output).prefix(DesktopProgram.maxOutput), as: UTF8.self)) ?? ""
+        return (try? DesktopProgram.text(output)) ?? ""
     }
 
     func runScript(_ source: String) async throws -> String {
