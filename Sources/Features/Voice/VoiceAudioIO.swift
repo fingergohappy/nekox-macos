@@ -127,14 +127,122 @@ private final class VoiceDeviceWatch: @unchecked Sendable {
     }
 }
 
+/// Tells the changes that come from here from those of the user's headphones. Both arrive the same way.
+struct VoiceMuteEcho {
+    private var expected: [(muted: Bool, time: TimeInterval)] = []
+
+    mutating func expect(_ muted: Bool, at time: TimeInterval) { expected.append((muted, time)) }
+    /// It did not happen.
+    mutating func forgetLast() { _ = expected.popLast() }
+    mutating func reset() { expected = [] }
+
+    mutating func isOwn(_ muted: Bool, at time: TimeInterval) -> Bool {
+        expected.removeAll { time - $0.time > 1 }
+        guard let index = expected.firstIndex(where: { $0.muted == muted }) else { return false }
+        // Changes that follow closely can arrive as one.
+        expected.removeFirst(index + 1)
+        return true
+    }
+}
+
+/// What has not worked with the present devices, and is not tried again until they change.
+struct VoiceGivenUp: Equatable {
+    var voiceProcessing = false
+    var microphone = false
+    var speaker = false
+
+    /// `isRecording` if the microphone was in use. If it was not, it can't be what has failed.
+    mutating func next(isRecording: Bool) {
+        if !isRecording { speaker = true } else if voiceProcessing { microphone = true } else { voiceProcessing = true }
+    }
+}
+
+/// The part of the system's audio that is in use. Tests have their own, which opens nothing.
+@MainActor
+protocol VoiceEngine: AnyObject {
+    var isRunning: Bool { get }
+    /// Called on any thread when the system has changed the devices, which can stop the engine.
+    func onChange(_ body: @escaping @Sendable () -> Void)
+    func addPlayer(format: AVAudioFormat?)
+    func enableVoiceProcessing() throws
+    func inputFormat() -> AVAudioFormat
+    func tapInput(bufferSize: AVAudioFrameCount, _ block: @escaping AVAudioNodeTapBlock)
+    func tapPlayer(bufferSize: AVAudioFrameCount, _ block: @escaping AVAudioNodeTapBlock)
+    func start() throws
+    func play()
+    func stopPlaying()
+    func schedule(_ buffer: AVAudioPCMBuffer, _ played: @escaping @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void)
+    /// Nothing calls back after this.
+    func close()
+
+    var isInputMuted: Bool { get }
+    func setInputMuted(_ muted: Bool) throws
+    func listenForMute(_ handler: (@Sendable (Bool) -> Bool)?)
+}
+
+@MainActor
+private final class VoiceSystemEngine: VoiceEngine {
+    private let engine = AVAudioEngine()
+    private var player: AVAudioPlayerNode?
+    private var tapped: [AVAudioNode] = []
+    private var observer: (any NSObjectProtocol)?
+
+    var isRunning: Bool { engine.isRunning }
+
+    func onChange(_ body: @escaping @Sendable () -> Void) {
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in body() }
+    }
+
+    func addPlayer(format: AVAudioFormat?) {
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        self.player = player
+    }
+
+    func enableVoiceProcessing() throws {
+        try engine.inputNode.setVoiceProcessingEnabled(true)
+        // The user's music goes on at almost its own volume.
+        engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+    }
+
+    func inputFormat() -> AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
+    func tapInput(bufferSize: AVAudioFrameCount, _ block: @escaping AVAudioNodeTapBlock) { tap(engine.inputNode, bufferSize, block) }
+    func tapPlayer(bufferSize: AVAudioFrameCount, _ block: @escaping AVAudioNodeTapBlock) { if let player { tap(player, bufferSize, block) } }
+
+    private func tap(_ node: AVAudioNode, _ bufferSize: AVAudioFrameCount, _ block: @escaping AVAudioNodeTapBlock) {
+        // Without a format it is that of the node, whatever it is by then.
+        node.installTap(onBus: 0, bufferSize: bufferSize, format: nil, block: block)
+        tapped.append(node)
+    }
+
+    func start() throws {
+        engine.prepare()
+        try engine.start()
+    }
+
+    func play() { player?.play() }
+    func stopPlaying() { player?.stop() }
+    func schedule(_ buffer: AVAudioPCMBuffer, _ played: @escaping @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void) {
+        player?.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack, completionHandler: played)
+    }
+
+    func close() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        for node in tapped { node.removeTap(onBus: 0) }
+        tapped = []
+        player?.stop()
+        engine.stop()
+    }
+
+    var isInputMuted: Bool { AVAudioApplication.shared.isInputMuted }
+    func setInputMuted(_ muted: Bool) throws { try AVAudioApplication.shared.setInputMuted(muted) }
+    func listenForMute(_ handler: (@Sendable (Bool) -> Bool)?) { try? AVAudioApplication.shared.setInputMuteStateChangeHandler(handler) }
+}
+
 @MainActor
 final class VoiceAudioIO: VoiceAudio {
-    /// What has not worked with the present devices, and is not tried again until they change.
-    private struct GivenUp: Equatable {
-        var voiceProcessing = false
-        var microphone = false
-        var speaker = false
-    }
 
     private let playbackFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: RealtimeVoiceAudioSpec.geminiLive.outputSampleRate, channels: 1, interleaved: false
@@ -142,11 +250,12 @@ final class VoiceAudioIO: VoiceAudio {
     private var onEvent: (@MainActor (VoiceAudioEvent) -> Void)?
     private var capture: VoiceCapture?
     private var watch: VoiceDeviceWatch?
-    private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
-    private var engineObserver: (any NSObjectProtocol)?
+    private var engine: (any VoiceEngine)?
+    private var hasSpeaker = false
     private var devices = VoiceDevices()
-    private var givenUp = GivenUp()
+    private var givenUp = VoiceGivenUp()
+    private var isRecording = false
+    private var asksPermission = false
     private var rebuilds: [TimeInterval] = []
     private var rebuildTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
@@ -159,12 +268,26 @@ final class VoiceAudioIO: VoiceAudio {
     private var isMuted = false
     private var listensForGesture = false
     /// The change that comes from here and not from the headphones.
-    private var ownMute: Bool?
+    private var ownMutes = VoiceMuteEcho()
     /// Counts sessions, so that what comes late from an earlier one is recognized.
     private var run = 0
     private let currentDevices: () -> VoiceDevices
 
-    init(devices: @escaping () -> VoiceDevices = { .current() }) { currentDevices = devices }
+    private let permission: () -> AVAudioApplication.recordPermission
+    private let requestPermission: (@escaping @Sendable (Bool) -> Void) -> Void
+    private let makeEngine: @MainActor () -> any VoiceEngine
+
+    init(
+        devices: @escaping () -> VoiceDevices = { .current() },
+        permission: @escaping () -> AVAudioApplication.recordPermission = { AVAudioApplication.shared.recordPermission },
+        requestPermission: @escaping (@escaping @Sendable (Bool) -> Void) -> Void = { AVAudioApplication.requestRecordPermission(completionHandler: $0) },
+        makeEngine: @escaping @MainActor () -> any VoiceEngine = { VoiceSystemEngine() }
+    ) {
+        currentDevices = devices
+        self.permission = permission
+        self.requestPermission = requestPermission
+        self.makeEngine = makeEngine
+    }
 
     func start(isMuted: Bool, uplink: @escaping @Sendable (VoiceUplink) -> Void, onEvent: @escaping @MainActor (VoiceAudioEvent) -> Void) {
         stop()
@@ -193,13 +316,15 @@ final class VoiceAudioIO: VoiceAudio {
         onEvent = nil
         unheard = []
         isPlaying = false
-        givenUp = GivenUp()
+        givenUp = VoiceGivenUp()
+        (isRecording, asksPermission) = (false, false)
+        ownMutes.reset()
         rebuilds = []
     }
 
     /// Nothing is open, listened to or waited for.
     var isAtRest: Bool {
-        engine == nil && player == nil && engineObserver == nil && watch == nil && capture == nil
+        engine == nil && watch == nil && capture == nil
             && [rebuildTask, checkTask, tailTask, releaseTask].allSatisfy { $0 == nil }
     }
 
@@ -226,9 +351,9 @@ final class VoiceAudioIO: VoiceAudio {
 
     /// Keeps the headphones' own idea of it the same.
     private func setSystemMuted(_ muted: Bool) {
-        guard listensForGesture, AVAudioApplication.shared.isInputMuted != muted else { return }
-        ownMute = muted
-        try? AVAudioApplication.shared.setInputMuted(muted)
+        guard listensForGesture, let engine, engine.isInputMuted != muted else { return }
+        ownMutes.expect(muted, at: ProcessInfo.processInfo.systemUptime)
+        do { try engine.setInputMuted(muted) } catch { ownMutes.forgetLast() }
     }
 
     // MARK: - Playing
@@ -243,16 +368,18 @@ final class VoiceAudioIO: VoiceAudio {
 
     func stopPlaying() {
         unheard = []
-        player?.stop()
-        if engine?.isRunning == true { player?.play() }
+        if hasSpeaker, let engine {
+            engine.stopPlaying()
+            if engine.isRunning { engine.play() }
+        }
         setPlaying(false)
     }
 
     private func schedule(_ id: Int, _ pcm: Data) {
-        guard let engine, engine.isRunning, let player, let buffer = playbackBuffer(pcm) else { return }
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack, completionHandler: Self.hop { [weak self, weak player] _ in
+        guard hasSpeaker, let engine, engine.isRunning, let buffer = playbackBuffer(pcm) else { return }
+        engine.schedule(buffer, Self.hop { [weak self, weak engine] _ in
             // A player that has been stopped reports its buffers as well.
-            guard let self, let player, self.player === player, let index = unheard.firstIndex(where: { $0.id == id }) else { return }
+            guard let self, let engine, self.engine === engine, let index = unheard.firstIndex(where: { $0.id == id }) else { return }
             unheard.removeFirst(index + 1)
             if unheard.isEmpty { setPlaying(false) }
         })
@@ -306,25 +433,22 @@ final class VoiceAudioIO: VoiceAudio {
 
     private func giveUpNext() {
         rebuilds = []
-        if devices.input != nil, !givenUp.microphone {
-            if givenUp.voiceProcessing { givenUp.microphone = true } else { givenUp.voiceProcessing = true }
-        } else {
-            givenUp.speaker = true
-        }
+        givenUp.next(isRecording: isRecording)
     }
 
     /// Builds the engine for the present devices, with less and less until it starts.
-    private func rebuild() {
+    func rebuild() {
         while true {
             tearDown()
             // Every time anew: a microphone that is gone must not be asked for.
             let now = currentDevices()
             if now != devices {
                 devices = now
-                givenUp = GivenUp()
+                givenUp = VoiceGivenUp()
                 rebuilds = []
             }
             let microphone = microphone()
+            isRecording = microphone.isReady
             let hasSpeaker = devices.output != nil && !givenUp.speaker
             if !hasSpeaker { stopPlaying() }
             if microphone.isReady || hasSpeaker, !build(microphone: microphone, hasSpeaker: hasSpeaker) {
@@ -339,13 +463,17 @@ final class VoiceAudioIO: VoiceAudio {
 
     private func microphone() -> VoiceMicrophone {
         guard devices.input != nil else { return .missing }
-        switch AVAudioApplication.shared.recordPermission {
+        switch permission() {
         case .granted: return givenUp.microphone ? .failed : .ready(cancelsEcho: !givenUp.voiceProcessing)
         case .denied: return .denied
         case .undetermined:
+            // Another device while the question is open does not make it a second one.
+            guard !asksPermission else { return .asking }
+            asksPermission = true
             let run = run
-            AVAudioApplication.requestRecordPermission(completionHandler: Self.hop { [weak self] _ in
+            requestPermission(Self.hop { [weak self] _ in
                 guard let self, self.run == run, onEvent != nil else { return }
+                asksPermission = false
                 rebuild()
             })
             return .asking
@@ -354,53 +482,45 @@ final class VoiceAudioIO: VoiceAudio {
     }
 
     private func build(microphone: VoiceMicrophone, hasSpeaker: Bool) -> Bool {
-        let engine = AVAudioEngine()
+        let engine = makeEngine()
         self.engine = engine
+        // Starting can already change the configuration.
+        engine.onChange(Self.hop { [weak self, weak engine] in
+            guard let self, let engine, self.engine === engine else { return }
+            scheduleRebuild()
+        })
+        // Voice processing takes both sides, and the format of the microphone follows from it. So the speaker comes first.
+        if hasSpeaker { engine.addPlayer(format: playbackFormat) }
+        self.hasSpeaker = hasSpeaker
         // Without a microphone even asking for the input node is an exception.
         if case let .ready(cancelsEcho) = microphone, let capture {
-            let input = engine.inputNode
             if cancelsEcho {
-                do { try input.setVoiceProcessingEnabled(true) } catch { return false }
-                // The user's music goes on at almost its own volume.
-                input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+                do { try engine.enableVoiceProcessing() } catch { return false }
             }
-            let format = input.outputFormat(forBus: 0)
+            let format = engine.inputFormat()
             guard format.sampleRate > 0, format.channelCount > 0 else { return false }
-            capture.begin(voiceProcessing: cancelsEcho)
-            input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 10), format: format, block: Self.tap(capture))
+            engine.tapInput(bufferSize: AVAudioFrameCount(format.sampleRate / 10), Self.tap(capture.begin(voiceProcessing: cancelsEcho)))
         }
         if hasSpeaker {
-            let player = AVAudioPlayerNode()
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
             let run = run
-            player.installTap(onBus: 0, bufferSize: 2400, format: playbackFormat, block: Self.meter(Self.hop { [weak self] levels in
+            engine.tapPlayer(bufferSize: 2400, Self.meter(Self.hop { [weak self] levels in
                 guard let self, self.run == run, isPlaying else { return }
                 onEvent?(.spoken(levels))
             }))
-            self.player = player
         }
-        engine.prepare()
         do { try engine.start() } catch { return false }
 
-        engineObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil,
-            using: Self.hop { [weak self, weak engine] (_: Notification) in
-                guard let self, let engine, self.engine === engine else { return }
-                scheduleRebuild()
-            }
-        )
-        player?.play()
+        if hasSpeaker { engine.play() }
         for (id, pcm) in unheard { schedule(id, pcm) }
         if microphone.isReady {
-            listenForMuteGesture()
+            listenForMuteGesture(engine)
             checkMicrophone(engine)
         }
         return true
     }
 
     /// Voice processing can start and then deliver nothing.
-    private func checkMicrophone(_ engine: AVAudioEngine) {
+    private func checkMicrophone(_ engine: any VoiceEngine) {
         checkTask = Task { [weak self, weak engine] in
             guard (try? await Task.sleep(for: .seconds(3))) != nil,
                   let self, let engine, self.engine === engine, capture?.bufferCount == 0 else { return }
@@ -409,12 +529,11 @@ final class VoiceAudioIO: VoiceAudio {
         }
     }
 
-    private func listenForMuteGesture() {
+    private func listenForMuteGesture(_ engine: any VoiceEngine) {
         let run = run
-        try? AVAudioApplication.shared.setInputMuteStateChangeHandler(Self.muteHandler { [weak self] muted in
+        engine.listenForMute(Self.muteHandler { [weak self] muted in
             guard let self, self.run == run else { return }
-            defer { ownMute = nil }
-            if muted == ownMute { return }
+            if ownMutes.isOwn(muted, at: ProcessInfo.processInfo.systemUptime) { return }
             isMuted = muted
             capture?.setMuted(muted)
             onEvent?(.muted(muted))
@@ -425,31 +544,27 @@ final class VoiceAudioIO: VoiceAudio {
 
     private func tearDown() {
         checkTask?.cancel()
-        if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
-        engineObserver = nil
         guard let engine else { return }
         if listensForGesture {
             listensForGesture = false
-            try? AVAudioApplication.shared.setInputMuteStateChangeHandler(nil)
+            engine.listenForMute(nil)
         }
-        let player = player
-        self.player = nil
         self.engine = nil
-        player?.stop()
-        engine.stop()
+        hasSpeaker = false
+        engine.close()
     }
 
     // MARK: - Other threads
 
     // A closure written in a method of this class belongs to the main actor, and traps on the thread of the audio system.
 
-    private nonisolated static func tap(_ capture: VoiceCapture) -> AVAudioNodeTapBlock {
-        { buffer, _ in capture.process(buffer) }
+    private nonisolated static func tap(_ feed: VoiceCapture.Feed) -> AVAudioNodeTapBlock {
+        { buffer, _ in feed.process(buffer) }
     }
 
     private nonisolated static func meter(_ body: @escaping @Sendable ([CGFloat]) -> Void) -> AVAudioNodeTapBlock {
-        let meter = MonoPCM16Resampler()
-        return { buffer, _ in body(VoiceCapture.levels(meter.process(buffer: buffer).pcm, sampleRate: meter.targetSampleRate)) }
+        let meter = VoiceMeter(body)
+        return { buffer, _ in meter.process(buffer) }
     }
 
     private nonisolated static func muteHandler(_ body: @escaping @MainActor @Sendable (Bool) -> Void) -> @Sendable (Bool) -> Bool {

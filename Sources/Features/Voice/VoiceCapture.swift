@@ -73,6 +73,7 @@ final class MonoPCM16Resampler {
         let rms = CGFloat(min(1, (square / Double(mono.count)).squareRoot() * 4.5))
 
         var out = Data()
+        out.reserveCapacity((Int(Double(mono.count) * targetSampleRate / sourceRate) + 2) * 2)
         func append(_ value: Float) {
             withUnsafeBytes(of: Int16((max(-1, min(1, value)) * 32767).rounded()).littleEndian) { out.append(contentsOf: $0) }
         }
@@ -153,16 +154,35 @@ enum VoiceUplink: Sendable, Equatable {
     case text(String)
 }
 
-/// Turns the sound of the microphone into what is sent. Fed on an audio thread, set up on the main one.
+/// Turns the sound of the microphone into what is sent. All of its state belongs to one queue, on which things happen in the
+/// order in which they were asked for. Nobody waits for a lock.
 final class VoiceCapture: @unchecked Sendable {
+    /// The sound of one microphone, until there is another. Used by one tap, which calls one block after the other.
+    final class Feed: @unchecked Sendable {
+        private let capture: VoiceCapture
+        private let id: Int
+        private let firstChannelOnly: Bool
+        private let resampler = MonoPCM16Resampler()
+
+        fileprivate init(_ capture: VoiceCapture, id: Int, firstChannelOnly: Bool) {
+            (self.capture, self.id, self.firstChannelOnly) = (capture, id, firstChannelOnly)
+        }
+
+        /// The buffer belongs to the audio system and is not kept.
+        func process(_ buffer: AVAudioPCMBuffer) {
+            let (pcm, _) = resampler.process(buffer: buffer, firstChannelOnly: firstChannelOnly)
+            guard !pcm.isEmpty else { return }
+            capture.queue.async { [capture, id] in capture.take(pcm, from: id) }
+        }
+    }
+
     /// Speech is recognized a little after it has begun.
     private static let leadFrames = 15
     /// The server ends a turn after 0.8 seconds, and wants to know about a pause of more than one.
     private static let holdFrames = 50
     private static let messageBytes = VoiceGate.frameBytes * 2
 
-    private let lock = NSLock()
-    private let resampler = MonoPCM16Resampler()
+    private let queue = DispatchQueue(label: "nekox.voice.capture", qos: .userInteractive)
     private let send: @Sendable (VoiceUplink) -> Void
     private let levels: @Sendable ([CGFloat]) -> Void
     private var gate = VoiceGate()
@@ -175,35 +195,36 @@ final class VoiceCapture: @unchecked Sendable {
     private var hasSpoken = false
     private var isPlaying = false
     private var isHalfDuplex = false
-    private var hasVoiceProcessing = false
+    private var feed = 0
     private var buffers = 0
 
-    /// `levels` are the loudness of what is heard, for every twentieth of a second.
+    /// `levels` are the loudness of what is heard, for every twentieth of a second. Both are called on the queue.
     init(isMuted: Bool, send: @escaping @Sendable (VoiceUplink) -> Void, levels: @escaping @Sendable ([CGFloat]) -> Void) {
         self.isMuted = isMuted
         self.send = send
         self.levels = levels
     }
 
-    /// How many buffers have come from the current microphone.
-    var bufferCount: Int { lock.withLock { buffers } }
+    /// How many buffers with sound have come from the current microphone. Waits for what is under way.
+    var bufferCount: Int { queue.sync { buffers } }
 
     /// Another microphone, or the same with other processing.
-    func begin(voiceProcessing: Bool) {
-        lock.withLock {
-            hasVoiceProcessing = voiceProcessing
+    func begin(voiceProcessing: Bool) -> Feed {
+        let id = queue.sync {
             // Without it the microphone hears the answer, and the model would interrupt itself.
             isHalfDuplex = !voiceProcessing
             buffers = 0
-            resampler.reset()
             rest = Data()
+            feed += 1
+            return feed
         }
+        return Feed(self, id: id, firstChannelOnly: voiceProcessing)
     }
 
-    func setPlaying(_ playing: Bool) { lock.withLock { isPlaying = playing } }
+    func setPlaying(_ playing: Bool) { queue.async { self.isPlaying = playing } }
 
     func setMuted(_ muted: Bool) {
-        lock.withLock {
+        queue.async { [self] in
             isMuted = muted
             if muted, !isHeld { stop() }
         }
@@ -211,7 +232,7 @@ final class VoiceCapture: @unchecked Sendable {
 
     /// While the user holds the key everything goes out, whatever else is set.
     func setHeld(_ held: Bool) {
-        lock.withLock {
+        queue.async { [self] in
             guard isHeld != held else { return }
             isHeld = held
             hasSpoken = false
@@ -219,18 +240,17 @@ final class VoiceCapture: @unchecked Sendable {
         }
     }
 
-    func process(_ buffer: AVAudioPCMBuffer) {
-        lock.withLock {
-            buffers += 1
-            let (pcm, _) = resampler.process(buffer: buffer, firstChannelOnly: hasVoiceProcessing)
-            rest.append(pcm)
-            while rest.count >= VoiceGate.frameBytes {
-                let frame = Data(rest.prefix(VoiceGate.frameBytes))
-                rest = Data(rest.dropFirst(VoiceGate.frameBytes))
-                take(frame)
-            }
-            levels(Self.levels(pcm, sampleRate: resampler.targetSampleRate).map { isListening ? $0 : 0 })
+    private func take(_ pcm: Data, from feed: Int) {
+        guard feed == self.feed else { return }
+        buffers += 1
+        rest.append(pcm)
+        var start = rest.startIndex
+        while rest.endIndex - start >= VoiceGate.frameBytes {
+            take(Data(rest[start ..< start + VoiceGate.frameBytes]))
+            start += VoiceGate.frameBytes
         }
+        rest = Data(rest[start...])
+        levels(Self.levels(pcm, sampleRate: RealtimeVoiceAudioSpec.geminiLive.inputSampleRate).map { isListening ? $0 : 0 })
     }
 
     private var isListening: Bool {
@@ -291,9 +311,37 @@ final class VoiceCapture: @unchecked Sendable {
     static func levels(_ pcm: Data, sampleRate: Double) -> [CGFloat] {
         let size = Int(sampleRate / 20) * 2
         return stride(from: 0, to: pcm.count, by: size).map { start in
-            // From -50 to -10 dB, which is what speech covers.
-            let level = VoiceGate.decibels(Data(pcm.dropFirst(start).prefix(size)))
-            return CGFloat(min(1, max(0, (level + 50) / 40)))
+            level(VoiceGate.decibels(Data(pcm.dropFirst(start).prefix(size))))
         }
+    }
+
+    /// From -50 to -10 dB, which is what speech covers.
+    private static func level(_ decibels: Float) -> CGFloat { CGFloat(min(1, max(0, (decibels + 50) / 40))) }
+
+    /// The same for what is played, straight from the samples of its only channel.
+    static func levels(_ buffer: AVAudioPCMBuffer) -> [CGFloat] {
+        guard let samples = buffer.floatChannelData?[0] else { return [] }
+        let frames = Int(buffer.frameLength), size = max(1, Int(buffer.format.sampleRate / 20))
+        return stride(from: 0, to: frames, by: size).map { start in
+            let end = min(frames, start + size)
+            var sum: Float = 0
+            for i in start ..< end { sum += samples[i] * samples[i] }
+            return level(10 * log10(sum / Float(end - start)))
+        }
+    }
+}
+
+/// The loudness of the answer while there is one. The tap goes on through the silence, of which only the beginning is told.
+final class VoiceMeter: @unchecked Sendable {
+    private let tell: @Sendable ([CGFloat]) -> Void
+    private var isSilent = true
+
+    init(_ tell: @escaping @Sendable ([CGFloat]) -> Void) { self.tell = tell }
+
+    func process(_ buffer: AVAudioPCMBuffer) {
+        let levels = VoiceCapture.levels(buffer)
+        let wasSilent = isSilent
+        isSilent = levels.allSatisfy { $0 == 0 }
+        if !isSilent || !wasSilent { tell(levels) }
     }
 }
