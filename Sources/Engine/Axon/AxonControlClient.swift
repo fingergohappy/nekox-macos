@@ -312,6 +312,44 @@ public actor AxonControlClient {
         return (items.flatMap(\.sentImages), items.flatMap(\.sentDocuments))
     }
 
+    /// The conversation of the agent that runs in this pane now.
+    public func runningSession(paneKey: String) async throws -> String? {
+        try await refreshAgentSessions()
+        return agentSessionsByPaneKey[paneKey]
+    }
+
+    /// Gives the agent what the user wrote, the way the phone does: Axon hands it over past the input box of the terminal
+    /// wherever the agent has such a way. With the same `messageID` it arrives once, however often this is called. Returns
+    /// false if it waits in the queue of Axon.
+    ///
+    /// The origin has to be that of the phone. Axon forgets what came from a "terminal", and would deliver it again.
+    public func sendPrompt(sessionID: String, text: String, messageID: String) async throws(DocumentNotesError) -> Bool {
+        struct Body: Encodable { let text, delivery, origin, messageId: String }
+        struct Reply: Decodable { let deliveryApplied: String }
+        do {
+            let data = try await sendJSON(
+                method: "POST",
+                pathAndQuery: "/v1/sessions/\(Self.escapePathSegment(sessionID))/prompt",
+                body: Body(text: text, delivery: "auto", origin: "iphone", messageId: messageID),
+                timeoutSeconds: 30
+            )
+            return (try? JSONDecoder().decode(Reply.self, from: data))?.deliveryApplied != "queued"
+        } catch {
+            throw Self.promptError(error)
+        }
+    }
+
+    /// Only an answer that says no is a no. Behind any other the message can have arrived.
+    static func promptError(_ error: any Error) -> DocumentNotesError {
+        let message = extractServerErrorMessage(from: error)
+        switch error {
+        case let AxonTransportError.httpStatus(code, _) where (400 ..< 500).contains(code) && code != 408: return .refused(message)
+        case AxonTransportError.connectFailed, AxonTransportError.invalidSocketPath, AxonTransportError.invalidURL: return .refused(message)
+        case let error as URLError where [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet].contains(error.code): return .refused(message)
+        default: return .unclear(message)
+        }
+    }
+
     /// The latest part of a conversation, oldest first.
     public func conversation(sessionID: String, timeoutSeconds: TimeInterval = AxonControlClient.defaultRequestTimeoutSeconds) async throws -> [AxonChatItem] {
         struct Reply: Decodable { let items: [AxonChatItem] }

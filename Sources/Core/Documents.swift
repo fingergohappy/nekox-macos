@@ -138,6 +138,10 @@ public final class PaneDocumentsModel {
 
     /// Newest first, and each file once.
     public func documents(in paneKey: String?) -> [SentDocument] { paneKey.flatMap { byPane[$0] } ?? [] }
+    /// The panes whose agents have sent this one.
+    public func senders(of location: DocumentLocation) -> Set<String> {
+        Set(byPane.filter { $0.value.contains { $0.source == location || $0.copy == location } }.keys)
+    }
     public func hasNew(in paneKey: String?) -> Bool { paneKey.map(unseen.contains) ?? false }
 
     public func reset() {
