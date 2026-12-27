@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 /// Shows above all apps what `DesktopControl` has to say: the question whether something is allowed, who is at work, and in
@@ -65,9 +66,9 @@ final class DesktopPanels {
         shownRequest = request.id
         let reading = DesktopReading(isAtEnd: request.sentence.detail?.isEmpty ?? true)
         self.reading = reading
-        let size = fill(question, DesktopQuestionView(request: request, reading: reading, palette: theme.activePalette) { [control] isAllowed, origin in
+        let size = fill(question, DesktopQuestionView(request: request, reading: reading, palette: theme.activePalette) { [control] isAllowed in
             guard !isAllowed || reading.isAtEnd else { return }
-            control.answer(request.id, isAllowed: isAllowed, from: origin)
+            control.answer(request.id, isAllowed: isAllowed)
         })
         show(question, at: NSPoint(x: area.midX - size.width / 2, y: area.maxY - max(80, area.height * 0.2) - size.height), size)
         onQuestion?()
@@ -280,11 +281,9 @@ private final class DesktopHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
 }
 
-/// Takes a click together with where it came from. A button would also react to other programs, by way of the accessibility
-/// interface, and could not tell.
 private struct DesktopClickArea: NSViewRepresentable {
     let label: String
-    let action: (DesktopEventOrigin?) -> Void
+    let action: () -> Void
 
     func makeNSView(context _: Context) -> DesktopClickView { DesktopClickView() }
 
@@ -294,9 +293,12 @@ private struct DesktopClickArea: NSViewRepresentable {
     }
 }
 
+/// A button that an agent can't click. One of SwiftUI does not know where the click comes from. The accessibility interface does
+/// not say either, but there desktop control keeps agents away from the whole window.
 final class DesktopClickView: NSView {
-    var action: ((DesktopEventOrigin?) -> Void)?
-    private var start: DesktopEventOrigin?
+    var action: (() -> Void)?
+    private var isPressed = false
+    private static let log = Logger(subsystem: "Nekox", category: "desktop")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -308,22 +310,32 @@ final class DesktopClickView: NSView {
     required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
-    /// It can be found, but not pressed.
-    override func accessibilityPerformPress() -> Bool { false }
 
-    override func mouseDown(with event: NSEvent) { start = event.cgEvent.map(DesktopEventOrigin.init) }
+    override func accessibilityPerformPress() -> Bool {
+        action?()
+        return action != nil
+    }
+
+    override func mouseDown(with event: NSEvent) { isPressed = isOfUser(event) }
 
     override func mouseUp(with event: NSEvent) {
-        defer { start = nil }
-        guard let start, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        // Both halves count: a program could add one to that of a person.
-        action?(start.isDevice ? event.cgEvent.map(DesktopEventOrigin.init) : start)
+        defer { isPressed = false }
+        // Both halves count: an agent could add one to that of the user.
+        guard isPressed, bounds.contains(convert(event.locationInWindow, from: nil)), isOfUser(event) else { return }
+        action?()
+    }
+
+    private func isOfUser(_ event: NSEvent) -> Bool {
+        let pid = pid_t(truncatingIfNeeded: event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) ?? 0)
+        guard DesktopProcess.isAgent(pid) else { return true }
+        Self.log.notice("ignored a click from process \(pid)")
+        return false
     }
 }
 
 extension View {
-    /// For whatever only a person may press.
-    func onDeviceClick(_ label: String, perform action: @escaping (DesktopEventOrigin?) -> Void) -> some View {
+    /// For whatever no agent may decide.
+    func onUserClick(_ label: String, perform action: @escaping () -> Void) -> some View {
         accessibilityHidden(true).overlay(DesktopClickArea(label: label, action: action))
     }
 }

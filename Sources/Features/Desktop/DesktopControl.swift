@@ -37,28 +37,6 @@ struct DesktopRun: Equatable, Sendable, Identifiable {
     var windowID: CGWindowID?
 }
 
-/// Where an event of the mouse or the keyboard comes from.
-struct DesktopEventOrigin: Equatable, Sendable {
-    /// Zero for the devices.
-    var processID: Int64
-    var stateID: Int64
-
-    init(processID: Int64, stateID: Int64) {
-        self.processID = processID
-        self.stateID = stateID
-    }
-
-    init(_ event: CGEvent) {
-        processID = event.getIntegerValueField(.eventSourceUnixProcessID)
-        stateID = event.getIntegerValueField(.eventSourceStateID)
-    }
-
-    /// Made by a device and not by a program.
-    var isDevice: Bool {
-        processID == 0 && stateID == Int64(CGEventSourceStateID.hidSystemState.rawValue)
-    }
-}
-
 /// Lets one in after the other.
 @MainActor
 final class DesktopQueue {
@@ -194,14 +172,10 @@ final class DesktopControl {
         refreshPermissions()
     }
 
-    /// Counts only when a person did it. False when it did not.
+    /// False when it does not count.
     @discardableResult
-    func answer(_ id: DesktopRequest.ID, isAllowed: Bool, from origin: DesktopEventOrigin?) -> Bool {
+    func answer(_ id: DesktopRequest.ID, isAllowed: Bool) -> Bool {
         guard let request, request.id == id else { return false }
-        guard let origin, origin.isDevice else {
-            Self.log.notice("ignored an answer from process \(origin?.processID ?? -1), state \(origin?.stateID ?? -1)")
-            return false
-        }
         guard !isAllowed || parts.now() - request.shownAt >= Self.readingTime else { return false }
         finish(isAllowed ? .allowed : .denied)
         return true

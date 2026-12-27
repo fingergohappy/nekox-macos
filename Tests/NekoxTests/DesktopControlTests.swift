@@ -124,7 +124,6 @@ final class DesktopControlTests: XCTestCase {
     private let mac = Mac(), windows = Windows(), elements = Elements(), screen = Screen(), input = Input(), launcher = Launcher()
     private var now = ContinuousClock.now
     private var selected: [String] = []
-    private let device = DesktopEventOrigin(processID: 0, stateID: 1)
     private let agent = DesktopCaller(id: "ffl:p-1", name: "docs", machine: "ffl", provider: "claude")
     private let other = DesktopCaller(id: "ffl:p-2", name: "voice", machine: "ffl", provider: "codex")
     private let click = DesktopAction.click(CGPoint(x: 5, y: 5), button: .left, count: 1)
@@ -154,7 +153,7 @@ final class DesktopControlTests: XCTestCase {
         await wait("for a question", file: file, line: line) { control.request != nil }
         guard let request = control.request else { return }
         now += .seconds(1)
-        XCTAssertTrue(control.answer(request.id, isAllowed: isAllowed, from: device), file: file, line: line)
+        XCTAssertTrue(control.answer(request.id, isAllowed: isAllowed), file: file, line: line)
     }
 
     private func start(_ control: DesktopControl, _ action: DesktopAction, _ caller: DesktopCaller? = nil) -> Task<DesktopValue, any Error> {
@@ -271,7 +270,7 @@ final class DesktopControlTests: XCTestCase {
             let call = start(control, click)
             await wait { control.request != nil }
             now += .seconds(1)
-            XCTAssertTrue(control.answer(control.request!.id, isAllowed: true, from: device))
+            XCTAssertTrue(control.answer(control.request!.id, isAllowed: true))
             stop(control)
             let result = await code(call)
             XCTAssertEqual(result, .cancelled)
@@ -516,7 +515,7 @@ final class DesktopControlTests: XCTestCase {
         }
         func allow() throws {
             let buttons = all(DesktopClickView.self, in: panels.question.contentView)
-            try XCTUnwrap(buttons.first { $0.accessibilityLabel() == L10n.s("允许一次", "Allow Once") }).action?(device)
+            try XCTUnwrap(buttons.first { $0.accessibilityLabel() == L10n.s("允许一次", "Allow Once") }).action?()
         }
 
         let long = start(control, .script((1 ... 200).map { "beep \($0)" }.joined(separator: "\n")))
@@ -569,20 +568,16 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertEqual(lateCode, .denied)
     }
 
-    func testOnlyAPersonCanAnswerAndNotBeforeReading() async {
+    func testAnAnswerCountsOnlyAfterReadingAndForItsQuestion() async {
         let control = makeControl()
         let call = start(control, click)
         await wait { control.request != nil }
         guard let request = control.request else { return }
-        XCTAssertFalse(control.answer(request.id, isAllowed: true, from: device), "too soon")
+        XCTAssertFalse(control.answer(request.id, isAllowed: true), "too soon")
         now += .seconds(1)
-        XCTAssertFalse(control.answer(request.id, isAllowed: true, from: nil))
-        XCTAssertFalse(control.answer(request.id, isAllowed: true, from: .init(processID: 4242, stateID: 1)))
-        XCTAssertFalse(control.answer(request.id, isAllowed: true, from: .init(processID: 0, stateID: -1)))
-        XCTAssertFalse(control.answer(request.id, isAllowed: true, from: .init(processID: 0, stateID: 0)))
-        XCTAssertFalse(control.answer(UUID(), isAllowed: true, from: device), "another question")
+        XCTAssertFalse(control.answer(UUID(), isAllowed: true), "another question")
         XCTAssertEqual(control.request?.id, request.id)
-        XCTAssertTrue(control.answer(request.id, isAllowed: true, from: device))
+        XCTAssertTrue(control.answer(request.id, isAllowed: true))
         let result = await code(call)
         XCTAssertNil(result)
     }
@@ -715,6 +710,7 @@ final class DesktopControlTests: XCTestCase {
         private var calls = 0
         private(set) var panel: VoicePanel?
         var tools: VoiceTools { voice.controller.tools }
+        var isGuarded = true
         var escape: HotKey? { keys.first { $0.isRegistered && $0.shortcut?.displayString == KeyShortcut(keyCode: 53).displayString } }
 
         init() throws {
@@ -739,7 +735,10 @@ final class DesktopControlTests: XCTestCase {
                     )
                 },
                 makePanel: { controller, onRetry in
-                    let panel = VoicePanel(controller: controller, theme: ThemeRegistry(mode: .crispDark), defaults: defaults, onRetry: onRetry, onEnd: {})
+                    let panel = VoicePanel(
+                        controller: controller, theme: ThemeRegistry(mode: .crispDark), defaults: defaults, isGuarded: { box.voice?.isGuarded ?? false },
+                        onRetry: onRetry, onEnd: {}
+                    )
                     let screen = NSRect(x: -20000, y: -20000, width: 1000, height: 800)
                     panel.screens = { ([screen], screen) }
                     box.voice?.panel = panel
@@ -830,21 +829,45 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertEqual(log, [])
     }
 
-    func testOnlyARealClickConfirmsWhatTheVoiceHolds() async throws {
+    private func clickViews(in view: NSView?) -> [DesktopClickView] {
+        guard let view else { return [] }
+        return (view as? DesktopClickView).map { [$0] } ?? view.subviews.flatMap(clickViews)
+    }
+
+    func testAnyoneButAnAgentCanConfirmWhatTheVoiceHolds() async throws {
         let voice = try Voice()
         defer { voice.close() }
         await voice.hold()
-        func button(in view: NSView?) -> DesktopClickView? {
-            (view as? DesktopClickView) ?? view?.subviews.lazy.compactMap { button(in: $0) }.first
+        await wait("for the button") { clickViews(in: voice.panel?.content).first?.action != nil }
+        let confirm = try XCTUnwrap(clickViews(in: voice.panel?.content).first)
+        XCTAssertEqual(confirm.accessibilityLabel(), L10n.s("确认", "Confirm"))
+        func click(_ pid: pid_t) throws {
+            let middle = confirm.convert(NSPoint(x: confirm.bounds.midX, y: confirm.bounds.midY), to: nil)
+            try confirm.mouseDown(with: event(.leftMouseDown, pid: pid, at: middle))
+            try confirm.mouseUp(with: event(.leftMouseUp, pid: pid, at: middle))
         }
-        await wait("for the button") { button(in: voice.panel?.content)?.action != nil }
-        let confirm = try XCTUnwrap(button(in: voice.panel?.content))
-        confirm.action?(DesktopEventOrigin(processID: 4242, stateID: 1))
-        confirm.action?(nil)
-        XCTAssertFalse(confirm.accessibilityPerformPress())
+        try click(getpid())
         XCTAssertEqual(voice.tools.action?.stage, .held)
-        confirm.action?(device)
-        await wait { voice.workspace.log.count == 2 }
+        try click(Self.stranger)
+        await wait("for the click of a remote desktop") { voice.workspace.log.count == 2 }
+
+        voice.voice.controller.send(text: "again")
+        await voice.hold()
+        let sent = voice.workspace.log.count
+        await wait("for the next button") { clickViews(in: voice.panel?.content).first.map { $0 !== confirm && $0.action != nil } ?? false }
+        XCTAssertEqual(clickViews(in: voice.panel?.content).first?.accessibilityPerformPress(), true)
+        await wait("for VoiceOver") { voice.workspace.log.count == sent + 1 }
+    }
+
+    /// Without desktop control there is nobody to keep away.
+    func testTheButtonsOfTheVoiceAreOrdinaryOnesWithoutDesktopControl() async throws {
+        let voice = try Voice()
+        defer { voice.close() }
+        voice.isGuarded = false
+        await voice.hold()
+        voice.panel?.content?.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(voice.panel?.content)
+        XCTAssertEqual(clickViews(in: voice.panel?.content), [])
     }
 
     /// The question of desktop control and that of the voice are on the screen at the same time.
@@ -1255,26 +1278,79 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertFalse(panels.note.isVisible)
     }
 
-    private func event(_ type: CGEventType, pid: Int64, state: Int64) throws -> NSEvent {
+    /// No process has a number this high.
+    private static let stranger: pid_t = 999_999
+
+    private func event(_ type: CGEventType, pid: pid_t, state: CGEventSourceStateID = .hidSystemState, at place: NSPoint = .zero) throws -> NSEvent {
         let event = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: .zero, mouseButton: .left))
-        event.setIntegerValueField(.eventSourceUnixProcessID, value: pid)
-        event.setIntegerValueField(.eventSourceStateID, value: state)
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(pid))
+        event.setIntegerValueField(.eventSourceStateID, value: Int64(state.rawValue))
+        let made = try XCTUnwrap(NSEvent(cgEvent: event))
+        // Without a window, the place is the one on the screen.
+        event.location = CGPoint(x: event.location.x + place.x - made.locationInWindow.x, y: event.location.y - place.y + made.locationInWindow.y)
         return try XCTUnwrap(NSEvent(cgEvent: event))
     }
 
-    func testAClickKeepsWhereItCameFrom() throws {
-        let view = DesktopClickView(frame: NSRect(x: -10000, y: -10000, width: 20000, height: 20000))
-        var origins: [DesktopEventOrigin?] = []
-        view.action = { origins.append($0) }
-        for (down, up) in [(0, 0), (0, 4242), (4242, 0)] as [(Int64, Int64)] {
-            view.mouseDown(with: try event(.leftMouseDown, pid: down, state: 1))
-            view.mouseUp(with: try event(.leftMouseUp, pid: up, state: 1))
+    /// A process that a program called `axon` has started.
+    private func startedByAxon(_ body: (pid_t) throws -> Void) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nekox-axon-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let axon = Process(), output = Pipe()
+        let program = folder.appendingPathComponent("axon")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/bash"), to: program)
+        // The system does not run a copy that has kept its signature.
+        try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["--force", "--sign", "-", program.path]).waitUntilExit()
+        axon.executableURL = program
+        axon.arguments = ["-c", "sleep 60 & echo $!; wait"]
+        axon.standardOutput = output
+        try axon.run()
+        let child = try XCTUnwrap(pid_t(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer {
+            kill(child, SIGKILL)
+            axon.terminate()
+            axon.waitUntilExit()
         }
-        XCTAssertEqual(origins.map { $0?.isDevice }, [true, false, false], "both halves have to be of a device")
-        view.mouseUp(with: try event(.leftMouseUp, pid: 0, state: 1))
-        XCTAssertEqual(origins.count, 3, "not without its beginning")
-        XCTAssertFalse(view.accessibilityPerformPress())
-        XCTAssertEqual(origins.count, 3)
+        XCTAssertTrue(DesktopProcess.isAgent(axon.processIdentifier))
+        try body(child)
+    }
+
+    func testOnlyTheClicksOfAnAgentDoNotCount() throws {
+        let view = DesktopClickView(frame: NSRect(x: -10000, y: -10000, width: 20000, height: 20000))
+        var count = 0
+        view.action = { count += 1 }
+        func click(_ down: pid_t, _ up: pid_t, _ state: CGEventSourceStateID = .hidSystemState) throws -> Bool {
+            let before = count
+            try view.mouseDown(with: event(.leftMouseDown, pid: down, state: state))
+            try view.mouseUp(with: event(.leftMouseUp, pid: up, state: state))
+            return count > before
+        }
+        for state in [CGEventSourceStateID.hidSystemState, .combinedSessionState, .privateState] {
+            XCTAssertTrue(try click(0, 0, state), "a device, or what the system makes of its keys")
+            XCTAssertTrue(try click(Self.stranger, Self.stranger, state), "a remote desktop or a tool for the mouse")
+        }
+        XCTAssertTrue(try click(1, 1), "a process of the system")
+        XCTAssertFalse(try click(getpid(), getpid()), "desktop control")
+        try startedByAxon {
+            XCTAssertFalse(try click($0, $0))
+            XCTAssertFalse(try click(0, $0), "both halves count")
+            XCTAssertFalse(try click($0, 0))
+        }
+        count = 0
+        try view.mouseUp(with: event(.leftMouseUp, pid: 0))
+        XCTAssertEqual(count, 0, "not without its beginning")
+        XCTAssertTrue(view.accessibilityPerformPress())
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(view.isAccessibilityElement())
+    }
+
+    func testAnAgentIsKnownByTheProcessesAboveIt() {
+        let table: [pid_t: (name: String, parent: pid_t)] = [
+            10: ("axon", 1), 11: ("zsh", 10), 12: ("claude", 11), 13: ("cliclick", 12),
+            20: ("zsh", 1), 21: ("axon-notes", 20), 30: ("a", 31), 31: ("b", 30),
+        ]
+        let agents = [10, 11, 12, 13, 20, 21, 30, 40, 1, 0, -1].filter { DesktopProcess.isAgent($0) { table[$0] } }
+        XCTAssertEqual(agents, [10, 11, 12, 13])
     }
 
     func testTheSwitchIsOffByDefaultAndKeptInTheConfig() throws {

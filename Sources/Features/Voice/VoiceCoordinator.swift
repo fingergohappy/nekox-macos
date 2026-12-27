@@ -86,7 +86,9 @@ final class VoiceCoordinator {
             },
             makeController: { VoiceController(workspace: AxonVoiceWorkspace(appState: appState, select: select), config: $0) },
             makePanel: { controller, onRetry in
-                VoicePanel(controller: controller, theme: theme, onRetry: onRetry, onEnd: { controller.end() })
+                VoicePanel(
+                    controller: controller, theme: theme, isGuarded: { appState.config.desktopControl }, onRetry: onRetry, onEnd: { controller.end() }
+                )
             },
             onTaken: onTaken
         )

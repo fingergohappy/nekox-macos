@@ -8,6 +8,8 @@ struct VoiceBar: View {
     @Binding var draft: String
     /// Set when the field should take the keyboard.
     var focusRequest = 0
+    /// Agents may click on this Mac, but not here.
+    var isGuarded = false
     var onRetry: () -> Void = {}
     var onEnd: () -> Void = {}
     var onSize: (CGSize) -> Void = { _ in }
@@ -23,7 +25,7 @@ struct VoiceBar: View {
         VStack(alignment: .leading, spacing: 9) {
             if let action {
                 VoiceActionRow(
-                    action: action, palette: palette, accent: accent,
+                    action: action, palette: palette, accent: accent, isGuarded: isGuarded,
                     onConfirm: { controller.tools.confirm(action.id, as: $0) }, onCancel: { controller.tools.callOff() }
                 )
                 .id(action.id)
@@ -299,6 +301,7 @@ private struct VoiceActionRow: View {
     let action: VoiceAction
     let palette: NekoxThemePalette
     let accent: Color
+    let isGuarded: Bool
     let onConfirm: (VoiceAction.Kind?) -> Void
     let onCancel: () -> Void
     @State private var isRunningOut = false
@@ -344,12 +347,12 @@ private struct VoiceActionRow: View {
                 HStack(spacing: 7) {
                     if isAsking {
                         ForEach(action.choices, id: \.self) { kind in
-                            VoiceKeycap(text: VoiceActionText.verb(kind), palette: palette, color: color(of: kind))
-                                .onDeviceClick(VoiceActionText.verb(kind)) { confirm(kind, from: $0) }
+                            button(VoiceKeycap(text: VoiceActionText.verb(kind), palette: palette, color: color(of: kind)), VoiceActionText.verb(kind)) {
+                                onConfirm(kind)
+                            }
                         }
                     } else {
-                        VoiceKeycap(text: "↩", palette: palette)
-                            .onDeviceClick(L10n.s("确认", "Confirm")) { confirm(nil, from: $0) }
+                        button(VoiceKeycap(text: "↩", palette: palette), L10n.s("确认", "Confirm")) { onConfirm(nil) }
                     }
                     cancel
                 }
@@ -360,9 +363,15 @@ private struct VoiceActionRow: View {
         .frame(minHeight: 44)
     }
 
-    /// No program may do it for the user.
-    private func confirm(_ kind: VoiceAction.Kind?, from origin: DesktopEventOrigin?) {
-        if origin?.isDevice == true { onConfirm(kind) }
+    @ViewBuilder
+    private func button(_ keycap: VoiceKeycap, _ label: String, action: @escaping () -> Void) -> some View {
+        if isGuarded {
+            keycap.onUserClick(label, perform: action)
+        } else {
+            Button(action: action) { keycap }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+        }
     }
 
     /// The user is the one who answers.

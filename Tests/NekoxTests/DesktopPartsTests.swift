@@ -14,7 +14,7 @@ final class DesktopPartsTests: XCTestCase {
 
     // MARK: - Mouse and keyboard
 
-    func testEventsAreCompleteAndCannotPassForThoseOfADevice() async throws {
+    func testEventsAreCompleteAndSayWhoHasMadeThem() async throws {
         let posted = Posted()
         let events = DesktopEvents(post: posted.add, pause: .zero)
         try await events.click(CGPoint(x: 30, y: 40), button: .left, count: 2, pass: DesktopPass())
@@ -39,7 +39,7 @@ final class DesktopPartsTests: XCTestCase {
         try await events.scroll(CGPoint(x: 1, y: 2), dx: 0, dy: 30, pass: DesktopPass())
         XCTAssertEqual(posted.events.last?.getIntegerValueField(.scrollWheelEventPointDeltaAxis1), -30)
         XCTAssertEqual(posted.events.suffix(2).map(\.type), [.mouseMoved, .scrollWheel], "the system scrolls where the mouse is")
-        XCTAssertTrue(posted.events.allSatisfy { !DesktopEventOrigin($0).isDevice })
+        XCTAssertTrue(posted.events.allSatisfy { $0.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) })
     }
 
     func testACancelledClickIsStillReleased() async throws {

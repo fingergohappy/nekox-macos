@@ -176,7 +176,7 @@ struct DesktopQuestionView: View {
     let request: DesktopRequest
     let reading: DesktopReading
     let palette: NekoxThemePalette
-    let onAnswer: (_ isAllowed: Bool, DesktopEventOrigin?) -> Void
+    let onAnswer: (_ isAllowed: Bool) -> Void
 
     private var isRisky: Bool { request.asking != .forAWhile }
 
@@ -254,7 +254,7 @@ struct DesktopQuestionView: View {
             .frame(height: 34)
             .background(fill.swiftUIColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .opacity(isAllowed && !reading.isAtEnd ? 0.4 : 1)
-            .onDeviceClick(title) { onAnswer(isAllowed, $0) }
+            .onUserClick(title) { onAnswer(isAllowed) }
     }
 }
 

@@ -56,6 +56,7 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         let controller: VoiceController
         let theme: ThemeRegistry
         @Bindable var model: Model
+        let isGuarded: () -> Bool
         let onRetry: () -> Void
         let onEnd: () -> Void
         let onSize: (CGSize) -> Void
@@ -63,6 +64,7 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         var body: some View {
             VoiceBar(
                 controller: controller, palette: theme.activePalette, draft: $model.draft, focusRequest: model.focusRequest,
+                isGuarded: isGuarded(),
                 onRetry: onRetry, onEnd: onEnd, onSize: onSize
             )
         }
@@ -91,7 +93,11 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         return current.map { (NSScreen.screens.map(\.visibleFrame), $0.visibleFrame) }
     }
 
-    init(controller: VoiceController, theme: ThemeRegistry, defaults: UserDefaults = .standard, onRetry: @escaping () -> Void, onEnd: @escaping () -> Void) {
+    /// `isGuarded`: agents may click on this Mac.
+    init(
+        controller: VoiceController, theme: ThemeRegistry, defaults: UserDefaults = .standard, isGuarded: @escaping () -> Bool = { false },
+        onRetry: @escaping () -> Void, onEnd: @escaping () -> Void
+    ) {
         self.controller = controller
         self.defaults = defaults
         super.init()
@@ -112,7 +118,7 @@ final class VoicePanel: NSObject, NSWindowDelegate {
         window.onEscape = { [weak controller] in controller?.tools.callOff() }
         makeContent = { [weak self, model] in
             VoiceHostingView(rootView: AnyView(Content(
-                controller: controller, theme: theme, model: model, onRetry: onRetry, onEnd: onEnd,
+                controller: controller, theme: theme, model: model, isGuarded: isGuarded, onRetry: onRetry, onEnd: onEnd,
                 onSize: { self?.resize($0) }
             )))
         }
