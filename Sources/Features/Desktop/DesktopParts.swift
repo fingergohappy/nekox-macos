@@ -47,6 +47,7 @@ protocol DesktopOwnWindows {
 struct DesktopFocus: Equatable, Sendable {
     var element: DesktopElementFacts?
     var defaultLabels: [String] = []
+    var highlighted: [String] = []
 }
 
 /// The controls on the screen.
@@ -58,6 +59,8 @@ protocol DesktopElements: Sendable {
     func set(_ element: DesktopElementID, text: String, pass: DesktopPass) async throws
     func element(at point: CGPoint, in pid: pid_t) async -> DesktopElementFacts?
     func focus(in pid: pid_t) async -> DesktopFocus
+    /// Empty when no dialog is in front.
+    func dialogButtons(in pid: pid_t) async -> [String]
     func forget() async
 }
 

@@ -16,21 +16,40 @@ struct DesktopElementFacts: Equatable, Sendable {
     /// Menus belong to no window.
     var isInMenu = false
     var role = ""
-    /// Its title and whatever else says what it does, also from the button around it and from the texts in it.
+    /// The button, link or menu item around it, when it is none itself.
+    var enclosingButton: String?
+    /// Its title and whatever else says what it does, also from the button around it and from the texts in that.
     var labels: [String] = []
     var isSecure = false
     var isTextInput = false
-    /// The app did not tell everything that could name it, or it is a button without a name.
-    var isUncertain = false
     /// The file that the window shows.
     var document: URL?
+
+    static let buttons: Set<String> = [
+        "AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
+    ]
+
+    /// They say by themselves whether they take a password. A text for editing in a page does not.
+    static let textFields: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+
+    /// What a click would press.
+    var button: String? { Self.buttons.contains(role) ? role : enclosingButton }
+    /// It only opens a list or a menu, whatever that is about.
+    var isOpening: Bool { button == "AXPopUpButton" || button == "AXMenuBarItem" }
+    /// Return makes a new line in it.
+    var hasLines: Bool { isTextInput && role != "AXTextField" && role != "AXComboBox" }
 }
 
-/// The title of a window. Two are the same when their letters are: many titles have a spinner or a counter in them.
+/// The title of a window. Many have a spinner in them, which makes no difference.
 struct DesktopTitle: Equatable, Sendable {
     var text = ""
 
-    static func == (one: Self, other: Self) -> Bool { one.text.filter(\.isLetter) == other.text.filter(\.isLetter) }
+    private var content: String {
+        let kept = text.unicodeScalars.filter { $0.properties.generalCategory != .otherSymbol && !"·•*".unicodeScalars.contains($0) }
+        return String(String.UnicodeScalarView(kept)).split(separator: " ").joined(separator: " ")
+    }
+
+    static func == (one: Self, other: Self) -> Bool { one.content == other.content }
 }
 
 /// Where an action would arrive.
@@ -42,6 +61,10 @@ struct DesktopTarget: Equatable, Sendable {
     var element: DesktopElementFacts?
     /// Of the button that Return presses.
     var defaultLabels: [String] = []
+    /// What is chosen in an open menu or list, for Return to take.
+    var highlighted: [String] = []
+    /// The buttons of the dialog in front. Only for the shortcut that does not save.
+    var dialogLabels: [String] = []
     /// A password field has the keyboard, but nobody says which.
     var isSecureInputOn = false
     /// What allows or stops desktop control, or sets up what Nekox runs.
@@ -92,11 +115,12 @@ enum DesktopRisk: Equatable, Sendable {
     case riskyControl(String)
     case riskyKey
     case unusualOpening
-    /// It cannot be told what the action would reach.
+    /// It cannot even be told which app the action would reach.
     case unknown
 }
 
-/// The rules in docs/axon-channel/desktop/protocol.md of Axon. In doubt they ask.
+/// The rules in docs/axon-channel/desktop/protocol.md of Axon. What the user allows for half an hour is ordinary work in ordinary
+/// apps. Only a risk that is recognized is asked for each time: who is asked at every step no longer reads.
 enum DesktopRules {
     /// Whatever the target is, so there is no need to look at the screen first.
     static func refusal(of action: DesktopAction, in conditions: DesktopConditions) -> DesktopError? {
@@ -129,7 +153,7 @@ enum DesktopRules {
     /// Some apps name only what is around the password field. Then the system still says that there is one.
     private static func isSecure(_ target: DesktopTarget) -> Bool {
         guard let element = target.element else { return target.isSecureInputOn }
-        return element.isSecure || target.isSecureInputOn && !element.isTextInput
+        return element.isSecure || target.isSecureInputOn && !DesktopElementFacts.textFields.contains(element.role)
     }
 
     private static func risk(of action: DesktopAction, at target: DesktopTarget) -> DesktopRisk? {
@@ -143,11 +167,11 @@ enum DesktopRules {
         case .scroll: return nil
         case .press, .set, .click, .type, .key: break
         }
+        if target.apps.isEmpty { return .unknown }
         if let app = target.apps.first(where: isSensitive) { return .sensitiveApp(app) }
         if target.isOwnTerminal { return .sensitiveApp(nil) }
         if let label = riskyLabel(of: action, at: target) { return .riskyControl(label) }
-        if isRiskyKey(action, at: target) { return .riskyKey }
-        return isClear(action, at: target) ? nil : .unknown
+        return isRiskyKey(action, at: target) ? .riskyKey : nil
     }
 
     private static func risk(of opening: DesktopOpening, _ located: DesktopLocated?) -> DesktopRisk? {
@@ -168,13 +192,17 @@ enum DesktopRules {
 
     /// The name of what would be pressed, if it says that it deletes, sends or pays.
     private static func riskyLabel(of action: DesktopAction, at target: DesktopTarget) -> String? {
+        let element = target.element
         // The label of a text field says what goes in, not what happens.
-        let own = target.element.map { $0.isTextInput ? [] : $0.labels } ?? []
+        let own = element.map { $0.isTextInput || $0.isOpening ? [] : $0.labels } ?? []
+        // The keyboard presses only buttons.
+        let focused = (element?.button == nil ? [] : own) + (element?.isTextInput == true ? [] : target.highlighted)
+        let onReturn = focused + target.highlighted + target.defaultLabels
         let named: [String] = switch action {
         case let .press(_, name): [name ?? ""] + own + (name == "AXConfirm" ? target.defaultLabels : [])
         case .click: own
-        case let .key(key): key.isConfirming ? own + target.defaultLabels : []
-        case let .type(text): text.contains(where: \.isNewline) ? own + target.defaultLabels : text.contains(" ") ? own : []
+        case let .key(key): key.isWithoutSaving ? target.dialogLabels : key.isReturn ? onReturn : key.isConfirming ? focused : []
+        case let .type(text): text.contains(where: \.isNewline) ? onReturn : text.contains(" ") ? focused : []
         default: []
         }
         return named.first(where: isRiskyLabel)
@@ -182,29 +210,12 @@ enum DesktopRules {
 
     private static func isRiskyKey(_ action: DesktopAction, at target: DesktopTarget) -> Bool {
         let sends = target.apps.contains(where: isForMessages)
-        switch action {
-        case let .key(key):
-            if key.isRisky || key.isReturn && sends { return true }
-            // Outside of a text it deletes what is selected.
-            return key.isDeleting && target.element?.isTextInput != true
-        case let .type(text): return sends && text.contains(where: \.isNewline)
+        return switch action {
+        case let .key(key): key.isRisky || sends && (key.isReturn || key.isSendingMail)
+        case let .type(text): sends && text.contains(where: \.isNewline)
         // The same as Return.
-        case let .press(_, name): return name == "AXConfirm"
-        default: return false
-        }
-    }
-
-    /// Whether it is known what the action would reach.
-    private static func isClear(_ action: DesktopAction, at target: DesktopTarget) -> Bool {
-        guard !target.apps.isEmpty, let element = target.element, !element.isUncertain else { return false }
-        switch action {
-        case .click: return !blankRoles.contains(element.role)
-        // Without a text field, letters are commands of the app.
-        case .type: return element.isTextInput
-        case let .key(key):
-            if element.isTextInput || key.command || key.control || key.isMoving { return true }
-            return key.isConfirming && !blankRoles.contains(element.role)
-        default: return true
+        case let .press(_, name): sends && name == "AXConfirm"
+        default: false
         }
     }
 
@@ -214,9 +225,6 @@ enum DesktopRules {
     private static let systemFolders = [
         "/Applications/", "/System/Applications/", "/System/Library/", "/System/Cryptexes/", "/System/Volumes/Preboot/Cryptexes/",
     ]
-
-    /// The app has nothing to say about the place.
-    private static let blankRoles: Set<String> = ["", "AXUnknown", "AXApplication", "AXWindow"]
 
     /// Files that run something, or lead somewhere else.
     private static let programFiles: Set<String> = [

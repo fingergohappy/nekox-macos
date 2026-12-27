@@ -118,21 +118,17 @@ struct DesktopKey: Hashable, Sendable {
     var isReturn: Bool { [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(code)) }
     var isDeleting: Bool { [kVK_Delete, kVK_ForwardDelete].contains(Int(code)) }
 
-    /// Goes somewhere and changes nothing.
-    var isMoving: Bool {
-        [
-            kVK_Tab, kVK_Escape, kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
-        ].contains(Int(code))
-    }
-
-    /// In many apps it deletes, empties the trash, sends, closes without saving or logs out.
+    /// In many apps it deletes, empties the trash, sends or logs out.
     var isRisky: Bool {
         if isDeleting { return command }
         if isReturn { return command || control }
-        guard command, !control else { return false }
-        // Cmd-D is Don't Save in a dialog, and with Shift it sends a mail.
-        return Int(code) == kVK_ANSI_D || Int(code) == kVK_ANSI_Q && shift
+        return command && shift && !control && Int(code) == kVK_ANSI_Q
     }
+
+    /// Don't Save in a dialog. Elsewhere it is a bookmark or a copy.
+    var isWithoutSaving: Bool { command && !shift && !option && !control && Int(code) == kVK_ANSI_D }
+    /// Only in an app for mail.
+    var isSendingMail: Bool { command && shift && !control && Int(code) == kVK_ANSI_D }
 
     func matches(_ shortcut: KeyShortcut) -> Bool {
         code == shortcut.keyCode && command == shortcut.command && option == shortcut.option

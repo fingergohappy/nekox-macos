@@ -226,7 +226,6 @@ final class DesktopPartsTests: XCTestCase {
         } catch { XCTAssertTrue(error is CancellationError) }
         XCTAssertEqual(target.presses, 1)
         XCTAssertEqual(facts.windowTitle.text, "Desktop test")
-        XCTAssertFalse(facts.isUncertain)
 
         let plain = DesktopElementID(snapshot: tree.snapshot, id: try XCTUnwrap(nodes.first { $0.value == "plain" }).id)
         try await elements.set(plain, text: "changed", pass: DesktopPass())
@@ -282,6 +281,74 @@ final class DesktopPartsTests: XCTestCase {
         let group = try XCTUnwrap(all(tree.root).first { $0.title == "Three" }?.children.first?.children.first)
         let around = try await elements.facts(of: .init(snapshot: tree.snapshot, id: group.id)).labels
         XCTAssertTrue(around.contains("Erase"), "\(around)")
+    }
+
+    /// The parts of pages and menus as other apps give them, up to the verdict.
+    @MainActor
+    func testOnlyTheControlItselfCounts() async throws {
+        try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
+        final class Pressable: NSView {
+            override func accessibilityPerformPress() -> Bool { true }
+        }
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 600, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        @discardableResult
+        func part(_ role: NSAccessibility.Role, _ title: String, in parent: NSView?, isPressable: Bool = false) -> NSView {
+            let view = isPressable ? Pressable() : NSView()
+            view.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+            view.setAccessibilityElement(true)
+            view.setAccessibilityRole(role)
+            view.setAccessibilityIdentifier(title)
+            if role == .staticText { view.setAccessibilityValue(title) } else { view.setAccessibilityTitle(title) }
+            (parent ?? window.contentView)?.addSubview(view)
+            return view
+        }
+        // A card that can be clicked as a whole, with many things in it.
+        let card = part(.group, "Card", in: nil, isPressable: true)
+        part(.staticText, "Order 17", in: card)
+        part(.button, "Edit", in: card)
+        part(.textField, "Note", in: card)
+        part(.staticText, "Trash", in: part(.button, "Bin", in: card))
+        for index in 0 ..< 70 { part(.staticText, "Line \(index)", in: card) }
+        let countries = part(.menu, "Countries", in: part(.popUpButton, "Country", in: nil))
+        for index in 0 ..< 80 { part(.menuItem, "Land \(index)", in: countries) }
+        part(.menuItem, "Delete All", in: countries)
+        part(.button, "", in: nil)
+        part(.checkBox, "", in: nil)
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        let elements = DesktopAccessibility()
+        let tree = try await elements.tree(of: ProcessInfo.processInfo.processIdentifier, window: CGWindowID(exactly: window.windowNumber), depth: nil)
+        func all(_ node: DesktopNode) -> [DesktopNode] { [node] + node.children.flatMap(all) }
+        let nodes = all(tree.root), safari = DesktopApp(pid: 7, bundleID: "com.apple.Safari", name: "Safari")
+        func verdict(_ role: String, _ title: String, _ action: DesktopAction? = nil) async throws -> DesktopVerdict {
+            let node = try XCTUnwrap(nodes.first { $0.role == role && ($0.title == title || $0.value == title) }, "\(role) \(title)")
+            let id = DesktopElementID(snapshot: tree.snapshot, id: node.id)
+            let facts = try await elements.facts(of: id)
+            return DesktopRules.verdict(for: action ?? .press(id, action: nil), at: DesktopTarget(apps: [safari], element: facts), isGranted: true)
+        }
+        let ordinary: [(String, String, DesktopAction?)] = [
+            ("AXGroup", "Card", nil), ("AXStaticText", "Order 17", nil), ("AXButton", "Edit", nil), ("AXTextField", "Note", .type("a b")),
+            ("AXPopUpButton", "Country", nil), ("AXMenuItem", "Land 3", nil), ("AXButton", "", nil), ("AXCheckBox", "", nil),
+            ("AXWindow", "", .click(.zero, button: .left, count: 1)),
+        ]
+        for (role, title, action) in ordinary {
+            let result = try await verdict(role, title, action)
+            XCTAssertEqual(result, .allow, "\(role) \(title)")
+        }
+        // What Return would take in the open menu.
+        let popUp = try XCTUnwrap(nodes.first { $0.role == "AXPopUpButton" })
+        for (item, chosen) in [("Land 3", ["Land 3"]), ("Delete All", ["Delete All"])] {
+            countries.setAccessibilitySelectedChildren(countries.subviews.filter { $0.accessibilityTitle() == item })
+            let focus = try await elements.focus(on: .init(snapshot: tree.snapshot, id: popUp.id))
+            XCTAssertEqual(focus.highlighted, chosen)
+            XCTAssertEqual(focus.element?.role, "AXPopUpButton")
+        }
+        for (role, title, label) in [("AXButton", "Bin", "Trash"), ("AXStaticText", "Trash", "Trash"), ("AXMenuItem", "Delete All", "Delete All")] {
+            let result = try await verdict(role, title)
+            XCTAssertEqual(result, .ask(.once(.riskyControl(label))), "\(role) \(title)")
+        }
     }
 
     func testAClickThatIsStoppedDoesNotGoOnWithTheNextOne() async throws {

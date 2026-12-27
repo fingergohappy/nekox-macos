@@ -51,6 +51,9 @@ final class DesktopControlTests: XCTestCase {
         func set(_: DesktopElementID, text _: String, pass _: DesktopPass) {}
         func element(at _: CGPoint, in _: pid_t) -> DesktopElementFacts? { isAnythingThere ? facts : nil }
         func focus(in _: pid_t) -> DesktopFocus { focuses.count > 1 ? focuses.removeFirst() : focuses[0] }
+        var dialog: [String] = []
+        func show(dialog: [String]) { self.dialog = dialog }
+        func dialogButtons(in _: pid_t) -> [String] { dialog }
         func forget() { forgotten += 1 }
     }
 
@@ -190,7 +193,7 @@ final class DesktopControlTests: XCTestCase {
         XCTAssertTrue(clicked)
     }
 
-    func testWhatCannotBeRecognizedIsAskedForEachTime() async throws {
+    func testAnAppThatCannotBeRecognizedIsAskedForEachTime() async throws {
         let control = makeControl()
         try await allow(control)
         // The menu bar belongs to the window server, which is no app.
@@ -198,12 +201,13 @@ final class DesktopControlTests: XCTestCase {
         await elements.findNothing()
         let atMenuBar = await isAsked(control, click)
         XCTAssertTrue(atMenuBar)
+        // An app that says nothing about its controls is still an app.
         mac.windowAtPoint = (70, 7)
         let inApp = await isAsked(control, click)
-        XCTAssertTrue(inApp)
+        XCTAssertFalse(inApp)
         await elements.use([DesktopFocus()])
         let typing = await isAsked(control, .type("a"))
-        XCTAssertTrue(typing)
+        XCTAssertFalse(typing)
     }
 
     func testTypingWaitsUntilTheFocusHasMoved() async throws {
@@ -333,6 +337,30 @@ final class DesktopControlTests: XCTestCase {
         }
         controller.openAgentLauncher(host: HostConfig(id: "h1", label: "h1"), isAxon: false)
         XCTAssertTrue(controller.windowsForTheUserAlone.contains { $0 === controller.window })
+    }
+
+    func testANumberInTheTitleThatChangesStopsTheAction() async {
+        let control = makeControl()
+        var facts = DesktopElementFacts(pids: [7], windowID: 70, windowTitle: .init(text: "Transfer $10"), role: "AXButton", labels: ["OK"])
+        await elements.use(facts)
+        let call = start(control, click)
+        await wait { control.request != nil }
+        facts.windowTitle.text = "Transfer $10000"
+        await elements.use(facts)
+        await answer(control, true)
+        let result = await code(call)
+        XCTAssertEqual(result, .stale)
+    }
+
+    func testNotSavingIsAskedForOnlyInADialog() async throws {
+        let control = makeControl()
+        try await allow(control)
+        let key = DesktopAction.key(DesktopKey(parsing: "cmd+d")!)
+        let bookmark = await isAsked(control, key)
+        XCTAssertFalse(bookmark)
+        await elements.show(dialog: ["Save", "Cancel", "Don’t Save"])
+        let dialog = await isAsked(control, key)
+        XCTAssertTrue(dialog)
     }
 
     func testWhatIsOpenedIsWhatTheUserSaw() async throws {

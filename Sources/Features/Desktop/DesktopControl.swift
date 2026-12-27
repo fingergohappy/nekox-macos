@@ -377,7 +377,10 @@ final class DesktopControl {
             target.isOwnTerminal = window?.pid == windows.pid && windows.isTerminal(at: point)
         case .type, .key:
             target = try await keyboardTarget()
-            if case let .key(key) = action, key.matches(Self.stopShortcut) { target.isOwnControl = true }
+            if case let .key(key) = action {
+                if key.matches(Self.stopShortcut) { target.isOwnControl = true }
+                if key.isWithoutSaving, let front = target.apps.first?.pid { target.dialogLabels = await parts.elements.dialogButtons(in: front) }
+            }
         case let .open(opening):
             let located = try parts.launcher.locate(opening)
             target.apps = [located.app]
@@ -398,6 +401,7 @@ final class DesktopControl {
         target.windowID = focus.element?.windowID ?? parts.system.frontWindow(of: front)
         target.element = focus.element
         target.defaultLabels = focus.defaultLabels
+        target.highlighted = focus.highlighted
         target.isSecureInputOn = parts.system.isSecureInputOn
         target.isOwnControl = windows.isProtectedKey
         target.isOwnTerminal = windows.hasKeyboard && windows.isTerminalFocused
