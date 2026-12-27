@@ -1,164 +1,235 @@
 import SwiftUI
 
 public struct HelpOverlayView: View {
+    struct Row {
+        let keys: [String]
+        let text: String
+    }
+
+    struct Section {
+        let title: String
+        let rows: [Row]
+    }
+
     public let palette: NekoxThemePalette
+    public let shortcuts: ShortcutRegistry
     public let onDismiss: () -> Void
 
-    public init(palette: NekoxThemePalette, onDismiss: @escaping () -> Void) {
+    public init(palette: NekoxThemePalette, shortcuts: ShortcutRegistry = .empty, onDismiss: @escaping () -> Void) {
         self.palette = palette
+        self.shortcuts = shortcuts
         self.onDismiss = onDismiss
     }
 
     public var body: some View {
+        let global = Self.globalSections(shortcuts: shortcuts) + [Self.copyModeSection]
+        let others = Self.sidebarSections + [Self.overlaySection]
         OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette, cornerRadius: 14) {
+            OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
-                    header
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
-                    columns
-                    Divider().overlay(palette.borderSubtle.swiftUIColor)
-                    footer
+                    HStack(spacing: 10) {
+                        OverlayIconTile(systemName: "keyboard", palette: palette)
+                        Text(L10n.s("快捷键", "Keyboard Shortcuts"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary.swiftUIColor)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    OverlayDivider(palette: palette)
+                    ScrollView(.vertical) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 24) {
+                                column(global)
+                                column(others)
+                            }
+                            .frame(minWidth: 620, idealWidth: 620, maxWidth: .infinity)
+                            column(global + others)
+                        }
+                        .padding(18)
+                    }
+                    OverlayFooter(hints: [], palette: palette)
                 }
             }
-            .frame(maxWidth: 640)
-            .padding(.horizontal, 24)
+            .frame(maxWidth: 780, maxHeight: 700)
+            .padding(24)
         }
     }
 
-    private var header: some View {
-        HStack {
-            Text("Nekox 快捷键速查")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
-            Spacer()
-            OverlayKeycap("?", palette: palette)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-    }
-
-    private var columns: some View {
-        HStack(alignment: .top, spacing: 22) {
-            VStack(alignment: .leading, spacing: 14) {
-                section("全局热键（任意焦点生效）", rows: [
-                    ("⌘J / ⌘K", "侧边栏下一个 / 上一个（焦点留在终端）"),
-                    ("⌃Tab", "切回上一个打开的 Agent"),
-                    ("⌘F", "快速模糊跳转面板"),
-                    ("⇧⌘J", "未读与待确认 Agent 队列"),
-                    ("⇧⌘F", "Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）"),
-                    ("⇧⌘H", "Axon 历史会话搜索与一键续聊"),
-                    ("⌘G", "Agent 派单关系画板"),
-                    ("⌘O", "打开当前 Agent 的 Markdown 文档"),
-                    ("⌥Space", "临时终端，开在当前 Agent 的机器上"),
-                    ("⌘,", "打开设置（主题 / 通用 / 主机）"),
-                    ("⌘E/⌥H/⌃⇧H", "聚焦左侧边栏"),
-                    ("⌥L / ⌃⇧L", "聚焦右侧终端"),
-                    ("⌘T", "新建终端 Tab（优先 Axon default）"),
-                    ("⌘W", "关闭标签页或本地分屏（远端不杀进程）"),
-                    ("⌘← / ⌘→", "切换上 / 下一个 Tab（亦支持 ⌘⇧[ / ]）"),
-                    ("⌘1..9", "直达顶部第 1..9 个 Tab"),
-                    ("⌃⌥V / ⌃⌥S", "左右 / 上下分屏"),
-                    ("⌃⌥P / ⌃⌥B", "拉入 Pane 并排 / 移出到新窗口或其他窗口"),
-                    ("⌃⌥H/J/K/L", "分屏焦点左 / 下 / 上 / 右移"),
-                    ("⌃⌥Q / ⌃⌥Z", "关闭/移出当前分屏 · 缩放还原"),
-                    ("⌘U / ⌘D", "终端向上 / 向下翻页"),
-                    ("⌥⌘Y", "复制模式：hjkl 移动 · v/V/⌃V 选择 · / 搜索 · y 复制 · q 退出"),
-                    ("⌘Y", "复制当前 Pane ID"),
-                    ("⇧⌘P", "切换当前 Agent 持久化"),
-                    ("⌘B / ⌥\\", "Zen 禅模式（收起/展开侧栏）"),
-                    ("⌥[/⌥]/⌥=", "调整 / 重置侧栏宽度"),
-                    ("⌘Q", "干净退出 Nekox"),
-                ])
-
-                section("浮层键位", rows: [
-                    ("搜索 /", "↑/↓/⌃J/⌃K 选择 · Tab 待办"),
-                    ("主题 T", "h/j/k/l 预览 · / 搜扩展 · ↵ 应用"),
-                    ("看图片", "点图放大 · ←/→ 切换 · +/− 缩放"),
-                    ("杀进程 K", "y / ↵ 确认 · Esc / n 取消 · 空格 看进程"),
-                    ("规则管理 v", "j/k 移 · d/↵ 删 · 1-4 加 · C 清"),
-                    ("速查 ?", "? / q / Esc 关闭"),
-                ])
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 14) {
-                section("侧栏 Vim 导航（IME 免疫）", rows: [
-                    ("j/k · ↑/↓", "移动光标并防抖预览"),
-                    ("g / G", "跳到顶部 / 底部"),
-                    ("↵ / l / →", "固化独立 Tab 并聚焦终端"),
-                    ("t", "后台打开独立 Tab"),
-                    ("Space", "Agent 标为已读 / 分组折叠"),
-                    ("z / h / ←", "折叠 / 展开节点（z 先折叠子 Agent）"),
-                    ("Z", "全部折叠 / 展开会话"),
-                    ("Tab", "进入下一个待办 Agent 的终端"),
-                    ("1..9", "直达第 1..9 个可见项"),
-                    ("p / P", "置顶 / 持久化 Agent"),
-                    ("c", "展开 / 收起子 Agent"),
-                    ("y / d", "复制 Pane ID / 派单关系画板"),
-                    ("a / b / w", "全部 / 待办 / 工作中"),
-                    ("s", "显示 / 隐藏普通 Shell"),
-                    ("f", "循环切换主机过滤"),
-                    ("o", "按主机分组 / 按状态平铺"),
-                ])
-
-                section("运维与隐藏", rows: [
-                    ("/", "打开快速模糊搜索"),
-                    ("⇧X / u", "隐藏（偷看下取消）/ 撤销"),
-                    ("H / v", "偷看隐藏项 / 隐藏规则管理"),
-                    ("r / R", "重命名显示名 / tmux window"),
-                    ("n / N", "新建 window / session"),
-                    ("A", "用模板或 Agent 新开窗口"),
-                    ("T", "切换配色主题（12 预设 + 485 扩展）"),
-                    ("x", "向选中 pane 发送 Esc"),
-                    ("K", "确认并清理整个进程树"),
-                    ("M / ⌃R", "静音通知 / 强制刷新"),
-                ])
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-    }
-
-    private func section(_ title: String, rows: [(String, String)]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .bold))
-                .tracking(0.4)
-                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                .padding(.bottom, 1)
-
-            ForEach(rows, id: \.0) { pair in
-                HStack(spacing: 8) {
-                    OverlayKeycap(pair.0, palette: palette)
-                        .frame(minWidth: 82, alignment: .leading)
-                    Text(pair.1)
-                        .font(.system(size: 11.2))
-                        .foregroundStyle(palette.textSecondary.swiftUIColor)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+    private func column(_ sections: [Section]) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(sections, id: \.title) { section in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(section.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
+                    ForEach(section.rows, id: \.text) { row in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            HStack(spacing: 3) {
+                                ForEach(row.keys, id: \.self) { OverlayKeycap($0, palette: palette) }
+                            }
+                            .frame(width: 108, alignment: .leading)
+                            Text(row.text)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.textPrimary.swiftUIColor)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Keys
+
+@MainActor
+extension HelpOverlayView {
+    /// Shown together, as one row.
+    static let globalGroups: [(category: ShortcutCategory, actions: [ShortcutActionID])] = [
+        (.windowFocus, [.nextAgent, .previousAgent]),
+        (.windowFocus, [.lastAgent]),
+        (.windowFocus, [.openSearchPalette]),
+        (.windowFocus, [.openGlobalSearch]),
+        (.windowFocus, [.openSessionHistory]),
+        (.windowFocus, [.openAttentionQueue]),
+        (.windowFocus, [.openDispatchGraph]),
+        (.windowFocus, [.openDocument]),
+        (.windowFocus, [.focusSidebar]),
+        (.windowFocus, [.focusTerminal]),
+        (.windowFocus, [.toggleZenMode]),
+        (.windowFocus, [.shrinkSidebar, .widenSidebar, .resetSidebarWidth]),
+        (.tabsSplits, [.newLocalTab]),
+        (.tabsSplits, [.closeCurrentPaneOrTab]),
+        (.tabsSplits, [.previousTab, .nextTab]),
+        (.tabsSplits, [.splitHorizontal, .splitVertical]),
+        (.tabsSplits, [.focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight]),
+        (.tabsSplits, [.pullPane, .undockSplitPane]),
+        (.tabsSplits, [.toggleSplitZoom, .closeSplitPane]),
+        (.tabsSplits, [.pageUp, .pageDown]),
+        (.tabsSplits, [.copyMode]),
+        (.tabsSplits, [.copyPaneID]),
+        (.tabsSplits, [.togglePersist]),
+        (.app, [.quickTerminal]),
+        (.app, [.openSettings]),
+    ]
+
+    static func globalSections(shortcuts: ShortcutRegistry) -> [Section] {
+        ShortcutCategory.allCases.map { category in
+            var rows = globalGroups.filter { $0.category == category }.map { group in
+                Row(keys: keys(of: group.actions, shortcuts: shortcuts), text: title(of: group.actions))
+            }
+            switch category {
+            case .tabsSplits: rows.insert(Row(keys: ["⌘1–9"], text: L10n.s("第 1–9 个标签页", "Tab 1–9")), at: 3)
+            case .app: rows.append(Row(keys: ["⌘Q"], text: L10n.s("退出", "Quit")))
+            case .windowFocus: break
+            }
+            return Section(title: category.localizedTitle, rows: rows)
+        }
     }
 
-    private var footer: some View {
-        HStack {
-            Text("侧栏单键与非文本浮层采用物理 keyCode 匹配，中文输入法激活时照样秒响应")
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-            Spacer()
-            HStack(spacing: 4) {
-                OverlayKeycap("?", palette: palette)
-                OverlayKeycap("q", palette: palette)
-                OverlayKeycap("Esc", palette: palette)
-                Text("关闭")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-            }
+    private static func title(of actions: [ShortcutActionID]) -> String {
+        switch actions[0] {
+        case .nextAgent: L10n.s("侧边栏下一个 / 上一个", "Next / Previous in Sidebar")
+        case .shrinkSidebar: L10n.s("侧边栏收窄 / 加宽 / 重置", "Narrow / Widen / Reset Sidebar")
+        case .previousTab: L10n.s("上一个 / 下一个标签页", "Previous / Next Tab")
+        case .splitHorizontal: L10n.s("左右 / 上下分屏", "Split Horizontally / Vertically")
+        case .focusSplitLeft: L10n.s("焦点移到左 / 下 / 上 / 右边的分屏", "Focus Split Left / Down / Up / Right")
+        case .pullPane: L10n.s("拉入 Pane / 移出 Pane", "Pull Pane In / Move Pane Out")
+        case .toggleSplitZoom: L10n.s("缩放分屏 / 关闭分屏", "Zoom Split / Close Split")
+        case .pageUp: L10n.s("终端向上 / 向下翻页", "Page Up / Down in Terminal")
+        default: actions[0].localizedTitle
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
-        .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+    }
+
+    /// The keys that work besides the ones in the settings, as long as the user has not changed those.
+    private static func alternatives(of action: ShortcutActionID) -> [String] {
+        switch action {
+        case .focusSidebar: ["⌥H", "⌃⇧H"]
+        case .focusTerminal: ["⌃⇧L"]
+        case .toggleZenMode: ["⌥\\"]
+        case .copyMode: ["⌃⌥Y"]
+        case .previousTab: ["⇧⌘[/]"]
+        default: []
+        }
+    }
+
+    /// `⌃⌥H/J/K/L` for keys that only differ in the letter.
+    private static func keys(of actions: [ShortcutActionID], shortcuts: ShortcutRegistry) -> [String] {
+        let all = actions.map { shortcuts.binding(for: $0).displayString }
+        let modifiers = String(all[0].prefix { "⌃⌥⇧⌘".contains($0) })
+        let isShared = all.allSatisfy { $0.prefix { "⌃⌥⇧⌘".contains($0) } == modifiers }
+        let own = isShared ? [modifiers + all.map { $0.dropFirst(modifiers.count) }.joined(separator: "/")] : all
+        return own + (actions.contains(where: shortcuts.isCustomized) ? [] : alternatives(of: actions[0]))
+    }
+
+    static var sidebarSections: [Section] {
+        [
+            Section(title: L10n.s("侧边栏：浏览", "Sidebar: Browse"), rows: [
+                Row(keys: ["j", "k", "↓", "↑"], text: L10n.s("下一个 / 上一个", "Next / Previous")),
+                Row(keys: ["g", "G"], text: L10n.s("第一个 / 最后一个", "First / Last")),
+                Row(keys: ["1–9"], text: L10n.s("第 1–9 个", "Item 1–9")),
+                Row(keys: ["Tab"], text: L10n.s("进入下一个待办", "Open the Next To Do")),
+                Row(keys: ["↵", "l", "→"], text: L10n.s("打开，进入终端", "Open, and Go to the Terminal")),
+                Row(keys: ["t"], text: L10n.s("在后台打开", "Open in Background")),
+                Row(keys: ["Space"], text: L10n.s("标为已读，分组则折叠", "Mark as Read, or Fold a Group")),
+                Row(keys: ["z", "h", "←"], text: L10n.s("折叠", "Fold")),
+                Row(keys: ["Z"], text: L10n.s("全部折叠 / 展开", "Fold / Unfold All")),
+                Row(keys: ["c"], text: L10n.s("显示子 Agent", "Show Child Agents")),
+                Row(keys: ["a", "b", "w"], text: L10n.s("全部 / 待办 / 工作中", "All / To Do / Working")),
+                Row(keys: ["s"], text: L10n.s("显示普通终端", "Show Plain Shells")),
+                Row(keys: ["f"], text: L10n.s("切换主机", "Next Host")),
+                Row(keys: ["o"], text: L10n.s("按主机 / 按状态", "By Host / By Status")),
+                Row(keys: ["/"], text: L10n.s("快速跳转", "Quick Jump")),
+                Row(keys: ["[", "]", "="], text: L10n.s("收窄 / 加宽 / 重置宽度", "Narrow / Widen / Reset Width")),
+                Row(keys: ["\\"], text: L10n.s("收起侧边栏", "Collapse Sidebar")),
+            ]),
+            Section(title: L10n.s("侧边栏：管理", "Sidebar: Manage"), rows: [
+                Row(keys: ["n", "N"], text: L10n.s("新建 Window / Session", "New Window / Session")),
+                Row(keys: ["A"], text: L10n.s("用模板或 Agent 新开窗口", "New Window from a Template or Agent")),
+                Row(keys: ["r", "R"], text: L10n.s("重命名 Agent / Window", "Rename Agent / Window")),
+                Row(keys: ["p", "P"], text: L10n.s("置顶 / 持久化", "Pin / Persist")),
+                Row(keys: ["y"], text: L10n.s("复制 Pane ID", "Copy Pane ID")),
+                Row(keys: ["d"], text: L10n.s("派单关系", "Dispatch Graph")),
+                Row(keys: ["x"], text: L10n.s("向终端发送 Esc", "Send Esc to the Terminal")),
+                Row(keys: ["K"], text: L10n.s("关闭 Pane", "Close Pane")),
+                Row(keys: ["X", "u"], text: L10n.s("隐藏 / 撤销", "Hide / Undo")),
+                Row(keys: ["H", "v"], text: L10n.s("显示隐藏项 / 隐藏规则", "Show Hidden / Hidden Rules")),
+                Row(keys: ["M"], text: L10n.s("静音通知", "Mute Notifications")),
+                Row(keys: ["⌃R"], text: L10n.s("刷新", "Refresh")),
+                Row(keys: ["T"], text: L10n.s("切换主题", "Change Theme")),
+                Row(keys: ["?"], text: L10n.s("快捷键", "Keyboard Shortcuts")),
+                Row(keys: ["q"], text: L10n.s("退出", "Quit")),
+            ]),
+        ]
+    }
+
+    static var copyModeSection: Section {
+        Section(title: L10n.s("复制模式", "Copy Mode"), rows: [
+            Row(keys: ["h/j/k/l"], text: L10n.s("移动", "Move")),
+            Row(keys: ["w", "b", "e"], text: L10n.s("按词移动", "Move by Word")),
+            Row(keys: ["0", "^", "$"], text: L10n.s("行首 / 第一个字 / 行尾", "Line Start / First Character / End")),
+            Row(keys: ["g", "G"], text: L10n.s("顶部 / 底部", "Top / Bottom")),
+            Row(keys: ["⌃D/U"], text: L10n.s("向下 / 向上半页", "Half a Page Down / Up")),
+            Row(keys: ["⌃F/B"], text: L10n.s("向下 / 向上一页", "Page Down / Up")),
+            Row(keys: ["v", "V", "⌃V"], text: L10n.s("按字 / 按行 / 按块选择", "Select Characters / Lines / Block")),
+            Row(keys: ["o"], text: L10n.s("移到选区另一端", "Go to the Other End")),
+            Row(keys: ["/", "?"], text: L10n.s("向下 / 向上搜索", "Search Down / Up")),
+            Row(keys: ["n", "N"], text: L10n.s("下一个 / 上一个匹配", "Next / Previous Match")),
+            Row(keys: ["y", "q"], text: L10n.s("复制 / 退出", "Copy / Exit")),
+        ])
+    }
+
+    /// Only what is not at the bottom of the overlay itself.
+    static var overlaySection: Section {
+        Section(title: L10n.s("浮层", "Overlays"), rows: [
+            Row(keys: ["⌃J", "⌃K"], text: L10n.s("搜索列表里下一个 / 上一个", "Next / Previous in a Search List")),
+            Row(keys: ["y", "n", "Space"], text: L10n.s("关闭 Pane：确认 / 取消 / 看进程", "Close Pane: Confirm / Cancel / Processes")),
+            Row(keys: ["←", "→"], text: L10n.s("图片：上一张 / 下一张", "Picture: Previous / Next")),
+            Row(keys: ["+", "−", "0"], text: L10n.s("图片：放大 / 缩小 / 还原", "Picture: Zoom In / Out / Reset")),
+            Row(keys: ["⌘C", "⌘S"], text: L10n.s("图片：复制 / 保存", "Picture: Copy / Save")),
+        ])
     }
 }

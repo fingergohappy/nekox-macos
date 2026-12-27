@@ -79,7 +79,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .openGlobalSearch: "跨节点全局搜索"
         case .openSessionHistory: "历史会话与续聊"
         case .openAttentionQueue: "未读 Agent 列表"
-        case .openDispatchGraph: "Agent 派单关系画板"
+        case .openDispatchGraph: "派单关系"
         case .openDocument: "打开文档"
         case .shrinkSidebar: "收窄侧边栏"
         case .widenSidebar: "加宽侧边栏"
@@ -121,7 +121,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .openGlobalSearch: L10n.s("跨节点全局搜索", "Cluster Global Search")
         case .openSessionHistory: L10n.s("历史会话与续聊", "Session History & Resume")
         case .openAttentionQueue: L10n.s("未读 Agent 列表", "Unread Agents Queue")
-        case .openDispatchGraph: L10n.s("Agent 派单关系画板", "Agent Dispatch Graph")
+        case .openDispatchGraph: L10n.s("派单关系", "Dispatch Graph")
         case .openDocument: L10n.s("打开文档", "Open Document")
         case .shrinkSidebar: L10n.s("收窄侧边栏", "Narrow Sidebar")
         case .widenSidebar: L10n.s("加宽侧边栏", "Widen Sidebar")

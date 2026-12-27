@@ -2728,6 +2728,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             stageViewController.setOverlayView(AnyView(
                 HelpOverlayView(
                     palette: palette,
+                    shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty,
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
@@ -3215,7 +3216,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         case let .renameSession(host, oldName, isAxon):
             guard !trimmed.isEmpty else {
-                model.errorMessage = "名称不能为空"
+                model.errorMessage = L10n.s("名称不能为空", "Enter a name")
                 return
             }
             model.isSubmitting = true
@@ -3259,7 +3260,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         case let .renameWindow(item, host):
             guard !trimmed.isEmpty else {
-                model.errorMessage = "名称不能为空"
+                model.errorMessage = L10n.s("名称不能为空", "Enter a name")
                 return
             }
             model.isSubmitting = true
