@@ -113,7 +113,7 @@ public struct AttentionQueueView: View {
         HStack(spacing: 10) {
             OverlayIconTile(systemName: "bell.badge.fill", palette: palette)
 
-            Text(L10n.s("未读 Agent", "Unread Agents"))
+            Text(L10n.s("待办", "To Do"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
@@ -132,7 +132,7 @@ public struct AttentionQueueView: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 28))
                 .foregroundStyle(palette.stateDone.swiftUIColor)
-            Text(L10n.s("全部已读", "All Caught Up"))
+            Text(L10n.s("没有待办", "Nothing to Do"))
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
         }

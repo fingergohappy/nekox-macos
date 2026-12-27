@@ -176,7 +176,7 @@ control_mode = true
 | `⇧⌘F` | Axon cross-node global search, with the text around the selected result beside the list; `⌃D` / `⌃U` scroll it |
 | `⇧⌘H` | Session history search & resume |
 | `⌘G` | Agent Dispatch Graph overlay |
-| `⇧⌘J` | Unread & waiting agent queue |
+| `⇧⌘J` | To Do |
 | `⌘T` | New terminal tab (creates/reuses local Axon `default` session, falls back to local shell) |
 | `⌘W` | Close viewer tab on remote tabs (single or multi-split, keeps remote panes & processes alive); close focused pane/shell on local tabs; undock focused pane on mixed composite tabs |
 | `⌘E` / `⌥H` | Focus sidebar |

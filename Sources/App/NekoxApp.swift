@@ -394,7 +394,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         sessionHistory.target = self
         shortcutMenuItems[.openSessionHistory] = sessionHistory
         let pendingQueue = viewMenu.addItem(
-            withTitle: L10n.s("未读 Agent", "Unread Agents"),
+            withTitle: L10n.s("待办", "To Do"),
             action: #selector(openAttentionQueueAction(_:)),
             keyEquivalent: "j"
         )
