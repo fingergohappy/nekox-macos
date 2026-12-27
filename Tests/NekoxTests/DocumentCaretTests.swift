@@ -145,6 +145,10 @@ final class DocumentCaretTests: XCTestCase {
 
     $$x^3 + y$$
 
+    \[
+    z^4
+    \]
+
     > [!NOTE]
     > alert body
 
@@ -474,6 +478,45 @@ final class DocumentCaretTests: XCTestCase {
         }
     }
 
+    /// One key right after another, before the page has said that it moved.
+    func testAScrollThatFollowsAnotherOne() async throws {
+        try await open((0 ..< 200).map { $0 % 20 == 0 ? "## Heading \($0)" : "Paragraph \($0) with some text." }.joined(separator: "\n\n"))
+        let start = """
+        const page = document.scrollingElement, sleep = (time) => new Promise((done) => setTimeout(done, time));
+        const { caret } = nekox;
+        caret.move('top');
+        await sleep(100);
+        """
+        // To the start at once and on from there: that is still under way for what comes next.
+        let found = try await js(start + """
+        page.scrollTo({ top: 500, behavior: 'instant' });
+        await sleep(100);
+        caret.move('top');
+        caret.move('nextHeading', false);
+        for (let i = 0; i < 500 && page.scrollTop < 20; i++) await sleep(4);
+        const wanted = [...document.querySelectorAll('p')].find((p) => p.getBoundingClientRect().top > 100).innerText;
+        nekox.search(wanted);
+        await sleep(1200);
+        const { text } = caret.state();
+        nekox.search('');
+        return [text, wanted];
+        """) as? [String]
+        XCTAssertEqual(found?.first, found?.last)
+        // Back again while it is on its way down.
+        for time in [40, 80, 120, 200] {
+            let back = try await js(start + """
+            caret.move('nextHeading', true);
+            await sleep(100);
+            caret.move('nextHeading', false);
+            await sleep(time);
+            caret.move('previousHeading', false);
+            await sleep(1200);
+            return [caret.state().text, `${caret.state().isSeen}`];
+            """, ["time": time]) as? [String]
+            XCTAssertEqual(back, ["Heading 20", "true"], "after \(time) ms")
+        }
+    }
+
     func testTextRightInADetailsElement() async throws {
         try await open("<img src=\"banner.png\">\n\nfirst\n\n<details><summary>more</summary>\nright in it\n</details>")
         let banner = try await there()
@@ -702,11 +745,38 @@ final class DocumentCaretTests: XCTestCase {
         let begins = try XCTUnwrap(found?["begins"] as? [Int])
         XCTAssertGreaterThan(begins.count, 150)
         // And the line is the right one.
-        for text in ["First paragraph", "  <p>中文段落</p>", "  <p>R &lt; S</p>", "<div><p>P &amp; Q</p></div>", "  - deep two", "   const nested = 1;", "| r2 | same |", "const a = 1;", "    indented code", "flowchart LR", "y = 1", "x^2", "$$x^3 + y$$", "> [!NOTE]", "> alert body", "> > - quoted item", "<summary>Opened</summary>", "in details two", "<li>html item one</li>", "raw pre", "Last <span>inline</span> paragraph"] {
+        for text in ["First paragraph", "  <p>中文段落</p>", "  <p>R &lt; S</p>", "<div><p>P &amp; Q</p></div>", "  - deep two", "   const nested = 1;", "| r2 | same |", "const a = 1;", "    indented code", "flowchart LR", "y = 1", "x^2", "$$x^3 + y$$", "z^4", "> [!NOTE]", "> alert body", "> > - quoted item", "<summary>Opened</summary>", "in details two", "<li>html item one</li>", "raw pre", "Last <span>inline</span> paragraph"] {
             let own = lines.indices.filter { lines[$0] == text }.map { $0 + 1 }
             XCTAssertEqual(own.count, 2, text)
             XCTAssertTrue(own.allSatisfy(begins.contains), "\(text): \(own)")
         }
+    }
+
+    func testTheLinesOfHTMLAndFormulas() async throws {
+        let blocks: [(String, [String])] = [
+            ("text", ["P:0"]),
+            (#"<p id="x"data-nekox-from="1"data-nekox-line="1">no space</p>"#, ["P:0"]),
+            (#"<p data-nekox-line="0" data-nekox-from="0">with one</p>"#, ["P:0"]),
+            ("<div title='a > b'class=\"c\">\n<p id='y'data-nekox-from=0>inside</p>\n</div>", ["DIV:0", "P:1"]),
+            ("\\[\nx^2\n\\]", ["SECTION:0"]),
+            ("\\[x^3\\]", ["SECTION:0"]),
+            ("\\[\nx^4\n\\] (1)", ["SECTION:0"]),
+            ("- item\n\n  \\[\n  x^5\n  \\]", ["UL:0", "LI:0", "P:0", "SECTION:2"]),
+            ("$$\nx^6\n$$ (2)", ["SECTION:0"]),
+            ("end", ["P:0"]),
+        ]
+        try await open(blocks.map(\.0).joined(separator: "\n\n"))
+        let found = try await js("return nekox.inside.current.blocks.map((block) => block.marks.map(({ element, line }) => `${element.tagName}:${line - block.line}`))") as? [[String]]
+        XCTAssertEqual(found, blocks.map(\.1))
+        var line = 0
+        let begins = blocks.map { text, _ in
+            defer { line += text.components(separatedBy: "\n").count + 1 }
+            return line
+        }
+        let starts = try await js("return nekox.inside.current.blocks.map((block) => block.line)") as? [Int]
+        XCTAssertEqual(starts, begins)
+        let left = try await js("return [...document.querySelectorAll('*')].flatMap((e) => e.getAttributeNames()).filter((name) => name.startsWith('data-nekox')).length") as? Int
+        XCTAssertEqual(left, 0)
     }
 
     func testTheCursorOnALineThatIsNotShown() async throws {

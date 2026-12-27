@@ -7,8 +7,10 @@ globalThis.nekox = (() => {
   const post = (message) => webkit.messageHandlers.nekox.postMessage(message);
   const page = document.getElementById('nekox-page');
   const PREFIX = 'user-content-';
-  const LINE = 'data-nekox-line';
-  const FROM = 'data-nekox-from';
+  // No document can know these names, so none can say where it begins itself.
+  const secret = crypto.getRandomValues(new Uint32Array(2)).join('-');
+  const LINE = `data-nekox-line-${secret}`;
+  const FROM = `data-nekox-from-${secret}`;
 
   // MARK: Markdown
 
@@ -45,8 +47,8 @@ globalThis.nekox = (() => {
   });
 
   // These rules leave the attributes out, so the lines go into the tags: into each one of HTML, and into that of a formula.
-  // A comment is found as well, to pass over what is in it. An attribute that the document has itself comes second and is lost.
-  const TAG = /<!--[\s\S]*?(?:-->|$)|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w:.-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>/gi;
+  // A comment is found as well, to pass over what is in it. The space between two attributes can be missing behind a quote.
+  const TAG = /<!--[\s\S]*?(?:-->|$)|<[a-z][a-z0-9-]*(?:(?:\s+|(?<=["']))[a-z_:][\w:.-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>/gi;
   for (const name of Object.keys(md.renderer.rules).filter((name) => name === 'html_block' || name.startsWith('math_block'))) {
     const render = md.renderer.rules[name];
     md.renderer.rules[name] = (tokens, index, ...rest) => {
@@ -75,12 +77,6 @@ globalThis.nekox = (() => {
 
   function parse(text) {
     text = text.replace(/^\uFEFF/, '');
-    const count = text.split('\n').length;
-    // A document can use the names as well, with anything in them.
-    const lineIn = (value) => {
-      const line = /^\d{1,9}$/.test(value) ? above + Number(value) : NaN;
-      return line < count ? line : null;
-    };
     const front = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
     const html = front ? `<pre class="front"><code class="language-yaml">${escape(front[1])}</code></pre>` : '';
     const fragment = DOMPurify.sanitize(html + md.render(front ? text.slice(front[0].length) : text), clean);
@@ -92,18 +88,14 @@ globalThis.nekox = (() => {
     return [...fragment.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim()).map((node) => {
       let isFound = false;
       each(node, `[${LINE}]`, (marked) => {
-        const own = lineIn(marked.getAttribute(LINE));
         // The first one is where the block begins. The lines only go up.
-        if (own !== null && !isFound) {
-          isFound = true;
-          line = Math.max(line, own);
-        }
+        if (!isFound) line = Math.max(line, above + Number(marked.getAttribute(LINE)));
+        isFound = true;
         marked.removeAttribute(LINE);
       });
       const marks = [];
       each(node, `[${FROM}]`, (marked) => {
-        const own = marked === frontCode ? 1 : lineIn(marked.getAttribute(FROM));
-        if (own !== null) marks.push({ element: marked, line: own });
+        marks.push({ element: marked, line: marked === frontCode ? 1 : above + Number(marked.getAttribute(FROM)) });
         marked.removeAttribute(FROM);
       });
       return { node, line, marks };

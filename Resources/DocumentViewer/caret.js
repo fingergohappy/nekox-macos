@@ -150,8 +150,9 @@ nekox.caret = (() => {
   // MARK: Scrolling
 
   const LINE = 58;
-  /// Where the window is going, so that the next key goes on from there, and when it moved last.
-  let goal = null, movedAt = 0;
+  /// Where the window is going, so that the next key goes on from there, and when it set out and moved last.
+  let goal = null, leftAt = 0, movedAt = 0;
+  let lastTop = 0, arrival = null;
   const topNow = () => {
     if (goal !== null && performance.now() - movedAt > 500) goal = null;
     return goal ?? scroller.scrollTop;
@@ -159,12 +160,18 @@ nekox.caret = (() => {
   const clamp = (top) => Math.min(Math.max(Math.round(top), 0), Math.max(scroller.scrollHeight - innerHeight, 0));
   function scrollTo(top, isInstant) {
     top = clamp(top);
-    goal = null;
+    forget();
     if (isInstant || isCalm.matches) return scroller.scrollTo({ top, behavior: 'instant' });
     if (Math.abs(top - scroller.scrollTop) < 1) return scroller.scrollTo({ top, behavior: 'instant' });
     goal = top;
-    movedAt = performance.now();
+    leftAt = movedAt = performance.now();
     scroller.scrollTo({ top, behavior: 'smooth' });
+  }
+  /// The next scroll has nothing to do with the last one.
+  function forget() {
+    goal = null;
+    clearTimeout(arrival);
+    lastTop = scroller.scrollTop;
   }
   /// At once to where it is going, before anything is measured.
   function settle() {
@@ -174,13 +181,12 @@ nekox.caret = (() => {
   /// Right here, because the user does something else.
   function halt() {
     if (goal === null) return;
-    goal = null;
-    scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' });
+    forget();
+    scroller.scrollTo({ top: lastTop, behavior: 'instant' });
   }
 
   addEventListener('wheel', () => { goal = null; }, { passive: true });
   document.addEventListener('mousedown', halt, true);
-  let lastTop = 0, arrival = null;
   addEventListener('scroll', () => {
     const top = scroller.scrollTop, was = lastTop;
     lastTop = top;
@@ -188,8 +194,9 @@ nekox.caret = (() => {
     if (goal !== null) {
       const left = Math.abs(topNow() - top);
       movedAt = performance.now();
-      // Whoever goes the other way or stops before the end has the scroll bar in hand.
-      if (goal !== null && left > 1 && left <= Math.abs(goal - was)) {
+      // Whoever goes the other way or stops before the end has the scroll bar in hand. A scroll that turns another one round
+      // first goes on a little as before.
+      if (goal !== null && left > 1 && (left <= Math.abs(goal - was) || movedAt - leftAt < 150)) {
         arrival = setTimeout(() => {
           goal = null;
           comeAlong();
