@@ -158,7 +158,7 @@ globalThis.nekox.editor = (() => {
     const text = draft === null ? file : read(draft);
     const caret = nekox.caret.line(docs.get(id));
     const line = Math.min(caret?.line ?? Math.floor(inside.current?.id === id ? inside.lineAtTop() : 0) + 1, text.doc.lines);
-    const edit = { id, ...text, saved: file.doc, pending: null, merge: new Compartment(), wasDirty: null, view: null };
+    const edit = { id, ...text, start: { line, text: docs.get(id).text }, saved: file.doc, pending: null, merge: new Compartment(), wasDirty: null, view: null };
     edit.view = new EditorView({
       state: EditorState.create({
         doc: text.doc,
@@ -230,7 +230,8 @@ globalThis.nekox.editor = (() => {
     drop(id);
     // The document is there at once. What is drawn in it comes later, and leaves the caret where it is.
     const isDone = nekox.show(id, text);
-    nekox.caret.toLine(docs.get(id), line, y);
+    // Without a change the user is still where they came from.
+    nekox.caret.toLine(docs.get(id), line, y, line === edit.start.line && text === edit.start.text);
     const needs = await isDone;
     if (needs.length) post({ needs });
   }

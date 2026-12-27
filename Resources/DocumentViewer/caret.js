@@ -13,13 +13,17 @@ nekox.caret = (() => {
 
   /// Goes up when something is folded or unfolded.
   let folds = 0;
-  function isFolded(owner) {
-    if (owner.closest('[hidden]')) return true;
-    for (let d = owner.closest('details:not([open])'); d; d = d.parentElement.closest('details:not([open])')) {
-      if (![...d.children].find((e) => e.tagName === 'SUMMARY')?.contains(owner)) return true;
+  function isFolded(node) {
+    const element = node.nodeType === 1 ? node : node.parentElement;
+    if (element.closest('[hidden]')) return true;
+    for (let d = element.closest('details:not([open])'); d; d = d.parentElement.closest('details:not([open])')) {
+      if (![...d.children].find((e) => e.tagName === 'SUMMARY')?.contains(node)) return true;
     }
     return false;
   }
+
+  /// Where its text begins in the page.
+  const nodeOf = (model, { from }) => model.parts[text.partAt(model, model.at[from])].node;
 
   /// Each paragraph that can be seen. The lines of a block of code are one.
   function stopsOf(doc) {
@@ -31,7 +35,7 @@ nekox.caret = (() => {
       const { owner } = units[first];
       last = first;
       if (owner.tagName === 'PRE') while (units[last + 1]?.owner === owner) last++;
-      if (!hasFolds || !isFolded(owner)) stops.push({ first, last, owner, from: units[first].from, to: units[last].to });
+      if (!hasFolds || !isFolded(nodeOf(model, units[first]))) stops.push({ first, last, owner, from: units[first].from, to: units[last].to });
     }
     return model.stops = Object.assign(stops, { folds, model });
   }
@@ -52,7 +56,9 @@ nekox.caret = (() => {
   /// Where it is in the window. A list item ends where the list in it begins.
   function boxOf(stops, { first, last, owner, from, to }) {
     const { model } = stops, box = owner.getBoundingClientRect();
-    const isInside = (index) => model.units[index] !== undefined && owner.contains(model.units[index].owner);
+    // Text right in the document is only as high as itself.
+    const isRoot = owner.tagName === 'ARTICLE';
+    const isInside = (index) => isRoot || (model.units[index] !== undefined && owner.contains(model.units[index].owner));
     const [before, after] = [isInside(first - 1), isInside(last + 1)];
     if (!before && !after) return { top: box.top, bottom: box.bottom };
     const own = text.rangeOf(model, { from, to }).getBoundingClientRect();
@@ -75,7 +81,7 @@ nekox.caret = (() => {
     if (doc.root.contains(caret.owner)) {
       const isOwn = (unit) => unit.owner === caret.owner;
       const index = model.units.findIndex((unit) => isOwn(unit) && unit.text === old.units[caret.first].text);
-      return at(index >= 0 ? index : Math.max(model.units.findIndex(isOwn), 0));
+      if (index >= 0) return at(index);
     }
     const found = locate(model, capture(old, caret.from, caret.to), versionOf(old));
     if (found.kind !== 'gone') return at(unitAt(model, found.from));
@@ -165,14 +171,37 @@ nekox.caret = (() => {
     if (goal !== null) scrollTo(goal, true);
   }
 
+  /// Right here, because the user does something else.
+  function halt() {
+    if (goal === null) return;
+    goal = null;
+    scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' });
+  }
+
   addEventListener('wheel', () => { goal = null; }, { passive: true });
+  document.addEventListener('mousedown', halt, true);
+  let lastTop = 0, arrival = null;
   addEventListener('scroll', () => {
+    const top = scroller.scrollTop, was = lastTop;
+    lastTop = top;
+    clearTimeout(arrival);
     if (goal !== null) {
-      const isThere = Math.abs(scroller.scrollTop - topNow()) <= 1;
+      const left = Math.abs(topNow() - top);
       movedAt = performance.now();
-      if (goal !== null && !isThere) return;
+      // Whoever goes the other way or stops before the end has the scroll bar in hand.
+      if (goal !== null && left > 1 && left <= Math.abs(goal - was)) {
+        arrival = setTimeout(() => {
+          goal = null;
+          comeAlong();
+        }, 300);
+        return;
+      }
       goal = null;
     }
+    comeAlong();
+  }, { passive: true });
+  /// To the nearest one in the window, if it is not there any more.
+  function comeAlong() {
     const at = shown();
     if (!at) return;
     const { stops, index } = at;
@@ -183,7 +212,7 @@ nekox.caret = (() => {
     const next = box.top < 0 ? firstWhere(stops, (stop) => boxOf(stops, stop).bottom > 0) : firstWhere(stops, (stop) => boxOf(stops, stop).bottom > innerHeight);
     const found = inSight(stops, Math.min(next, stops.length - 1), 0);
     if (isSeen(boxOf(stops, stops[found]))) put(at, found);
-  }, { passive: true });
+  }
 
   /// The nearest one from here that will be in the window.
   function inSight(stops, index, by) {
@@ -227,7 +256,7 @@ nekox.caret = (() => {
     let next = isAhead ? index : index + direction, box = null;
     while (stops[next] && (box = place(next)).bottom <= box.top) next += direction;
     if (!stops[next]) {
-      const end = inside.current.root.lastElementChild.getBoundingClientRect().bottom - ahead - innerHeight + 40;
+      const end = endOf(at) - ahead - innerHeight + 40;
       return go(direction > 0 ? Math.min(Math.max(end, 0), LINE) : -LINE);
     }
     const most = innerHeight * 0.8;
@@ -258,10 +287,13 @@ nekox.caret = (() => {
     put(at, next, true);
   }
 
-  function toEnd(at) {
-    // The page goes on below the text, so that the end of it can be read at eye level.
+  /// The page goes on below the text, so that the end of it can be read at eye level.
+  function endOf(at) {
     const last = inside.current.root.lastElementChild?.getBoundingClientRect().bottom ?? 0;
-    scrollTo(scroller.scrollTop + last - innerHeight + 40, true);
+    return at ? Math.max(last, boxOf(at.stops, at.stops.at(-1)).bottom) : last;
+  }
+  function toEnd(at) {
+    scrollTo(scroller.scrollTop + endOf(at) - innerHeight + 40, true);
     if (at) put(at, at.stops.length - 1);
   }
 
@@ -291,7 +323,7 @@ nekox.caret = (() => {
 
   /// To the paragraph where this range begins. Whoever calls it has scrolled there.
   function toRange(range) {
-    goal = null;
+    halt();
     // It can have been unfolded for that just now.
     folds++;
     const at = shown();
@@ -310,13 +342,19 @@ nekox.caret = (() => {
     const at = shown();
     const { target } = event;
     if (!at || target.closest?.('a[href], #nekox-note') || !inside.current.root.contains(target)) return;
-    goal = null;
-    const { stops } = at;
+    halt();
+    const { stops } = at, { clientY: y } = event;
     const owner = target.closest(text.BLOCK);
-    const own = stops.flatMap((stop, i) => (stop.owner === owner ? [i] : []));
+    const isHit = (stop) => {
+      if (stop.owner !== owner) return false;
+      // One that no mouse has made is nowhere.
+      if (event.detail === 0) return true;
+      const { top, bottom } = boxOf(stops, stop);
+      return top <= y && y < bottom;
+    };
+    const own = stops.findIndex(isHit);
     // Beside the text, or between two paragraphs.
-    const below = own.find((i) => boxOf(stops, stops[i]).bottom > event.clientY) ?? own.at(-1)
-      ?? Math.min(firstWhere(stops, (stop) => boxOf(stops, stop).bottom > event.clientY), stops.length - 1);
+    const below = own >= 0 ? own : Math.min(firstWhere(stops, (stop) => boxOf(stops, stop).bottom > y), stops.length - 1);
     put(at, below, true);
   });
   document.addEventListener('toggle', () => {
@@ -326,57 +364,72 @@ nekox.caret = (() => {
 
   // MARK: The editor
 
-  /// The line of the source, from 1, where this one begins.
-  function lineOf(doc, stops, stop) {
-    const [line] = text.linesOf(doc, stops.model, stop);
-    // Its title is not in the source.
-    return stop.owner.matches('.alert-title') ? (doc.lineOf.get(stop.owner.parentElement) ?? line - 1) + 1 : line;
+  /// The line of the source, from 1, where each of them begins. That of a block of code or a formula is the fence.
+  function linesOf(doc, stops) {
+    if (stops.lines && stops.linesText === doc.text) return stops.lines;
+    const { model } = stops, starts = text.startsOf(doc, model);
+    const lines = stops.map((stop) => {
+      const { first, owner } = stop;
+      const element = owner.tagName === 'PRE' && !starts.has(owner) ? owner.querySelector('code') : owner;
+      const title = owner.previousElementSibling;
+      // Not in the source: it stands for the first line of its block, and what is below begins one further down.
+      if (owner.matches('.alert-title')) return starts.has(owner.parentElement) ? starts.get(owner.parentElement) + 1 : null;
+      if (title?.matches('.alert-title') && starts.get(owner) === starts.get(owner.parentElement)) return starts.get(owner) + 2;
+      const isFirst = owner !== doc.root && !(first > 0 && owner.contains(model.units[first - 1].owner));
+      return isFirst && starts.has(element) ? starts.get(element) + 1 : null;
+    });
+    // The others are found by their text, and are between those around them. Footnotes know their own.
+    const limits = [];
+    for (let i = lines.length - 1, next = Infinity; i >= 0; i--) {
+      if (!stops[i].owner.closest('.footnotes')) next = lines[i] ?? next;
+      limits[i] = next;
+    }
+    let last = 1;
+    lines.forEach((line, i) => {
+      if (line === null) {
+        const own = text.linesOf(doc, model, stops[i])[0] - (isBlock(stops[i]) ? 1 : 0);
+        lines[i] = Math.max(Math.min(own, limits[i]), Math.min(last, limits[i]));
+      }
+      last = lines[i];
+    });
+    stops.linesText = doc.text;
+    return stops.lines = lines;
   }
+  const isBlock = ({ owner }) => owner.matches('pre, section, .mermaid-source');
+
   /// For the editor: the line, and how far down in the window it is. Null without a paragraph.
   function line(doc) {
     const at = find(doc);
     if (!at) return null;
     const { stops, index } = at, { model } = stops, stop = stops[index];
-    if (doc !== inside.current) return { line: lineOf(doc, stops, stop), y: null };
+    const own = isBlock(stop) ? text.linesOf(doc, model, stop)[0] : linesOf(doc, stops)[index];
+    if (doc !== inside.current) return { line: own, y: null };
     settle();
     const { top, bottom } = boxOf(stops, stop);
     if (top < 0 && bottom > 0) {
       // In the middle of a long block of code, the line at the top of the window.
       const topOf = (unit) => text.rangeOf(model, unit).getBoundingClientRect().top;
       const unit = model.units.slice(stop.first, stop.last + 1).find((unit) => topOf(unit) >= 0);
-      if (unit) return { line: text.linesOf(doc, model, unit)[0], y: topOf(unit) };
+      if (unit && stop.first !== stop.last) return { line: text.linesOf(doc, model, unit)[0], y: topOf(unit) };
     }
-    return { line: lineOf(doc, stops, stop), y: Math.max(top, 0) };
+    return { line: own, y: Math.max(top, 0) };
   }
 
-  /// To the paragraph with this line of the source, from 1, and with that at this height in the window.
-  function toLine(doc, line, y) {
+  /// To the paragraph with this line of the source, from 1, and with that at this height in the window. With `stays` it is the
+  /// one it was at, which can have others on the same line.
+  function toLine(doc, line, y, stays) {
     const at = find(doc);
     if (!at) return;
-    const { stops } = at, { model } = stops, { blocks } = doc;
-    const isIn = (block, stop) => {
-      const { node } = model.parts[text.partAt(model, model.at[stop.from])];
-      return block.nodes.some((own) => own.contains(node));
-    };
-    // The fence is above the text.
-    const start = (stop) => lineOf(doc, stops, stop) - (stop.owner.matches('pre, section, .mermaid-source') ? 1 : 0);
-    let best = null;
-    const look = (own) => {
-      for (const stop of own) {
-        const from = start(stop);
-        if (from <= line && (!best || from > best.from)) best = { from, stop };
-      }
-    };
-    // Footnotes are at the end, wherever they are in the source.
-    const isNote = (block) => block.nodes.some((node) => node.nodeType === 1 && node.matches('.footnotes'));
-    const [body, foot] = [blocks.filter((b) => !isNote(b)), blocks.filter(isNote)];
-    for (let i = body.findLastIndex((b) => b.line < line); i >= 0 && !best; i--) look(stops.filter((stop) => isIn(body[i], stop)));
-    foot.forEach((block) => look(stops.filter((stop) => isIn(block, stop))));
-    const stop = best?.stop ?? stops[0];
-    keep(doc, stops, stops.indexOf(stop));
+    const { stops } = at, { model } = stops, lines = linesOf(doc, stops);
+    // The last one that begins there or above. Footnotes are at the end, wherever they are in the source.
+    let index = -1;
+    lines.forEach((start, i) => { if (start <= line && (index < 0 || start > lines[index])) index = i; });
+    index = stays ? at.index : Math.max(index, 0);
+    keep(doc, stops, index);
     if (doc !== inside.current) return;
     // The line itself, in a long block of code.
-    let unit = stop.first, passed = (best?.from ?? line) + 1;
+    const stop = stops[index];
+    let unit = stop.first, passed = stop.first === stop.last ? line : text.linesOf(doc, model, stop)[0];
     while (unit < stop.last) {
       // Blank ones are no units.
       passed += model.raw.slice(model.units[unit].rawFrom, model.units[unit + 1].rawFrom).split('\n').length - 1;
@@ -391,20 +444,40 @@ nekox.caret = (() => {
   // MARK: Staying in place
 
   /// Before the page changes. Returns what says afterwards how far the paragraph has moved, or null if it cannot be seen.
-  function hold() {
+  function hold(isText) {
     settle();
     const doc = inside.current, at = shown();
-    // At the start of the document the user stays there.
-    if (!at || (at.index === 0 && scroller.scrollTop <= 0)) return null;
+    // At the start of the document the user stays there, whatever is drawn above it.
+    if (!at || (!isText && at.index === 0 && scroller.scrollTop <= 0)) return null;
     const { stops, index } = at, { owner } = stops[index];
-    if (!isSeen(boxOf(stops, stops[index]))) return null;
-    const before = owner.getBoundingClientRect().top;
+    const { top } = boxOf(stops, stops[index]), before = owner.getBoundingClientRect().top;
+    if (seenTop(at) === null) return null;
     return () => {
-      if (doc.root.contains(owner)) return owner.getBoundingClientRect().top - before;
+      if (owner !== doc.root && doc.root.contains(owner)) return owner.getBoundingClientRect().top - before;
+      // What is drawn in it is the same text, but its places are not known yet.
+      if (!isText) return null;
       const now = find(doc);
       // Another one is in its place, and that does not have to be at the same height.
-      return now && doc.caret.isSame ? now.stops[now.index].owner.getBoundingClientRect().top - before : null;
+      return now && doc.caret.isSame ? boxOf(now.stops, now.stops[now.index]).top - top : null;
     };
+  }
+  const seenTop = ({ stops, index }) => {
+    const box = boxOf(stops, stops[index]);
+    return isSeen(box) ? box.top : null;
+  };
+
+  /// Another document comes to the front, and this one is where it was once it is back.
+  function goAway(doc) {
+    settle();
+    const at = shown();
+    doc.caretTop = at && seenTop(at);
+  }
+  function comeBack(doc) {
+    const at = (doc.caretTop ?? null) === null ? null : shown();
+    if (!at) return;
+    const moved = boxOf(at.stops, at.stops[at.index]).top - doc.caretTop;
+    if (Math.abs(moved) >= 1) scroller.scrollBy({ top: moved, behavior: 'instant' });
+    paint();
   }
 
   /// How far it has moved since it was painted, by another width of the page. Null if it was not in the window.
@@ -415,7 +488,7 @@ nekox.caret = (() => {
   new ResizeObserver(() => paint()).observe(document.body);
 
   return {
-    paint, move, toRange, toElement, line, toLine, hold, drift, settle,
+    paint, move, toRange, toElement, line, toLine, hold, goAway, comeBack, drift, settle, halt,
     /// For the notes: the current one, and the one beside it, with where they are in the text.
     place: () => {
       const at = shown();

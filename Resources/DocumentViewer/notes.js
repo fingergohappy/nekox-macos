@@ -6,7 +6,7 @@ nekox.notes = (() => {
   const { read, versionOf, capture, follow, unitAt, strip } = nekoxAlign;
   const { inside: { post, docs }, text: page } = nekox;
   const scroller = document.scrollingElement;
-  const BLOCK = 'p,li,h1,h2,h3,h4,h5,h6,tr,pre,dt,dd,summary,figcaption,blockquote,div,section,article';
+  const BLOCK = 'p,li,h1,h2,h3,h4,h5,h6,tr,pre,dt,dd,summary,details,figcaption,blockquote,div,section,article';
   /// By document: the notes as the app has them, and where they are.
   const all = new Map();
   let current = null;
@@ -121,8 +121,11 @@ nekox.notes = (() => {
   /// Without what Markdown and the page do not have in common. A link is there with and without its address.
   const plain = (text) => text.replace(/[*_`~\\|\s]/g, '');
   const plainLine = (line) => {
-    const text = plain(line);
-    return line.includes('](') ? `${text}\n${plain(line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1'))}` : text;
+    const forms = [line];
+    if (line.includes('](')) forms.push(line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1'));
+    // HTML is there as the page shows it as well.
+    if (/<[a-z/]|&[a-z#]/i.test(line)) forms.push(page.unescape(forms.at(-1).replace(/<\/?[a-z][^>]*>/gi, '')));
+    return forms.map(plain).join('\n');
   };
 
   /// The only line with this text, or null. Looked up in pieces of the source, not in each line.
@@ -157,11 +160,8 @@ nekox.notes = (() => {
     return only;
   }
 
-  /// The lines of the source, from 1. What the blocks know is not exact everywhere, such as in HTML, so the text is looked for
-  /// around there.
-  function linesOf(doc, model, { from, to }) {
-    if (doc.source?.text !== doc.text) doc.source = { text: doc.text, lines: doc.text.replace(/^\uFEFF/, '').split('\n').map(plainLine) };
-    const { lines } = doc.source;
+  /// The line, from 0, where each element begins that knows it.
+  function startsOf(doc, model) {
     if (doc.linesModel !== model) {
       doc.linesModel = model;
       doc.lineOf = new Map();
@@ -172,6 +172,15 @@ nekox.notes = (() => {
       model.breaks = [];
       for (let i = model.raw.indexOf('\n'); i >= 0; i = model.raw.indexOf('\n', i + 1)) model.breaks.push(i);
     }
+    return doc.lineOf;
+  }
+
+  /// The lines of the source, from 1. What the blocks know is not exact everywhere, such as behind HTML, so the text is looked
+  /// for around there.
+  function linesOf(doc, model, { from, to }) {
+    if (doc.source?.text !== doc.text) doc.source = { text: doc.text, lines: doc.text.replace(/^\uFEFF/, '').split('\n').map(plainLine) };
+    const { lines } = doc.source;
+    startsOf(doc, model);
     const line = (place) => {
       const offset = model.at[place];
       const part = model.parts[partAt(model, offset)];
@@ -503,6 +512,8 @@ nekox.notes = (() => {
     const own = field.getBoundingClientRect();
     if (isNew && own.bottom > innerHeight - 16) scroller.scrollBy({ top: own.bottom - innerHeight + 24, behavior: 'instant' });
     else if (isNew && text.top < 0) scroller.scrollBy({ top: Math.max(text.top - 24, own.bottom - innerHeight + 24), behavior: 'instant' });
+    // The page can be as high as before.
+    nekox.caret.paint();
   }
   function giveBack() {
     const room = writing?.room;
@@ -543,8 +554,11 @@ nekox.notes = (() => {
 
   function step(offset) {
     // Its paragraph can have gone away.
-    const next = writing.place && nekox.caret.next(offset);
-    if (!next) return;
+    if (!writing.place) return;
+    // The next one is measured where it is without the field.
+    giveBack();
+    const next = nekox.caret.next(offset);
+    if (!next) return put();
     aim(modelOf(writing.doc), { from: next.from, to: next.to });
     paint();
     put(true);
@@ -589,7 +603,7 @@ nekox.notes = (() => {
     set, write, edit, select, nearest, stop, finish, paint,
     isWriting: () => writing !== null,
     // For caret.js.
-    text: { BLOCK, modelOf, partAt, rangeOf, placeOf, offsetOf, linesOf },
+    text: { BLOCK, modelOf, partAt, rangeOf, placeOf, offsetOf, linesOf, startsOf },
     drop: (id) => { all.delete(id); },
     // For the tests.
     writing: () => (writing ? { text: input.value, quote: writing.anchor?.quote ?? null } : null),

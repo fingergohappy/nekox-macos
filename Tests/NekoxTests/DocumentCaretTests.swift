@@ -55,6 +55,182 @@ final class DocumentCaretTests: XCTestCase {
 
     ![picture](x.png)
     """
+    /// Every kind of block, with some that are easily taken for others.
+    private static let kinds = #"""
+    ---
+    title: long
+    dup: true
+    dup: true
+    dup: true
+    ---
+
+    # Title A &amp; B
+
+    First paragraph
+    second line of first
+    third **bold** line
+
+    <div><p>P &amp; Q</p></div>
+
+    <div>
+      <p>中文段落</p>
+      <p>R &lt; S</p>
+      <p>是</p><p>否</p>
+    </div>
+
+    Setext heading
+    ==============
+
+    - tight one
+    - tight two
+      - deep one
+      - deep two
+        continued
+    - tight three
+
+    1. loose one
+
+       with a second paragraph
+
+       ```js
+
+       const nested = 1;
+       ```
+
+    2. loose two
+
+       > quoted in a list
+
+    - [ ] to do
+    - [x] done
+
+    | 名称 | 说明 |
+    |---|---|
+    | r1 | same |
+    | r2 | same |
+
+    | only | head |
+    |---|---|
+
+    ```js
+
+
+    const a = 1;
+    }
+    }
+
+    }
+    const b = 2;
+    ```
+
+        indented code
+        more of it
+
+    ~~~
+    tilde
+    ~~~
+
+    ```mermaid
+    flowchart LR
+    A --> B
+    ```
+
+    ```math
+    y = 1
+    ```
+
+    $$
+    x^2
+    $$
+
+    $$x^3 + y$$
+
+    > [!NOTE]
+    > alert body
+
+    > [!WARNING] 
+    >
+    > alert body apart
+
+    > quote one
+    >
+    > > quote two
+    > >
+    > > - quoted item
+
+    ![picture](x.png)
+
+    ![one](a.png) ![two](b.png)
+
+    <img src="bare.png" alt="bare">
+
+    <details><summary>open me</summary>
+    Direct text inside
+    </details>
+
+    <details open>
+    <summary>Opened</summary>
+
+    in details one
+
+    - in details item
+
+    in details two
+
+    </details>
+
+    <details open><summary>direct</summary>Direct text shown</details>
+
+    <table>
+    <tr><td>h1</td><td>h2</td></tr>
+    <tr>
+      <td>h3</td>
+      <td><p>h4</p><p>h5</p></td>
+    </tr>
+    </table>
+
+    <ul>
+    <li>html item one</li>
+    <li>html item two
+      <ul><li>html deep</li></ul>
+    </li>
+    </ul>
+
+    <!-- a comment <p>not there</p>
+    over lines -->
+
+    <dl><dt>term</dt><dd>meaning</dd></dl>
+
+    <div title="<b>x</b>" align="center">centered <b>bold</b> text<br>and more</div>
+
+    <pre>
+    raw pre
+      text
+    </pre>
+
+    <div>before<p>mid</p>after</div>
+
+    Text with a note[^b] and another[^a] and [a link](https://example.com/x).
+
+    [^a]: Footnote a.
+
+    是
+
+    是
+
+    Between the notes `code` &copy; end
+
+    [^b]: Footnote b.
+
+        second paragraph of b
+
+    ***
+
+    Hard  
+    break \*escaped\* text
+
+    Last <span>inline</span> paragraph
+    """#
     private static let long = (0 ..< 120).map { "Paragraph \($0) with some text." }
 
     override func setUp() async throws {
@@ -253,6 +429,85 @@ final class DocumentCaretTests: XCTestCase {
         try await isAt("Text of part 12.")
     }
 
+    /// What the user does last counts, not a scroll that is still on its way.
+    func testSomethingElseEndsAScroll() async throws {
+        try await open((0 ..< 200).map { $0 % 50 == 0 ? "## Heading \($0)" : "Paragraph \($0) with some text." }.joined(separator: "\n\n"))
+        // Off to a heading far below, and under way.
+        let start = """
+        const page = document.scrollingElement, sleep = (time) => new Promise((done) => setTimeout(done, time));
+        page.scrollTo({ top: 0, behavior: 'instant' });
+        nekox.caret.move('top');
+        await sleep(50);
+        nekox.caret.move('nextHeading', false);
+        for (let i = 0; i < 500 && page.scrollTop < 40; i++) await sleep(4);
+        if (page.scrollTop < 40 || nekox.caret.state().isSeen) throw new Error(`not under way: ${page.scrollTop}`);
+        """
+        let clicked = try await js(start + """
+        const seen = [...document.querySelectorAll('p')].find((p) => p.getBoundingClientRect().top > 100), wanted = seen.innerText;
+        const { left, top } = seen.getBoundingClientRect(), at = { bubbles: true, clientX: left + 5, clientY: top + 5, detail: 1 };
+        for (const name of ['mousedown', 'mouseup', 'click']) seen.dispatchEvent(new MouseEvent(name, at));
+        await sleep(1200);
+        return [nekox.caret.state().text === wanted, nekox.caret.state().isSeen];
+        """) as? [Bool]
+        XCTAssertEqual(clicked, [true, true])
+        let found = try await js(start + """
+        const wanted = [...document.querySelectorAll('p')].find((p) => p.getBoundingClientRect().top > 100).innerText;
+        nekox.search(wanted);
+        await sleep(1200);
+        const { text, isSeen } = nekox.caret.state();
+        nekox.search('');
+        return [text === wanted, isSeen];
+        """) as? [Bool]
+        XCTAssertEqual(found, [true, true])
+        // As with the scroll bar, which says nothing but where the page is.
+        for y in [4000, 200] {
+            let dragged = try await js(start + """
+            for (let i = 0; i < 10; i++) {
+              page.scrollTo({ top: y, behavior: 'instant' });
+              dispatchEvent(new Event('scroll'));
+              await sleep(20);
+            }
+            await sleep(700);
+            return nekox.caret.state().isSeen;
+            """, ["y": y]) as? Bool
+            XCTAssertEqual(dragged, true, "\(y)")
+        }
+    }
+
+    func testTextRightInADetailsElement() async throws {
+        try await open("<img src=\"banner.png\">\n\nfirst\n\n<details><summary>more</summary>\nright in it\n</details>")
+        let banner = try await there()
+        XCTAssertLessThan(banner.bottom - banner.top, 60, "not the margin of the page")
+        try await move("down", "down")
+        try await isAt("more")
+        try await move("down")
+        try await isAt("more")
+        try await js("document.querySelector('details').open = true")
+        try await wait { try await caret()?.count == 4 }
+        try await move("down")
+        let text = try await there()
+        XCTAssertEqual(text.tag, "DETAILS")
+        XCTAssertTrue(text.isMarked && text.isSeen)
+        XCTAssertLessThan(text.bottom - text.top, 60)
+    }
+
+    func testTextWithoutAnElement() async throws {
+        try await open("<script></script>hello")
+        try await move("down", "up", "bottom", "down")
+        let now = try await there()
+        XCTAssertTrue(now.isMarked && now.isSeen)
+    }
+
+    func testAClickBesideAnItemInAList() async throws {
+        try await open("- parent\n  - child 1\n  - child 2\n  - child 3\n\nend")
+        try await js("""
+        const list = document.querySelector('li ul'), { top, left } = list.children[2].getBoundingClientRect();
+        list.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, clientX: left - 10, clientY: top + 8 }));
+        """)
+        try await wait { try await caret()?.isMarked == true }
+        try await isAt("child 3")
+    }
+
     func testFindingInWhatIsFolded() async throws {
         try await open("first\n\n<details><summary>more</summary>\n\nneedle\n\n</details>\n\nlast")
         try await move("down", "down")
@@ -322,6 +577,43 @@ final class DocumentCaretTests: XCTestCase {
         try await isAt("Title")
     }
 
+    /// The field makes room for itself below one paragraph after the other, and the page stays as high as it was.
+    func testTheBarGoesAlongWithTheField() async throws {
+        try await open("# Title\n\none\n\ntwo\n\n- parent\n  - child 1\n  - child 2\n\nend")
+        try await move("down")
+        controller.perform(.note)
+        try await wait { controller.model.writing != nil }
+        for (key, text) in [("ArrowDown", "two"), ("ArrowDown", "parent"), ("ArrowDown", "child 1"), ("ArrowDown", "child 2"), ("ArrowDown", "end"), ("ArrowDown", "end"), ("ArrowUp", "child 2")] {
+            try await Task.sleep(for: .milliseconds(60))
+            try await js("nekox.notes.press(key)", ["key": key])
+            try await Task.sleep(for: .milliseconds(60))
+            let now = try await there()
+            XCTAssertTrue(now.text.hasPrefix(text), "\(now.text) for \(text)")
+            XCTAssertTrue(now.isMarked, text)
+            let gap = try await js("return document.getElementById('nekox-note').getBoundingClientRect().top") as? Double
+            XCTAssertEqual(try XCTUnwrap(gap), now.bottom + 8, accuracy: 9, text)
+        }
+        try await js("nekox.notes.press('Escape')")
+        try await wait { controller.model.writing == nil }
+        try await isAt("child 2")
+    }
+
+    func testANoteOnAFoldedDiagramUnfoldsIt() async throws {
+        let tab = try await open("text\n\n<details open><summary>show</summary>\n\n```mermaid\nflowchart LR\nA --> B\n```\n\n</details>")
+        try await wait { try await js("return !!document.querySelector('.diagram svg')") as? Bool == true }
+        try await move("down", "down")
+        controller.perform(.note)
+        try await wait { controller.model.writing != nil }
+        XCTAssertEqual(controller.model.writing?.anchor?.quote, "flowchart LR\nA --> B")
+        try await js("nekox.notes.type('x'); nekox.notes.press('Enter')")
+        try await wait { tab.notes?.all.count == 1 && controller.model.writing == nil }
+        try await js("document.querySelector('details').open = false")
+        try await wait { try await caret()?.text == "show" }
+        controller.selectNote(tab.notes?.all.first?.id)
+        try await wait { try await js("return document.querySelector('details').open") as? Bool == true }
+        try await wait { try await caret()?.index == 2 }
+    }
+
     /// The list of notes comes with the first one and makes the page narrower.
     func testTheFirstNoteLeavesItInPlace() async throws {
         let tab = try await open(Self.long.map { $0 + String(repeating: " and more of it", count: 12) }.joined(separator: "\n\n"))
@@ -378,6 +670,66 @@ final class DocumentCaretTests: XCTestCase {
         }
     }
 
+    /// Into the editor and straight out again, from each paragraph.
+    func testEveryParagraphIsWhereTheUserComesBack() async throws {
+        let again = Self.kinds.replacing(/^---[^#]*/, with: "").replacingOccurrences(of: "[^a]", with: "[^c]").replacingOccurrences(of: "[^b]", with: "[^d]")
+        let lines = ([Self.kinds] + Self.long.prefix(40) + [again]).joined(separator: "\n\n").components(separatedBy: "\n")
+        let tab = try await open(lines.joined(separator: "\n"))
+        // It loads the editor.
+        await controller.edit(tab)
+        try await js("nekox.editor.ex('q')")
+        try await wait { !tab.isEditing && tab.load == nil }
+        let found = try await js("""
+        const { caret, editor } = nekox, page = document.scrollingElement, problems = [], begins = [];
+        const { count } = caret.state();
+        caret.move('top');
+        for (let index = 0; index < count; index++) {
+          for (let i = 0; caret.state().index < index && i < 500; i++) caret.move('down', true);
+          const before = caret.state();
+          if (before.index !== index) return { problems: [`${index} cannot be reached`], begins };
+          editor.open(id);
+          const view = editor.view(), { head } = view.state.selection.main, top = view.coordsAtPos(head)?.top ?? -1;
+          const line = view.state.doc.lineAt(head).number;
+          if (top < 0 || top > innerHeight - 10) problems.push(`line ${line} is not in the window`);
+          editor.leave(id);
+          const after = caret.state();
+          if (after?.index !== index || !after.isSeen || !after.isMarked) problems.push(`${index} "${before.text}" on line ${line}: back at ${after?.index}`);
+          begins.push(line);
+        }
+        return { problems, begins };
+        """, ["id": tab.id]) as? [String: Any]
+        XCTAssertEqual(found?["problems"] as? [String], [])
+        let begins = try XCTUnwrap(found?["begins"] as? [Int])
+        XCTAssertGreaterThan(begins.count, 150)
+        // And the line is the right one.
+        for text in ["First paragraph", "  <p>中文段落</p>", "  <p>R &lt; S</p>", "<div><p>P &amp; Q</p></div>", "  - deep two", "   const nested = 1;", "| r2 | same |", "const a = 1;", "    indented code", "flowchart LR", "y = 1", "x^2", "$$x^3 + y$$", "> [!NOTE]", "> alert body", "> > - quoted item", "<summary>Opened</summary>", "in details two", "<li>html item one</li>", "raw pre", "Last <span>inline</span> paragraph"] {
+            let own = lines.indices.filter { lines[$0] == text }.map { $0 + 1 }
+            XCTAssertEqual(own.count, 2, text)
+            XCTAssertTrue(own.allSatisfy(begins.contains), "\(text): \(own)")
+        }
+    }
+
+    func testTheCursorOnALineThatIsNotShown() async throws {
+        let text = "---\ndup: 1\ndup: 1\ndup: 1\n---\n\nBefore\n\n```js\n\n\nconst a = 1;\n```\n\nsecond\nline\n\n<div>\n<p>A &amp; B</p>\n</div>\n\nafter"
+        let tab = try await open(text)
+        await controller.edit(tab)
+        try await js("nekox.editor.ex('q')")
+        try await wait { !tab.isEditing && tab.load == nil }
+        for (line, wanted) in [(1, 0), (4, 0), (7, 1), (9, 2), (10, 2), (12, 2), (13, 2), (15, 3), (16, 3), (19, 4), (20, 4), (22, 5)] {
+            let index = try await js("""
+            nekox.caret.move(line > 10 ? 'top' : 'bottom');
+            nekox.editor.open(id);
+            const view = nekox.editor.view();
+            view.dispatch({ selection: { anchor: view.state.doc.line(line).from }, scrollIntoView: true });
+            nekox.editor.leave(id);
+            return nekox.caret.state().index;
+            """, ["id": tab.id, "line": line]) as? Int
+            XCTAssertEqual(index, wanted, "line \(line)")
+        }
+        let starts = try await js("return nekox.inside.current.blocks.map((block) => block.line)") as? [Int]
+        XCTAssertEqual(starts, [0, 6, 8, 14, 17, 21])
+    }
+
     // MARK: 6
 
     func testItStaysOnTheSameTextThroughChanges() async throws {
@@ -409,6 +761,28 @@ final class DocumentCaretTests: XCTestCase {
         try await isAt("Paragraph 61 with some text.")
         controller.perform(.cycleTab(1))
         try await wait { try await caret()?.text == "b" }
+    }
+
+    /// The file changes while another tab is in front.
+    func testItStaysInPlaceBehindAnotherTab() async throws {
+        let tab = try await open(Self.long.joined(separator: "\n\n"))
+        for (index, text) in [(60, "Paragraph 60 with some text."), (0, "Paragraph 0 with some text.")] {
+            try await js("nekox.caret.move('top'); for (let i = 0; i < 500 && nekox.caret.state().text !== text; i++) nekox.caret.move('down', true)", ["text": text])
+            try await isAt(text)
+            let top = try await there().top
+            try await open("# B", at: "/w/b.md")
+            try await wait { try await caret()?.text == "B" }
+            let more = (0 ..< 40).map { "New \(index) \($0)" } + Self.long
+            await files.set(more.joined(separator: "\n\n"), at: "/w/a.md")
+            await controller.refresh(tab)
+            controller.select(tab)
+            try await wait { try await caret()?.text == text }
+            // What comes of the scrolling comes later.
+            try await Task.sleep(for: .milliseconds(150))
+            try await isAt(text)
+            let now = try await there().top
+            XCTAssertEqual(now, top, accuracy: 1.5)
+        }
     }
 
     func testALongListStaysInPlace() async throws {

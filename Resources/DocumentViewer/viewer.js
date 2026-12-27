@@ -44,6 +44,25 @@ globalThis.nekox = (() => {
     });
   });
 
+  // These rules leave the attributes out, so the lines go into the tags: into each one of HTML, and into that of a formula.
+  // A comment is found as well, to pass over what is in it. An attribute that the document has itself comes second and is lost.
+  const TAG = /<!--[\s\S]*?(?:-->|$)|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w:.-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>/gi;
+  for (const name of Object.keys(md.renderer.rules).filter((name) => name === 'html_block' || name.startsWith('math_block'))) {
+    const render = md.renderer.rules[name];
+    md.renderer.rules[name] = (tokens, index, ...rest) => {
+      const { map, level } = tokens[index], html = render(tokens, index, ...rest);
+      if (!map) return html;
+      let line = map[0], seen = 0, isFirst = true;
+      return html.replace(TAG, (tag, at) => {
+        if (tag.startsWith('<!--') || (!isFirst && name !== 'html_block')) return tag;
+        isFirst = false;
+        line += html.slice(seen, at).split('\n').length - 1;
+        seen = at;
+        return tag.replace(/^<[a-z][a-z0-9-]*/i, `$& ${level === 0 ? `${LINE}="${line}" ` : ''}${FROM}="${line}"`);
+      });
+    };
+  }
+
   const clean = {
     RETURN_DOM_FRAGMENT: true,
     USE_PROFILES: { html: true },
@@ -67,16 +86,23 @@ globalThis.nekox = (() => {
     const fragment = DOMPurify.sanitize(html + md.render(front ? text.slice(front[0].length) : text), clean);
     const above = front ? front[0].split('\n').length - 1 : 0;
     let line = 0;
+    // Its text begins below the "---".
+    const frontCode = front ? fragment.querySelector('.front > code') : null;
+    frontCode?.setAttribute(FROM, '1');
     return [...fragment.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim()).map((node) => {
+      let isFound = false;
       each(node, `[${LINE}]`, (marked) => {
         const own = lineIn(marked.getAttribute(LINE));
-        // The lines only go up.
-        if (own !== null && own > line) line = own;
+        // The first one is where the block begins. The lines only go up.
+        if (own !== null && !isFound) {
+          isFound = true;
+          line = Math.max(line, own);
+        }
         marked.removeAttribute(LINE);
       });
       const marks = [];
       each(node, `[${FROM}]`, (marked) => {
-        const own = lineIn(marked.getAttribute(FROM));
+        const own = marked === frontCode ? 1 : lineIn(marked.getAttribute(FROM));
         if (own !== null) marks.push({ element: marked, line: own });
         marked.removeAttribute(FROM);
       });
@@ -274,8 +300,8 @@ globalThis.nekox = (() => {
   ];
 
   /// Keeps the current paragraph in place, whatever `change` does above it, or else what is at the top of the window.
-  function keepingPlace(change) {
-    const held = nekox.caret?.hold();
+  function keepingPlace(change, isText = false) {
+    const held = nekox.caret?.hold(isText);
     const blocks = current ? [...current.root.children] : [];
     const seen = blocks.findIndex((b) => b.getBoundingClientRect().bottom > 0);
     const before = blocks.slice(Math.max(seen, 0)).map((block) => [block, block.getBoundingClientRect().top]);
@@ -363,9 +389,14 @@ globalThis.nekox = (() => {
     return needs(doc.root);
   }
 
+  function leaveCurrent() {
+    nekox.caret?.goAway(current);
+    current.y = scroller.scrollTop;
+  }
+
   function show(id, text) {
     let doc = docs.get(id);
-    if (current && current !== doc) current.y = scroller.scrollTop;
+    if (current && current !== doc) leaveCurrent();
     if (!doc) {
       doc = { id, root: document.createElement('article'), blocks: [], lines: 0, y: 0, text: null };
       docs.set(id, doc);
@@ -377,16 +408,18 @@ globalThis.nekox = (() => {
     }
     if (text !== null && text !== doc.text) {
       if (isNew) fill(doc, text);
-      else keepingPlace(() => fill(doc, text));
+      else keepingPlace(() => fill(doc, text), true);
       doc.text = text;
     }
     if (text !== null) onFill?.(doc);
-    if (isNew) scroller.scrollTop = doc.y;
     if (isNew) {
+      scroller.scrollTop = doc.y;
       onShow?.(id);
       nekox.notes?.paint();
     }
     nekox.caret?.paint();
+    // It can have another text or another width since.
+    if (isNew) nekox.caret?.comeBack(doc);
     if (find.query) search(find.query, false);
     return enhance();
   }
@@ -406,7 +439,7 @@ globalThis.nekox = (() => {
   /// Until the document with this id is there, no other is, neither to see nor to write in.
   function hideAllBut(id) {
     if (!current || current.id === id) return;
-    current.y = scroller.scrollTop;
+    leaveCurrent();
     current = null;
     page.replaceChildren();
     onShow?.(null);
@@ -581,7 +614,9 @@ globalThis.nekox = (() => {
 
   /// Into sight, if it is not, and the caret with it.
   function bring(range) {
-    unfold(range.startContainer.parentElement);
+    nekox.caret?.halt();
+    const { startContainer } = range;
+    unfold(startContainer.nodeType === 1 ? startContainer : startContainer.parentElement);
     const box = range.getBoundingClientRect();
     if (box.top < 60 || (box.bottom > innerHeight - 60 && box.top > innerHeight * 0.4)) scroller.scrollBy({ top: box.top - innerHeight * 0.35, behavior: 'instant' });
     const wide = range.startContainer.parentElement.closest('.wide, pre');
@@ -605,6 +640,7 @@ globalThis.nekox = (() => {
     const id = PREFIX + name;
     const target = document.getElementById(id) ?? document.getElementById(id.toLowerCase());
     if (!target) return false;
+    nekox.caret?.halt();
     unfold(target);
     scroller.scrollBy({ top: target.getBoundingClientRect().top - 18, behavior: 'instant' });
     nekox.caret?.toElement(target);
@@ -652,7 +688,7 @@ globalThis.nekox = (() => {
     // For editor.js.
     inside: { post, docs, lineAtTop, scrollToLine, get current() { return current; }, set onShow(body) { onShow = body; } },
     // For notes.js.
-    text: { sourceOf, bring, set onFill(body) { onFill = body; }, set onDraw(body) { onDraw = body; } },
+    text: { sourceOf, bring, unescape: md.utils.unescapeAll, set onFill(body) { onFill = body; }, set onDraw(body) { onDraw = body; } },
     loaded: () => { if (globalThis.mermaid) setUpMermaid(); },
     // For the tests.
     state: () => ({ y: scroller.scrollTop, height: scroller.scrollHeight, text: current?.root.innerText ?? '' }),
