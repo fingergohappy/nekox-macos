@@ -109,7 +109,7 @@ extension DocumentWindowController {
         if case let .file(host, _) = location {
             for name in tab.allNames.subtracting(tab.searchedNames) {
                 // The copy that an agent has sent is a document of its own.
-                if case .file(host, _) = name { notes.takeOver(from: name) }
+                if case .file(host, _) = name, !notes.takeOver(from: name) { continue }
                 tab.searchedNames.insert(name)
             }
         }
@@ -387,7 +387,7 @@ extension DocumentWindowController {
             // What the agent changes from here on is its answer. What it has changed before is not.
             try await loadLatest(tab)
             let drafts = notes.drafts
-            guard !drafts.isEmpty else { throw .refused(L10n.s("没有要发送的批注", "There is nothing to send")) }
+            guard !drafts.isEmpty || notes.batch != nil else { throw .refused(L10n.s("没有要发送的批注", "There is nothing to send")) }
             try notes.begin(DocumentNotesBatch(
                 id: UUID().uuidString.lowercased(), paneKey: agent.id, sessionID: session,
                 notes: drafts.map(\.id), text: DocumentNotes.message(for: drafts, in: notes.location), agent: agent

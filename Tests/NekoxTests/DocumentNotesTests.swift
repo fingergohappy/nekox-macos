@@ -726,6 +726,90 @@ final class DocumentNotesTests: XCTestCase {
         XCTAssertEqual(try stored().notes.map(\.text), ["本名", "别名", "三"])
     }
 
+    private var alias: DocumentLocation { .file(hostID: "h", path: "~/plan.md") }
+
+    private func file(of location: DocumentLocation, with content: DocumentNotesStore.Content) throws -> URL {
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: notesFolder.path)) ?? [])
+        try DocumentNotesStore(folder: notesFolder).keepNow(content, of: location)
+        let name = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: notesFolder.path).first { !before.contains($0) })
+        return notesFolder.appending(path: name)
+    }
+
+    private func underWay(_ text: String, on quote: String) -> DocumentNotesStore.Content {
+        var content = DocumentNotesStore.Content()
+        content.notes = [DocumentNote(id: text, text: text, phase: .pending, anchor: .init(quote: quote, units: [quote], offset: 0, length: quote.count, before: "", after: "", place: 0))]
+        content.batch = DocumentNotesBatch(id: "m-\(text)", paneKey: "h:p-1", sessionID: "s", notes: [text], text: text)
+        return content
+    }
+
+    func testAnotherNameThatCannotBeReadYet() async throws {
+        let file = try file(of: alias, with: underWay("别名", on: "做法"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        await files.set(Self.before, at: "/w/plan.md")
+        let tab = try await open(at: "~/plan.md")
+        XCTAssertEqual(tab.notes?.isEmpty, true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        // The first load can still be at its end.
+        try await wait { await self.controller.refresh(tab) }
+        XCTAssertEqual(tab.notes?.all.map(\.text), ["别名"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testWhatIsDoneDoesNotComeBackFromAnotherName() async throws {
+        var content = underWay("在途", on: "做法")
+        content.notes.append(DocumentNote(id: "要删", text: "要删", anchor: .init(quote: "影响范围", units: ["影响范围"], offset: 0, length: 4, before: "", after: "", place: 9)))
+        // Once the disk takes nothing, and once it takes the notes but does not let go of the old file.
+        for isLocked in [false, true] {
+            let file = try file(of: alias, with: content)
+            if isLocked { try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file.path) } else { allowWriting(false) }
+            defer {
+                allowWriting(true)
+                try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path)
+            }
+            await files.set(Self.before, at: "/w/plan.md")
+            var tab = try await open(at: "~/plan.md")
+            XCTAssertEqual(tab.notes?.all.count, 2)
+            allowWriting(true)
+            tab.notes?.remove("要删")
+            try await send(tab)
+            XCTAssertEqual(sent.last?.id, "m-在途")
+            XCTAssertNil(tab.notes?.batch)
+            try await wait { await self.controller.refresh(tab) }
+            controller.close()
+            makeController()
+            tab = try await open(at: "~/plan.md")
+            XCTAssertEqual(tab.notes?.all.map(\.text), ["在途"], "locked: \(isLocked)")
+            XCTAssertEqual(tab.notes?.open.map(\.phase), [.sent])
+            XCTAssertNil(tab.notes?.batch)
+            try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path)
+            try await wait { await self.controller.refresh(tab) }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            tab.notes?.remove("在途")
+            controller.close()
+            makeController()
+        }
+    }
+
+    func testAMessageThatTurnsUpWhileAnotherIsSent() async throws {
+        let file = try file(of: plan, with: underWay("旧的", on: "做法"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let tab = try await open(Self.before)
+        let notes = try XCTUnwrap(tab.notes)
+        try await write("新的", on: "先连上的那个留下", in: tab)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try await send(tab)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(notes.batch?.id, "m-旧的")
+        XCTAssertEqual(notes.drafts.map(\.text), ["新的"])
+        guard case .unclear = notes.problem else { return XCTFail("\(String(describing: notes.problem))") }
+        try await send(tab)
+        XCTAssertEqual(sent.map(\.id), ["m-旧的"])
+        try await send(tab)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.last?.text.contains("新的"), true)
+        XCTAssertEqual(Set(notes.all.map(\.phase)), [.sent])
+    }
+
     // MARK: The field
 
     func testALateMessageOfAnotherField() async throws {

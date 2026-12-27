@@ -100,8 +100,14 @@ public final class DocumentNotesStore: @unchecked Sendable {
         public var later: [DocumentNotesBatch]?
         /// The agent that the user has chosen.
         public var paneKey: String?
+        /// What was taken over from other files that are still there, by the name of the file. It must not come back from them once
+        /// it is deleted or sent.
+        public var taken: [String: Set<String>]?
 
         public init() {}
+
+        fileprivate var batches: [DocumentNotesBatch] { [batch].compactMap { $0 } + (later ?? []) }
+        fileprivate var ids: Set<String> { Set(notes.map(\.id) + batches.map(\.id)) }
     }
 
     private let folder: URL
@@ -114,7 +120,7 @@ public final class DocumentNotesStore: @unchecked Sendable {
         self.folder = folder
     }
 
-    private func file(for location: DocumentLocation) -> URL {
+    fileprivate func file(for location: DocumentLocation) -> URL {
         let name = switch location {
         case let .file(hostID, path): "\(hostID):\(path)"
         case let .copy(url, _): "copy:\(url)"
@@ -230,13 +236,14 @@ public final class DocumentNotes {
     }
 
     /// Puts what was kept elsewhere to what is here.
-    private func add(_ other: DocumentNotesStore.Content) {
-        let known = Set(content.notes.map(\.id)), batches = Set(([content.batch].compactMap { $0 } + (content.later ?? [])).map(\.id))
+    private func add(_ other: DocumentNotesStore.Content, without taken: Set<String> = []) {
+        let known = content.ids.union(taken)
         content.notes += other.notes.filter { !known.contains($0.id) }
-        for batch in [other.batch].compactMap({ $0 }) + (other.later ?? []) where !batches.contains(batch.id) {
+        for batch in other.batches where !known.contains(batch.id) {
             if content.batch == nil { content.batch = batch } else { content.later = (content.later ?? []) + [batch] }
         }
         content.paneKey = content.paneKey ?? other.paneKey
+        if let taken = other.taken { content.taken = (content.taken ?? [:]).merging(taken) { $0.union($1) } }
         // The app ended before the answer came.
         if content.batch != nil, sendProblem == nil, !isSending { sendProblem = Self.unfinished }
         revision += 1
@@ -244,11 +251,27 @@ public final class DocumentNotes {
     }
 
     /// Takes over the notes that were written while the document had another name. They are only gone there once they are here.
-    public func takeOver(from other: DocumentLocation) {
-        guard other != location, load(), let old = try? store.content(of: other), old != .init() else { return }
-        add(old)
-        saveNow()
-        if isStored { try? store.keepNow(.init(), of: other) }
+    /// Returns false if that has to be tried again.
+    public func takeOver(from other: DocumentLocation) -> Bool {
+        guard other != location else { return true }
+        guard load(), let old = try? store.content(of: other) else { return false }
+        let name = store.file(for: other).lastPathComponent
+        if old != .init() {
+            let taken = content.taken?[name]
+            if !(taken.map(old.ids.isSubset) ?? false) {
+                add(old, without: taken ?? [])
+                content.taken = (content.taken ?? [:]).merging([name: old.ids]) { $0.union($1) }
+                saveNow()
+            } else if !isStored {
+                saveNow()
+            }
+            guard isStored, (try? store.keepNow(.init(), of: other)) != nil else { return false }
+        }
+        if content.taken?.removeValue(forKey: name) != nil {
+            if content.taken?.isEmpty == true { content.taken = nil }
+            save()
+        }
+        return true
     }
 
     private func save() {
@@ -382,6 +405,8 @@ public final class DocumentNotes {
     /// Before the first attempt, and on the disk before anything goes out.
     func begin(_ batch: DocumentNotesBatch) throws(DocumentNotesError) {
         guard load() else { throw .notStored }
+        // One from before can have turned up only now. It is the first to be settled.
+        guard content.batch == nil else { throw Self.unfinished }
         let before = content
         content.batch = batch
         setPhase(.pending, of: batch.notes)
