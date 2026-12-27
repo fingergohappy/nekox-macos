@@ -32,6 +32,25 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         XCTAssertEqual(pane.transport.input, "")
     }
 
+    /// The click also takes the size of the pane back from another device, and a snapshot with other text follows.
+    func testThePaneGetsItsSizeBackAfterTheSelection() async throws {
+        let pane = try await makePane("hello wonderful world\r\n")
+        let view = pane.slot.terminalView
+        pane.snapshot("hello wonderful world\r\n", columns: 50)
+        try await wait("other size") { pane.slot.serverViewportSize?.columns == 50 }
+        try await Task.sleep(for: .milliseconds(200))
+        pane.window.makeFirstResponder(nil)
+        var resizes: Int { pane.transport.sent.count { if case .resize = $0.payload { true } else { false } } }
+        let before = resizes
+        try send(.leftMouseDown, 17, row: 0, in: view)
+        for x in stride(from: CGFloat(30), through: 110, by: 20) { try send(.leftMouseDragged, x, row: 0, in: view) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(resizes, before)
+        try send(.leftMouseUp, 110, row: 0, in: view)
+        try await wait("size") { resizes > before }
+        XCTAssertEqual(copied?.hasPrefix("hello wond"), true, copied ?? "nothing")
+    }
+
     func testColoursWideCharactersAndLinksAreCopiedAsText() async throws {
         let pane = try await makePane(
             "\u{1B}[1;32m➜\u{1B}[0m ~ \u{1B}[34m中文目录\u{1B}[0m 🎉 \u{1B}]8;;https://example.com\u{1B}\\link\u{1B}]8;;\u{1B}\\\r\nword1 word2\r\n第三行 end\r\n"

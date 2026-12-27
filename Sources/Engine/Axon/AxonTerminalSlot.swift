@@ -202,7 +202,7 @@ private final class AxonOutboundSender: @unchecked Sendable {
 
 @MainActor
 private final class AxonInteractiveTerminalView: LinkTerminalView {
-    var onMouseDown: (() -> Void)?
+    var onMouseUp: (() -> Void)?
     /// Returns true when it took files or an image from the pasteboard.
     var onPasteboard: ((NSPasteboard, _ isDrop: Bool) -> Bool)?
     /// Agents bind Ctrl+V to "paste image", which reads the clipboard of the remote host.
@@ -235,8 +235,12 @@ private final class AxonInteractiveTerminalView: LinkTerminalView {
     /// A ⌘-click, at a point from the top left.
     var onCommandClick: ((NSPoint) -> Void)?
 
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        onMouseUp?()
+    }
+
     override func mouseDown(with event: NSEvent) {
-        onMouseDown?()
         super.mouseDown(with: event)
         if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
             let point = convert(event.locationInWindow, from: nil)
@@ -409,7 +413,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         viewportContainerView.setAccessibilityIdentifier("nekox.axon.container.\(id.uuidString)")
         viewportContainerView.addSubview(interactiveTerminalView)
 
-        interactiveTerminalView.onMouseDown = { [weak self] in
+        interactiveTerminalView.onMouseUp = { [weak self] in
             self?.reclaimViewportSizeIfNeeded()
         }
         interactiveTerminalView.onCommandClick = { [weak self] in self?.openDocument(at: $0) }
@@ -666,7 +670,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             window.makeFirstResponder(terminalView)
         }
         reclaimOnNextSnapshot = serverViewportSize == nil
-        reclaimViewportSizeIfNeeded()
+        reclaimViewportSizeAfterClick()
         if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
                 await self?.resumeStream()
@@ -1230,8 +1234,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Reclaims the canvas viewport size from another active client (e.g. tmux) on user interaction.
     /// If `axon` would ignore the unchanged canvas size per `should_apply_resize`, primes `last_size`
     /// with the current server size first (no PTY resize / SIGWINCH), then requests the canvas size once.
+    ///
+    /// Not while the mouse is down: the snapshot that follows would replace the text the user is selecting.
     public func reclaimViewportSizeIfNeeded() {
-        guard !didTerminate,
+        guard !didTerminate, !interactiveTerminalView.isMouseDown,
               leaseMachine.canSendInteractive,
               let sender = outboundSender,
               let server = serverViewportSize,
@@ -1259,6 +1265,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             payload: .resize(cols: UInt16(lastViewportSize.columns), rows: UInt16(lastViewportSize.rows))
         ))
         lastRequestedServerSize = lastViewportSize
+    }
+
+    /// A click brings the focus before the terminal hears of the click itself, so this lets it go first.
+    private func reclaimViewportSizeAfterClick() {
+        Task { @MainActor [weak self] in self?.reclaimViewportSizeIfNeeded() }
     }
 
     func syncViewportToServerIfNeeded(immediate: Bool = true) {
@@ -1478,7 +1489,7 @@ extension AxonTerminalSlot:
 
     public func terminalDidChangeFocus(_ focused: Bool) {
         if focused {
-            reclaimViewportSizeIfNeeded()
+            reclaimViewportSizeAfterClick()
         }
         onFocusChange?(focused)
     }
