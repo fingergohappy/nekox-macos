@@ -52,14 +52,37 @@ final class AxonVoiceWorkspace: VoiceWorkspace {
         return [name, session.title, session.provider].first { !$0.isEmpty } ?? session.id
     }
 
-    var names: [String] { appState.projection.allItems.filter(\.provider.isAgent).map(\.displayName) }
+    var names: [String] {
+        appState.projection.allItems.filter { $0.provider.isAgent && !appState.hiddenState(of: $0).hidden }.map(\.displayName)
+    }
     var currentPaneKey: String? { appState.selectedKey }
 
-    func overview() async throws -> AxonOverview { try await client().overview() }
+    func overview() async throws -> AxonOverview { try await Self.visible(client().overview(), in: appState) }
+
+    /// What the user has hidden from the sidebar does not exist for the voice either.
+    static func visible(_ overview: AxonOverview, in appState: AppState) -> AxonOverview {
+        let hidden = hiddenPaneKeys(in: appState)
+        func isHidden(_ host: String) -> Bool { appState.hiddenStore.isHostHidden(appState.canonicalHostID(for: host)) }
+        let sessions = overview.sessions.filter { !hidden.contains($0.paneKey) && !isHidden($0.machineId) }
+        let left = Set(overview.sessions.map(\.id)).subtracting(sessions.map(\.id))
+        return AxonOverview(
+            machines: overview.machines.filter { !isHidden($0.id) }, sessions: sessions,
+            pendingApprovals: overview.pendingApprovals.filter { !left.contains($0.sessionId) },
+            pendingQuestions: overview.pendingQuestions.filter { !left.contains($0.sessionId) }
+        )
+    }
+
+    private static func hiddenPaneKeys(in appState: AppState) -> Set<String> {
+        Set(appState.projection.allItems.filter { appState.hiddenState(of: $0).hidden }.map(\.key))
+    }
     func conversation(sessionID: String) async throws -> [AxonChatItem] { try await client().conversation(sessionID: sessionID) }
     func diff(sessionID: String) async throws -> AxonDiff { try await client().diff(sessionID: sessionID) }
     func history(_ query: AxonHistorySessionsQuery) async throws -> [AxonHistorySession] {
-        try await client().historySessions(query).sessions
+        let hidden = Self.hiddenPaneKeys(in: appState)
+        return try await client().historySessions(query).sessions.filter { session in
+            !(session.activePaneKey.map(hidden.contains) ?? false)
+                && !appState.hiddenStore.isHostHidden(appState.canonicalHostID(for: session.hostId))
+        }
     }
 
     func focus(paneKey: String) -> Bool {
