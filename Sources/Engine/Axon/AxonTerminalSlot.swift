@@ -320,9 +320,25 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Grid Ghostty's parser really uses. It follows `reportedGrid` a few dozen milliseconds later.
     private var appliedGrid: (columns: Int, rows: Int)?
     /// Output held back until the parser has the grid it was made for. Nil when nothing is held.
-    private var heldOutput: [Data]?
+    private var heldOutput: HeldOutput?
+    /// More than this is not kept for a selection. Showing it all at once would take too long.
+    static let heldOutputSizeLimit = 1 << 20
     private var heldOutputTimeout: Task<Void, Never>?
     private static let heldOutputLimit: Duration = .milliseconds(400)
+
+    private struct HeldOutput {
+        private(set) var parts: [Data]
+        /// Of what came after the snapshot.
+        private(set) var size = 0
+
+        init(snapshot: Data) { parts = [snapshot] }
+
+        mutating func append(_ bytes: Data) {
+            parts.append(bytes)
+            size += bytes.count
+        }
+    }
+
     private var outputSequence: UInt64 = 0
     private var lastOutputAt: ContinuousClock.Instant?
     private var isSyncingSplitViewport = false
@@ -398,9 +414,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
         interactiveTerminalView.onMouseUp = { [weak self] in
             guard let self else { return }
-            // What came during the selection.
-            self.applyTerminalViewportLayout()
-            if self.heldOutput != nil { self.flushHeldOutputSoon() }
+            self.showWhatCameDuringTheSelection()
             self.reclaimViewportSizeIfNeeded()
         }
         interactiveTerminalView.onPasteboard = { [weak self] pasteboard, isDrop in
@@ -1157,18 +1171,36 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         heldOutputTimeout = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.heldOutputLimit)
             guard !Task.isCancelled else { return }
-            self?.flushHeldOutput()
+            guard self?.waitsForSelection == true else {
+                self?.flushHeldOutput()
+                return
+            }
+            // The button can also go up without anybody telling.
+            while self?.waitsForSelection == true {
+                try? await Task.sleep(for: Self.heldOutputLimit)
+                guard !Task.isCancelled else { return }
+            }
+            self?.showWhatCameDuringTheSelection()
         }
     }
 
+    /// A snapshot replaces the text under the selection, and a new size moves it.
+    private var waitsForSelection: Bool {
+        interactiveTerminalView.isSelecting && (heldOutput?.size ?? 0) <= Self.heldOutputSizeLimit
+    }
+
+    private func showWhatCameDuringTheSelection() {
+        applyTerminalViewportLayout()
+        if heldOutput != nil { flushHeldOutputSoon() }
+    }
+
     private func flushHeldOutput() {
-        // A snapshot replaces the text under the selection. It comes when the mouse is up.
-        guard heldOutput == nil || !interactiveTerminalView.isSelecting else { return }
+        guard heldOutput == nil || !waitsForSelection else { return }
         heldOutputTimeout?.cancel()
         heldOutputTimeout = nil
         guard let held = heldOutput else { return }
         heldOutput = nil
-        for bytes in held {
+        for bytes in held.parts {
             memorySession?.receive(bytes)
         }
         setLoading(false)
@@ -1176,11 +1208,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     /// Writes to the terminal, after anything that is still held.
     private func receiveInOrder(_ bytes: Data) {
-        if heldOutput != nil {
-            heldOutput?.append(bytes)
-        } else {
+        guard heldOutput != nil else {
             memorySession?.receive(bytes)
+            return
         }
+        let waited = waitsForSelection
+        heldOutput?.append(bytes)
+        // It is too much now.
+        if waited, !waitsForSelection { showWhatCameDuringTheSelection() }
     }
 
     /// For output of a stream that has ended. The next stream starts with its own snapshot.
@@ -1213,7 +1248,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     private func applyTerminalViewportLayout() {
-        guard terminalView.superview === viewportContainerView, !interactiveTerminalView.isSelecting else { return }
+        guard terminalView.superview === viewportContainerView, !waitsForSelection else { return }
         let bounds = viewportContainerView.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
         if let server = serverViewportSize,
@@ -1382,7 +1417,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 reclaimViewportSizeIfNeeded()
             }
             // A snapshot repaints everything, so it replaces whatever is still held.
-            heldOutput = [rawBytes]
+            heldOutput = HeldOutput(snapshot: rawBytes)
             flushHeldOutputSoon()
             // While output is held, `flushHeldOutput` ends the loading state.
             if heldOutput == nil { setLoading(false) }

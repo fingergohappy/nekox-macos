@@ -81,6 +81,39 @@ final class TerminalCopyTests: TerminalMouseTestCase {
         }
     }
 
+    /// The button went up elsewhere, and neither the mouse nor the window says so.
+    func testOutputGoesOnAfterAReleaseThatNobodySaw() async throws {
+        let pane = try await makePane("hello\r\n")
+        try send(.leftMouseDown, 17, row: 0, in: pane.slot.terminalView)
+        try send(.leftMouseDragged, 60, row: 0, in: pane.slot.terminalView)
+        pane.snapshot("something new\r\n", columns: 50)
+        pane.output("one ")
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(pane.slot.visibleTextForTesting?.contains("something new"), false)
+        buttons = 0
+        pane.output("two")
+        try await wait("output") { pane.slot.visibleTextForTesting?.contains("one two") == true }
+        XCTAssertEqual(pane.slot.visibleTextForTesting?.contains("something new"), true)
+        XCTAssertLessThan(pane.slot.terminalView.frame.width, 500, "the size that came with it")
+    }
+
+    func testALongSelectionDoesNotHoldEverything() async throws {
+        let pane = try await makePane("hello\r\n")
+        try send(.leftMouseDown, 17, row: 0, in: pane.slot.terminalView)
+        try send(.leftMouseDragged, 60, row: 0, in: pane.slot.terminalView)
+        pane.snapshot("something new\r\n")
+        let line = String(repeating: "x", count: 1022) + "\r\n"
+        for _ in 0 ..< 8 { pane.output(String(repeating: line, count: AxonTerminalSlot.heldOutputSizeLimit / 8 / 1024)) }
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertTrue(pane.slot.isHoldingOutputForTesting)
+        pane.output("first ")
+        pane.output("last")
+        // The button is still down.
+        try await wait("output") { pane.slot.visibleTextForTesting?.contains("first last") == true }
+        XCTAssertFalse(pane.slot.isHoldingOutputForTesting)
+        try send(.leftMouseUp, 60, row: 0, in: pane.slot.terminalView)
+    }
+
     func testWhatComesFromTheMouseAlone() {
         for text in ["[<35;4;1M", "[<35;4;1M\u{1B}[<47;200;55M", "[67;4;1M", "[MC$!", "[O"] {
             XCTAssertTrue(AxonTerminalSlot.isFromNobody(Data("\u{1B}\(text)".utf8)), text)
