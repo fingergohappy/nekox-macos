@@ -71,6 +71,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.nekox.app
         PRODUCT_NAME: Nekox
         ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_ENTITLEMENTS: Resources/Nekox.entitlements
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/../Frameworks"
