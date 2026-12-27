@@ -27,7 +27,7 @@ NekoX（Go + Bubble Tea + Kitty）验证了“多主机树状盯盘 + 全键盘�
 | :--- | :--- | :--- |
 | 主界面 · 浅色 · **侧栏聚焦 + 混合 Tab 栏** | ![主界面浅色侧栏聚焦](./mockups/01-main-light-sidebar-focus.png) | **Crisp Light 纯白零发黄**、Agent 彩色 + 普通终端素雅、右侧混合顶 Tab |
 | 主界面 · 深色 · **`⌘T` 原生本地终端聚焦** | ![主界面深色原生终端聚焦](./mockups/02-main-dark-terminal-focus.png) | **Crisp Dark 冷感碳黑**、右侧激活原生 `local · zsh`（含 `⌘D` 分屏） |
-| **搜索跳转 (`/`) & 偷看隐藏 (`H`)** | ![搜索跳转与偷看隐藏](./mockups/03-search-and-peek-hidden.png) | 侧栏虚线 `[hidden]` 清晰可读，右侧悬浮毛玻璃搜索面板同时匹配 Agent 与普通终端 |
+| **搜索跳转 (`/`) & 偷看隐藏 (`H`)** | ![搜索跳转与偷看隐藏](./mockups/03-search-and-peek-hidden.png) | 侧栏虚线「隐藏」标记清晰可读，右侧悬浮毛玻璃搜索面板同时匹配 Agent 与普通终端 |
 | **Zen 收起模式 & `K` 杀进程树确认** | ![Zen模式与杀进程树确认](./mockups/04-zen-mode-and-kill-confirm.png) | `⌘B` 隐藏侧栏后变身极简多 Tab 原生 Ghostty 终端 + `K` 进程树清理确认 + macOS 通知 |
 | **主题预设选择器 (`T` · Tokyo Night 预览)** | ![主题预设选择器](./mockups/05-theme-presets-picker.png) | 12 套热门精选预设（带 5 色色卡）+ 485 套 `GhosttyTheme` 扩展，UI 与终端实时同步预览 |
 
@@ -171,7 +171,7 @@ enum FocusZone: Equatable {
 | `o` | 切换视图模式：折叠树（`Host → Session → Item`）↔ 状态平铺 |
 | `h` | 按当前节点隐藏 Pane / Session / Host（`H` 偷看模式时用于**取消隐藏**） |
 | `u` | 撤销上一条隐藏规则 |
-| `H` | 开启 / 关闭行内偷看已隐藏项（自动展开含隐藏项的分组并标 `[hidden]`） |
+| `H` | 开启 / 关闭行内偷看已隐藏项（自动展开含隐藏项的分组并标「隐藏」） |
 | `v` | 打开隐藏规则管理器（`1–4` 新增、`Enter`/`d` 删除、`C` 清空） |
 | `x` | 向选中 pane 发送 `Esc` |
 | `K` | 弹出进程树清理确认框（`y`/`Enter` 执行，`Esc`/`n` 取消，空格展开进程列表） |
@@ -180,7 +180,7 @@ enum FocusZone: Equatable {
 | `[` / `]` / `=` | 缩小 / 加宽 / 重置侧栏宽度 |
 | `\` | 收起侧栏（Zen 模式） |
 | `T` | 打开**主题选择器**（`h/j/k/l` 实时热预览 UI + 终端，`Enter` 写入 `config.toml`，`Esc` 还原） |
-| `?` | 打开 / 关闭快捷键速查浮层 |
+| `?` | 打开 / 关闭快捷键帮助。全局快捷键取自当前设置，侧栏部分有测试与 `FocusRouter` 对照 |
 | `q` | 干净退出 |
 
 ---
@@ -191,8 +191,8 @@ enum FocusZone: Equatable {
 
 - **窗口形态**：圆角 `14pt`，融合透明标题栏（高 `44pt`），交通灯垂直居中嵌入左上角（侧栏收起进入 Zen 模式时自动移至顶栏最左侧）。
 - **左侧边栏**：默认宽 `318pt`（可调 `220–480pt`，可收起至 `0pt`），包含：
-  1. **顶栏 (`44pt`)**：红黄绿交通灯 + `Nekox` + 当前焦点/模式徽标（`SIDEBAR` / `PEEK` / `⌥H 聚焦`）+ 待办计数胶囊；
-  2. **标签页**：`全部 a` · `待办 b` · `工作中 w`；Agent/Shell 与来源的筛选在搜索框右侧的菜单里；
+  1. **顶栏 (`44pt`)**：红黄绿交通灯 + `Nekox` + 静音图标（静音时）；
+  2. **标签页**：`全部 a` · `待办 b` · `工作中 w`，下面一行列出生效中的条件（显示隐藏项、显示子 Agent、主机），点一下取消；Agent/Shell 与来源的筛选在搜索框右侧的菜单里；
   3. **主体滚动区**：滚动时只有会话行吸附在顶部，并带上主机名；
      - `全部`：`★ PINNED` → `HOSTS` 折叠树，两段一起滚动；
      - `待办`：待处理一组、未读一组，只列顶层 Agent；派它的 Agent 还在的（含无头 worker）一律不列，等确认的也不列。标为已读后该行离开，光标移到相邻一行；
@@ -200,7 +200,7 @@ enum FocusZone: Equatable {
      - 后两页互不排斥：未读又接着运行的两页都有；`z` / `c` 在这两页不起作用。状态是单值，所以运行中与待处理不会同时成立，只在停下后的 15 秒里两页都有；
      - **选中块换行**：像水滴一样移动，头部先走、尾部跟上，中间拉出细颈，隔得太远就断开；只由盖在列表上的一个形状图层画，行不逐帧重绘；到达后换回行自己的选中样式。列表内容变化、目标不在视野内、焦点不在侧栏或系统开了“减弱动态效果”时直接到位；
      - **视觉层级**：Coding Agent 保留彩色品牌徽标 + 动态状态点/转圈；普通 tmux 终端（`zsh` / `nvim` / `htop` / `docker`）采用**低饱和单色小图标 + 极简标题**，信息齐全但不抢 Agent 注意力。
-  4. **底部键帽栏 (`36pt`)**：随焦点与模式动态切换的简洁键帽提示。
+  4. **底栏 (`28pt`)**：在线主机数和工作中的 Agent 数，右侧是快捷键帮助。
 - **右侧混合 Tab 栏 (`44pt`)**：
   - 固化 tmux Tab：正体标题 + 轻量主机小标（如 `linux` / `mini`）+ 状态点；
   - 本机原生终端 Tab：单色 `>_` 终端图标 + `local · zsh`（支持 `⌘D` 分屏角标）；
@@ -222,11 +222,11 @@ enum FocusZone: Equatable {
 | `border.focus.terminal` | `#0891B2` (Cyan) | `#22D3EE` | 终端聚焦顶条 / 激活 Tab 底线 |
 | `text.primary` | `#111827` | `#E6EAF0` | 主标题、终端前景 |
 | `text.secondary` | `#64748B` | `#8B93A3` | 副标题、session 名、普通终端图标 |
-| `text.muted` | `#94A3B8` | `#5C6474` | `%paneID`、快捷键说明 |
-| `state.waiting` | `#EA580C` | `#FB923C` | 等待人工确认 / 阻塞（Orange） |
+| `text.muted` | `#94A3B8` | `#5C6474` | 输入框占位文字、装饰图标。对比度不足 4.5，要读的字用 `text.secondary` |
+| `state.waiting` | `#EA580C` | `#FB923C` | 提醒：重连中、隐藏项、配置出错（Orange） |
 | `state.running` | `#0891B2` | `#22D3EE` | 运行中转圈（Cyan） |
 | `state.done` | `#16A34A` | `#34D399` | 完成未读 / 就绪（Emerald） |
-| `state.danger` | `#DC2626` | `#F87171` | 错误 / `K` 杀进程树确认（Red） |
+| `state.danger` | `#DC2626` | `#F87171` | 待处理的 Agent、错误、`K` 关闭 Pane（Red） |
 | `brand.shell` | `#64748B` | `#8B93A3` | 普通终端 / 编辑器（克制中性灰） |
 
 ### 5.3 内置 12 套热门精选主题预设（`T` 实时切换 + 自定义）
@@ -254,6 +254,16 @@ enum FocusZone: Equatable {
 
 - 右侧 `%paneID` 标签设为 `layoutPriority(1)` + `fixedSize()`，左侧名称 `.truncationMode(.tail)`，确保中文标题绝不挤掉右侧标签。
 - **三档自适应右标签**：`< 260pt` → `host·%pane` / `%pane`；`260–319pt` → `host·win.pane %pane` / `win.pane %pane`；`>= 320pt` → `host·sess:win.pane %pane` / `win.pane %pane`。
+
+### 5.5 浮层
+
+共用控件都在 `OverlayChrome.swift`，新浮层从里面取，不另画：
+
+- 卡片 `OverlayGlassCard`（圆角 `16pt`，贴顶的离顶 `52pt`），标题前 `OverlayIconTile`，列表行 `.overlayRow`（圆角 `8pt`，选中为 `bg.selected` 加强调色描边），输入框 `.overlayField`，按钮 `OverlayButton`（高 `32pt`，键写在按钮里）。
+- 底部 `OverlayFooter`：键帽加两三个字，最右是 `Esc`；放不下时从后面的开始省去。空列表用 `OverlayEmptyText`，一句话。
+- 颜色只取自主题，遮罩和阴影除外。实心强调色上的字用 `textOnAccent`，薄底色用 `veil`。
+- 状态的名称和颜色只有一处：`AgentState.title` 和 `palette.color(of:)`。待处理红、工作中青、未读绿、空闲灰。
+- 界面上不写解释性文字，中英文都走 `L10n.s`。
 
 ---
 
