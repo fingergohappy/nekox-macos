@@ -1,8 +1,8 @@
 "use strict";
 /* The keyboard: a recording of the app, and the key caps that go down with its keys. */
 const KEYS = {
-  zh: [[1.72, "Tab"], [4.74, "enter"], [11.27, "alt h"]],
-  en: [[1.77, "Tab"], [4.84, "enter"], [11.64, "alt h"]],
+  zh: [[1.38, "j"], [3.24, "Tab"], [6.11, "enter"], [12.96, "alt h"], [14.41, "Tab"]],
+  en: [[1.36, "j"], [3.2, "Tab"], [6.07, "enter"], [13.14, "alt h"], [14.54, "Tab"]],
 }; // [second, keys] of the recordings
 {
   const reel = $("reel"), keys = KEYS[t("zh", "en")], cap = k => document.querySelector(`.caps [data-cap="${k}"]`);
@@ -15,5 +15,8 @@ const KEYS = {
     if (!reel.paused) requestAnimationFrame(watch);
   };
   reel.addEventListener("play", watch); if (!reel.paused) watch();
-  if (calm) reel.addEventListener("loadedmetadata", () => { reel.currentTime = keys.find(k => k[1] === "Tab")[0] + 1.6; });
+  if (calm) {
+    const still = () => { reel.currentTime = keys.find(k => k[1] === "Tab")[0] + 1.6; };
+    if (reel.readyState) still(); else reel.addEventListener("loadedmetadata", still, { once: true });
+  }
 }
