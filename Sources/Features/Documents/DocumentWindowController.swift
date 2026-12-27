@@ -111,6 +111,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     private var lastCrash: (tab: String?, time: Date)?
     var takesKeyboard = true
     var openWebAddress: (String) -> Void = { NekoxURLOpener.openIfSupported($0) }
+    /// What the window must not cover.
+    var mainFrame: () -> NSRect? = { nil }
     /// Opens a window with Neovim for the document.
     var openInNvim: ((DocumentLocation) async throws -> Void)?
     /// Asks the user, with a sheet on the window.
@@ -273,7 +275,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.minSize = NSSize(width: 420, height: 300)
+        window.minSize = DocumentPlacement.minSize
         window.tabbingMode = .disallowed
         window.takesKeyboard = takesKeyboard
         window.delegate = self
@@ -281,6 +283,10 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         if let screen = NSScreen.main?.visibleFrame { window.setContentSize(NSSize(width: 900, height: min(1000, screen.height - 60))) }
         window.center()
         if let autosaveName { window.setFrameAutosaveName(autosaveName) }
+        if let main = mainFrame() {
+            let frame = DocumentPlacement.frame(wanted: window.frame, main: main, screens: NSScreen.screens.map(\.visibleFrame))
+            if frame != window.frame { window.setFrame(frame, display: false) }
+        }
 
         let content = NSView()
         let header = NSHostingView(rootView: DocumentHeader(model: model, actions: self))

@@ -143,6 +143,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let loadedDocuments { return loadedDocuments }
         let controller = DocumentWindowController(theme: themeRegistry) { [appState] in appState.documentSource }
         controller.openInNvim = { [weak self] in try await self?.openInNvim($0) }
+        controller.mainFrame = { [weak self] in self?.window.flatMap { $0.isVisible && !$0.isMiniaturized ? $0.frame : nil } }
         loadedDocuments = controller
         return controller
     }
