@@ -512,6 +512,7 @@ public struct KeyShortcut: Hashable, Sendable, Codable, CustomStringConvertible 
         KeyInfo(code: UInt16(kVK_Return), display: "↩", config: "return", aliases: ["enter"], menuKey: "\r"),
         KeyInfo(code: UInt16(kVK_Tab), display: "⇥", config: "tab", aliases: [], menuKey: "\t"),
         KeyInfo(code: UInt16(kVK_Delete), display: "⌫", config: "backspace", aliases: ["delete"], menuKey: String(UnicodeScalar(NSBackspaceCharacter)!)),
+        KeyInfo(code: UInt16(kVK_Escape), display: "Esc", config: "escape", aliases: ["esc"], menuKey: nil),
         // Function keys
         KeyInfo(code: UInt16(kVK_F1), display: "F1", config: "f1", aliases: [], menuKey: fnMenuKey(1)),
         KeyInfo(code: UInt16(kVK_F2), display: "F2", config: "f2", aliases: [], menuKey: fnMenuKey(2)),
@@ -546,7 +547,7 @@ public struct KeyShortcut: Hashable, Sendable, Codable, CustomStringConvertible 
         keyInfoByCode[code]
     }
 
-    private static func keyCode(forConfigToken token: String) -> UInt16? {
+    static func keyCode(forConfigToken token: String) -> UInt16? {
         keyCodeByToken[token]
     }
 

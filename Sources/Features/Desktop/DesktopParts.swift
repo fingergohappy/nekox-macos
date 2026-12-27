@@ -1,0 +1,83 @@
+import CoreGraphics
+import Foundation
+
+// What `DesktopControl` works with. The tests put others in their place, so that nothing on the screen is touched.
+
+@MainActor
+protocol DesktopSystem {
+    /// Also true while another user has the screen.
+    var isLocked: Bool { get }
+    /// Asks nobody: a query must not open a dialog of the system.
+    var permissions: DesktopPermissions { get }
+    /// Opens the dialog of the system. Only for a button in the settings.
+    func request(_ permission: DesktopPermission)
+    var frontApp: DesktopApp? { get }
+    func app(of pid: pid_t) -> DesktopApp?
+    /// The window that a click there would reach.
+    func window(at point: CGPoint) -> (id: CGWindowID, pid: pid_t)?
+    func owner(of window: CGWindowID) -> pid_t?
+    /// The one of the app that is in front of its others.
+    func frontWindow(of pid: pid_t) -> CGWindowID?
+    func isOnDisplay(_ point: CGPoint) -> Bool
+    var isSecureInputOn: Bool { get }
+}
+
+/// The windows of Nekox.
+@MainActor
+protocol DesktopOwnWindows {
+    var pid: pid_t { get }
+    /// Those that no agent may operate.
+    var protected: Set<CGWindowID> { get }
+    /// One of these has the keyboard.
+    var isProtectedKey: Bool { get }
+    /// A window of Nekox has the keyboard. A panel can, while another app is in front.
+    var hasKeyboard: Bool { get }
+    var isTerminalFocused: Bool { get }
+    func isTerminal(at point: CGPoint) -> Bool
+    /// Not for the eyes of an agent.
+    var leftOutOfScreenshots: [CGWindowID] { get }
+}
+
+struct DesktopFocus: Equatable, Sendable {
+    var element: DesktopElementFacts?
+    var defaultLabels: [String] = []
+}
+
+/// The controls on the screen.
+protocol DesktopElements: Sendable {
+    func tree(of pid: pid_t, window: CGWindowID?, depth: Int?) async throws -> DesktopTree
+    /// Throws `stale` when the element is gone or is not the same any more.
+    func facts(of element: DesktopElementID) async throws -> DesktopElementFacts
+    func press(_ element: DesktopElementID, action: String?) async throws
+    func set(_ element: DesktopElementID, text: String) async throws
+    func element(at point: CGPoint, in pid: pid_t) async -> DesktopElementFacts?
+    func focus(in pid: pid_t) async -> DesktopFocus
+    func forget() async
+}
+
+protocol DesktopScreen: Sendable {
+    func windows(front: pid_t?) async throws -> [DesktopWindow]
+    func capture(_ shot: DesktopShot, front: pid_t?, without hidden: [CGWindowID]) async throws -> DesktopImage
+}
+
+/// Mouse and keyboard.
+protocol DesktopInput: Sendable {
+    func click(_ point: CGPoint, button: DesktopMouseButton, count: Int) async throws
+    func scroll(_ point: CGPoint, dx: Double, dy: Double) async throws
+    func type(_ text: String) async throws
+    func press(_ key: DesktopKey) async throws
+}
+
+struct DesktopLocated: Equatable, Sendable {
+    /// Its process may not exist yet.
+    var app: DesktopApp
+    var application: URL
+    var link: URL?
+}
+
+protocol DesktopLauncher: Sendable {
+    @MainActor func locate(_ opening: DesktopOpening) throws -> DesktopLocated
+    func open(_ located: DesktopLocated) async throws
+    func runShortcut(_ name: String, input: String?) async throws -> String
+    func runScript(_ source: String) async throws -> String
+}
