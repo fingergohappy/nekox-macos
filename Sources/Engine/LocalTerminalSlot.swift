@@ -62,7 +62,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         self.launchConfig = launchConfig
         self.title = initialTitle
         self.workingDirectory = launchConfig.workingDirectory
-        self.terminalView = TerminalView(frame: .zero)
+        self.terminalView = LinkTerminalView(frame: .zero)
         super.init()
 
         terminalView.delegate = self
@@ -113,11 +113,14 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
             }
         )
 
+        let output = TerminalOutput(memorySession)
+        (terminalView as? LinkTerminalView)?.output = output
+
         let process = PTYProcess(
             config: launchConfig,
             onOutput: { [outputTracker] data in
                 outputTracker.recordOutput()
-                memorySession.receive(data)
+                output.receive(data)
             },
             onExit: { [weak self] exitCode, runtimeMs in
                 let safeExit = exitCode >= 0 ? UInt32(exitCode) : 1
@@ -226,8 +229,7 @@ extension LocalTerminalSlot:
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
-    TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate,
+    TerminalLinkDelegate,
     TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate
 {
@@ -253,20 +255,16 @@ extension LocalTerminalSlot:
         onExit?(0)
     }
 
-    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: true)
+    public func linkAction(for link: String) -> (() -> Void)? {
+        NekoxURLOpener.action(for: link, allowLocalFileReveal: true)
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         self.scrollbar = scrollbar
     }
 
-    public func terminalDidUpdateHoverLink(_ url: String?) {
-        onHoverLinkChange?(url)
-    }
-
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
-        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
+        NekoxClipboardConfirmation.handle(request, for: terminalView)
     }
 }
 
@@ -306,12 +304,52 @@ public enum NekoxClipboardConfirmation {
         )
     }
 
-    public static func handle(_ request: TerminalClipboardConfirmationRequest, in window: NSWindow?) {
-        // Strictly keep OSC 52 clipboard read/write confirmation requests denied.
-        guard request.kind == .paste else {
+    /// A program may set the clipboard (OSC 52) only while the user is in its pane. Agents that take the mouse copy that way.
+    static func mayWriteClipboard(_ terminal: NSView) -> Bool {
+        if let window = terminal.window, window.isKeyWindow, let focused = window.firstResponder as? NSView, focused.isDescendant(of: terminal) {
+            return !isCovered(terminal)
+        }
+        guard let left, left.terminal === terminal else { return false }
+        return left.at.duration(to: .now) < graceAfterLeaving && left.changeCount == NSPasteboard.general.changeCount
+    }
+
+    /// A card over the terminals can leave them the keyboard focus, but the user is not in them.
+    static func isCovered(_ terminal: NSView) -> Bool {
+        (terminal.window?.windowController as? MainWindowController)?.isShowingOverlay == true
+    }
+
+    /// What the user copied just before they went on to another pane or app is still under way from the other host.
+    /// It must not replace anything that was copied since.
+    private struct Left {
+        weak var terminal: NSView?
+        let at = ContinuousClock.now
+        var changeCount = NSPasteboard.general.changeCount
+    }
+
+    private static var left: Left?
+    static let graceAfterLeaving: Duration = .milliseconds(500)
+
+    /// The terminal had the keyboard until now.
+    static func didLeave(_ terminal: NSView) {
+        left = isCovered(terminal) ? nil : Left(terminal: terminal)
+    }
+
+    static func handle(_ request: TerminalClipboardConfirmationRequest, for terminal: NSView) {
+        switch request.kind {
+        case .paste:
+            break
+        case .osc52Write:
+            let isAllowed = mayWriteClipboard(terminal)
+            request.respond(allow: isAllowed)
+            // One that came late is no reason to refuse the next one from there.
+            if isAllowed, left?.terminal === terminal { left?.changeCount = NSPasteboard.general.changeCount }
+            return
+        // No program reads the clipboard.
+        case .osc52Read:
             request.respond(allow: false)
             return
         }
+        let window = terminal.window
 
         if let presenter = pastePresenterForTesting {
             presenter(request.contents, window) { allow in
@@ -367,18 +405,21 @@ public enum NekoxURLOpener {
         return ["http", "https", "mailto"].contains(scheme)
     }
 
+    /// Tests put their own here.
+    @MainActor static var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    /// What opens the address, or nil if it is of a kind that is not opened.
+    @MainActor
+    static func action(for rawURL: String, allowLocalFileReveal: Bool = false) -> (() -> Void)? {
+        guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        if isAllowedExternalURL(rawURL) { return { open(url) } }
+        // Reveal in Finder instead of launching potentially executable files/scripts.
+        guard allowLocalFileReveal, url.scheme?.lowercased() == "file" else { return nil }
+        return { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
     @MainActor
     public static func openIfSupported(_ rawURL: String, allowLocalFileReveal: Bool = false) {
-        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased()
-        else { return }
-        if ["http", "https", "mailto"].contains(scheme) {
-            NSWorkspace.shared.open(url)
-        } else if allowLocalFileReveal && scheme == "file" {
-            // Reveal in Finder instead of launching potentially executable files/scripts.
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
+        action(for: rawURL, allowLocalFileReveal: allowLocalFileReveal)?()
     }
 }

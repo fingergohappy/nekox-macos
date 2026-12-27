@@ -1,137 +1,144 @@
 import AppKit
 import SwiftUI
 
-/// The highlight on its way to another row. The head goes ahead and the tail follows on a neck that gets thinner.
-/// Too far apart they part: the head goes on alone, and what stays behind shrinks away.
+/// The highlight on its way to another row. It is one bar all the time: the edge in front goes ahead, the edge behind follows.
+/// The longer it gets, the more its sides go in between its ends.
 struct SelectionDropMotion {
-    /// The middle of a row, its left and right edge and its height.
-    private typealias Place = SIMD4<Double>
-
     private struct Spring {
         let stiffness: Double
         let damping: Double
 
-        func move(_ place: inout Place, _ speed: inout Place, to target: Place, in time: Double) {
+        func move(_ place: inout Double, _ speed: inout Double, to target: Double, in time: Double) {
             speed += (stiffness * (target - place) - 2 * damping * stiffness.squareRoot() * speed) * time
             place += speed * time
         }
     }
 
-    private static let headSpring = Spring(stiffness: 820, damping: 0.8)
-    private static let tailSpring = Spring(stiffness: 190, damping: 0.95)
-    private static let step = 1.0 / 240
-    /// Lengths are in rows, whatever the height of the rows between.
-    static let rowHeight = 33.0
-    static let tearLength = 3.4
+    private struct Value {
+        var place: Double
+        var speed = 0.0
 
-    private var head: Place
-    private var headSpeed = Place.zero
-    private var tail: Place
-    private var tailSpeed = Place.zero
-    /// What stayed behind, and how much of it is left.
-    private var rest: (place: Place, size: Double)?
-
-    init(at rect: CGRect) {
-        head = Self.place(rect)
-        tail = head
+        mutating func move(to target: Double, with spring: Spring, in time: Double) {
+            spring.move(&place, &speed, to: target, in: time)
+        }
     }
 
-    var isTorn: Bool { rest != nil }
-    var headY: Double { head[0] }
-    var tailY: Double { tail[0] }
+    private static let frontSpring = Spring(stiffness: 1500, damping: 0.86)
+    private static let backSpring = Spring(stiffness: 420, damping: 1)
+    /// For what differs from row to row: indent, width and height.
+    private static let sizeSpring = Spring(stiffness: 700, damping: 1)
+    private static let step = 1.0 / 240
+    /// Whatever the height of the rows between.
+    static let maxLength = 3.2 * 33.0
+    /// Of the height of a row.
+    static let minLength = 0.8
+    private static let radius = 10.0
+    static let maxWaist = 10.0
 
-    private static func place(_ rect: CGRect) -> Place {
-        Place(rect.midY, rect.minX, rect.maxX, rect.height)
+    private var top: Value
+    private var bottom: Value
+    private var left: Value
+    private var right: Value
+    private var height: Value
+    private var goal: CGRect
+    private(set) var goesDown = true
+
+    init(at rect: CGRect) {
+        top = Value(place: rect.minY)
+        bottom = Value(place: rect.maxY)
+        left = Value(place: rect.minX)
+        right = Value(place: rect.maxX)
+        height = Value(place: rect.height)
+        goal = rect
+    }
+
+    var frame: CGRect {
+        CGRect(x: left.place, y: top.place, width: right.place - left.place, height: bottom.place - top.place)
+    }
+
+    /// The part in front, as high as a row.
+    var head: CGRect {
+        CGRect(x: left.place, y: goesDown ? bottom.place - height.place : top.place, width: right.place - left.place, height: height.place)
     }
 
     mutating func advance(by time: Double, to rect: CGRect) {
-        let target = Self.place(rect)
-        var left = time
-        while left > 0 {
-            let time = min(left, Self.step)
-            left -= time
-            Self.headSpring.move(&head, &headSpeed, to: target, in: time)
-            Self.tailSpring.move(&tail, &tailSpeed, to: target, in: time)
-            if abs(headY - tailY) > Self.tearLength * Self.rowHeight {
-                rest = (tail, 1)
-                (tail, tailSpeed) = (head, headSpeed)
-            }
-            if var rest {
-                rest.size -= time * 5.5
-                rest.place[0] += (headY - rest.place[0]) * time * 2
-                self.rest = rest.size > 0 ? rest : nil
+        // Seen from the bar: it can still be above a row that the cursor came back to.
+        if rect.midY != goal.midY, abs(rect.midY - frame.midY) > 1 { goesDown = rect.midY > frame.midY }
+        goal = rect
+        var rest = time
+        while rest > 0 {
+            let time = min(rest, Self.step)
+            rest -= time
+            left.move(to: rect.minX, with: Self.sizeSpring, in: time)
+            right.move(to: rect.maxX, with: Self.sizeSpring, in: time)
+            height.move(to: rect.height, with: Self.sizeSpring, in: time)
+            top.move(to: rect.minY, with: goesDown ? Self.backSpring : Self.frontSpring, in: time)
+            bottom.move(to: rect.maxY, with: goesDown ? Self.frontSpring : Self.backSpring, in: time)
+            let length = bottom.place - top.place
+            let allowed = min(max(length, Self.minLength * height.place), Self.maxLength)
+            guard allowed != length else { continue }
+            // The edge in front keeps its place.
+            let speed = length > allowed ? (goesDown ? bottom.speed : top.speed) : nil
+            if goesDown {
+                top = Value(place: bottom.place - allowed, speed: speed ?? top.speed)
+            } else {
+                bottom = Value(place: top.place + allowed, speed: speed ?? bottom.speed)
             }
         }
+    }
+
+    /// The list got wider or narrower, and the bar with it.
+    mutating func follow(from old: CGRect, to new: CGRect) {
+        left.place += new.minX - old.minX
+        right.place += new.maxX - old.maxX
+        goal = new
     }
 
     /// Whether nobody could tell it from the highlight of the row.
     func isAt(_ rect: CGRect) -> Bool {
-        let target = Self.place(rect)
-        func isNear(_ place: Place, _ limit: Double) -> Bool {
-            let gap = place - target
-            return max(gap.max(), -gap.min()) < limit
-        }
-        return rest == nil && isNear(head, 1) && isNear(tail, 2)
+        let (front, back) = goesDown ? (bottom.place - rect.maxY, top.place - rect.minY) : (top.place - rect.minY, bottom.place - rect.maxY)
+        return abs(front) < 1 && abs(back) < 2 && abs(left.place - rect.minX) < 1 && abs(right.place - rect.maxX) < 1
     }
 
-    /// One area, as it is filled only once: all parts run the same way around.
+    /// How far each side goes in at the middle. Next to nothing for a move by one row.
+    var waist: Double {
+        let part = min(1, max(0, bottom.place - top.place - height.place) / 60)
+        return Self.maxWaist * part * part * (3 - 2 * part)
+    }
+
     var path: CGPath {
+        let frame = frame, waist = waist
+        let radius = min(Self.radius, frame.width / 2, frame.height / 2)
+        guard waist > 0.05 else {
+            return CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
         let path = CGMutablePath()
-        let distance = abs(headY - tailY) / Self.rowHeight
-        let stretch = min(1, distance / 2.6)
-        let headWidth = (head[2] - head[1]) / 2, tailWidth = (tail[2] - tail[1]) / 2
-        let h = (x: (head[1] + head[2]) / 2, half: headWidth - 4 * stretch, height: head[3] - 4 * stretch)
-        let t = (x: (tail[1] + tail[2]) / 2, half: tailWidth * (1 - 0.62 * stretch), height: tail[3] * (1 - 0.42 * stretch))
-        let down: Double = headY < tailY ? -1 : 1
-        let near = headY - down * (h.height / 2 - 1)
-        // Closer than that they overlap.
-        if (near - tailY) * down > 0 {
-            let neck = max(5, (min(headWidth, tailWidth) - 10) * pow(1 - min(1, distance / Self.tearLength), 1.7))
-            let middle = (tailY + near) / 2, x = (h.x + t.x) / 2
-            let tailEnd = max(0, t.half - t.height / 2), headEnd = max(0, h.half - 12)
-            let side = down
-            path.move(to: CGPoint(x: t.x + side * tailEnd, y: tailY))
-            path.addCurve(
-                to: CGPoint(x: x + side * neck, y: middle),
-                control1: CGPoint(x: x + side * (neck + (tailEnd - neck) * 0.25), y: tailY + down * t.height * 0.45),
-                control2: CGPoint(x: x + side * neck, y: middle)
-            )
-            path.addCurve(
-                to: CGPoint(x: h.x + side * headEnd, y: near),
-                control1: CGPoint(x: x + side * neck, y: middle + (near - middle) * 0.6),
-                control2: CGPoint(x: x + side * (neck + (h.half - neck) * 0.35), y: near)
-            )
-            path.addLine(to: CGPoint(x: h.x - side * headEnd, y: near))
-            path.addCurve(
-                to: CGPoint(x: x - side * neck, y: middle),
-                control1: CGPoint(x: x - side * (neck + (h.half - neck) * 0.35), y: near),
-                control2: CGPoint(x: x - side * neck, y: middle + (near - middle) * 0.6)
-            )
-            path.addCurve(
-                to: CGPoint(x: t.x - side * tailEnd, y: tailY),
-                control1: CGPoint(x: x - side * neck, y: middle),
-                control2: CGPoint(x: x - side * (neck + (tailEnd - neck) * 0.25), y: tailY + down * t.height * 0.45)
-            )
-            path.closeSubpath()
-        }
-        Self.add(to: path, x: t.x, y: tailY, half: t.half, height: t.height, radius: 10 + 8 * stretch)
-        if let rest {
-            let place = rest.place
-            Self.add(
-                to: path, x: (place[1] + place[2]) / 2, y: place[0], half: (place[2] - place[1]) / 2 * 0.38 * rest.size,
-                height: place[3] * 0.58 * rest.size, radius: 20
-            )
-        }
-        Self.add(to: path, x: h.x, y: headY, half: h.half, height: h.height, radius: 10)
-        return path
-    }
-
-    private static func add(to path: CGMutablePath, x: Double, y: Double, half: Double, height: Double, radius: Double) {
-        guard half > 0, height > 0 else { return }
-        let radius = min(radius, half, height / 2)
-        path.addRoundedRect(
-            in: CGRect(x: x - half, y: y - height / 2, width: 2 * half, height: height), cornerWidth: radius, cornerHeight: radius
+        let (upper, lower) = (frame.minY + radius, frame.maxY - radius)
+        // Straight up and down at the corners and in the middle, so that no bend shows.
+        let bend = (lower - upper) / 4
+        path.move(to: CGPoint(x: frame.minX + radius, y: frame.minY))
+        path.addArc(tangent1End: CGPoint(x: frame.maxX, y: frame.minY), tangent2End: CGPoint(x: frame.maxX, y: upper), radius: radius)
+        path.addCurve(
+            to: CGPoint(x: frame.maxX - waist, y: frame.midY),
+            control1: CGPoint(x: frame.maxX, y: upper + bend), control2: CGPoint(x: frame.maxX - waist, y: frame.midY - bend)
         )
+        path.addCurve(
+            to: CGPoint(x: frame.maxX, y: lower),
+            control1: CGPoint(x: frame.maxX - waist, y: frame.midY + bend), control2: CGPoint(x: frame.maxX, y: lower - bend)
+        )
+        path.addArc(tangent1End: CGPoint(x: frame.maxX, y: frame.maxY), tangent2End: CGPoint(x: frame.midX, y: frame.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: frame.minX, y: frame.maxY), tangent2End: CGPoint(x: frame.minX, y: lower), radius: radius)
+        path.addCurve(
+            to: CGPoint(x: frame.minX + waist, y: frame.midY),
+            control1: CGPoint(x: frame.minX, y: lower - bend), control2: CGPoint(x: frame.minX + waist, y: frame.midY + bend)
+        )
+        path.addCurve(
+            to: CGPoint(x: frame.minX, y: upper),
+            control1: CGPoint(x: frame.minX + waist, y: frame.midY - bend), control2: CGPoint(x: frame.minX, y: upper + bend)
+        )
+        path.addArc(tangent1End: CGPoint(x: frame.minX, y: frame.minY), tangent2End: CGPoint(x: frame.midX, y: frame.minY), radius: radius)
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -146,7 +153,7 @@ final class SelectionDropView: NSView {
     private let shape = CAShapeLayer()
     private(set) var motion: SelectionDropMotion?
     private var goal = CGRect.zero
-    /// Nil from when the cursor moves until the next row has its place. Until then the drop goes on to where it went.
+    /// Nil from when the cursor moves until the next row has its place. Until then the bar goes on to where it went.
     private weak var row: NSView?
     private var framesWithoutRow = 0
     private var link: CADisplayLink?
@@ -211,7 +218,7 @@ final class SelectionDropView: NSView {
         guard let motion, row === navModel?.selectedRowView, row.window === window, window != nil else { return }
         let rect = convert(row.bounds, from: row)
         // A header that stays at the top is not where it belongs, and what the list scrolled past is too far away.
-        guard isInSight(rect), isInSight(CGRect(x: rect.minX, y: motion.headY - rect.height / 2, width: rect.width, height: rect.height)) else {
+        guard isInSight(rect), isInSight(motion.head) else {
             land()
             return
         }
@@ -219,8 +226,8 @@ final class SelectionDropView: NSView {
         goal = rect
     }
 
-    private func land() {
-        navModel?.landSelection()
+    private func land(arrived: Bool = false) {
+        navModel?.landSelection(arrived: arrived)
         // Nobody waits for it any more.
         if motion != nil { finish(fades: false) }
     }
@@ -234,9 +241,15 @@ final class SelectionDropView: NSView {
 
     func advance(by time: Double) {
         guard motion != nil else { return }
+        guard isEnabled() else { return land() }
         if let row {
             // The list changed below it.
-            guard row.window != nil, abs(convert(row.bounds, from: row).midY - goal.midY) < 1 else { return land() }
+            let rect = convert(row.bounds, from: row)
+            guard row.window != nil, abs(rect.midY - goal.midY) < 1 else { return land() }
+            if abs(rect.minX - goal.minX) >= 1 || abs(rect.maxX - goal.maxX) >= 1 {
+                motion?.follow(from: goal, to: rect)
+                goal = rect
+            }
         } else {
             framesWithoutRow += 1
             // The cursor came back before the next row was drawn, so none reports.
@@ -246,18 +259,24 @@ final class SelectionDropView: NSView {
         motion.advance(by: time, to: goal)
         self.motion = motion
         draw()
-        if row != nil, motion.isAt(goal) { land() }
+        if row != nil, motion.isAt(goal) { land(arrived: true) }
     }
 
-    /// `fades` while the row gets its raised look.
+    /// Whether anything of the highlight can be seen, also while it fades.
+    var isDrawn: Bool { shape.opacity > 0 || shape.animation(forKey: "fade") != nil }
+
+    /// `fades` while the row gets its raised look. Otherwise nothing stays, also not of the one before.
     func finish(fades: Bool) {
         link?.invalidate()
         link = nil
         row = nil
-        guard motion != nil else { return }
+        let wasMoving = motion != nil
         motion = nil
-        withoutAnimation { shape.opacity = 0 }
-        guard fades, isEnabled() else { return }
+        if wasMoving || !fades {
+            shape.removeAllAnimations()
+            withoutAnimation { shape.opacity = 0 }
+        }
+        guard wasMoving, fades, isEnabled() else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0

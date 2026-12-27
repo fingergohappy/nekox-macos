@@ -201,8 +201,7 @@ private final class AxonOutboundSender: @unchecked Sendable {
 }
 
 @MainActor
-private final class AxonInteractiveTerminalView: TerminalView {
-    var onMouseDown: (() -> Void)?
+private final class AxonInteractiveTerminalView: LinkTerminalView {
     /// Returns true when it took files or an image from the pasteboard.
     var onPasteboard: ((NSPasteboard, _ isDrop: Bool) -> Bool)?
     /// Agents bind Ctrl+V to "paste image", which reads the clipboard of the remote host.
@@ -230,18 +229,6 @@ private final class AxonInteractiveTerminalView: TerminalView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         if onPasteboard?(sender.draggingPasteboard, true) == true { return true }
         return super.performDragOperation(sender)
-    }
-
-    /// A ⌘-click, at a point from the top left.
-    var onCommandClick: ((NSPoint) -> Void)?
-
-    override func mouseDown(with event: NSEvent) {
-        onMouseDown?()
-        super.mouseDown(with: event)
-        if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
-            let point = convert(event.locationInWindow, from: nil)
-            onCommandClick?(NSPoint(x: point.x, y: isFlipped ? point.y : bounds.height - point.y))
-        }
     }
 }
 
@@ -317,7 +304,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public var onHoverLinkChange: ((String?) -> Void)?
     /// Gets the path of a Markdown document the user ⌘-clicked, as it is on the screen.
     var onOpenDocument: ((String) -> Void)?
-    private var hoverLink: String?
     private var scrollbar: TerminalScrollbar?
     public var onConnectionStateChange: ((CCConnectionState) -> Void)?
     public var onViewportSizeChange: ((String, Int, Int) -> Void)?
@@ -334,9 +320,25 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Grid Ghostty's parser really uses. It follows `reportedGrid` a few dozen milliseconds later.
     private var appliedGrid: (columns: Int, rows: Int)?
     /// Output held back until the parser has the grid it was made for. Nil when nothing is held.
-    private var heldOutput: [Data]?
+    private var heldOutput: HeldOutput?
+    /// More than this is not kept for a selection. Showing it all at once would take too long.
+    static let heldOutputSizeLimit = 1 << 20
     private var heldOutputTimeout: Task<Void, Never>?
     private static let heldOutputLimit: Duration = .milliseconds(400)
+
+    private struct HeldOutput {
+        private(set) var parts: [Data]
+        /// Of what came after the snapshot.
+        private(set) var size = 0
+
+        init(snapshot: Data) { parts = [snapshot] }
+
+        mutating func append(_ bytes: Data) {
+            parts.append(bytes)
+            size += bytes.count
+        }
+    }
+
     private var outputSequence: UInt64 = 0
     private var lastOutputAt: ContinuousClock.Instant?
     private var isSyncingSplitViewport = false
@@ -410,10 +412,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         viewportContainerView.setAccessibilityIdentifier("nekox.axon.container.\(id.uuidString)")
         viewportContainerView.addSubview(interactiveTerminalView)
 
-        interactiveTerminalView.onMouseDown = { [weak self] in
-            self?.reclaimViewportSizeIfNeeded()
+        interactiveTerminalView.onMouseUp = { [weak self] in
+            guard let self else { return }
+            self.showWhatCameDuringTheSelection()
+            self.reclaimViewportSizeIfNeeded()
         }
-        interactiveTerminalView.onCommandClick = { [weak self] in self?.openDocument(at: $0) }
         interactiveTerminalView.onPasteboard = { [weak self] pasteboard, isDrop in
             self?.uploadFiles(from: pasteboard, isDrop: isDrop) ?? false
         }
@@ -472,7 +475,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         if !sameKey {
             discardHeldOutput()
-            memorySession?.receive(Self.paneSwitchModeResetBytes)
+            interactiveTerminalView.output?.receive(Self.paneSwitchModeResetBytes)
         }
 
         setLoading(true)
@@ -667,7 +670,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             window.makeFirstResponder(terminalView)
         }
         reclaimOnNextSnapshot = serverViewportSize == nil
-        reclaimViewportSizeIfNeeded()
+        reclaimViewportSizeAfterClick()
         if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
                 await self?.resumeStream()
@@ -692,11 +695,20 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard !didTerminate, !data.isEmpty else { return }
         // Never queue or replay input without an active server-granted lease.
         guard leaseMachine.canSendInteractive, let sender = outboundSender else { return }
-        if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty {
+        if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty, !Self.isFromNobody(data) {
             reclaimViewportSizeIfNeeded()
         }
         let streamID = leaseMachine.activeStreamID
         sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)))
+    }
+
+    /// Whether this is only the mouse passing by with no button down, or the news that the keyboard went elsewhere.
+    /// Someone at another device can be using the pane, and it has their size.
+    static func isFromNobody(_ data: Data) -> Bool {
+        guard data.starts(with: [0x1B, 0x5B]), let text = String(data: data, encoding: .isoLatin1) else { return false }
+        // The button is 3, "none", with 32 for a move and any of 4, 8 and 16 for the keys. The older ways to write it add 32.
+        let sgr = "<(35|39|43|47|51|55|59|63);[0-9]+;[0-9]+M", urxvt = "(67|71|75|79|83|87|91|95);[0-9]+;[0-9]+M", x10 = "M[CGKOSW\\[_][^\\x1B]{2,4}"
+        return text.range(of: "^(\\x1B\\[(\(sgr)|\(urxvt)|\(x10)|O))+$", options: .regularExpression) != nil
     }
 
     /// Uploads pasted files to the pane's host and pastes the remote paths.
@@ -772,6 +784,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let streamID = leaseMachine.activeStreamID
         transport = nil
         memorySession = nil
+        interactiveTerminalView.output = nil
         serverViewportSize = nil
         lastRequestedServerSize = nil
         pendingReclaim = nil
@@ -839,6 +852,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             }
         )
         self.memorySession = session
+        interactiveTerminalView.output = TerminalOutput(session)
         terminalView.configuration = TerminalSurfaceOptions(
             backend: .inMemory(session),
             workingDirectory: nil,
@@ -1151,24 +1165,59 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         flushHeldOutput()
     }
 
+    /// Waits for the grid, but not for long.
+    private func flushHeldOutputSoon() {
+        flushHeldOutputIfReady()
+        guard heldOutput != nil else { return }
+        heldOutputTimeout?.cancel()
+        heldOutputTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.heldOutputLimit)
+            guard !Task.isCancelled else { return }
+            guard self?.waitsForSelection == true else {
+                self?.flushHeldOutput()
+                return
+            }
+            // The button can also go up without anybody telling.
+            while self?.waitsForSelection == true {
+                try? await Task.sleep(for: Self.heldOutputLimit)
+                guard !Task.isCancelled else { return }
+            }
+            self?.showWhatCameDuringTheSelection()
+        }
+    }
+
+    /// A snapshot replaces the text under the selection, and a new size moves it.
+    private var waitsForSelection: Bool {
+        interactiveTerminalView.isSelecting && (heldOutput?.size ?? 0) <= Self.heldOutputSizeLimit
+    }
+
+    private func showWhatCameDuringTheSelection() {
+        applyTerminalViewportLayout()
+        if heldOutput != nil { flushHeldOutputSoon() }
+    }
+
     private func flushHeldOutput() {
+        guard heldOutput == nil || !waitsForSelection else { return }
         heldOutputTimeout?.cancel()
         heldOutputTimeout = nil
         guard let held = heldOutput else { return }
         heldOutput = nil
-        for bytes in held {
-            memorySession?.receive(bytes)
+        for bytes in held.parts {
+            interactiveTerminalView.output?.receive(bytes)
         }
         setLoading(false)
     }
 
     /// Writes to the terminal, after anything that is still held.
     private func receiveInOrder(_ bytes: Data) {
-        if heldOutput != nil {
-            heldOutput?.append(bytes)
-        } else {
-            memorySession?.receive(bytes)
+        guard heldOutput != nil else {
+            interactiveTerminalView.output?.receive(bytes)
+            return
         }
+        let waited = waitsForSelection
+        heldOutput?.append(bytes)
+        // It is too much now.
+        if waited, !waitsForSelection { showWhatCameDuringTheSelection() }
     }
 
     /// For output of a stream that has ended. The next stream starts with its own snapshot.
@@ -1201,7 +1250,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     private func applyTerminalViewportLayout() {
-        guard terminalView.superview === viewportContainerView else { return }
+        guard terminalView.superview === viewportContainerView, !waitsForSelection else { return }
         let bounds = viewportContainerView.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
         if let server = serverViewportSize,
@@ -1231,8 +1280,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Reclaims the canvas viewport size from another active client (e.g. tmux) on user interaction.
     /// If `axon` would ignore the unchanged canvas size per `should_apply_resize`, primes `last_size`
     /// with the current server size first (no PTY resize / SIGWINCH), then requests the canvas size once.
+    ///
+    /// Not while the mouse is down: the snapshot that follows would replace the text the user is selecting.
     public func reclaimViewportSizeIfNeeded() {
-        guard !didTerminate,
+        guard !didTerminate, !interactiveTerminalView.isMouseDown,
               leaseMachine.canSendInteractive,
               let sender = outboundSender,
               let server = serverViewportSize,
@@ -1260,6 +1311,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             payload: .resize(cols: UInt16(lastViewportSize.columns), rows: UInt16(lastViewportSize.rows))
         ))
         lastRequestedServerSize = lastViewportSize
+    }
+
+    /// A click brings the focus before the terminal hears of the click itself, so this lets it go first.
+    private func reclaimViewportSizeAfterClick() {
+        Task { @MainActor [weak self] in self?.reclaimViewportSizeIfNeeded() }
     }
 
     func syncViewportToServerIfNeeded(immediate: Bool = true) {
@@ -1363,16 +1419,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 reclaimViewportSizeIfNeeded()
             }
             // A snapshot repaints everything, so it replaces whatever is still held.
-            heldOutput = [rawBytes]
-            flushHeldOutputIfReady()
-            if heldOutput != nil {
-                heldOutputTimeout?.cancel()
-                heldOutputTimeout = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: Self.heldOutputLimit)
-                    guard !Task.isCancelled else { return }
-                    self?.flushHeldOutput()
-                }
-            }
+            heldOutput = HeldOutput(snapshot: rawBytes)
+            flushHeldOutputSoon()
             // While output is held, `flushHeldOutput` ends the loading state.
             if heldOutput == nil { setLoading(false) }
             return (.continue, true)
@@ -1433,8 +1481,7 @@ extension AxonTerminalSlot:
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
-    TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate,
+    TerminalLinkDelegate,
     TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate,
     TerminalSurfaceGridResizeDelegate
@@ -1480,7 +1527,7 @@ extension AxonTerminalSlot:
 
     public func terminalDidChangeFocus(_ focused: Bool) {
         if focused {
-            reclaimViewportSizeIfNeeded()
+            reclaimViewportSizeAfterClick()
         }
         onFocusChange?(focused)
     }
@@ -1490,30 +1537,26 @@ extension AxonTerminalSlot:
         onExit?(0)
     }
 
-    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        if let onOpenDocument, let path = DocumentPath.markdown(inLink: url) { return onOpenDocument(path) }
-        NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: target.pane.backendKind == .local)
+    public func linkAction(for link: String) -> (() -> Void)? {
+        if let onOpenDocument, let path = DocumentPath.markdown(inLink: link) { return { onOpenDocument(path) } }
+        return NekoxURLOpener.action(for: link, allowLocalFileReveal: target.pane.backendKind == .local)
     }
 
-    /// For a plain name such as "README.md". What the terminal takes for a link comes through `terminalDidRequestOpenURL`.
-    private func openDocument(at point: NSPoint) {
-        guard hoverLink == nil, let onOpenDocument, let metrics = lastCellMetrics, let text = memorySession?.readViewportText() else { return }
+    /// For a plain name such as "README.md". What the terminal takes for a link comes through `linkAction(for:)`.
+    public func linkAction(at point: NSPoint) -> (() -> Void)? {
+        guard let onOpenDocument, let metrics = lastCellMetrics, let text = memorySession?.readViewportText() else { return nil }
         let column = Int(((point.x - CGFloat(ThemePresets.terminalPaddingX)) / metrics.cellWidthPt).rounded(.down))
         let row = Int(((point.y - CGFloat(ThemePresets.terminalPaddingY)) / metrics.cellHeightPt).rounded(.down))
         let rows = CopyScreenParser.rows(ansi: text, columns: (serverViewportSize ?? lastViewportSize).columns)
-        if let path = DocumentPath.markdown(in: rows, row: row, column: column) { onOpenDocument(path) }
+        guard let path = DocumentPath.markdown(in: rows, row: row, column: column) else { return nil }
+        return { onOpenDocument(path) }
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         self.scrollbar = scrollbar
     }
 
-    public func terminalDidUpdateHoverLink(_ url: String?) {
-        hoverLink = url
-        onHoverLinkChange?(url)
-    }
-
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
-        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
+        NekoxClipboardConfirmation.handle(request, for: terminalView)
     }
 }

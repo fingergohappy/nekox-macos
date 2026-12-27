@@ -311,6 +311,58 @@ final class SidebarClickTests: XCTestCase {
         assertGone("header at the top")
     }
 
+    func testNothingOfTheHighlightStaysWhenTheListChanges() throws {
+        let sidebar = makeSidebar(items(30, session: "a") + items(30, session: "b"))
+        let drop = try drop(in: sidebar)
+        func fold() throws {
+            _ = try sidebar.state.toggleSessionCollapsed(hostSession: "local:b", persist: false)
+            sidebar.nav.sync(with: sidebar.state.projection)
+        }
+        func start() {
+            sidebar.nav.selectRow(id: "item:local:%a1")
+            pump(sidebar.host, 60)
+            for _ in 0..<5 { sidebar.nav.moveDown() }
+            // Until the row is ready for its raised look.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        }
+        start()
+        XCTAssertNotNil(drop.motion)
+        try fold()
+        XCTAssertFalse(drop.isDrawn, "on its way")
+        start()
+        for _ in 0..<60 { drop.advance(by: 1.0 / 60) }
+        XCTAssertNil(drop.motion)
+        XCTAssertTrue(drop.isDrawn, "fades")
+        try fold()
+        XCTAssertFalse(drop.isDrawn, "there already")
+    }
+
+    func testTheHighlightFollowsTheWidthAndTheFocus() throws {
+        let sidebar = makeSidebar(items(30, session: "a"))
+        let drop = try drop(in: sidebar)
+        func start() {
+            sidebar.nav.selectRow(id: "item:local:%a1")
+            pump(sidebar.host, 60)
+            for _ in 0..<5 { sidebar.nav.moveDown() }
+            pump(sidebar.host, 2)
+        }
+        start()
+        let before = try XCTUnwrap(drop.motion).frame
+        sidebar.window.setContentSize(NSSize(width: 380, height: 480))
+        sidebar.host.layoutSubtreeIfNeeded()
+        drop.advance(by: 1.0 / 240)
+        let row = try XCTUnwrap(sidebar.nav.selectedRowView)
+        XCTAssertGreaterThan(row.bounds.width, before.width + 40)
+        XCTAssertEqual(try XCTUnwrap(drop.motion).frame.maxX, drop.convert(row.bounds, from: row).maxX, accuracy: 1)
+
+        start()
+        XCTAssertNotNil(drop.motion)
+        drop.isEnabled = { false }
+        drop.advance(by: 1.0 / 240)
+        XCTAssertNil(drop.motion)
+        XCTAssertFalse(drop.isDrawn)
+    }
+
     func testClickHoldsTheListOnlyOnce() {
         let sidebar = makeSidebar(items(3, session: "a"))
         let row = "item:local:%a1"

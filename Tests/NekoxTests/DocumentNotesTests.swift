@@ -561,8 +561,12 @@ final class DocumentNotesTests: XCTestCase {
         XCTAssertEqual(notes.done.count, 2)
 
         // Only the user can read the file.
-        let names = try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "Notes").path)
-        XCTAssertEqual(names.count, 1)
+        var names: [String] = []
+        // Another one is there while it is written.
+        try await wait {
+            names = try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "Notes").path)
+            return names.count == 1
+        }
         let mode = try FileManager.default.attributesOfItem(atPath: folder.appending(path: "Notes/\(names[0])").path)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o600)
         let text = await files.texts["/w/plan.md"]
@@ -683,7 +687,8 @@ final class DocumentNotesTests: XCTestCase {
         await controller.refresh(tab)
         try await wait { notes.problem == nil }
         XCTAssertEqual(Set(notes.all.map(\.text)), ["以前的", "新的"])
-        XCTAssertEqual(Set(try stored().notes.map(\.text)), ["以前的", "新的"])
+        // The file is written a moment later.
+        try await wait { Set(try stored().notes.map(\.text)) == ["以前的", "新的"] }
     }
 
     func testOneFileWithTwoNames() async throws {
@@ -1187,11 +1192,13 @@ final class DocumentNotesTests: XCTestCase {
         let tab = try await open(Self.before)
         try await write("一", on: "先连上的那个留下", in: tab)
         try await js("nekox.notes.withoutHighlights()")
-        let isThere = try await js("""
-        const box = document.querySelector('#nekox-marks .current')?.getBoundingClientRect(), item = document.querySelector('li').getBoundingClientRect();
-        return !!box && box.width > 50 && box.top >= item.top - 2 && box.bottom <= item.bottom + 2;
-        """) as? Bool
-        XCTAssertEqual(isThere, true)
+        // The page hears of the note a moment later.
+        try await wait {
+            try await js("""
+            const box = document.querySelector('#nekox-marks .current')?.getBoundingClientRect(), item = document.querySelector('li').getBoundingClientRect();
+            return !!box && box.width > 50 && box.top >= item.top - 2 && box.bottom <= item.bottom + 2;
+            """) as? Bool == true
+        }
     }
 
     func testHundredsOfNotes() async throws {

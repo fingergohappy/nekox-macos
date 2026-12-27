@@ -967,10 +967,7 @@ final class AxonIntegrationTests: XCTestCase {
         proc.standardError = logHandle
         try proc.run()
         defer {
-            if proc.isRunning {
-                proc.terminate()
-                proc.waitUntilExit()
-            }
+            proc.stop()
             try? logHandle.close()
         }
 
@@ -2460,8 +2457,7 @@ final class AxonIntegrationTests: XCTestCase {
         proc.arguments = ["-c", serverScript, sockPath]
         try proc.run()
         defer {
-            if proc.isRunning { proc.terminate() }
-            proc.waitUntilExit()
+            proc.stop()
         }
 
         for _ in 0 ..< 50 {

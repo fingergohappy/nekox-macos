@@ -190,7 +190,7 @@ final class DocumentPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 webView.load(URLRequest(url: ViewerFiles.index))
             }
             let names = ["markdown-it.min", "markdown-it-footnote.min", "texmath", "highlight.min", "purify.min"].map { "vendor/\($0).js" }
-            for name in names + ["viewer.js", "align.js", "notes.js"] { try await run(script: name) }
+            for name in names + ["viewer.js", "align.js", "notes.js", "caret.js"] { try await run(script: name) }
             _ = try await webView.callAsyncJavaScript("await nekox.setTheme(values)", arguments: ["values": theme], contentWorld: Self.world)
             webView.isHidden = false
         }

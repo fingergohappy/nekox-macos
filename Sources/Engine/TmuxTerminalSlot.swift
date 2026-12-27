@@ -105,7 +105,7 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
         self.controlDir = controlDir
         self.scriptRunner = scriptRunner
         self.loadingFallbackSeconds = max(0.05, loadingFallbackSeconds)
-        self.terminalView = terminalView ?? TerminalView(frame: .zero)
+        self.terminalView = terminalView ?? LinkTerminalView(frame: .zero)
         super.init()
 
         self.terminalView.delegate = self
@@ -287,11 +287,14 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
             }
         )
 
+        let output = TerminalOutput(memorySession)
+        (terminalView as? LinkTerminalView)?.output = output
+
         let process = PTYProcess(
             config: launchConfig,
             onOutput: { [weak self] data in
                 guard box.isActive else { return }
-                memorySession.receive(data)
+                output.receive(data)
                 if !data.isEmpty, box.markFirstOutput() {
                     Task { @MainActor [weak self] in
                         guard let self, !self.didTerminate, self.attachmentGeneration == gen else { return }
@@ -391,8 +394,7 @@ extension TmuxTerminalSlot:
     TerminalSurfacePwdDelegate,
     TerminalSurfaceFocusDelegate,
     TerminalSurfaceCloseDelegate,
-    TerminalSurfaceOpenURLDelegate,
-    TerminalSurfaceHoverLinkDelegate,
+    TerminalLinkDelegate,
     TerminalSurfaceScrollbarDelegate,
     TerminalSurfaceClipboardConfirmationDelegate
 {
@@ -420,19 +422,15 @@ extension TmuxTerminalSlot:
         onExit?(0)
     }
 
-    public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
-        NekoxURLOpener.openIfSupported(url)
+    public func linkAction(for link: String) -> (() -> Void)? {
+        NekoxURLOpener.action(for: link)
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
         self.scrollbar = scrollbar
     }
 
-    public func terminalDidUpdateHoverLink(_ url: String?) {
-        onHoverLinkChange?(url)
-    }
-
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
-        NekoxClipboardConfirmation.handle(request, in: terminalView.window)
+        NekoxClipboardConfirmation.handle(request, for: terminalView)
     }
 }

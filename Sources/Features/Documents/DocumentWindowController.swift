@@ -540,7 +540,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         }
         switch command {
         case let .move(name):
-            page?.send("nekox.move(name, isRepeat)", ["name": name, "isRepeat": isRepeat])
+            page?.send("nekox.caret.move(name, isRepeat)", ["name": name, "isRepeat": isRepeat])
         case .find where model.selected?.isEditing == true:
             page?.send("nekox.editor.find()")
         case let .findStep(offset) where model.selected?.isEditing == true:

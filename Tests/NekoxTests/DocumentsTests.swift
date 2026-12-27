@@ -183,6 +183,8 @@ final class DocumentsTests: XCTestCase {
         var keys = DocumentKeys()
         let single: [(Int, NSEvent.ModifierFlags, DocumentCommand)] = [
             (kVK_ANSI_J, [], .move("down")), (kVK_ANSI_K, [], .move("up")),
+            (kVK_DownArrow, [], .move("down")), (kVK_UpArrow, [], .move("up")),
+            (kVK_ANSI_E, [.control], .move("lineDown")), (kVK_ANSI_Y, [.control], .move("lineUp")),
             (kVK_ANSI_D, [.control], .move("halfDown")), (kVK_ANSI_U, [.control], .move("halfUp")),
             (kVK_ANSI_G, [.shift], .move("bottom")), (kVK_ANSI_Slash, [], .find), (kVK_ANSI_F, [.command], .find),
             (kVK_ANSI_N, [], .findStep(1)), (kVK_ANSI_N, [.shift], .findStep(-1)),

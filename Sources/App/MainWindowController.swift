@@ -123,7 +123,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let sidebarSplitItem: NSSplitViewItem
     private let stageSplitItem: NSSplitViewItem
 
-    private var activeOverlay: ActiveOverlay?
+    private var activeOverlay: ActiveOverlay? {
+        didSet {
+            if (oldValue == nil) != (activeOverlay == nil) { (window?.firstResponder as? LinkTerminalView)?.updateCursor() }
+        }
+    }
+    var isShowingOverlay: Bool { activeOverlay != nil }
     /// By host in Axon, so the launcher has its numbers at once. Every opening asks again.
     private var templatesByHost: [String: [AgentTemplate]] = [:]
     /// The latest request for the templates of a host. The answers to earlier ones do not count.

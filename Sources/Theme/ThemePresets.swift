@@ -523,7 +523,12 @@ public enum ThemePresets {
         builder.withCustom("adjust-cell-height", "12%")
         builder.withCustom("scrollback-limit", "2000000")
         builder.withCustom("copy-on-select", "clipboard")
+        // Nobody is asked: `NekoxClipboardConfirmation` decides. With "allow", panes in the background could write too.
+        builder.withCustom("clipboard-write", "ask")
+        builder.withCustom("clipboard-read", "deny")
         builder.withCustom("link-url", "true")
+        // Shift always selects, and `LinkTerminalView` finds links with it. A program cannot ask for it (XTSHIFTESCAPE).
+        builder.withCustom("mouse-shift-capture", "never")
         builder.withCustom("image-storage-limit", "64000000")
     }
 

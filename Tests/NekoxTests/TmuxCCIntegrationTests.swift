@@ -1536,10 +1536,7 @@ final class TmuxCCIntegrationTests: XCTestCase {
         try ptyHelper.run()
         defer {
             try? ptyCmdPipe.fileHandleForWriting.close()
-            if ptyHelper.isRunning {
-                ptyHelper.terminate()
-            }
-            ptyHelper.waitUntilExit()
+            ptyHelper.stop()
         }
 
         // Wait for normal client to size w0 to 212 wide.

@@ -552,8 +552,8 @@ final class DocumentEditingTests: XCTestCase {
         // The file says the same as the draft by now.
         await files.set("xone\n", at: "/w/a.md")
         controller.select(first)
-        try await wait { first.isEditing && !first.isDirty && first.load == nil }
-        XCTAssertNil(first.newerVersion)
+        // The page is asked whether they differ once more after the editor is there.
+        try await wait { first.isEditing && !first.isDirty && first.load == nil && first.newerVersion == nil }
         XCTAssertNil(drafts.draft(of: first.location))
     }
 
