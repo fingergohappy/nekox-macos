@@ -284,6 +284,21 @@ struct OverlayFooter: View {
     }
 }
 
+/// As high as the content of the scroll view in it, up to a limit, and lower where the window is low.
+struct OverlayListHeight: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        // Without a height a scroll view answers with the height of its content.
+        guard let content = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) else { return .zero }
+        return CGSize(width: proposal.width ?? content.width, height: min(content.height, limit, proposal.height ?? limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// In place of a list without rows.
 struct OverlayEmptyText: View {
     let text: String

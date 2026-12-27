@@ -87,15 +87,16 @@ public struct AttentionQueueView: View {
                     if model.items.isEmpty {
                         emptyState
                     } else {
-                        ScrollView(.vertical, showsIndicators: model.items.count > 7) {
-                            VStack(spacing: 3) {
-                                ForEach(Array(model.items.enumerated()), id: \.element.id) { index, projected in
-                                    row(index: index, projected: projected)
+                        OverlayListHeight(limit: 360) {
+                            ScrollView(.vertical, showsIndicators: model.items.count > 7) {
+                                VStack(spacing: 3) {
+                                    ForEach(Array(model.items.enumerated()), id: \.element.id) { index, projected in
+                                        row(index: index, projected: projected)
+                                    }
                                 }
+                                .padding(8)
                             }
-                            .padding(8)
                         }
-                        .frame(maxHeight: 360)
                     }
 
                     footer

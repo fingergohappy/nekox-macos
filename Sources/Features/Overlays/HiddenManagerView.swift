@@ -241,52 +241,53 @@ public struct HiddenManagerView: View {
 
     private var rulesList: some View {
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                if model.rules.isEmpty {
-                    OverlayEmptyText(L10n.s("没有隐藏规则", "No Hidden Rules"), palette: palette)
-                } else {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(model.rules.enumerated()), id: \.element) { index, rule in
-                            let isSelected = index == model.selectedIndex
-                            HStack(spacing: 8) {
-                                Text(title(of: rule.kind))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                                    .frame(width: 64, alignment: .leading)
-
-                                Text(rule.value)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(palette.textPrimary.swiftUIColor)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-
-                                Spacer(minLength: 4)
-
-                                Button {
-                                    onDeleteRule(rule)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 10.5))
+            OverlayListHeight(limit: 280) {
+                ScrollView(.vertical, showsIndicators: true) {
+                    if model.rules.isEmpty {
+                        OverlayEmptyText(L10n.s("没有隐藏规则", "No Hidden Rules"), palette: palette)
+                    } else {
+                        VStack(spacing: 4) {
+                            ForEach(Array(model.rules.enumerated()), id: \.element) { index, rule in
+                                let isSelected = index == model.selectedIndex
+                                HStack(spacing: 8) {
+                                    Text(title(of: rule.kind))
+                                        .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(palette.textSecondary.swiftUIColor)
-                                        .padding(4)
-                                        .contentShape(Rectangle())
+                                        .frame(width: 64, alignment: .leading)
+
+                                    Text(rule.value)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(palette.textPrimary.swiftUIColor)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+
+                                    Spacer(minLength: 4)
+
+                                    Button {
+                                        onDeleteRule(rule)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(palette.textSecondary.swiftUIColor)
+                                            .padding(4)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(L10n.s("删除", "Delete"))
                                 }
-                                .buttonStyle(.plain)
-                                .help(L10n.s("删除", "Delete"))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .overlayRow(isSelected: isSelected, palette: palette)
+                                .onTapGesture {
+                                    model.selectedIndex = index
+                                }
+                                .id(index)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .overlayRow(isSelected: isSelected, palette: palette)
-                            .onTapGesture {
-                                model.selectedIndex = index
-                            }
-                            .id(index)
                         }
+                        .padding(10)
                     }
-                    .padding(10)
                 }
             }
-            .frame(maxHeight: 280)
             .onChange(of: model.selectedIndex) {
                 withAnimation(.easeOut(duration: 0.10)) {
                     proxy.scrollTo(model.selectedIndex)

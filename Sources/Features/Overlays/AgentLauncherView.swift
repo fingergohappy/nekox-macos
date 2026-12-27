@@ -204,7 +204,6 @@ public struct AgentLauncherView: View {
     public let onDeleteTemplate: (AgentTemplate) -> Void
     public let onOpenPresetSettings: () -> Void
     public let onDismiss: () -> Void
-    @State private var rowsHeight: CGFloat = 420
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
@@ -214,12 +213,12 @@ public struct AgentLauncherView: View {
                     OverlayDivider(palette: palette)
 
                     ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: model.entries.count > 10) {
-                            VStack(alignment: .leading, spacing: 3) { rows }
-                                .padding(8)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
+                        OverlayListHeight(limit: 420) {
+                            ScrollView(.vertical, showsIndicators: model.entries.count > 10) {
+                                VStack(alignment: .leading, spacing: 3) { rows }
+                                    .padding(8)
+                            }
                         }
-                        .frame(maxHeight: min(rowsHeight, 420))
                         .onChange(of: model.selectedIndex) {
                             if model.entries.indices.contains(model.selectedIndex) {
                                 proxy.scrollTo(model.entries[model.selectedIndex].id)
