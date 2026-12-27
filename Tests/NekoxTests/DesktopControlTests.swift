@@ -7,7 +7,12 @@ import XCTest
 final class DesktopControlTests: XCTestCase {
     private final class Mac: DesktopSystem {
         var isLocked = false
-        var permissions = DesktopPermissions(screen: true, accessibility: true)
+        var allowed = DesktopPermissions(screen: true, accessibility: true)
+        var lookups = 0
+        var permissions: DesktopPermissions {
+            lookups += 1
+            return allowed
+        }
         var requested: [DesktopPermission] = []
         var frontApp: DesktopApp? = DesktopApp(pid: 7, bundleID: "com.apple.Safari", name: "Safari")
         var others: [pid_t: DesktopApp] = [1: DesktopApp(pid: 1, bundleID: "com.nekox.app", name: "Nekox")]
@@ -944,7 +949,7 @@ final class DesktopControlTests: XCTestCase {
     func testTheStatusAlwaysAnswersAndAsksForNoPermission() async throws {
         let control = makeControl()
         control.setEnabled(false)
-        mac.permissions = DesktopPermissions()
+        mac.allowed = DesktopPermissions()
         mac.isLocked = true
         let status = try await control.perform(.status, for: agent)
         XCTAssertEqual(status, .status(.init(enabled: false, permissions: .init(), isLocked: true, frontApp: "Safari")))
@@ -1352,6 +1357,31 @@ final class DesktopControlTests: XCTestCase {
         ]
         let agents = [10, 11, 12, 13, 20, 21, 30, 40, 1, 0, -1].filter { DesktopProcess.isAgent($0) { table[$0] } }
         XCTAssertEqual(agents, [10, 11, 12, 13])
+    }
+
+    func testTheClosedSettingsDoNotLookAtThePermissions() async throws {
+        let model = SettingsViewModel(initialTab: .desktop, config: .defaults(), activeSelection: ThemeRegistry().selection)
+        model.desktop = makeControl()
+        let settings = SettingsWindowController(model: model, onSelectTheme: { _ in }, onUpdateConfig: { _ in }, onOpenConfigFile: {}, onRevealConfigFile: {})
+        let window = try XCTUnwrap(settings.window)
+        func looksAgain() async -> Bool {
+            let before = mac.lookups
+            for _ in 0 ..< 60 where mac.lookups == before { try? await Task.sleep(for: .milliseconds(50)) }
+            return mac.lookups > before
+        }
+        window.orderFrontRegardless()
+        let atFirst = await looksAgain(), later = await looksAgain()
+        XCTAssertTrue(atFirst && later)
+        window.close()
+        try await Task.sleep(for: .milliseconds(100))
+        let closed = await looksAgain()
+        XCTAssertFalse(closed)
+        // It comes back with the same views.
+        window.orderFrontRegardless()
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        let reopened = await looksAgain(), goesOn = await looksAgain()
+        XCTAssertTrue(reopened && goesOn)
+        window.close()
     }
 
     func testTheSwitchIsOffByDefaultAndKeptInTheConfig() throws {

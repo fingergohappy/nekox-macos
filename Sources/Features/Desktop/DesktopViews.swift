@@ -329,10 +329,13 @@ struct DesktopSettingsSections: View {
     let isOn: Bool
     /// Nil until the page has asked for it.
     let control: DesktopControl?
+    let window: NSWindow?
     let palette: NekoxThemePalette
     let onToggle: (Bool) -> Void
     /// The time that is left goes down without a change anywhere else.
     @State private var refreshes = 0
+    /// The closed window keeps its views.
+    @State private var isClosed = false
 
     var body: some View {
         Section {
@@ -346,9 +349,15 @@ struct DesktopSettingsSections: View {
                 permission(.screen, L10n.s("屏幕录制", "Screen Recording"), control)
                 permission(.accessibility, L10n.s("辅助功能", "Accessibility"), control)
             }
-            .task {
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+                if $0.object as? NSWindow === window { isClosed = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+                if $0.object as? NSWindow === window { isClosed = false }
+            }
+            .task(id: isClosed) {
                 // The system does not say when they change.
-                while !Task.isCancelled {
+                while !isClosed, !Task.isCancelled {
                     control.refreshPermissions()
                     refreshes += 1
                     try? await Task.sleep(for: .seconds(2))

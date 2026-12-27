@@ -639,7 +639,7 @@ public struct SettingsView: View {
             case .voice:
                 voiceSections
             case .desktop:
-                DesktopSettingsSections(isOn: model.config.desktopControl, control: model.desktop, palette: chrome) { isOn in
+                DesktopSettingsSections(isOn: model.config.desktopControl, control: model.desktop, window: model.settingsWindow, palette: chrome) { isOn in
                     onUpdateConfig { $0.desktopControl = isOn }
                 }
                 .onAppear { model.onDesktopPage() }
