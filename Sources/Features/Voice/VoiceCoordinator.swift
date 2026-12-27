@@ -173,6 +173,7 @@ final class VoiceCoordinator {
     static func pause(afterFailures count: Int) -> Double { min(300, 30 * pow(2, Double(count - 1))) }
 
     private func ask(again: Bool) {
+        guard endpoint != nil else { return }
         fetchTask?.cancel()
         askedAt = Self.now
         fetchTask = Task { [weak self, sleep] in

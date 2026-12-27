@@ -4,7 +4,14 @@ import XCTest
 
 @MainActor
 final class VoiceCoordinatorTests: XCTestCase {
-    private var settings = NekoxConfig()
+    private var settings = VoiceCoordinatorTests.configured
+
+    private static var configured: NekoxConfig {
+        var settings = NekoxConfig()
+        settings.axonURL = "http://127.0.0.1:1"
+        return settings
+    }
+
     private var answer: Result<AxonVoiceConfig, any Error> = .success(AxonVoiceConfig(geminiApiKey: "k", geminiLiveModel: "m"))
     private let audio = FakeVoiceAudio()
     private var questions = 0
@@ -89,7 +96,7 @@ final class VoiceCoordinatorTests: XCTestCase {
             ("shut down", { $0.shutdown() }),
         ]
         for (name, end) in ends {
-            settings = NekoxConfig()
+            settings = Self.configured
             keys = []
             let voice = makeCoordinatorWithKeys()
             voice.start()
@@ -105,6 +112,23 @@ final class VoiceCoordinatorTests: XCTestCase {
             XCTAssertEqual(workspace.log, [], name)
             voice.shutdown()
         }
+    }
+
+    func testWithoutAnAxonNothingIsAskedAndNothingWaits() async {
+        settings = NekoxConfig()
+        answer = .failure(URLError(.cannotConnectToHost))
+        let voice = makeCoordinator()
+        voice.start()
+        voice.look()
+        voice.appBecameActive()
+        await settle()
+        XCTAssertEqual(questions, 0)
+        let waited = await pauses.seconds
+        XCTAssertEqual(waited, [])
+        settings = Self.configured
+        voice.settingsChanged()
+        await waitUntil { questions == 1 }
+        voice.shutdown()
     }
 
     func testAShortcutGivenAwayWhileVoiceWasOffIsNotTakenBack() async {
