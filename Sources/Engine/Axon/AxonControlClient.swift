@@ -302,13 +302,70 @@ public actor AxonControlClient {
         }
     }
 
-    /// The pictures the agent in this pane sent, as far as the latest part of its timeline goes.
-    public func sentImages(paneKey: String) async throws -> [PaneImage] {
+    /// What the agent in this pane sent, as far as the latest part of its timeline goes.
+    public func sentFiles(paneKey: String) async throws -> (images: [PaneImage], documents: [SentDocument]) {
         struct Reply: Decodable { let items: [AxonTimelineItem] }
         try await refreshAgentSessions()
-        guard let session = agentSessionsByPaneKey[paneKey] else { return [] }
+        guard let session = agentSessionsByPaneKey[paneKey] else { return ([], []) }
         let path = "/v1/sessions/\(Self.escapePathSegment(session))/timeline?limit=1000"
-        return try await getJSON(Reply.self, pathAndQuery: path).items.flatMap(\.sentImages)
+        let items = try await getJSON(Reply.self, pathAndQuery: path).items
+        return (items.flatMap(\.sentImages), items.flatMap(\.sentDocuments))
+    }
+
+    public func document(_ location: DocumentLocation, known: String?) async throws -> LoadedDocument {
+        do {
+            switch location {
+            case let .file(hostID, path):
+                struct Reply: Decodable { let path, version: String; let content: String? }
+                let query = "path=\(Self.escapeQueryValue(path))" + (known.map { "&known=\(Self.escapeQueryValue($0))" } ?? "")
+                let reply = try await getJSON(Reply.self, pathAndQuery: "/v1/machines/\(Self.escapePathSegment(hostID))/doc?\(query)")
+                return LoadedDocument(location: .file(hostID: hostID, path: reply.path), version: reply.version, text: reply.content)
+            case let .copy(url, _):
+                guard url.hasPrefix("/v1/media/") else { throw DocumentError.refused }
+                if known != nil { return LoadedDocument(location: location, version: url, text: nil) }
+                let data = try await request(method: "GET", pathAndQuery: url, timeoutSeconds: 65)
+                guard data.count <= 4 << 20 else { throw DocumentError.tooLarge }
+                return LoadedDocument(location: location, version: url, text: String(decoding: data, as: UTF8.self))
+            }
+        } catch {
+            throw Self.documentError(error)
+        }
+    }
+
+    public func documents(hostID: String, directory: String) async throws -> [ListedDocument] {
+        struct Reply: Decodable {
+            struct Entry: Decodable { let path, modifiedAt: String }
+            let entries: [Entry]
+        }
+        do {
+            let path = "/v1/machines/\(Self.escapePathSegment(hostID))/docs?dir=\(Self.escapeQueryValue(directory))"
+            return try await getJSON(Reply.self, pathAndQuery: path).entries.map {
+                let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                return ListedDocument(path: $0.path, date: (try? Date($0.modifiedAt, strategy: style)) ?? .distantPast)
+            }
+        } catch {
+            throw Self.documentError(error)
+        }
+    }
+
+    static func documentError(_ error: any Error) -> any Error {
+        guard case let AxonTransportError.httpStatus(status, body) = error else {
+            if error is DocumentError || error is CancellationError { return error }
+            return DocumentError.other(error.localizedDescription)
+        }
+        struct Reply: Decodable {
+            struct Body: Decodable { let code: String }
+            let error: Body
+        }
+        let code = (try? JSONDecoder().decode(Reply.self, from: Data(body.utf8)))?.error.code
+        switch (status, code) {
+        case (_, "document_not_found"), (_, "media_not_found"): return DocumentError.notFound
+        case (_, "payload_too_large"): return DocumentError.tooLarge
+        case (_, "machine_offline"): return DocumentError.offline
+        case (404, nil): return DocumentError.unsupported
+        case (400, _): return DocumentError.refused
+        default: return DocumentError.other(extractServerErrorMessage(from: AxonTransportError.httpStatus(code: status, body: body)))
+        }
     }
 
     public func imageData(_ image: PaneImage) async throws -> Data {
@@ -933,8 +990,9 @@ public actor AxonControlClient {
         }
         // Agents add to the timeline all the time, so look before decoding again.
         if envelope.type == "timeline.append", let sessionID = envelope.sessionId, data.range(of: Data("axon_send".utf8)) != nil {
-            let images = AxonTimelineItem.imagesOfEvent(data)
-            if !images.isEmpty { emitImages(.sent(sessionID: sessionID, images: images)) }
+            let item = AxonTimelineItem.ofEvent(data)
+            if let images = item?.sentImages, !images.isEmpty { emitImages(.sent(sessionID: sessionID, images: images)) }
+            if let documents = item?.sentDocuments, !documents.isEmpty { emitImages(.sentDocuments(sessionID: sessionID, documents)) }
         }
         if ["dispatch.status", "channel.appended", "reply.status"].contains(envelope.type) { refreshWorkers() }
         let needsResync = projector.apply(envelope)

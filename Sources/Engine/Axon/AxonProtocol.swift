@@ -650,9 +650,15 @@ public struct AxonJSONValue: Codable, Sendable, Equatable {
     }
 }
 
-/// The part of a timeline item that says which pictures an agent sent.
+/// The part of a timeline item that says which pictures and documents an agent sent.
 struct AxonTimelineItem: Decodable {
-    struct Attachment: Decodable { let id, kind, name, url, createdAt: String }
+    struct Attachment: Decodable {
+        struct Source: Decodable { let hostId, path: String }
+        let id, kind, name, url, createdAt: String
+        let source: Source?
+
+        var date: Date { (try? Date(createdAt, strategy: .iso8601)) ?? .distantPast }
+    }
     let origin: String?
     let attachments: [Attachment]?
 
@@ -660,16 +666,26 @@ struct AxonTimelineItem: Decodable {
     var sentImages: [PaneImage] {
         guard origin == "axon_send" else { return [] }
         return (attachments ?? []).filter { $0.kind == "image" }.map {
-            PaneImage(id: $0.id, name: $0.name, url: $0.url, date: (try? Date($0.createdAt, strategy: .iso8601)) ?? .distantPast)
+            PaneImage(id: $0.id, name: $0.name, url: $0.url, date: $0.date)
         }
     }
 
-    static func imagesOfEvent(_ data: Data) -> [PaneImage] {
+    var sentDocuments: [SentDocument] {
+        guard origin == "axon_send" else { return [] }
+        return (attachments ?? []).filter { $0.kind != "image" && DocumentPath.isMarkdown($0.name) }.map {
+            SentDocument(
+                id: $0.id, name: $0.name, url: $0.url, date: $0.date,
+                source: $0.source.map { .file(hostID: $0.hostId, path: $0.path) }
+            )
+        }
+    }
+
+    static func ofEvent(_ data: Data) -> AxonTimelineItem? {
         struct Event: Decodable {
             struct Payload: Decodable { let item: AxonTimelineItem }
             let payload: Payload
         }
-        return (try? JSONDecoder().decode(Event.self, from: data))?.payload.item.sentImages ?? []
+        return (try? JSONDecoder().decode(Event.self, from: data))?.payload.item
     }
 }
 

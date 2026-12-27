@@ -48,6 +48,7 @@ public struct HelpOverlayView: View {
                     ("⇧⌘F", "Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）"),
                     ("⇧⌘H", "Axon 历史会话搜索与一键续聊"),
                     ("⌘G", "Agent 派单关系画板"),
+                    ("⌘O", "打开当前 Agent 的 Markdown 文档"),
                     ("⌥Space", "临时终端，开在当前 Agent 的机器上"),
                     ("⌘,", "打开设置（主题 / 通用 / 主机）"),
                     ("⌘E/⌥H/⌃⇧H", "聚焦左侧边栏"),

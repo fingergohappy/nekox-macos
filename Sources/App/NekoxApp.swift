@@ -167,6 +167,11 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.performSplit(axis: .vertical)
     }
 
+    @objc private func openDocumentAction(_: Any?) {
+        mainWindowController?.bringToFront()
+        mainWindowController?.openDocumentPicker()
+    }
+
     @objc private func pullPaneAction(_: Any?) {
         mainWindowController?.openPullPaneOverlay()
     }
@@ -177,7 +182,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func closePaneOrTabAction(_: Any?) {
         if let keyWindow = NSApp.keyWindow, keyWindow !== mainWindowController?.window {
-            keyWindow.performClose(nil)
+            if mainWindowController?.closeDocumentTab(in: keyWindow) != true { keyWindow.performClose(nil) }
             return
         }
         mainWindowController?.closeFocusedPaneOrTab()
@@ -390,6 +395,13 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         pendingQueue.keyEquivalentModifierMask = [.command, .shift]
         pendingQueue.target = self
         shortcutMenuItems[.openAttentionQueue] = pendingQueue
+        let openDocument = viewMenu.addItem(
+            withTitle: L10n.s("打开文档…", "Open Document…"),
+            action: #selector(openDocumentAction(_:)),
+            keyEquivalent: "o"
+        )
+        openDocument.target = self
+        shortcutMenuItems[.openDocument] = openDocument
 
         // Appearance menu (Choose Theme… + Auto / Crisp Light / Crisp Dark)
         let appearanceMenu = NSMenu(title: "Appearance")

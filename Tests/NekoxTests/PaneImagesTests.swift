@@ -138,12 +138,12 @@ final class PaneImagesTests: XCTestCase {
             "origin":"\(origin)","attachments":[{"id":"ffl:m","kind":"\(kind)","name":"a.png","url":"/v1/media/ffl:m","createdAt":"2026-12-25T15:12:28Z","size":5}]}}}
             """.utf8)
         }
-        XCTAssertEqual(AxonTimelineItem.imagesOfEvent(event("axon_send", "image")), [
+        XCTAssertEqual(AxonTimelineItem.ofEvent(event("axon_send", "image"))?.sentImages ?? [], [
             PaneImage(id: "ffl:m", name: "a.png", url: "/v1/media/ffl:m", date: Date(timeIntervalSince1970: 1_798_211_548)),
         ])
-        XCTAssertEqual(AxonTimelineItem.imagesOfEvent(event("axon_send", "file")), [])
-        XCTAssertEqual(AxonTimelineItem.imagesOfEvent(event("phone", "image")), [])
-        XCTAssertEqual(AxonTimelineItem.imagesOfEvent(Data("{}".utf8)), [])
+        XCTAssertEqual(AxonTimelineItem.ofEvent(event("axon_send", "file"))?.sentImages ?? [], [])
+        XCTAssertEqual(AxonTimelineItem.ofEvent(event("phone", "image"))?.sentImages ?? [], [])
+        XCTAssertEqual(AxonTimelineItem.ofEvent(Data("{}".utf8))?.sentImages ?? [], [])
     }
 
     func testTheButtonReturnsToTheFocusedHalfOfASplit() async {

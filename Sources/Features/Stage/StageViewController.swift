@@ -1122,6 +1122,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     var onQueuedToastsUnseen: (([NotificationEvent]) -> Void)?
     private let hoverLinkPill = HoverLinkPillView()
     private var imagesPanelHost: PaneImagesPanelHost?
+    var paneDocuments: PaneDocumentsModel? {
+        didSet { paneDocuments?.onChange = { [weak self] in self?.refreshTabBar() } }
+    }
+    var onOpenDocuments: (() -> Void)?
     public var paneImages: PaneImagesModel? {
         didSet {
             paneImages?.visiblePaneKeys = { [weak self] in self?.pool.visibleItemKeys ?? [] }
@@ -1803,6 +1807,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         tabBar.imageCount = paneImages?.images.count ?? 0
         tabBar.isImagesPanelOpen = paneImages?.isOpen ?? false
         tabBar.onToggleImages = { [weak self] in self?.paneImages?.toggle() }
+        let documentKey = paneInfo?.isAxon == true ? pool.focusedItemKey : nil
+        tabBar.documentCount = paneDocuments?.documents(in: documentKey).count ?? 0
+        tabBar.hasNewDocuments = paneDocuments?.hasNew(in: documentKey) ?? false
+        tabBar.onOpenDocuments = { [weak self] in self?.onOpenDocuments?() }
 
         if let host = tabBarHost {
             // Every poll lands here; replacing the root view forces a SwiftUI layout pass.

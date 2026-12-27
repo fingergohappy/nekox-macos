@@ -238,6 +238,8 @@ public final class AppState {
     public let discoveryEngine: DiscoveryEngine
     public var axonClient: AxonControlClient?
     public let paneImages = PaneImagesModel()
+    public let paneDocuments = PaneDocumentsModel()
+    public private(set) var documentSource: DocumentSource?
 
     public var snapshots: [HostSnapshot] = []
     public private(set) var tmuxSnapshots: [HostSnapshot] = []
@@ -360,10 +362,25 @@ public final class AppState {
         }
     }
 
+    /// The user can have changed to another server while the answer was on its way.
+    private func addDocuments(_ documents: [SentDocument], to key: String, from client: AxonControlClient) {
+        if axonClient === client { paneDocuments.add(documents, to: key) }
+    }
+
     private func connectImages(_ client: AxonControlClient) async {
         guard axonClient === client else { return }
+        paneDocuments.reset()
+        documentSource = DocumentSource(
+            load: { try await client.document($0, known: $1) },
+            list: { try await client.documents(hostID: $0, directory: $1) }
+        )
         paneImages.connect(to: PaneImagesModel.Source(
-            images: { try await client.sentImages(paneKey: $0) },
+            // One request brings both.
+            images: { [weak self] key in
+                let files = try await client.sentFiles(paneKey: key)
+                await self?.addDocuments(files.documents, to: key, from: client)
+                return files.images
+            },
             paneKey: { try await client.paneKey(ofAgentSession: $0) },
             data: { try await client.imageData($0) }
         ))
@@ -371,6 +388,11 @@ public final class AppState {
             Task { @MainActor [weak self, weak client] in
                 guard let self, let client, self.axonClient === client else { return }
                 self.paneImages.handle(event)
+                if case let .sentDocuments(sessionID, documents) = event, let key = try? await client.paneKey(ofAgentSession: sessionID),
+                   self.axonClient === client
+                {
+                    self.paneDocuments.add(documents, to: key)
+                }
             }
         }
     }
@@ -632,6 +654,8 @@ public final class AppState {
         guard let endpoint = AxonEndpoint.fromConfig(config) else {
             axonClient = nil
             paneImages.connect(to: nil)
+            paneDocuments.reset()
+            documentSource = nil
             if !axonSnapshots.isEmpty || !axonWindowsByKey.isEmpty {
                 axonSnapshots = []
                 axonWindowsByKey = [:]

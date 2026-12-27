@@ -1,0 +1,437 @@
+import AppKit
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class DocumentTab: Identifiable {
+    let id = UUID().uuidString
+    fileprivate(set) var location: DocumentLocation
+    /// What to show if there is nothing at the location any more.
+    @ObservationIgnored fileprivate var fallback: DocumentLocation?
+    @ObservationIgnored fileprivate var version: String?
+    @ObservationIgnored fileprivate var anchor: String?
+    /// Which load is on its way.
+    @ObservationIgnored fileprivate var load: UUID?
+    /// The page has the document, though it may not be the latest any more.
+    fileprivate(set) var hasContent = false
+    fileprivate(set) var problem: DocumentError?
+
+    fileprivate init(location: DocumentLocation, fallback: DocumentLocation?) {
+        self.location = location
+        self.fallback = fallback
+    }
+}
+
+@MainActor
+@Observable
+final class DocumentWindowModel {
+    fileprivate(set) var tabs: [DocumentTab] = []
+    fileprivate(set) var selectedID: String?
+    fileprivate(set) var palette: NekoxThemePalette
+    fileprivate(set) var isFloating = false
+    fileprivate(set) var isFinding = false
+    fileprivate(set) var query = ""
+    fileprivate(set) var match: (index: Int, count: Int) = (-1, 0)
+    fileprivate(set) var focusTrigger = 0
+
+    fileprivate init(palette: NekoxThemePalette) {
+        self.palette = palette
+    }
+
+    var selected: DocumentTab? { tabs.first { $0.id == selectedID } }
+
+    /// The name, with the folder as well where two have the same.
+    func title(of tab: DocumentTab) -> String {
+        let name = tab.location.name
+        guard case let .file(_, path) = tab.location, tabs.contains(where: { $0.id != tab.id && $0.location.name == name }) else { return name }
+        let folder = ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+        return folder.isEmpty || folder == "/" ? name : "\(folder)/\(name)"
+    }
+}
+
+final class DocumentWindow: NSWindow {
+    var onKey: ((NSEvent) -> Bool)?
+    /// Off in tests: the window would take what the user types in another app.
+    var takesKeyboard = true
+    private var offered: TimeInterval = -1
+
+    override var canBecomeKey: Bool { takesKeyboard && super.canBecomeKey }
+    override var canBecomeMain: Bool { takesKeyboard && super.canBecomeMain }
+
+    /// Before the main menu, whose commands are for the main window, and before the input method.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        offer(event) || super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, offer(event) { return }
+        super.sendEvent(event)
+    }
+
+    private func offer(_ event: NSEvent) -> Bool {
+        // Some keys come both ways.
+        guard event.type == .keyDown, event.timestamp != offered || event.timestamp == 0 else { return false }
+        offered = event.timestamp
+        return onKey?(event) == true
+    }
+}
+
+/// The window for Markdown documents. Neither it nor its web view exists while no document is open.
+@MainActor
+final class DocumentWindowController: NSObject, NSWindowDelegate {
+    private static let headerHeight: CGFloat = 40
+
+    let model: DocumentWindowModel
+    private let theme: ThemeRegistry
+    private let source: () -> DocumentSource?
+    private let autosaveName: String?
+    private let refreshInterval: Duration
+    private(set) var window: DocumentWindow?
+    private(set) var page: DocumentPage?
+    private var refresher: Task<Void, Never>?
+    private var keys = DocumentKeys()
+    private var zoom = 1.0
+    private var searchCount = 0
+    private var lastCrash: (tab: String?, time: Date)?
+    var takesKeyboard = true
+    var openWebAddress: (String) -> Void = { NekoxURLOpener.openIfSupported($0) }
+
+    init(
+        theme: ThemeRegistry,
+        autosaveName: String? = "NekoxDocuments",
+        refreshInterval: Duration = .seconds(2),
+        source: @escaping () -> DocumentSource?
+    ) {
+        self.theme = theme
+        self.autosaveName = autosaveName
+        self.refreshInterval = refreshInterval
+        self.source = source
+        model = DocumentWindowModel(palette: theme.activePalette)
+    }
+
+    // MARK: Documents
+
+    /// `loaded` spares loading what the caller has already.
+    func open(_ location: DocumentLocation, fallback: DocumentLocation? = nil, anchor: String? = nil, loaded: LoadedDocument? = nil) {
+        makeWindowIfNeeded()
+        let location = loaded?.location ?? location
+        let tab: DocumentTab
+        if let known = model.tabs.first(where: { $0.location == location }) {
+            tab = known
+        } else {
+            tab = DocumentTab(location: location, fallback: fallback)
+            let place = model.tabs.firstIndex { $0.id == model.selectedID }.map { $0 + 1 } ?? model.tabs.count
+            model.tabs.insert(tab, at: place)
+        }
+        tab.anchor = anchor
+        select(tab, loaded: loaded)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func select(_ tab: DocumentTab, loaded: LoadedDocument? = nil) {
+        model.selectedID = tab.id
+        window?.title = tab.location.name
+        focusPage()
+        Task {
+            if tab.hasContent { _ = await display(tab, text: nil) }
+            // That one would only end the viewer again.
+            if tab.problem == .unshowable { return }
+            if let loaded, tab.load == nil { await take(loaded, for: tab) } else { await refresh(tab) }
+        }
+    }
+
+    func close(_ tab: DocumentTab) {
+        guard let index = model.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        model.tabs.remove(at: index)
+        guard !model.tabs.isEmpty else {
+            window?.close()
+            return
+        }
+        page?.send("nekox.close(id)", ["id": tab.id])
+        if model.selectedID == tab.id { select(model.tabs[min(index, model.tabs.count - 1)]) }
+    }
+
+    func closeSelectedTab() {
+        if let tab = model.selected { close(tab) }
+    }
+
+    func close() { window?.close() }
+
+    /// Loads it again, unless it is still the same.
+    func refresh(_ tab: DocumentTab) async {
+        guard tab.load == nil, let source = source() else { return }
+        let load = UUID()
+        tab.load = load
+        defer { if tab.load == load { tab.load = nil } }
+        do {
+            let document = try await source.load(tab.location, tab.hasContent ? tab.version : nil)
+            guard tab.load == load else { return }
+            await take(document, for: tab)
+        } catch {
+            let copy: LoadedDocument? = if !tab.hasContent, let fallback = tab.fallback { try? await source.load(fallback, nil) } else { nil }
+            guard tab.load == load else { return }
+            guard let copy else {
+                tab.problem = error as? DocumentError ?? .other(error.localizedDescription)
+                return
+            }
+            tab.fallback = nil
+            await take(copy, for: tab)
+        }
+    }
+
+    private func take(_ document: LoadedDocument, for tab: DocumentTab) async {
+        guard model.tabs.contains(where: { $0.id == tab.id }) else { return }
+        tab.problem = nil
+        // A link and the file it leads to are one document, and it is open already.
+        if document.location != tab.location, !model.tabs.contains(where: { $0.location == document.location }) {
+            tab.location = document.location
+        }
+        if let text = document.text {
+            // Otherwise the server would leave out next time what the page does not have.
+            guard await display(tab, text: text) else { return }
+        }
+        tab.version = document.version
+        if tab.hasContent, tab.id == model.selectedID, let anchor = tab.anchor {
+            tab.anchor = nil
+            _ = try? await page?.call("nekox.jump(name)", ["name": anchor])
+        }
+    }
+
+    /// Not if the user has gone on to another tab meanwhile. It is loaded once they get back.
+    private func display(_ tab: DocumentTab, text: String?) async -> Bool {
+        guard let page else { return false }
+        do {
+            let isShown = try await page.show(tab.id, text: text) { page === self.page && tab.id == model.selectedID }
+            guard isShown, page === self.page else { return false }
+            if text != nil { tab.hasContent = true }
+            if !model.query.isEmpty { await search(moves: false) }
+            return true
+        } catch {
+            if page === self.page { tab.problem = .other(error.localizedDescription) }
+            return false
+        }
+    }
+
+    // MARK: Window
+
+    private func makeWindowIfNeeded() {
+        guard window == nil else { return }
+        let window = DocumentWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 1000),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        window.isReleasedWhenClosed = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.minSize = NSSize(width: 420, height: 300)
+        window.tabbingMode = .disallowed
+        window.takesKeyboard = takesKeyboard
+        window.delegate = self
+        window.onKey = { [weak self] in self?.handle($0) ?? false }
+        if let screen = NSScreen.main?.visibleFrame { window.setContentSize(NSSize(width: 900, height: min(1000, screen.height - 60))) }
+        window.center()
+        if let autosaveName { window.setFrameAutosaveName(autosaveName) }
+
+        let content = NSView()
+        let header = NSHostingView(rootView: DocumentHeader(model: model, actions: self))
+        header.safeAreaRegions = []
+        let state = NSHostingView(rootView: DocumentState(model: model))
+        let find = DocumentFindHost(rootView: DocumentFindBar(model: model, actions: self))
+        find.safeAreaRegions = []
+        for view in [state, header, find] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: content.topAnchor),
+            header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+            state.topAnchor.constraint(equalTo: header.bottomAnchor),
+            state.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            state.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            state.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            find.topAnchor.constraint(equalTo: header.bottomAnchor),
+            find.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
+        window.contentView = content
+        self.window = window
+        makePage()
+        applyTheme()
+        refresher = Task { [weak self, refreshInterval] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: refreshInterval)
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshIfVisible()
+            }
+        }
+    }
+
+    private func makePage() {
+        guard let content = window?.contentView else { return }
+        page?.close()
+        let page = DocumentPage()
+        page.onLink = { [weak self] in self?.follow($0) }
+        page.onCrash = { [weak self] in self?.recover() }
+        let view = page.webView
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.pageZoom = zoom
+        content.addSubview(view, positioned: .below, relativeTo: content.subviews.first)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: content.topAnchor, constant: Self.headerHeight),
+            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        self.page = page
+        page.start(theme: theme.activePalette.documentTheme)
+    }
+
+    private func recover() {
+        makePage()
+        for tab in model.tabs {
+            tab.hasContent = false
+            tab.version = nil
+            tab.load = nil
+        }
+        guard let tab = model.selected else { return }
+        let isAgain = lastCrash.map { $0.tab == tab.id && $0.time.timeIntervalSinceNow > -20 } ?? false
+        lastCrash = (tab.id, .now)
+        if isAgain { tab.problem = .unshowable } else { select(tab) }
+    }
+
+    func applyTheme() {
+        model.palette = theme.activePalette
+        guard let window else { return }
+        window.appearance = theme.preferredNSAppearance
+        window.backgroundColor = theme.activePalette.bgTerminal.nsColor
+        page?.send("await nekox.setTheme(values)", ["values": theme.activePalette.documentTheme])
+    }
+
+    private func refreshIfVisible() async {
+        guard let window, window.occlusionState.contains(.visible), let tab = model.selected, tab.problem != .unsupported, tab.problem != .unshowable else { return }
+        if case .copy = tab.location { return }
+        await refresh(tab)
+    }
+
+    func windowDidBecomeKey(_: Notification) {
+        Task { await refreshIfVisible() }
+    }
+
+    func windowWillClose(_: Notification) {
+        refresher?.cancel()
+        refresher = nil
+        page?.close()
+        page = nil
+        window?.onKey = nil
+        window?.delegate = nil
+        // The hosting views keep the model, and the window can outlive this call.
+        window?.contentView = nil
+        window = nil
+        model.tabs = []
+        model.selectedID = nil
+        model.isFloating = false
+        clearFind()
+    }
+
+    private func focusPage() {
+        if let page { window?.makeFirstResponder(page.webView) }
+    }
+
+    // MARK: Keys and links
+
+    private func handle(_ event: NSEvent) -> Bool {
+        let isTyping = window?.firstResponder is NSTextView
+        switch keys.read(KeyEventSnapshot(event: event), isTyping: isTyping, time: event.timestamp) {
+        case .waiting: return true
+        case .ignored: return false
+        case let .command(command):
+            perform(command, isRepeat: event.isARepeat)
+            return true
+        }
+    }
+
+    func perform(_ command: DocumentCommand, isRepeat: Bool = false) {
+        switch command {
+        case let .move(name):
+            page?.send("nekox.move(name, isRepeat)", ["name": name, "isRepeat": isRepeat])
+        case .find:
+            model.isFinding = true
+            model.focusTrigger += 1
+        case let .findStep(offset):
+            Task { await stepFind(offset) }
+        case .endFind:
+            clearFind()
+            focusPage()
+            Task { await search(moves: false) }
+        case .confirmFind:
+            if model.query.isEmpty { clearFind() }
+            focusPage()
+        case let .selectTab(index):
+            if model.tabs.indices.contains(index) { select(model.tabs[index]) }
+        case let .cycleTab(offset):
+            guard model.tabs.count > 1, let index = model.tabs.firstIndex(where: { $0.id == model.selectedID }) else { return }
+            select(model.tabs[(index + offset + model.tabs.count) % model.tabs.count])
+        case .closeTab:
+            closeSelectedTab()
+        case .refresh:
+            if let tab = model.selected { Task { await refresh(tab) } }
+        case let .zoom(step):
+            zoom = step == 0 ? 1 : min(max(zoom + Double(step) * 0.1, 0.5), 3)
+            page?.webView.pageZoom = zoom
+        }
+    }
+
+    private func follow(_ link: String) {
+        guard let tab = model.selected else { return }
+        switch DocumentPath.target(of: link, in: tab.location) {
+        case let .document(location, anchor): open(location, anchor: anchor)
+        case let .web(address): openWebAddress(address)
+        case .nothing: NSSound.beep()
+        }
+    }
+
+    // MARK: Find
+
+    private func clearFind() {
+        // What is still on its way does not count any more.
+        searchCount += 1
+        model.isFinding = false
+        model.query = ""
+        model.match = (-1, 0)
+    }
+
+    func find(_ query: String) {
+        // The text field reports the same text again when it loses the focus.
+        guard query != model.query else { return }
+        model.query = query
+        Task { await search(moves: true) }
+    }
+
+    private func search(moves: Bool) async {
+        searchCount += 1
+        let count = searchCount
+        let result = try? await page?.call("return nekox.search(query, moves)", ["query": model.query, "moves": moves])
+        if count == searchCount { takeMatch(result ?? nil) }
+    }
+
+    private func stepFind(_ offset: Int) async {
+        guard !model.query.isEmpty else { return }
+        let count = searchCount
+        let result = try? await page?.call("return nekox.step(offset)", ["offset": offset])
+        if count == searchCount { takeMatch(result ?? nil) }
+    }
+
+    private func takeMatch(_ result: Any?) {
+        guard let result = result as? [String: Any], let index = result["index"] as? Int, let count = result["count"] as? Int else { return }
+        model.match = (index, count)
+    }
+
+    func toggleFloating() {
+        model.isFloating.toggle()
+        window?.level = model.isFloating ? .floating : .normal
+    }
+}

@@ -72,6 +72,9 @@ public struct TabBarView: View {
     var imageCount = 0
     var isImagesPanelOpen = false
     var onToggleImages: () -> Void = {}
+    var documentCount = 0
+    var hasNewDocuments = false
+    var onOpenDocuments: () -> Void = {}
 
     @Namespace private var activeTabNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -139,6 +142,8 @@ public struct TabBarView: View {
             && activePaneIsAxon == other.activePaneIsAxon
             && imageCount == other.imageCount
             && isImagesPanelOpen == other.isImagesPanelOpen
+            && documentCount == other.documentCount
+            && hasNewDocuments == other.hasNewDocuments
     }
 
     private var isTerminalFocused: Bool {
@@ -274,6 +279,10 @@ public struct TabBarView: View {
                             capsuleDivider
                             imagesButton
                         }
+                        if documentCount > 0 {
+                            capsuleDivider
+                            documentsButton
+                        }
                     }
                     .padding(.horizontal, 2)
                     .frame(height: 28)
@@ -318,6 +327,25 @@ public struct TabBarView: View {
         .fixedSize()
         .help(L10n.s("这个 Agent 发来的图片", "Pictures from this agent"))
         .accessibilityLabel(L10n.s("图片 \(imageCount)", "Pictures \(imageCount)"))
+    }
+
+    private var documentsButton: some View {
+        Button(action: onOpenDocuments) {
+            HStack(spacing: 3.5) {
+                Image(systemName: hasNewDocuments ? "doc.text.fill" : "doc.text")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text("\(documentCount)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle((hasNewDocuments ? palette.borderFocusSidebar : palette.textSecondary).swiftUIColor)
+            .padding(.horizontal, 8)
+            .frame(height: 23)
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L10n.s("这个 Agent 发来的文档", "Documents from this agent"))
+        .accessibilityLabel(L10n.s("文档 \(documentCount)", "Documents \(documentCount)"))
     }
 
     private var capsuleDivider: some View {

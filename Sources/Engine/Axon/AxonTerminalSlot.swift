@@ -232,9 +232,16 @@ private final class AxonInteractiveTerminalView: TerminalView {
         return super.performDragOperation(sender)
     }
 
+    /// A ⌘-click, at a point from the top left.
+    var onCommandClick: ((NSPoint) -> Void)?
+
     override func mouseDown(with event: NSEvent) {
         onMouseDown?()
         super.mouseDown(with: event)
+        if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
+            let point = convert(event.locationInWindow, from: nil)
+            onCommandClick?(NSPoint(x: point.x, y: isFlipped ? point.y : bounds.height - point.y))
+        }
     }
 }
 
@@ -308,6 +315,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public var onExit: ((Int32) -> Void)?
     public var onLoadingChange: ((Bool) -> Void)?
     public var onHoverLinkChange: ((String?) -> Void)?
+    /// Gets the path of a Markdown document the user ⌘-clicked, as it is on the screen.
+    var onOpenDocument: ((String) -> Void)?
+    private var hoverLink: String?
     private var scrollbar: TerminalScrollbar?
     public var onConnectionStateChange: ((CCConnectionState) -> Void)?
     public var onViewportSizeChange: ((String, Int, Int) -> Void)?
@@ -403,6 +413,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         interactiveTerminalView.onMouseDown = { [weak self] in
             self?.reclaimViewportSizeIfNeeded()
         }
+        interactiveTerminalView.onCommandClick = { [weak self] in self?.openDocument(at: $0) }
         interactiveTerminalView.onPasteboard = { [weak self] pasteboard, isDrop in
             self?.uploadFiles(from: pasteboard, isDrop: isDrop) ?? false
         }
@@ -1480,7 +1491,17 @@ extension AxonTerminalSlot:
     }
 
     public func terminalDidRequestOpenURL(_ url: String, kind _: TerminalOpenURLKind) {
+        if let onOpenDocument, let path = DocumentPath.markdown(inLink: url) { return onOpenDocument(path) }
         NekoxURLOpener.openIfSupported(url, allowLocalFileReveal: target.pane.backendKind == .local)
+    }
+
+    /// For a plain name such as "README.md". What the terminal takes for a link comes through `terminalDidRequestOpenURL`.
+    private func openDocument(at point: NSPoint) {
+        guard hoverLink == nil, let onOpenDocument, let metrics = lastCellMetrics, let text = memorySession?.readViewportText() else { return }
+        let column = Int(((point.x - CGFloat(ThemePresets.terminalPaddingX)) / metrics.cellWidthPt).rounded(.down))
+        let row = Int(((point.y - CGFloat(ThemePresets.terminalPaddingY)) / metrics.cellHeightPt).rounded(.down))
+        let rows = CopyScreenParser.rows(ansi: text, columns: (serverViewportSize ?? lastViewportSize).columns)
+        if let path = DocumentPath.markdown(in: rows, row: row, column: column) { onOpenDocument(path) }
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
@@ -1488,6 +1509,7 @@ extension AxonTerminalSlot:
     }
 
     public func terminalDidUpdateHoverLink(_ url: String?) {
+        hoverLink = url
         onHoverLinkChange?(url)
     }
 

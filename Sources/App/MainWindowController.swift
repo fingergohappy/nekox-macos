@@ -79,6 +79,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case globalSearch(GlobalSearchModel)
         case sessionHistory(SessionHistoryModel)
         case pullPane(PullPaneModel)
+        case documents(DocumentPickerModel)
         case movePane(MovePaneModel)
         case attentionQueue(AttentionQueueModel)
         case dispatchGraph(DispatchGraphModel)
@@ -99,6 +100,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .globalSearch: .globalSearch
             case .sessionHistory: .sessionHistory
             case .pullPane: .pullPane
+            case .documents: .documents
             case .movePane: .movePane
             case .attentionQueue: .attentionQueue
             case .dispatchGraph: .dispatchGraph
@@ -136,6 +138,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     private var sidebarWidthPersistTask: Task<Void, Never>?
     private var didShutdown = false
+    private var loadedDocuments: DocumentWindowController?
+    private var documents: DocumentWindowController {
+        if let loadedDocuments { return loadedDocuments }
+        let controller = DocumentWindowController(theme: themeRegistry) { [appState] in appState.documentSource }
+        loadedDocuments = controller
+        return controller
+    }
+
     private var loadedQuickTerminal: QuickTerminalController?
     var quickTerminal: QuickTerminalController {
         if let loadedQuickTerminal { return loadedQuickTerminal }
@@ -384,6 +394,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         stage.paneImages = appState.paneImages
+        stage.paneDocuments = appState.paneDocuments
         stage.onEnlargeImage = { [weak self] in self?.enlargeImage() }
 
         stage.onNotificationToastClicked = { [weak self] itemKey in
@@ -410,6 +421,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 try? await axonClient.focusPane(paneKey: paneKey)
             }
         }
+
+        pool.onOpenDocument = { [weak self] path, paneKey in self?.openDocument(path, inPane: paneKey) }
+        stageViewController.onOpenDocuments = { [weak self] in self?.openSentDocuments() }
 
         stageViewController.onItemOpened = { [weak self] key in self?.noteOpened(key) }
 
@@ -1138,6 +1152,82 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    // MARK: Documents
+
+    /// The Axon pane with the focus, or the one selected in the sidebar if no tab is open.
+    private var documentPane: AgentItem? {
+        let key = tabPool.activeTab == nil ? sidebarNav.selectedItem?.key : tabPool.focusedItemKey
+        return key.flatMap(axonItem)
+    }
+
+    private func axonItem(_ key: String) -> AgentItem? {
+        appState.projection.allItems.first { $0.key == key && $0.isAxonBacked }
+    }
+
+    public func openDocumentPicker() {
+        if case .documents = activeOverlay { return }
+        guard let item = documentPane else {
+            showNote(title: L10n.s("打开文档", "Open Document"), body: L10n.s("只支持 Axon 窗口", "Only for Axon panes"))
+            return
+        }
+        openDocumentPicker(for: item, query: "")
+    }
+
+    private func openDocumentPicker(for item: AgentItem, query: String) {
+        let model = DocumentPickerModel(
+            paneKey: item.key,
+            hostID: item.pane.hostID,
+            directory: item.pane.cwd,
+            sent: appState.paneDocuments.documents(in: item.key),
+            query: query
+        )
+        appState.paneDocuments.markSeen(item.key)
+        presentOverlay(.documents(model))
+        Task { await model.load(from: appState.documentSource) }
+    }
+
+    private func open(_ entry: DocumentPickerModel.Entry) {
+        dismissOverlay()
+        documents.open(entry.location, fallback: entry.fallback)
+    }
+
+    /// One opens at once. Among several, the user chooses.
+    private func openSentDocuments() {
+        guard let item = documentPane else { return }
+        let sent = appState.paneDocuments.documents(in: item.key)
+        guard sent.count == 1 else { return openDocumentPicker(for: item, query: "") }
+        appState.paneDocuments.markSeen(item.key)
+        documents.open(sent[0].location, fallback: sent[0].source == nil ? nil : sent[0].copy)
+    }
+
+    /// Opens a path from the terminal. If there is no such file, the picker shows what comes close.
+    private func openDocument(_ path: String, inPane key: String) {
+        guard let item = axonItem(key), let source = appState.documentSource else { return }
+        Task {
+            for candidate in DocumentPath.candidates(for: path, in: item.pane.cwd) {
+                do {
+                    let document = try await source.load(.file(hostID: item.pane.hostID, path: candidate), nil)
+                    documents.open(document.location, loaded: document)
+                    return
+                } catch DocumentError.notFound {
+                    continue
+                } catch {
+                    showNote(title: (path as NSString).lastPathComponent, body: (error as? DocumentError)?.message ?? error.localizedDescription)
+                    return
+                }
+            }
+            guard activeOverlay == nil else { return }
+            openDocumentPicker(for: item, query: (path as NSString).lastPathComponent)
+        }
+    }
+
+    /// Whether this is the document window. Then its tab was closed.
+    func closeDocumentTab(in window: NSWindow) -> Bool {
+        guard let documents = loadedDocuments, documents.window === window else { return false }
+        documents.closeSelectedTab()
+        return true
+    }
+
     public func openPullPaneOverlay() {
         if tabPool.activeTab == nil {
             guard let selected = sidebarNav.selectedItem, !selected.isWorker else { return }
@@ -1383,6 +1473,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
         stageViewController.applyTheme()
         loadedQuickTerminal?.applyTheme()
+        loadedDocuments?.applyTheme()
         renderActiveOverlay()
         refreshSidebar()
         settingsViewModel?.sync(config: appState.config, activeSelection: themeRegistry.selection)
@@ -1481,6 +1572,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         desktopPresenceReporter.stopAndRevoke()
         quickTerminalHotKey?.unregister()
         loadedQuickTerminal?.shutdown()
+        loadedDocuments?.close()
         quickTerminalHotKey = nil
         stageViewController.terminateAll()
         let ccManager = ccSessionManager
@@ -2208,6 +2300,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask?.cancel()
         killPreviewTask = nil
         if case let .workerSteps(model) = activeOverlay { model.stop() }
+        if case let .imageViewer(model) = activeOverlay { model.isViewing = false }
         activeOverlay = overlay
 
         let zone: FocusZone = .overlay(overlay.kind)
@@ -2312,6 +2405,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case let .pullPane(model):
             let excluded = tabPool.activeTab.map { tabPool.dockedItemKeys(in: $0) } ?? []
             model.updateCandidates(makePullPaneCandidates(excluding: excluded))
+        case .documents:
+            break
         case let .movePane(model):
             model.updateDestinations(movePaneDestinations(for: model.source))
         case let .attentionQueue(model):
@@ -2397,6 +2492,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
+                )
+            ))
+        case let .documents(model):
+            stageViewController.setOverlayView(AnyView(
+                DocumentPickerView(
+                    model: model,
+                    palette: palette,
+                    onOpen: { [weak self] in self?.open($0) },
+                    onDismiss: { [weak self] in self?.dismissOverlay() }
                 )
             ))
         case let .movePane(model):
@@ -3494,6 +3598,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             toggleAttentionQueue()
         case .openDispatchGraph:
             openDispatchGraph(rootKey: nil)
+        case .openDocument:
+            openDocumentPicker()
         case .openSettings:
             openSettings()
         case .quitApp:
@@ -3682,6 +3788,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if let item = model.selectedItem() {
                     confirmPullPane(item, position: model.position)
                 }
+            case let .documents(model):
+                if let entry = model.selected { open(entry) }
             case let .movePane(model):
                 if let destination = model.selectedDestination() {
                     confirmMovePane(destination, source: model.source)
@@ -3757,6 +3865,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .pullPane(model):
                 model.moveUp()
+            case let .documents(model):
+                model.move(by: -1)
             case let .movePane(model):
                 model.moveUp()
             case let .attentionQueue(model):
@@ -3787,6 +3897,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .pullPane(model):
                 model.moveDown()
+            case let .documents(model):
+                model.move(by: 1)
             case let .movePane(model):
                 model.moveDown()
             case let .attentionQueue(model):
@@ -4357,6 +4469,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor
                 self.stageViewController.applyTheme()
                 self.loadedQuickTerminal?.applyTheme()
+                self.loadedDocuments?.applyTheme()
                 self.refreshSidebar()
                 self.onPaletteDidChange?(self.themeRegistry.activePalette)
             }

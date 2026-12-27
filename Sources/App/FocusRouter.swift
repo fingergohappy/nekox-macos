@@ -8,6 +8,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case sessionHistory
     case pullPane
     case movePane
+    case documents
     case attentionQueue
     case dispatchGraph
     case agentLauncher
@@ -30,7 +31,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
 
     public var isTextInput: Bool {
         switch self {
-        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .documents, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
             true
         case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .imageViewer, .workerSteps, .themePicker, .templateFormPlace:
             false
@@ -82,6 +83,7 @@ public enum FocusAction: Equatable, Sendable {
     case openSessionHistory
     case openAttentionQueue
     case openDispatchGraph
+    case openDocument
     case openSettings
     case quitApp
 
@@ -436,6 +438,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_E || lowerChar == "e" { return .focusSidebar }
             if keyCode == kVK_ANSI_B || lowerChar == "b" { return .toggleZenMode }
             if keyCode == kVK_ANSI_T || lowerChar == "t" { return .newLocalTab }
+            if keyCode == kVK_ANSI_O || lowerChar == "o" { return .openDocument }
             if keyCode == kVK_ANSI_W || lowerChar == "w" { return .closeCurrentPaneOrTab }
             if keyCode == kVK_ANSI_F || lowerChar == "f" { return .openSearchPalette }
             if keyCode == kVK_ANSI_K || lowerChar == "k" { return .previousAgent }
@@ -475,9 +478,9 @@ public final class FocusRouter {
                     return .overlayDismiss
                 case kVK_Return, kVK_ANSI_KeypadEnter:
                     return kind == .settings ? nil : .overlayConfirm
-                case kVK_UpArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane:
+                case kVK_UpArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .documents:
                     return .overlayMoveUp
-                case kVK_DownArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane:
+                case kVK_DownArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .documents:
                     return .overlayMoveDown
                 case kVK_Tab where kind == .search:
                     return .overlaySearchNextAttention
@@ -507,7 +510,7 @@ public final class FocusRouter {
                     return nil
                 }
             }
-            if (kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .themePickerSearch) && mods == [.control] {
+            if (kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .documents || kind == .themePickerSearch) && mods == [.control] {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
@@ -705,7 +708,7 @@ public final class FocusRouter {
                 }
             }
 
-        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .documents, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
             return nil
         }
     }

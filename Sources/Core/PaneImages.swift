@@ -22,6 +22,7 @@ public enum AxonImageEvent: Sendable {
     /// The event stream started, maybe again. Pictures can have been sent in the meantime.
     case connected
     case sent(sessionID: String, images: [PaneImage])
+    case sentDocuments(sessionID: String, [SentDocument])
 }
 
 /// The view that shows a picture in full size.
@@ -150,6 +151,8 @@ public final class PaneImagesModel {
                 guard let key = try? await source.paneKey(sessionID), let self, self.generation == generation else { return }
                 self.add(images, to: key, areNew: true)
             }
+        case .sentDocuments:
+            break
         }
     }
 

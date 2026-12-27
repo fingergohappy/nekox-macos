@@ -274,6 +274,8 @@ public final class TabSurfacePool {
     public var onChange: (() -> Void)?
     @ObservationIgnored
     public var onHoverLinkChange: ((String?) -> Void)?
+    /// A path that the user clicked in the pane with this key.
+    var onOpenDocument: ((_ path: String, _ paneKey: String) -> Void)?
     @ObservationIgnored
     public var onFocusAxonPane: ((String) -> Void)?
 
@@ -2166,6 +2168,12 @@ public final class TabSurfacePool {
             guard let self, let slot else { return }
             guard self.activeSurfaceSlots().contains(where: { $0.id == slot.id }) else { return }
             self.onHoverLinkChange?(url)
+        }
+        if let slot = slot as? AxonTerminalSlot {
+            slot.onOpenDocument = { [weak self, weak slot] path in
+                guard let self, let slot else { return }
+                self.onOpenDocument?(path, slot.target.key)
+            }
         }
         if let reporter = slot as? any ConnectionStateReporting {
             reporter.onConnectionStateChange = { [weak self] _ in
