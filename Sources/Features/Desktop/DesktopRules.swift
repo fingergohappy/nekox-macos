@@ -212,7 +212,7 @@ enum DesktopRules {
         let focused = (element?.button == nil ? [] : own) + (element?.isTextInput == true ? [] : target.highlighted)
         let onReturn = focused + target.highlighted + target.defaultLabels
         let named: [String] = switch action {
-        case let .press(_, name): [name ?? ""] + own + (name == "AXConfirm" ? target.defaultLabels : [])
+        case let .press(_, name): [name ?? ""] + own + (name == "AXConfirm" ? target.highlighted + target.defaultLabels : [])
         case .click: own
         case let .key(key): key.isWithoutSaving ? target.dialogLabels : key.isReturn ? onReturn : key.isConfirming ? focused : []
         case let .type(text): text.contains(where: \.isNewline) ? onReturn : text.contains(" ") ? focused : []

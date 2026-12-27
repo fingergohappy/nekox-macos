@@ -357,6 +357,11 @@ final class DesktopControl {
         switch action {
         case let .press(id, _), let .set(id, _):
             let element = try await parts.elements.facts(of: id)
+            if case .press(_, "AXConfirm") = action {
+                // It does what Return does there.
+                let focus = try await parts.elements.focus(on: id)
+                (target.defaultLabels, target.highlighted) = (focus.defaultLabels, focus.highlighted)
+            }
             target.element = element
             target.windowID = element.windowID
             target.apps = apps(element.pids)

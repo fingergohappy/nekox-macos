@@ -59,6 +59,8 @@ protocol DesktopElements: Sendable {
     func set(_ element: DesktopElementID, text: String, pass: DesktopPass) async throws
     func element(at point: CGPoint, in pid: pid_t) async -> DesktopElementFacts?
     func focus(in pid: pid_t) async -> DesktopFocus
+    /// As if that element had the keyboard.
+    func focus(on element: DesktopElementID) async throws -> DesktopFocus
     /// Empty when no dialog is in front.
     func dialogButtons(in pid: pid_t) async -> [String]
     func forget() async

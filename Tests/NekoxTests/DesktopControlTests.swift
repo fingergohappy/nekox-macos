@@ -46,6 +46,7 @@ final class DesktopControlTests: XCTestCase {
         func findNothing() { isAnythingThere = false }
         func use(_ focuses: [DesktopFocus]) { self.focuses = focuses }
         func tree(of _: pid_t, window _: CGWindowID?, depth _: Int?) throws -> DesktopTree { throw DesktopError(.failed, "") }
+        func focus(on _: DesktopElementID) -> DesktopFocus { focuses[0] }
         func facts(of _: DesktopElementID) -> DesktopElementFacts { facts }
         func press(_ element: DesktopElementID, action _: String?, pass _: DesktopPass) { pressed.append(element.id) }
         func set(_: DesktopElementID, text _: String, pass _: DesktopPass) {}
@@ -836,6 +837,34 @@ final class DesktopControlTests: XCTestCase {
         await elements.use([field("first"), field("second")])
         let result = await code(start(control, .key(DesktopKey(parsing: "a")!)))
         XCTAssertEqual(result, .stale)
+    }
+
+    /// With the real controls of a window, up to the question.
+    func testConfirmingAFieldAsksForTheDefaultButton() async throws {
+        try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 10, y: 100, width: 200, height: 24)), button = NSButton(title: "Delete", target: nil, action: nil)
+        button.frame = NSRect(x: 10, y: 20, width: 100, height: 30)
+        window.contentView?.addSubview(field)
+        window.contentView?.addSubview(button)
+        window.defaultButtonCell = button.cell as? NSButtonCell
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        let real = DesktopAccessibility(), pid = ProcessInfo.processInfo.processIdentifier
+        mac.others[pid] = DesktopApp(pid: pid, bundleID: "com.example.files", name: "Files")
+        let control = makeControl { $0.elements = real }
+        try await allow(control)
+        let tree = try await real.tree(of: pid, window: CGWindowID(exactly: window.windowNumber), depth: nil)
+        func all(_ node: DesktopNode) -> [DesktopNode] { [node] + node.children.flatMap(all) }
+        let node = try XCTUnwrap(all(tree.root).first { $0.role == "AXTextField" })
+        let confirm = DesktopAction.press(.init(snapshot: tree.snapshot, id: node.id), action: "AXConfirm")
+        let isRisky = await isAsked(control, confirm)
+        XCTAssertTrue(isRisky)
+        button.title = "Find"
+        let isOrdinary = await isAsked(control, confirm)
+        XCTAssertFalse(isOrdinary)
     }
 
     // MARK: - The note on the screen

@@ -257,6 +257,7 @@ final class DesktopRulesTests: XCTestCase {
         XCTAssertEqual(verdict(key("return"), menu), .ask(.once(.riskyControl("Delete"))))
         XCTAssertEqual(verdict(key("space"), menu), .ask(.once(.riskyControl("Delete"))))
         XCTAssertEqual(verdict(key("down"), menu), .allow)
+        XCTAssertEqual(verdict(.press(element, action: "AXConfirm"), menu), .ask(.once(.riskyControl("Delete"))))
         menu.highlighted = ["Rename"]
         XCTAssertEqual(verdict(key("return"), menu), .allow)
         // In a field with a list below, a space is text.

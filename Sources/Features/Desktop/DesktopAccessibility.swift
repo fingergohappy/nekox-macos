@@ -204,7 +204,6 @@ actor DesktopAccessibility: DesktopElements {
         return focus(on: focused, of: app, patience)
     }
 
-    /// As if that element had the keyboard.
     func focus(on id: DesktopElementID) throws -> DesktopFocus {
         let entry = try entry(id).entry
         return focus(on: entry.element, of: AXUIElementCreateApplication(entry.app), Patience(limits.factSeconds))
@@ -217,12 +216,17 @@ actor DesktopAccessibility: DesktopElements {
             focus.highlighted = highlighted(in: focused, raw, patience)
         }
         if focus.highlighted.isEmpty, let bar = patience.element(app, kAXMenuBarAttribute) { focus.highlighted = chosen(in: bar, patience) }
-        if let window = patience.element(app, kAXFocusedWindowAttribute), let button = patience.element(window, kAXDefaultButtonAttribute),
-           case let .value(raw) = patience.read(button)
-        {
-            focus.defaultLabels = names(of: raw, patience)
-        }
+        focus.defaultLabels = defaultLabels(around: focused, in: app, patience)
         return focus
+    }
+
+    /// Of the dialog that the element is in, or else of its window. The one in front can be another.
+    private func defaultLabels(around element: AXUIElement?, in app: AXUIElement, _ patience: Patience) -> [String] {
+        for (start, name) in [(element, kAXTopLevelUIElementAttribute), (element, kAXWindowAttribute), (app, kAXFocusedWindowAttribute)] {
+            if let start, let window = patience.element(start, name), let button = patience.element(window, kAXDefaultButtonAttribute),
+               case let .value(raw) = patience.read(button) { return names(of: raw, patience) }
+        }
+        return []
     }
 
     /// What Return would take, while the focus is on what has opened the list.
