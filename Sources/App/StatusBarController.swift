@@ -167,7 +167,7 @@ public final class StatusBarController: NSObject {
         self.statusItem = item
     }
 
-    func setVoice(_ voice: VoiceCoordinator?) {
+    func setVoice(_ voice: VoiceCoordinator) {
         popoverModel.voice = voice
     }
 

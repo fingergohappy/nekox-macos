@@ -826,10 +826,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    /// Nil until the app has started, so not in tests.
+    /// Nil until the user has switched it on.
     private(set) var voice: VoiceCoordinator?
+    /// It has just been switched on for the first time.
+    var onVoice: (VoiceCoordinator) -> Void = { _ in }
 
-    func startVoice() {
+    /// Voice and desktop control, at the start and after every change of the config. As long as one of them has never been on, there
+    /// is nothing of it.
+    func applySwitches() {
+        if let voice { voice.settingsChanged() } else if appState.config.voice { startVoice() }
+        if appState.config.desktopControl { loadDesktopCenter() }
+        desktopCenter?.apply(appState.config)
+    }
+
+    private func startVoice() {
         use(VoiceCoordinator(
             appState: appState, theme: themeRegistry,
             select: { [weak self] in self?.activateAndSelectItem(key: $0) },
@@ -848,18 +858,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         voice.onShow = { [weak self] in self?.onSecret($0) }
         activeFocusRouter?.isVoiceAvailable = { [weak voice] in voice?.takesShortcut ?? false }
         appState.onAxonConnected = { [weak voice] in voice?.axonConnected() }
+        settingsViewModel?.voice = voice
+        onVoice(voice)
         voice.start()
     }
 
-    /// Lets agents operate this Mac, if the user has turned that on.
-    func startDesktopControl() {
-        let center = desktopCenter ?? DesktopCenter(
+    /// Also for its page in the settings, which shows what the system allows.
+    @discardableResult
+    func loadDesktopCenter() -> DesktopCenter {
+        if let desktopCenter { return desktopCenter }
+        let center = DesktopCenter(
             theme: themeRegistry, protected: { [weak self] in self?.windowsForTheUserAlone ?? [] }, secret: { [weak self] in self?.windowsWithSecrets ?? [] },
             shortcuts: { [weak self] in self?.voice?.shortcuts ?? [] }
         )
         desktopCenter = center
         onSecret = { [weak center] in center?.secretAppeared(in: $0) }
-        center.apply(appState.config)
+        settingsViewModel?.desktop = center.control
+        return center
     }
 
     /// Whoever can operate these decides what Nekox runs, so no agent may.
@@ -2256,6 +2271,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 activeSelection: themeRegistry.selection
             )
             model.voice = voice
+            model.desktop = desktopCenter?.control
+            model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }
             let controller = SettingsWindowController(
                 model: model,
                 onSelectTheme: { [weak self, weak model] selection in
@@ -2351,7 +2368,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         if let model = settingsViewModel {
             model.configLoadError = configLoadError
-            model.desktop = desktopCenter?.control
             model.sync(config: appState.config, activeSelection: themeRegistry.selection)
             model.selectedTab = initialTab
             model.statusMessage = nil
@@ -2393,7 +2409,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return (reboundHostIDs, updatedEndpoint)
     }
 
-    private func applyConfigChange(previous: NekoxConfig, current: NekoxConfig, model: SettingsViewModel?) {
+    func applyConfigChange(previous: NekoxConfig, current: NekoxConfig, model: SettingsViewModel?) {
         let effects = Self.applyReloadableConfigEffects(
             previous: previous,
             current: current,
@@ -2427,8 +2443,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeFocusRouter?.shortcutRegistry = shortcutRegistry
         onShortcutsDidChange?(shortcutRegistry)
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
-        voice?.settingsChanged()
-        desktopCenter?.apply(current)
+        applySwitches()
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         sidebarNav.sync(with: appState.projection)
         if AxonEndpoint.fromConfig(previous) != AxonEndpoint.fromConfig(current) {

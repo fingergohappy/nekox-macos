@@ -213,7 +213,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         axonPreferQuic: Bool = true,
         theme: String = defaultTheme,
         terminalFocusGlow: Bool = true,
-        voice: Bool = true,
+        voice: Bool = false,
         terminalFocusGlowColor: String = defaultTerminalFocusGlowColor,
         themeCustom: [String: String] = [:],
         shortcuts: [String: String] = [:],

@@ -287,6 +287,7 @@ enum FocusZone: Equatable {
 - 语音浮窗的内容 agent 也看不到；桌面控制开着时，发送、允许、拒绝同样用 `onUserClick`，关着时是普通按钮。Nekox 临时占用的全局键（语音快捷键、停住动作时的 Esc）写进 `DesktopNekoxWindows.shortcuts`，agent 按不了：事件到不了前台应用，只会替用户做决定。急停只停桌面控制，Esc 只管语音。
 - 密码管理器和钥匙串：读控件、截单个窗口每次问，全屏截图里没有它们的窗口。
 - 查系统授权不弹系统窗口，只有设置页里的按钮才请求。
+- 语音和桌面控制都默认关，由 `MainWindowController.applySwitches` 在启动和每次改设置后照配置处理。没开过就什么都没有：不创建对象，不请求，不注册快捷键，不查授权。例外只有桌面控制的设置页，打开时才建 `DesktopCenter`。
 
 ---
 

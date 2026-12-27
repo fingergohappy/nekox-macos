@@ -141,8 +141,8 @@ final class VoiceCoordinator {
         }
         if isOther || wasEnabled != isEnabled {
             stopAsking()
-            // Switched off, it leaves Axon alone.
-            if isEnabled { ask(again: true) }
+            // Switched off, it leaves Axon alone, and knows nothing about it.
+            if isEnabled { ask() } else { service = nil }
         }
         availabilityChanged()
     }
@@ -157,22 +157,22 @@ final class VoiceCoordinator {
 
     // MARK: - Key of the service
 
-    /// For the settings, which show whether there is a key also while voice is off.
+    /// For the settings, which show whether there is a key.
     func look() {
-        guard service == nil || Self.now - askedAt >= 60 else { return }
-        ask(again: isEnabled)
+        guard isEnabled, service == nil || Self.now - askedAt >= 60 else { return }
+        ask()
     }
 
     func axonConnected() {
         guard isEnabled else { return }
         failures = 0
-        ask(again: true)
+        ask()
     }
 
     /// The key may have been entered meanwhile.
     func appBecameActive() {
         guard isEnabled, Self.now - askedAt >= 60 else { return }
-        ask(again: true)
+        ask()
     }
 
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -180,13 +180,13 @@ final class VoiceCoordinator {
     /// Rarer and rarer, up to five minutes. When Axon is back it says so.
     static func pause(afterFailures count: Int) -> Double { min(300, 30 * pow(2, Double(count - 1))) }
 
-    private func ask(again: Bool) {
+    private func ask() {
         guard endpoint != nil else { return }
         fetchTask?.cancel()
         askedAt = Self.now
         fetchTask = Task { [weak self, sleep] in
             while !Task.isCancelled {
-                guard let pause = await self?.askOnce(), again else { return }
+                guard let pause = await self?.askOnce() else { return }
                 guard (try? await sleep(pause)) != nil else { return }
             }
         }

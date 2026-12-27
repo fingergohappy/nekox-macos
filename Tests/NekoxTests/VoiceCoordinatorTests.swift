@@ -9,6 +9,7 @@ final class VoiceCoordinatorTests: XCTestCase {
     private static var configured: NekoxConfig {
         var settings = NekoxConfig()
         settings.axonURL = "http://127.0.0.1:1"
+        settings.voice = true
         return settings
     }
 
@@ -161,7 +162,7 @@ final class VoiceCoordinatorTests: XCTestCase {
     }
 
     func testWithoutAnAxonNothingIsAskedAndNothingWaits() async {
-        settings = NekoxConfig()
+        settings = NekoxConfig(voice: true)
         answer = .failure(URLError(.cannotConnectToHost))
         let voice = makeCoordinator()
         voice.start()
@@ -182,13 +183,11 @@ final class VoiceCoordinatorTests: XCTestCase {
         settings.shortcuts = ["open_settings": "alt+shift+space"]
         let voice = makeCoordinatorWithKeys()
         voice.start()
-        voice.look()
-        await waitUntil { voice.isConfigured }
         XCTAssertEqual(notes, [])
         settings.voice = true
         voice.settingsChanged()
+        await waitUntil { voice.isAvailable }
         voice.settingsChanged()
-        XCTAssertTrue(voice.isAvailable)
         XCTAssertFalse(voice.takesShortcut)
         XCTAssertNil(voiceKey)
         XCTAssertEqual(notes, [.openSettings], "said once")
@@ -279,7 +278,7 @@ final class VoiceCoordinatorTests: XCTestCase {
         voice.settingsChanged()
         XCTAssertFalse(audio.isOpen)
         XCTAssertFalse(voice.isAvailable)
-        XCTAssertTrue(voice.isConfigured)
+        XCTAssertFalse(voice.isConfigured)
         voice.shutdown()
     }
 
@@ -291,27 +290,22 @@ final class VoiceCoordinatorTests: XCTestCase {
         voice.axonConnected()
         settings.axonURL = "http://127.0.0.1:2"
         voice.settingsChanged()
+        voice.look()
         await settle()
         XCTAssertEqual(questions, 0)
-
-        // The settings show whether there is a key, and ask for it once.
-        answer = .failure(URLError(.cannotConnectToHost))
-        voice.look()
-        await settle()
-        XCTAssertEqual(questions, 1)
-        answer = .success(AxonVoiceConfig(geminiApiKey: "k"))
-        voice.look()
-        await waitUntil { voice.isConfigured }
-        voice.look()
-        await settle()
-        XCTAssertEqual(questions, 2)
-        XCTAssertFalse(voice.isAvailable)
         let waited = await pauses.seconds
         XCTAssertEqual(waited, [])
 
+        // Only the switch asks.
         settings.voice = true
         voice.settingsChanged()
-        XCTAssertTrue(voice.isAvailable)
+        await waitUntil { voice.isAvailable }
+        voice.look()
+        await settle()
+        XCTAssertEqual(questions, 1)
+        settings.voice = false
+        voice.settingsChanged()
+        XCTAssertFalse(voice.isConfigured)
         voice.shutdown()
     }
 
@@ -382,12 +376,13 @@ final class VoiceCoordinatorTests: XCTestCase {
     }
 
     func testTheSettingIsKept() throws {
-        XCTAssertTrue(settings.voice)
-        XCTAssertFalse(ConfigStore.serialize(settings, hostname: "mac").contains("voice"))
-        settings.voice = false
+        XCTAssertFalse(NekoxConfig.defaults().voice)
+        XCTAssertFalse(try ConfigStore.parse(tomlString: "", hostname: "mac").voice)
+        XCTAssertFalse(try ConfigStore.parse(tomlString: "voice = false", hostname: "mac").voice)
+        XCTAssertFalse(ConfigStore.serialize(NekoxConfig.defaults(), hostname: "mac").contains("voice"))
         settings.shortcuts = ["voice": "ctrl+opt+space"]
         let read = try ConfigStore.parse(tomlString: ConfigStore.serialize(settings, hostname: "mac"), hostname: "mac")
-        XCTAssertFalse(read.voice)
+        XCTAssertTrue(read.voice)
         XCTAssertEqual(ShortcutRegistry(configMap: read.shortcuts).binding(for: .voice).displayString, "⌃⌥Space")
         XCTAssertEqual(ShortcutRegistry.empty.binding(for: .voice).displayString, "⌥⇧Space")
     }

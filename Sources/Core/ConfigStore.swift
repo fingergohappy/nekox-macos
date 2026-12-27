@@ -285,8 +285,8 @@ public struct ConfigStore: Sendable {
         if !normalized.terminalFocusGlow {
             lines.append("terminal_focus_glow = false")
         }
-        if !normalized.voice {
-            lines.append("voice = false")
+        if normalized.voice {
+            lines.append("voice = true")
         }
         if normalized.terminalFocusGlowColor != NekoxConfig.defaultTerminalFocusGlowColor {
             lines.append("terminal_focus_glow_color = \(tomlQuote(normalized.terminalFocusGlowColor))")

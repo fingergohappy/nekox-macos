@@ -327,6 +327,7 @@ struct DesktopOutlineView: View {
 /// The page of the settings.
 struct DesktopSettingsSections: View {
     let isOn: Bool
+    /// Nil until the page has asked for it.
     let control: DesktopControl?
     let palette: NekoxThemePalette
     let onToggle: (Bool) -> Void

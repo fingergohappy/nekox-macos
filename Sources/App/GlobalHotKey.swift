@@ -8,7 +8,8 @@ final class GlobalHotKey {
     private nonisolated(unsafe) var hotKey: EventHotKeyRef?
     private nonisolated(unsafe) var handler: EventHandlerRef?
     private static let signature: OSType = 0x4E4B_4F58
-    private static var lastID: UInt32 = 0
+    /// As many as there have been.
+    private(set) static var lastID: UInt32 = 0
     /// Every handler hears about every hot key of the app.
     private let id: EventHotKeyID
     /// The latest one asked for, also when another app has it.

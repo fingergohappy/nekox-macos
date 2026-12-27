@@ -134,6 +134,8 @@ public final class SettingsViewModel {
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
     var desktop: DesktopControl?
+    /// Its page needs desktop control also while that is off.
+    var onDesktopPage: () -> Void = {}
 
     private let allCommunityThemes: [GhosttyThemeDefinition]
 
@@ -640,6 +642,7 @@ public struct SettingsView: View {
                 DesktopSettingsSections(isOn: model.config.desktopControl, control: model.desktop, palette: chrome) { isOn in
                     onUpdateConfig { $0.desktopControl = isOn }
                 }
+                .onAppear { model.onDesktopPage() }
             }
         }
         .formStyle(.grouped)
@@ -1818,19 +1821,22 @@ public struct SettingsView: View {
             if $0.object as? NSWindow === model.settingsWindow { lookAtVoice() }
         }
 
-        Section {
-            LabeledContent("Gemini") {
-                let color = isConfigured ? chrome.readable(chrome.stateDone) : chrome.textSecondary
-                HStack(spacing: 6) {
-                    Circle().fill(color.swiftUIColor).frame(width: 8, height: 8)
-                    Text(isConfigured ? L10n.s("已配置", "Configured") : L10n.s("未配置", "Not Configured"))
-                        .foregroundStyle(color.swiftUIColor)
+        // Off, nobody has asked.
+        if model.config.voice {
+            Section {
+                LabeledContent("Gemini") {
+                    let color = isConfigured ? chrome.readable(chrome.stateDone) : chrome.textSecondary
+                    HStack(spacing: 6) {
+                        Circle().fill(color.swiftUIColor).frame(width: 8, height: 8)
+                        Text(isConfigured ? L10n.s("已配置", "Configured") : L10n.s("未配置", "Not Configured"))
+                            .foregroundStyle(color.swiftUIColor)
+                    }
                 }
-            }
-            if isConfigured {
-                LabeledContent(L10n.s("模型", "Model")) {
-                    Text(verbatim: model.voice?.model ?? "")
-                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
+                if isConfigured {
+                    LabeledContent(L10n.s("模型", "Model")) {
+                        Text(verbatim: model.voice?.model ?? "")
+                            .foregroundStyle(chrome.textSecondary.swiftUIColor)
+                    }
                 }
             }
         }

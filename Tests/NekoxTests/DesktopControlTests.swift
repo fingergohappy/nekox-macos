@@ -723,6 +723,7 @@ final class DesktopControlTests: XCTestCase {
             controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
             var settings = NekoxConfig()
             settings.axonURL = "http://127.0.0.1:1"
+            settings.voice = true
             final class Box { weak var voice: Voice? }
             let box = Box(), workspace = workspace, transport = transport
             let defaults = try XCTUnwrap(UserDefaults(suiteName: "voice-panel-tests"))
@@ -752,7 +753,7 @@ final class DesktopControlTests: XCTestCase {
             )
             box.voice = self
             controller.use(voice)
-            controller.startDesktopControl()
+            controller.loadDesktopCenter()
             let report = controller.onSecret
             controller.onSecret = { [unowned self] in
                 reported.append($0)
