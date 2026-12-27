@@ -440,7 +440,7 @@ final class DocumentNotesTests: XCTestCase {
         try await js("nekox.editor.press('g', 'g'); nekox.editor.view().dispatch({ changes: { from: 0, to: nekox.editor.view().state.doc.length, insert: '# x' } })")
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(notes.open.map(\.phase), [.sent])
-        await controller.leave(tab)
+        await controller.leave(tab, discarding: true)
         try await js("return 0")
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(notes.open.map(\.isLost), [false])

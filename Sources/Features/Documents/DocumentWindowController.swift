@@ -31,6 +31,10 @@ final class DocumentTab: Identifiable {
     @ObservationIgnored var isLossy = false
     @ObservationIgnored var mode = "normal"
     @ObservationIgnored var saving: Task<DocumentError?, Never>?
+    /// The editor is on its way, with the draft if there is one.
+    @ObservationIgnored var opening: Task<Void, Never>?
+    /// How often the user has asked to switch between reading and editing, and has not got it yet.
+    @ObservationIgnored var toggles = 0
 
     // MARK: Notes
 
@@ -166,7 +170,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     var loadTimeout: TimeInterval = 20
     /// The user is being asked, or what they answered is still going on.
     var isSettling = false
-    /// The last switch between reading and editing.
+    /// The last switch between reading and editing with the key. For the tests.
     var toggling: Task<Void, Never>?
 
     init(
@@ -217,7 +221,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         updateInputMethod()
         Task {
             if tab.hasContent {
-                _ = await display(tab, text: nil)
+                _ = await display(tab, nil)
             } else {
                 // The keys must not go to the document from before.
                 page?.hideOthers(than: tab.id) { [model] in model.selectedID == tab.id }
@@ -292,12 +296,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             return false
         }
         if document.text != nil { tab.isLossy = document.isLossy }
-        if let text = document.text {
-            // Otherwise the server would leave out next time what the page does not have.
-            guard await display(tab, text: text) else { return false }
+        if document.text == nil {
+            tab.version = document.version
+        } else {
+            guard await display(tab, document) else { return false }
         }
-        // Before anything else is waited for: if the page goes away meanwhile, the version has to be forgotten with it.
-        tab.version = document.version
         let page = page
         await openNotes(of: tab)
         guard page === self.page else { return false }
@@ -311,15 +314,21 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     /// If the user has gone on to another tab meanwhile, the page only takes the text. A document that it does not have yet is
     /// loaded once they get back.
-    private func display(_ tab: DocumentTab, text: String?) async -> Bool {
+    private func display(_ tab: DocumentTab, _ document: LoadedDocument?) async -> Bool {
         guard let page else { return false }
+        let text = document?.text
         do {
             var isShown = try await page.show(tab.id, text: text) { page === self.page && tab.id == model.selectedID }
             if !isShown, let text, page === self.page, tab.hasContent, tab.id != model.selectedID {
                 isShown = try await page.call("return nekox.update(id, text)", ["id": tab.id, "text": text]) as? Bool == true
             }
             guard isShown, page === self.page else { return false }
-            if text != nil { tab.hasContent = true }
+            // Not before, or the server would leave out next time what the page does not have. And not after anything else that
+            // is waited for: the page can go away meanwhile, and an editor with an older draft has the version of that one.
+            if let document {
+                tab.hasContent = true
+                tab.version = document.version
+            }
             if !model.query.isEmpty { await search(moves: false) }
             return true
         } catch {
@@ -441,6 +450,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             tab.hasContent = false
             tab.version = nil
             tab.load = nil
+            tab.opening = nil
             // What was not saved is there as a draft.
             tab.isEditing = false
             tab.newerVersion = nil
@@ -497,6 +507,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         window = nil
         noteViews = nil
         heldKeys = nil
+        model.tabs.forEach { $0.opening = nil }
         model.tabs = []
         model.selectedID = nil
         model.isFloating = false

@@ -433,7 +433,10 @@ nekox.caret = (() => {
     lines.forEach((start, i) => { if (start <= line && (index < 0 || start > lines[index])) index = i; });
     index = stays ? at.index : Math.max(index, 0);
     keep(doc, stops, index);
-    if (doc !== inside.current) return;
+    if (doc !== inside.current) {
+      doc.caretTop = innerHeight * 0.18;
+      return;
+    }
     // The line itself, in a long block of code.
     const stop = stops[index];
     let unit = stop.first, passed = stop.first === stop.last ? line : text.linesOf(doc, model, stop)[0];

@@ -560,6 +560,204 @@ final class DocumentEditingTests: XCTestCase {
         XCTAssertEqual(saved, "ni haotext\n")
     }
 
+    // MARK: While the page takes its time
+
+    /// The editor does it, or answers, only after a while.
+    private func slow(_ name: String, answer: Bool = false, by ms: Int = 300) async throws {
+        _ = try await js("""
+        const { editor } = nekox, wait = () => new Promise((done) => setTimeout(done, ms));
+        const own = editor.own ??= { ...editor };
+        editor[name] = async (...values) => {
+          if (!answers) await wait();
+          const result = own[name](...values);
+          if (answers) await wait();
+          return result;
+        };
+        """, ["name": name, "answers": answer, "ms": ms])
+    }
+
+    private func isInFront(_ tab: DocumentTab, editing text: String?, line: UInt = #line) async throws {
+        let found = try await js("""
+        const view = nekox.editor.view();
+        return [nekox.inside.current?.id, view?.state.doc.toString() ?? null, document.body.classList.contains('editing'), document.querySelectorAll('.cm-editor').length];
+        """) as? [Any]
+        XCTAssertEqual(controller.model.selectedID, tab.id, line: line)
+        XCTAssertEqual(found?[0] as? String, tab.id, "the page shows another document", line: line)
+        XCTAssertEqual(found?[1] as? String, text, line: line)
+        XCTAssertEqual(found?[2] as? Bool, text != nil, line: line)
+        XCTAssertEqual(found?[3] as? Int, text == nil ? 0 : 1, line: line)
+        XCTAssertEqual(tab.isEditing, text != nil, line: line)
+    }
+
+    func testAnotherTabWhileTheEditorCloses() async throws {
+        let ways: [(String, isChanged: Bool, () async throws -> Void)] = [
+            ("the key", false, { try self.switchOver() }),
+            ("the key, and saving", true, { self.answers = [.save]; try self.switchOver() }),
+            (":q", false, { try await self.ex("q") }),
+            (":wq", true, { try await self.ex("wq") }),
+        ]
+        for (index, (name, isChanged, act)) in ways.enumerated() {
+            for isEditing in [true, false] {
+                let a = try await edit("# A\n\none\n\ntwo\n", at: "/w/a\(index)\(isEditing).md")
+                let b = try await open("b\n", at: "/w/b\(index)\(isEditing).md")
+                if isEditing { await controller.edit(b) }
+                controller.select(a)
+                try await wait { try await text == "# A\n\none\n\ntwo\n" && a.load == nil }
+                try await press("G")
+                if isChanged { try await write("x", in: a) }
+                try await slow("isDirty")
+                try await slow("leave")
+                await files.hold(isChanged)
+                try await act()
+                if isChanged { try await wait { a.saving != nil } } else { try await Task.sleep(for: .milliseconds(100)) }
+                controller.select(b)
+                try await Task.sleep(for: .milliseconds(100))
+                await files.hold(false)
+                try await wait { !a.isEditing && a.saving == nil && a.load == nil && b.load == nil }
+                try await Task.sleep(for: .milliseconds(400))
+                try await isInFront(b, editing: isEditing ? "b\n" : nil)
+                XCTAssertEqual(controller.window?.title, b.location.name, name)
+
+                controller.select(a)
+                let shown = (isChanged ? "x# A" : "A") + "\n\none\n\ntwo"
+                try await wait { a.load == nil }
+                try await wait { try await js("return document.querySelector('#nekox-page').innerText") as? String == shown }
+                try await isInFront(a, editing: nil)
+                let caret = try await js("return nekox.caret.line(nekox.inside.current)?.line") as? Int
+                XCTAssertEqual(caret, isChanged ? 1 : 5, name)
+                controller.close(a)
+                controller.close(b)
+                if controller.window == nil { controller = makeController() }
+            }
+        }
+        XCTAssertEqual(questions, [.save(name: "a1true.md"), .save(name: "a1false.md")])
+    }
+
+    func testNoQuestionAboutADocumentThatIsNotInFrontAnyMore() async throws {
+        let a = try await edit("a\n", at: "/w/a.md")
+        try await write("x", in: a)
+        let b = try await edit("b\n", at: "/w/b.md")
+        controller.select(a)
+        try await wait { try await text == "xa\n" && a.load == nil }
+        try await slow("isDirty")
+        try switchOver()
+        try await Task.sleep(for: .milliseconds(100))
+        controller.select(b)
+        await controller.toggling?.value
+        try await wait { b.load == nil }
+        try await isInFront(b, editing: "b\n")
+        XCTAssertEqual(questions, [])
+        controller.select(a)
+        try await wait { try await text == "xa\n" }
+        try await isInFront(a, editing: "xa\n")
+        XCTAssertTrue(a.isDirty)
+    }
+
+    func testADraftIsNotLostToAnEditorThatOpensMeanwhile() async throws {
+        let location = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        let ways: [(String, () throws -> Void)] = [
+            ("the key", { try self.switchOver() }),
+            ("the pencil", { self.controller.toggleEditing() }),
+            ("i", { try self.hit(kVK_ANSI_I, "i") }),
+            ("e", { try self.hit(kVK_ANSI_E, "e") }),
+        ]
+        for (name, act) in ways {
+            // At once, while the page opens it, and once it has done that but has not said so.
+            for (delay, answer) in [(0, false), (100, false), (100, true)] {
+                await files.set("one\n", at: "/w/a.md")
+                drafts.keep(.init(version: Files.version("one\n"), text: "draft one\n"), of: location)
+                // With this one the editor is loaded.
+                let other = try await edit("b\n", at: "/w/b.md")
+                try await slow("open", answer: answer)
+                controller.open(location)
+                let tab = try XCTUnwrap(controller.model.selected)
+                let end = Date.now + 15
+                while !tab.hasContent, Date.now < end { await Task.yield() }
+                try await Task.sleep(for: .milliseconds(delay))
+                try act()
+                try await wait { tab.isEditing && tab.load == nil }
+                try await Task.sleep(for: .milliseconds(500))
+                let note = "\(name), after \(delay) ms, \(answer)"
+                XCTAssertTrue(tab.isEditing, note)
+                XCTAssertTrue(tab.isDirty, note)
+                let restored = try await text
+                XCTAssertEqual(restored, "draft one\n", note)
+                XCTAssertEqual(drafts.draft(of: location)?.text, "draft one\n", note)
+
+                // It goes once it is in the file, and not before.
+                questions = []
+                answers = [.cancel, .save]
+                try switchOver()
+                await controller.toggling?.value
+                XCTAssertEqual(drafts.draft(of: location)?.text, "draft one\n", note)
+                try switchOver()
+                try await wait { !tab.isEditing && tab.load == nil }
+                XCTAssertEqual(questions.count, 2, note)
+                XCTAssertNil(drafts.draft(of: location), note)
+                let saved = await disk()
+                XCTAssertEqual(saved, "draft one\n", note)
+                controller.close(tab)
+                controller.close(other)
+                controller = makeController()
+                answers = []
+            }
+        }
+    }
+
+    /// The first editor of a window has its library to load.
+    func testADraftAndTheKeyInANewWindow() async throws {
+        let location = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        await files.set("one\n", at: "/w/a.md")
+        drafts.keep(.init(version: Files.version("older\n"), text: "draft\n"), of: location)
+        controller.open(location)
+        let tab = try XCTUnwrap(controller.model.selected)
+        let end = Date.now + 15
+        while !tab.hasContent, Date.now < end { await Task.yield() }
+        try switchOver()
+        try await wait { tab.isEditing && tab.load == nil }
+        await controller.toggling?.value
+        try await Task.sleep(for: .milliseconds(300))
+        let restored = try await text
+        XCTAssertEqual(restored, "draft\n")
+        XCTAssertEqual(drafts.draft(of: location)?.text, "draft\n")
+        // It was made from an older one than the file has now.
+        await controller.save(tab)
+        XCTAssertEqual(questions, [.conflict(name: "a.md")])
+        let now = await disk()
+        XCTAssertEqual(now, "one\n")
+    }
+
+    func testOneAnswerForAllTheKeysBeforeIt() async throws {
+        let tab = try await edit("one\n")
+        try await write("x", in: tab)
+        try await slow("isDirty")
+        answers = [.cancel, .discard]
+        try switchOver()
+        try switchOver()
+        await controller.toggling?.value
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(questions.count, 1)
+        try await isInFront(tab, editing: "xone\n")
+        // One that comes after it asks again.
+        try switchOver()
+        try await wait { !tab.isEditing && tab.load == nil }
+        XCTAssertEqual(questions.count, 2)
+        try await isInFront(tab, editing: nil)
+    }
+
+    func testWhatIsWrittenWhileTheEditorClosesIsNotLost() async throws {
+        let tab = try await edit("one\n")
+        try await slow("leave")
+        try switchOver()
+        try await wait { !tab.isEditing }
+        try await type("x")
+        try await wait { tab.isEditing }
+        try await Task.sleep(for: .milliseconds(500))
+        try await isInFront(tab, editing: "xone\n")
+        XCTAssertTrue(tab.isDirty)
+        try await wait { drafts.draft(of: tab.location)?.text == "xone\n" }
+    }
+
     func testNeovim() async throws {
         let tab = try await edit("one\n")
         var opened: [DocumentLocation] = []
@@ -574,7 +772,8 @@ final class DocumentEditingTests: XCTestCase {
         controller.perform(.nvim)
         try await wait { try await panel.contains(L10n.s("加 ! 强制执行", "add ! to override")) }
         XCTAssertEqual(opened.count, 1)
-        await controller.leave(tab)
+        try await ex("q!")
+        try await wait { !tab.isEditing && tab.load == nil }
         problem = .noEditor
         controller.perform(.nvim)
         try await wait { controller.model.notice == DocumentError.noEditor.message }
