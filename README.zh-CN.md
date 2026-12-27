@@ -129,7 +129,7 @@ axon peers              # 查看已连接的 Mesh 节点
 
 #### 安装 skill
 
-skill 在 Axon 仓库里，复制到各个 Agent 的 skill 目录即可使用。以 Claude Code 为例：
+Axon 会连同 hook 一起装好这些 skill。v0.2.1 及更早的版本不会，需要自己复制到各个 Agent 的 skill 目录，以 Claude Code 为例：
 
 ```bash
 git clone https://github.com/fingergohappy/axon.git

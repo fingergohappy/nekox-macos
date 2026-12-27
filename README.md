@@ -129,7 +129,7 @@ axon peers              # inspect connected mesh nodes
 
 #### Install the skills
 
-The skills are in the Axon repository. Copy them to the skill directory of your agents, for Claude Code:
+Axon installs its skills together with the hooks. Version 0.2.1 and older do not; copy them to the skill directory of your agents, for Claude Code:
 
 ```bash
 git clone https://github.com/fingergohappy/axon.git
