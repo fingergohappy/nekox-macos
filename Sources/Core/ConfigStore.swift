@@ -127,6 +127,9 @@ public struct ConfigStore: Sendable {
         if let language = try optionalString(table, key: "language") {
             config.language = language
         }
+        if let desktopControl = try optionalBool(table, key: "desktop_control") {
+            config.desktopControl = desktopControl
+        }
         if let glowEnabled = try optionalBool(table, key: "terminal_focus_glow") {
             config.terminalFocusGlow = glowEnabled
         }
@@ -272,6 +275,9 @@ public struct ConfigStore: Sendable {
         }
         if normalized.language != AppLanguage.system.rawValue {
             lines.append("language = \(tomlQuote(normalized.language))")
+        }
+        if normalized.desktopControl {
+            lines.append("desktop_control = true")
         }
         if !normalized.terminalFocusGlow {
             lines.append("terminal_focus_glow = false")

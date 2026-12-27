@@ -184,6 +184,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var shortcuts: [String: String]
     public var agentPresets: [AgentPreset]
     public var language: String
+    /// Whether agents may look at this Mac and operate it.
+    public var desktopControl = false
 
     public var isAxonConfigured: Bool {
         !axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
