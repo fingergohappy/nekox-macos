@@ -24,6 +24,8 @@ private final class WindowDragHeaderContainer: NSView {
 }
 
 private final class ReflowCurtainView: NSView {
+    /// Nothing stays covered for longer, whatever becomes of the one who covered it.
+    static let limit: Duration = .milliseconds(1500)
     private var revealGeneration: UInt64 = 0
 
     override init(frame frameRect: NSRect) {
@@ -52,6 +54,15 @@ private final class ReflowCurtainView: NSView {
         layer?.opacity = 1.0
         alphaValue = 1.0
         isHidden = false
+        let gen = revealGeneration
+        Task { @MainActor [weak self] in
+            repeat {
+                try? await Task.sleep(for: Self.limit)
+                guard let self, self.revealGeneration == gen else { return }
+                // The user still has the edge of the window in hand.
+            } while self?.window?.inLiveResize == true
+            self?.reveal(animated: true)
+        }
     }
 
     func reveal(animated: Bool) {
@@ -160,12 +171,16 @@ private func applyNeonCardStyle(
     CATransaction.commit()
 }
 
-private final class SplitPaneContainerView: NSView {
+private protocol ReflowCard: NSView {
+    var reflowCurtain: ReflowCurtainView { get }
+}
+
+private final class SplitPaneContainerView: NSView, ReflowCard {
     let paneID: UUID
     let contentView: NSView
     private let clipView = NSView()
     private let neonBorderLayer = CAShapeLayer()
-    private let reflowCurtain = ReflowCurtainView()
+    let reflowCurtain = ReflowCurtainView()
     var onMouseDown: ((UUID) -> Void)?
     var ownsContentView: Bool { contentView.superview === clipView }
 
@@ -220,14 +235,6 @@ private final class SplitPaneContainerView: NSView {
         updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
     }
 
-    func beginReflowCurtain(palette: NekoxThemePalette) {
-        reflowCurtain.cover(palette: palette)
-    }
-
-    func endReflowCurtain(animated: Bool) {
-        reflowCurtain.reveal(animated: animated)
-    }
-
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
@@ -273,11 +280,11 @@ private final class SplitPaneContainerView: NSView {
     }
 }
 
-private final class SinglePaneCardView: NSView {
+private final class SinglePaneCardView: NSView, ReflowCard {
     let contentView: NSView
     private let clipView = NSView()
     private let neonBorderLayer = CAShapeLayer()
-    private let reflowCurtain = ReflowCurtainView()
+    let reflowCurtain = ReflowCurtainView()
     var ownsContentView: Bool { contentView.superview === clipView }
 
     init(frame: NSRect = .zero, contentView: NSView) {
@@ -330,14 +337,6 @@ private final class SinglePaneCardView: NSView {
     override func layout() {
         super.layout()
         updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
-    }
-
-    func beginReflowCurtain(palette: NekoxThemePalette) {
-        reflowCurtain.cover(palette: palette)
-    }
-
-    func endReflowCurtain(animated: Bool) {
-        reflowCurtain.reveal(animated: animated)
     }
 
     @available(*, unavailable)
@@ -1167,6 +1166,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var commandHoldDelayTask: Task<Void, Never>?
     private var zenReflowGeneration: UInt64 = 0
     private var isHoldingStageReflow: Bool = false
+    /// Everything that was covered and not uncovered yet. The user can be at another tab by then.
+    private let coveredCards = NSHashTable<NSView>.weakObjects()
+    private nonisolated(unsafe) var stageReflowDeadline: Task<Void, Never>?
     private nonisolated(unsafe) var interactiveReflowEndTask: Task<Void, Never>?
     public private(set) var terminalFocusGlowEnabled: Bool = true
     public private(set) var terminalFocusGlowColor: String = NekoxConfig.defaultTerminalFocusGlowColor
@@ -1217,6 +1219,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             NotificationCenter.default.removeObserver(observer)
         }
         interactiveReflowEndTask?.cancel()
+        stageReflowDeadline?.cancel()
     }
 
     override public func loadView() {
@@ -1537,16 +1540,28 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         interactiveReflowEndTask = nil
         guard isViewLoaded else { return }
         isHoldingStageReflow = holdFitToSize
+        // Not every beginning has an end: going to full screen can fail, for one.
+        stageReflowDeadline?.cancel()
+        stageReflowDeadline = Task { @MainActor [weak self] in
+            repeat {
+                try? await Task.sleep(for: ReflowCurtainView.limit)
+                guard !Task.isCancelled else { return }
+            } while self?.view.window?.inLiveResize == true
+            self?.endStageReflowTransition()
+        }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         zenReflowGeneration &+= 1
-        let palette = themeRegistry.activePalette
-        for card in collectVisibleCardViews(in: stageHost) {
-            if let splitContainer = card as? SplitPaneContainerView {
-                splitContainer.beginReflowCurtain(palette: palette)
-            } else if let singleCard = card as? SinglePaneCardView {
-                singleCard.beginReflowCurtain(palette: palette)
-            }
+        for card in collectVisibleCards(in: stageHost) {
+            card.reflowCurtain.cover(palette: themeRegistry.activePalette)
+            coveredCards.add(card)
         }
+    }
+
+    private func uncoverCards(animated: Bool) {
+        for case let card as any ReflowCard in coveredCards.allObjects {
+            card.reflowCurtain.reveal(animated: animated && !card.isHiddenOrHasHiddenAncestor)
+        }
+        coveredCards.removeAllObjects()
     }
 
     public func beginInteractiveStageReflow(debounceMs: Int = 140, settleMs: Int = 95) {
@@ -1565,6 +1580,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public func endStageReflowTransition(settleMs: Int = 95) {
         interactiveReflowEndTask?.cancel()
         interactiveReflowEndTask = nil
+        stageReflowDeadline?.cancel()
+        stageReflowDeadline = nil
         isHoldingStageReflow = false
         guard isViewLoaded else { return }
         lastFittedStageSize = stageHost.bounds.size
@@ -1572,25 +1589,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         activeSlots.forEach { $0.fitToSize() }
         let gen = zenReflowGeneration
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            for card in collectVisibleCardViews(in: stageHost) {
-                if let splitContainer = card as? SplitPaneContainerView {
-                    splitContainer.endReflowCurtain(animated: false)
-                } else if let singleCard = card as? SinglePaneCardView {
-                    singleCard.endReflowCurtain(animated: false)
-                }
-            }
+            uncoverCards(animated: false)
             return
         }
 
         let revealAll: @MainActor () -> Void = { [weak self] in
             guard let self, self.zenReflowGeneration == gen else { return }
-            for card in self.collectVisibleCardViews(in: self.stageHost) {
-                if let splitContainer = card as? SplitPaneContainerView {
-                    splitContainer.endReflowCurtain(animated: true)
-                } else if let singleCard = card as? SinglePaneCardView {
-                    singleCard.endReflowCurtain(animated: true)
-                }
-            }
+            self.uncoverCards(animated: true)
         }
 
         let maxCapMs = max(settleMs + 140, 240)
@@ -1642,16 +1647,10 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
-    private func collectVisibleCardViews(in root: NSView) -> [NSView] {
-        var result: [NSView] = []
-        for subview in root.subviews where !subview.isHidden {
-            if subview is SinglePaneCardView || subview is SplitPaneContainerView {
-                result.append(subview)
-            } else {
-                result.append(contentsOf: collectVisibleCardViews(in: subview))
-            }
+    private func collectVisibleCards(in root: NSView) -> [any ReflowCard] {
+        root.subviews.filter { !$0.isHidden }.flatMap { view in
+            (view as? any ReflowCard).map { [$0] } ?? collectVisibleCards(in: view)
         }
-        return result
     }
 
     /// Takes the view of an earlier layout away. A single pane is the whole layout, and by now it can be a part of the new one.
@@ -2815,26 +2814,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         // Unconditionally cover ALL panes in the transition and lift all curtains in lockstep
         // only after every pane settles AND the 260ms slide animation completes.
-        let coveredViews = Array(currentViews.values)
-        for view in coveredViews {
-            if let splitContainer = view as? SplitPaneContainerView {
-                splitContainer.beginReflowCurtain(palette: palette)
-            } else if let singleCard = view as? SinglePaneCardView {
-                singleCard.beginReflowCurtain(palette: palette)
-            }
-        }
+        let covered = currentViews.values.compactMap { $0 as? any ReflowCard }
+        covered.forEach { $0.reflowCurtain.cover(palette: palette) }
 
         var didRevealAll = false
         let revealAllOnce: @MainActor () -> Void = { [weak self] in
             guard !didRevealAll else { return }
             didRevealAll = true
-            for view in coveredViews {
-                if let splitContainer = view as? SplitPaneContainerView {
-                    splitContainer.endReflowCurtain(animated: true)
-                } else if let singleCard = view as? SinglePaneCardView {
-                    singleCard.endReflowCurtain(animated: true)
-                }
-            }
+            covered.forEach { $0.reflowCurtain.reveal(animated: true) }
             if let self, self.focusZone == .terminal {
                 self.syncSplitSurfaceCursors()
             }

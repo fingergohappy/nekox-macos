@@ -227,6 +227,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Where the user stepped with "next" or "previous". They may only be on their way to another one.
     private var steppedKey: String?
     private var isProgrammaticResize = false
+    /// Counts up with each time the sidebar comes or goes, so that only the last one ends it.
+    private var sidebarMove = 0
+    private var isSidebarMoving = false
     private var pendingNotificationItemKey: String?
     public private(set) var configLoadError: String?
 
@@ -367,7 +370,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         wireRouter(activeRouter)
 
         splitViewController.onDividerDidMove = { [weak self] width in
-            guard let self, !self.isProgrammaticResize, !self.isZenMode else { return }
+            guard let self, !self.isProgrammaticResize, !self.isSidebarMoving, !self.isZenMode else { return }
             let clamped = Self.clampSidebarWidth(width)
             if abs(clamped - self.sidebarWidth) >= 1 {
                 self.stageViewController.beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
@@ -1450,6 +1453,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         } else {
             stageViewController.beginStageReflowTransition()
+            sidebarMove += 1
+            isSidebarMoving = true
+            let move = sidebarMove
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.24
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -1459,15 +1465,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     splitViewController.splitView.setPosition(sidebarWidth, ofDividerAt: 0)
                 }
             }, completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if !self.isZenMode {
-                        self.splitViewController.splitView.setPosition(self.sidebarWidth, ofDividerAt: 0)
-                    }
-                    self.isProgrammaticResize = false
-                    self.stageViewController.endStageReflowTransition(settleMs: 95)
-                }
+                Task { @MainActor [weak self] in self?.endSidebarMove(move) }
             })
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(800))
+                self?.endSidebarMove(move)
+            }
         }
         stageViewController.isZenMode = collapsed
         if collapsed {
@@ -1475,6 +1478,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             refreshAllChrome()
         }
+    }
+
+    private func endSidebarMove(_ move: Int) {
+        guard isSidebarMoving, move == sidebarMove else { return }
+        if sidebarSplitItem.isCollapsed != isZenMode { sidebarSplitItem.isCollapsed = isZenMode }
+        if !isZenMode {
+            splitViewController.splitView.setPosition(sidebarWidth, ofDividerAt: 0)
+        }
+        isSidebarMoving = false
+        isProgrammaticResize = false
+        stageViewController.endStageReflowTransition(settleMs: 95)
     }
 
     public func adjustSidebarWidth(by delta: CGFloat) {
