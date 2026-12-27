@@ -1,0 +1,2 @@
+⟦Nekox 快捷键¦Nekox keyboard shortcuts⟧
+⟦Nekox 的全部快捷键：侧边栏的 vim 键、分屏、搜索、终端复制模式。¦Every shortcut in Nekox: vim keys in the sidebar, splits, search, and copy mode in the terminal.⟧

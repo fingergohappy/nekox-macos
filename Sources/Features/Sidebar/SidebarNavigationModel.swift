@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import QuartzCore
 
 public enum SidebarRow: Identifiable, Equatable, Sendable {
     /// The part of the list a row is in. A window can have a row in more than one.
@@ -73,11 +74,10 @@ public enum SidebarNavigationCommand: Equatable, Sendable {
 @MainActor
 @Observable
 public final class RowSelection {
+    /// The row draws the highlight. On the way to it `SelectionDropView` does, and no row is drawn again.
     public fileprivate(set) var isSelected = false
-    /// The cursor has come to rest here. On its way it only leaves a plain highlight, which costs next to nothing.
+    /// The cursor has come to rest here.
     public fileprivate(set) var isSettled = false
-    /// The highlight is still on its way here.
-    fileprivate(set) var isAwaited = false
 }
 
 @MainActor
@@ -88,19 +88,17 @@ public final class SidebarNavigationModel {
         didSet {
             guard selectedRowID != oldValue else { return }
             if rowsAboveGap != nil { rowsAboveGap = nil }
-            clickedRowID = nil
-            let isAwaited = isMoving && selectionDrop?.depart() == true
-            if !isAwaited { selectionDrop?.finish(fades: false) }
-            awaitedRowID = isAwaited ? selectedRowID : nil
+            if !isMoving { clickedRowID = nil }
+            shownRowID = nil
+            rowToShow = nil
+            let isOnItsWay = isMoving && highlightGoes(from: awaitedRowID ?? oldValue, to: selectedRowID)
+            if !isOnItsWay { selectionDrop?.finish(fades: false) }
+            awaitedRowID = isOnItsWay ? selectedRowID : nil
             if let oldValue, let old = selections[oldValue] {
-                old.isSelected = false
+                if old.isSelected { old.isSelected = false }
                 if old.isSettled { old.isSettled = false }
-                if old.isAwaited { old.isAwaited = false }
             }
-            if let selectedRowID, let new = selections[selectedRowID] {
-                if isAwaited { new.isAwaited = true }
-                new.isSelected = true
-            }
+            if !isOnItsWay, let selectedRowID { selections[selectedRowID]?.isSelected = true }
             settleTask?.cancel()
             settleTask = nil
             hasRested = false
@@ -110,10 +108,11 @@ public final class SidebarNavigationModel {
                 guard !Task.isCancelled, let self else { return }
                 self.hasRested = true
                 if self.awaitedRowID != nil {
-                    // It settles when the highlight is there. That never comes if the window goes out of sight.
-                    try? await Task.sleep(for: .seconds(1))
+                    // It settles when the highlight is there.
+                    let time = (self.selectionDrop?.motion?.arrival ?? 0) - CACurrentMediaTime()
+                    if time > 0 { try? await Task.sleep(for: .seconds(time)) }
                     guard !Task.isCancelled else { return }
-                    self.landSelection()
+                    self.landSelection(arrived: true)
                 }
                 self.selections[id]?.isSettled = true
                 self.settleTask = nil
@@ -122,13 +121,16 @@ public final class SidebarNavigationModel {
     }
     /// Draws the highlight between two rows.
     @ObservationIgnored weak var selectionDrop: SelectionDropView?
-    /// As large as the selected row and where it belongs, also when that is a header that stays at the top.
-    @ObservationIgnored private(set) weak var selectedRowView: NSView?
+    /// Where every row belongs in the list, as it was last drawn. A header that stays at the top is somewhere else.
+    @ObservationIgnored private(set) var places: [String: CGRect] = [:]
+    /// The list has scrolled to this one.
     @ObservationIgnored private var shownRowID: String?
-    /// The view of the row that the highlight goes to, once there is one.
-    var awaitedRowView: NSView? { awaitedRowID != nil && awaitedRowID == shownRowID ? selectedRowView : nil }
+    /// The list has to scroll to this one once it has a place.
+    @ObservationIgnored private var rowToShow: String?
     /// How much of the list the headers at the top hide, by session.
-    @ObservationIgnored var headerCover: [String: CGFloat] = [:]
+    @ObservationIgnored var headerCover: [String: CGFloat] = [:] {
+        didSet { selectionDrop?.updateClip() }
+    }
     /// The cursor goes from one row to another. Otherwise the list changed, and there is no way to show.
     @ObservationIgnored private var isMoving = false
     @ObservationIgnored private var awaitedRowID: String?
@@ -153,9 +155,8 @@ public final class SidebarNavigationModel {
         if let known = selections[rowID] { return known }
         let new = RowSelection()
         // Without the macro's accessor: the view that asks would be drawn again on every move.
-        new.isSelected = rowID == _selectedRowID
+        new.isSelected = rowID == _selectedRowID && awaitedRowID != rowID
         new.isSettled = new.isSelected && settleTask == nil
-        new.isAwaited = new.isSelected && awaitedRowID == rowID
         selections[rowID] = new
         return new
     }
@@ -193,6 +194,7 @@ public final class SidebarNavigationModel {
             // Views of rows that are still there keep theirs. The last ones can come back before anything was drawn.
             let ids = Set((previousRows + nextRows).map(\.id))
             selections = selections.filter { ids.contains($0.key) }
+            places = places.filter { ids.contains($0.key) }
         }
 
         // It would go on over rows that are somewhere else now.
@@ -304,17 +306,51 @@ public final class SidebarNavigationModel {
         return true
     }
 
-    private func move(to rowID: String) {
+    private func move(to rowID: String, clicked: Bool = false) {
         isMoving = true
+        clickedRowID = clicked ? rowID : nil
         selectedRowID = rowID
         isMoving = false
     }
 
-    /// The view of a row that is not selected any more can still get an update before it goes.
-    func show(_ view: NSView, for rowID: String) {
-        guard rowID == _selectedRowID else { return }
-        selectedRowView = view
+    private func highlightGoes(from old: String?, to new: String?) -> Bool {
+        guard let selectionDrop, let old, let new, let start = places[old], let goal = places[new] else { return false }
+        guard selectionDrop.move(from: start, to: goal, scrollingAbove: clickedRowID == new ? nil : roomAbove(new)) else { return false }
+        clickedRowID = nil
+        shownRowID = new
+        return true
+    }
+
+    /// What has to stay in sight above a row. Headers that stay at the top cover some of it.
+    private func roomAbove(_ rowID: String) -> CGFloat {
+        rowID.hasPrefix("item:") ? StickyHeaderMetrics.coveredHeight + 4 : 20
+    }
+
+    /// The row was drawn there.
+    func place(_ rowID: String, at rect: CGRect) {
+        places[rowID] = rect
+        // The list changed below the highlight.
+        if awaitedRowID == rowID, selectionDrop?.follow(to: rect) != true { landSelection() }
+        if rowToShow == rowID { scroll(to: rowID) }
+    }
+
+    /// The row draws the highlight now. The list goes to it unless it is there already.
+    func show(_ rowID: String, scrolls: Bool, isNew: Bool = false) {
+        guard rowID == _selectedRowID, isNew || shownRowID != rowID else { return }
+        if takeClick(on: rowID) {
+            shownRowID = rowID
+        } else if scrolls {
+            rowToShow = rowID
+            // Rows that came with it have their places then.
+            DispatchQueue.main.async { [weak self] in self?.scroll(to: rowID) }
+        }
+    }
+
+    private func scroll(to rowID: String) {
+        guard rowToShow == rowID, let rect = places[rowID], let selectionDrop else { return }
+        rowToShow = nil
         shownRowID = rowID
+        selectionDrop.scroll(to: rect, above: roomAbove(rowID))
     }
 
     /// The highlight is there, or it goes no further. From now on the row draws it.
@@ -324,7 +360,7 @@ public final class SidebarNavigationModel {
         // Anywhere else it would fade over what is there now.
         selectionDrop?.finish(fades: arrived && hasRested)
         guard let selection = selections[rowID] else { return }
-        selection.isAwaited = false
+        selection.isSelected = true
         if hasRested {
             selection.isSettled = true
             settleTask?.cancel()
@@ -336,8 +372,7 @@ public final class SidebarNavigationModel {
     public func selectRow(id: String, clicked: Bool = false) -> SidebarNavigationCommand {
         guard let row = rows.first(where: { $0.id == id }) else { return .none }
         if selectedRowID != row.id {
-            move(to: row.id)
-            if clicked { clickedRowID = row.id }
+            move(to: row.id, clicked: clicked)
         }
         settleOnSelection()
         if let item = row.agentItem {

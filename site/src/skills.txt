@@ -1,0 +1,2 @@
+⟦Nekox 的 skill：dispatch、reply、crew、lead¦Nekox skills: dispatch, reply, crew, lead⟧
+⟦让 Claude Code、Codex、agy 和 pi 互相派活、回报、组队的 skill，用的是各家 CLI 自己的功能，不加中间协议。¦Skills that let Claude Code, Codex, agy and pi hand each other work, report back and team up, with what each CLI already has and no protocol in between.⟧

@@ -1,145 +1,164 @@
 import AppKit
-import SwiftUI
 @testable import Nekox
 import XCTest
 
 @MainActor
 final class SelectionDropTests: XCTestCase {
-    private func row(_ index: Int, height: CGFloat = 32) -> CGRect {
-        CGRect(x: 14, y: CGFloat(index) * 33, width: 272, height: height)
+    private let step = 1.0 / 240
+
+    private func row(_ index: Int) -> CGRect { CGRect(x: 14, y: CGFloat(index) * 33, width: 272, height: 32) }
+
+    /// Looks at it all the time while it goes from row to row, one of them every `pause` seconds, and until it is there.
+    private func go(over rows: [Int], every pause: Double = 0, look: (_ frame: CGRect, _ goal: CGRect, _ time: Double) -> Void) -> SelectionDropMotion {
+        var motion = SelectionDropMotion(at: row(rows[0]), time: 0)
+        for (index, next) in rows.dropFirst().enumerated() {
+            let start = Double(index) * pause
+            motion.move(to: row(next), at: start)
+            let end = index == rows.count - 2 ? motion.arrival : start + pause
+            for time in stride(from: start, through: end, by: step) { look(motion.frame(at: time), row(next), time - start) }
+        }
+        return motion
     }
 
-    /// The parts of a horizontal line through the path that are filled, from left to right.
-    private func parts(of path: CGPath, y: CGFloat) -> [ClosedRange<CGFloat>] {
-        var parts: [ClosedRange<CGFloat>] = []
-        var start: CGFloat?
-        for x in stride(from: CGFloat(0), through: 320, by: 0.25) {
-            let isIn = path.contains(CGPoint(x: x, y: y), using: .winding)
-            if isIn, start == nil { start = x }
-            if !isIn, let from = start {
-                parts.append(from...x)
-                start = nil
+    func testTheEdgeInFrontGoesFirstAndItArrivesInTime() {
+        for (from, to) in [(5, 6), (6, 5), (2, 6), (6, 2), (0, 14), (14, 0)] {
+            var longest = 0.0
+            let motion = go(over: [from, to]) { frame, _, time in
+                longest = max(longest, frame.height)
+                XCTAssertGreaterThan(frame.height, 31, "\(from) to \(to) at \(time)")
+                XCTAssertEqual(frame.width, 272, accuracy: 0.01)
+                guard time > step, time < 0.05 else { return }
+                let (top, bottom) = (abs(frame.minY - row(from).minY), abs(frame.maxY - row(from).maxY))
+                XCTAssertGreaterThan(max(top, bottom), 1.3 * min(top, bottom), "\(from) to \(to) at \(time)")
+                XCTAssertEqual(bottom > top, to > from)
+            }
+            let way = abs(CGFloat(to - from)) * 33
+            XCTAssertGreaterThan(longest, 32 + min(way, 132) * 0.3, "\(from) to \(to)")
+            XCTAssertLessThan(longest, 4 * 33, "\(from) to \(to)")
+            XCTAssertLessThan(motion.arrival, 0.35)
+            let end = motion.frame(at: motion.arrival)
+            XCTAssertEqual(end.minY, row(to).minY, accuracy: 1.5)
+            XCTAssertEqual(end.maxY, row(to).maxY, accuracy: 1.5)
+        }
+    }
+
+    /// On from the place and the speed it has.
+    func testTurnsWithoutAJump() {
+        for (rows, pause) in [([2, 6, 1], 0.04), ([0, 1, 0, 1, 0, 1, 0], 0.05), ([4, 5, 6, 5, 4, 12, 3], 0.09), ([0, 1, 0], 0.0001)] {
+            var last: CGRect?, lastStep = CGVector.zero
+            _ = go(over: rows, every: pause) { frame, _, time in
+                XCTAssertGreaterThan(frame.height, 25, "\(rows)")
+                if let last, time > 0 {
+                    let new = CGVector(dx: frame.minY - last.minY, dy: frame.maxY - last.maxY)
+                    // The hardest spring on the longest way changes the step by that much.
+                    XCTAssertLessThan(abs(new.dx - lastStep.dx), 9, "\(rows)")
+                    XCTAssertLessThan(abs(new.dy - lastStep.dy), 9, "\(rows)")
+                    lastStep = new
+                } else if let last {
+                    XCTAssertLessThan(abs(frame.minY - last.minY), 25, "\(rows)")
+                }
+                last = frame
             }
         }
-        return parts
-    }
-
-    /// One bar without a gap. Its ends are as wide as it is, and its sides go in between them.
-    private func assertIsOneBar(_ motion: SelectionDropMotion, _ message: String) {
-        let path = motion.path, frame = motion.frame
-        XCTAssertEqual(path.boundingBox.minX, frame.minX, accuracy: 0.1, message)
-        XCTAssertEqual(path.boundingBox.maxX, frame.maxX, accuracy: 0.1, message)
-        XCTAssertGreaterThanOrEqual(motion.waist, 0, message)
-        XCTAssertLessThanOrEqual(motion.waist, 10, message)
-        for y in stride(from: frame.minY + 1, to: frame.maxY - 1, by: 2) {
-            let parts = parts(of: path, y: y)
-            guard parts.count == 1, let part = parts.first else { return XCTFail("\(message): \(parts.count) parts at \(y)") }
-            XCTAssertGreaterThan(part.upperBound - part.lowerBound, frame.width - 21, message)
-        }
-        for y in [frame.minY + 10, frame.maxY - 10] where frame.height > 20 {
-            guard let part = parts(of: path, y: y).first else { return XCTFail(message) }
-            XCTAssertEqual(part.upperBound - part.lowerBound, frame.width, accuracy: 1, "\(message): the end is narrower")
-        }
-    }
-
-    /// The most it was stretched and its widest waist on the way.
-    private func move(from start: CGRect, to end: CGRect, limit: Double = 0.45) -> (length: Double, waist: Double) {
-        var motion = SelectionDropMotion(at: start)
-        XCTAssertTrue(motion.isAt(start))
-        var most = (length: 0.0, waist: 0.0)
-        var time = 0.0
-        while !motion.isAt(end), time < 1 {
-            motion.advance(by: 1.0 / 120, to: end)
-            time += 1.0 / 120
-            most = (max(most.length, motion.frame.height), max(most.waist, motion.waist))
-            assertIsOneBar(motion, "\(start.minY) to \(end.minY) after \(time)")
-            XCTAssertGreaterThanOrEqual(motion.frame.height, 0.8 * min(start.height, end.height) - 0.01)
-            XCTAssertLessThanOrEqual(motion.frame.height, 3.2 * 33 + 0.01)
-        }
-        XCTAssertLessThan(time, limit)
-        return most
-    }
-
-    func testAMoveByOneRowHasNoWaistToSpeakOf() {
-        for (from, to) in [(5, 6), (6, 5)] {
-            let most = move(from: row(from), to: row(to))
-            XCTAssertGreaterThan(most.length, 38)
-            XCTAssertLessThan(most.waist, 3)
-        }
-    }
-
-    func testItStretchesAndStaysInOnePieceHoweverFarItGoes() {
-        for (from, to) in [(2, 6), (6, 2), (0, 12), (12, 0)] {
-            let most = move(from: row(from), to: row(to))
-            XCTAssertGreaterThan(most.length, 80)
-            XCTAssertEqual(most.waist, 10, accuracy: 1.5)
-        }
-    }
-
-    func testTheEdgeInFrontGoesFirst() {
-        var down = SelectionDropMotion(at: row(4)), up = down
-        for _ in 0..<4 {
-            down.advance(by: 1.0 / 120, to: row(8))
-            up.advance(by: 1.0 / 120, to: row(0))
-        }
-        XCTAssertGreaterThan(down.frame.maxY - row(4).maxY, 1.8 * (down.frame.minY - row(4).minY))
-        XCTAssertGreaterThan(row(4).minY - up.frame.minY, 1.8 * (row(4).maxY - up.frame.maxY))
-        XCTAssertEqual(down.head.maxY, down.frame.maxY)
-        XCTAssertEqual(up.head.minY, up.frame.minY)
-    }
-
-    func testTurnsBackWithoutAJump() {
-        var motion = SelectionDropMotion(at: row(2))
-        for _ in 0..<8 { motion.advance(by: 1.0 / 120, to: row(6)) }
-        for step in 0..<60 {
-            let before = motion.frame
-            motion.advance(by: 1.0 / 120, to: row(1))
-            assertIsOneBar(motion, "back, step \(step)")
-            XCTAssertLessThan(abs(motion.frame.minY - before.minY), 25)
-            XCTAssertLessThan(abs(motion.frame.maxY - before.maxY), 25)
-        }
-        XCTAssertTrue(motion.isAt(row(1)))
-        XCTAssertFalse(motion.goesDown)
-    }
-
-    /// The cursor went far down and one row back, and the bar is still above both.
-    func testGoesOnToARowThatIsStillAhead() {
-        var motion = SelectionDropMotion(at: row(0))
-        motion.advance(by: 1.0 / 120, to: row(10))
-        var longest = 0.0
-        while !motion.isAt(row(9)), longest < 1000 {
-            motion.advance(by: 1.0 / 120, to: row(9))
-            if motion.frame.midY < row(8).midY { XCTAssertTrue(motion.goesDown) }
-            longest = max(longest, motion.frame.height)
-        }
-        XCTAssertGreaterThan(longest, 80)
+        // The same moment, before and after.
+        var motion = SelectionDropMotion(at: row(0), time: 0)
+        motion.move(to: row(7), at: 0)
+        let before = motion.frame(at: 0.07)
+        motion.move(to: row(1), at: 0.07)
+        XCTAssertEqual(motion.frame(at: 0.07).minY, before.minY, accuracy: 0.001)
+        XCTAssertEqual(motion.frame(at: 0.07).maxY, before.maxY, accuracy: 0.001)
     }
 
     func testKeepsUpWithAHeldKey() {
-        var motion = SelectionDropMotion(at: row(0))
-        for index in 1...60 {
-            for _ in 0..<2 { motion.advance(by: 0.015, to: row(index)) }
-            XCTAssertLessThan(abs(motion.head.midY - row(index).midY), 2.2 * 33)
-            assertIsOneBar(motion, "held key at \(index)")
+        var lag: [Int: Double] = [:]
+        _ = go(over: Array(0 ... 60), every: 0.03) { frame, goal, time in
+            let index = Int(goal.minY / 33)
+            lag[index] = max(lag[index] ?? 0, goal.maxY - frame.maxY)
+            XCTAssertLessThan(frame.height, 3 * 33)
+        }
+        XCTAssertLessThan(lag.values.max()!, 2.1 * 33)
+        XCTAssertEqual(lag[59]!, lag[10]!, accuracy: 1, "it falls behind no further")
+    }
+
+    private func makeView() -> SelectionDropView {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = SelectionDropView(frame: NSRect(x: 0, y: 0, width: 300, height: 700))
+        view.isEnabled = { true }
+        view.movesUnseen = true
+        window.contentView = view
+        window.orderFront(nil)
+        addTeardownBlock { @MainActor in window.close() }
+        CATransaction.flush()
+        return view
+    }
+
+    /// The system plays it: the layer is where the motion says, also right after a turn and while the main thread does nothing for it.
+    func testTheSystemPlaysTheSameWay() throws {
+        let view = makeView()
+        var place = row(2), last = CGRect.zero
+        for (next, pause) in [(8, 0.06), (3, 0.05), (4, 0.03), (3, 0.021), (12, 0.2), (0, 0.045), (1, 0.4)] {
+            XCTAssertTrue(view.move(from: place, to: row(next), scrollingAbove: nil))
+            CATransaction.flush()
+            place = row(next)
+            let end = CACurrentMediaTime() + pause
+            while CACurrentMediaTime() < end {
+                // No run loop, so nothing of this app moves it.
+                usleep(2000)
+                // Its time stands still within a transaction.
+                CATransaction.flush()
+                let motion = try XCTUnwrap(view.motion)
+                let before = motion.frame(at: CACurrentMediaTime())
+                let shown = try XCTUnwrap(view.bar.presentation())
+                let after = motion.frame(at: CACurrentMediaTime())
+                let frame = CGRect(origin: shown.position, size: shown.bounds.size)
+                for edge in [\CGRect.minY, \.maxY, \.minX, \.maxX] {
+                    XCTAssertGreaterThan(frame[keyPath: edge], min(before[keyPath: edge], after[keyPath: edge]) - 2, "to \(next)")
+                    XCTAssertLessThan(frame[keyPath: edge], max(before[keyPath: edge], after[keyPath: edge]) + 2, "to \(next)")
+                }
+                if CACurrentMediaTime() < motion.arrival { XCTAssertNotEqual(frame, last, "to \(next)") }
+                last = frame
+            }
+        }
+        XCTAssertTrue(view.bar.animationKeys()?.allSatisfy { view.bar.animation(forKey: $0) is CASpringAnimation } ?? true)
+        XCTAssertLessThanOrEqual(view.bar.animationKeys()?.count ?? 0, 6, "the old ones are gone")
+    }
+
+    /// It was on its way with great speed just where it has to go now.
+    func testGoesOnThroughItsGoal() throws {
+        let view = makeView()
+        XCTAssertTrue(view.move(from: row(0), to: row(9), scrollingAbove: nil))
+        CATransaction.flush()
+        usleep(40000)
+        let place = try XCTUnwrap(view.motion).frame(at: CACurrentMediaTime())
+        XCTAssertTrue(view.move(from: place, to: CGRect(x: 14, y: place.minY, width: 272, height: 32), scrollingAbove: nil))
+        CATransaction.flush()
+        for _ in 0 ..< 20 {
+            usleep(5000)
+            CATransaction.flush()
+            let frame = try XCTUnwrap(view.motion).frame(at: CACurrentMediaTime())
+            let shown = try XCTUnwrap(view.bar.presentation())
+            XCTAssertEqual(shown.position.y, frame.minY, accuracy: 6)
+            XCTAssertEqual(shown.bounds.height, frame.height, accuracy: 6)
         }
     }
 
     func testChangesItsWidthAndHeightOnTheWay() {
-        let start = row(2), end = CGRect(x: 40, y: 180, width: 240, height: 24)
-        var motion = SelectionDropMotion(at: start)
-        var last = start
-        for step in 0..<60 {
-            motion.advance(by: 1.0 / 120, to: end)
-            assertIsOneBar(motion, "step \(step)")
-            XCTAssertLessThan(abs(motion.frame.minX - last.minX), 5)
-            XCTAssertLessThan(abs(motion.frame.maxX - last.maxX), 5)
-            XCTAssertGreaterThanOrEqual(motion.frame.minX, last.minX - 0.01)
-            last = motion.frame
+        let end = CGRect(x: 40, y: 180, width: 240, height: 24)
+        var motion = SelectionDropMotion(at: row(2), time: 0)
+        motion.move(to: end, at: 0)
+        XCTAssertEqual(motion.frame(at: 0), row(2))
+        for time in stride(from: 0, to: 0.4, by: step) {
+            let frame = motion.frame(at: time)
+            XCTAssertGreaterThan(frame.minX, 13.9)
+            XCTAssertLessThan(frame.minX, 40.5)
+            XCTAssertLessThan(frame.maxX, 286.1)
         }
-        XCTAssertTrue(motion.isAt(end))
-        let box = motion.path.boundingBox
-        XCTAssertEqual(box.minX, 40, accuracy: 0.5)
-        XCTAssertEqual(box.maxX, 280, accuracy: 0.5)
-        XCTAssertEqual(box.height, 24, accuracy: 1)
+        // The list gets wider meanwhile: what is left of the way stays the same.
+        let before = motion.frame(at: 0.05)
+        motion.follow(to: CGRect(x: 40, y: 180, width: 300, height: 24))
+        XCTAssertEqual(motion.frame(at: 0.05).maxX, before.maxX + 60, accuracy: 0.001)
+        XCTAssertEqual(motion.frame(at: 0.05).minY, before.minY, accuracy: 0.001)
+        XCTAssertEqual(motion.frame(at: 0.6).maxX, 340, accuracy: 0.5)
     }
 }

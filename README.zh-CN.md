@@ -1,6 +1,7 @@
 <div align="center">
   <img src="Resources/AppIconMaster.png" width="96" alt="Nekox 图标" />
   <h1>Nekox</h1>
+  <p><strong>Vibe, everywhere.</strong></p>
   <p><strong>基于 libghostty 与 Axon 的原生 macOS 多主机终端与 Coding Agent 工作台</strong></p>
 
   <p>
@@ -12,7 +13,7 @@
     <img src="https://img.shields.io/badge/Swift-6.0-f05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.0" />
   </p>
 
-  <p><a href="README.md">English</a> | <strong>简体中文</strong> · <a href="https://github.com/fingergohappy/axon">Axon 仓库</a> · <a href="https://apps.apple.com/app/id6849102298">iOS App Store</a></p>
+  <p><a href="README.md">English</a> | <strong>简体中文</strong> · <a href="https://fingergohappy.github.io/nekox-macos/">官网</a> · <a href="https://github.com/fingergohappy/axon">Axon 仓库</a> · <a href="https://apps.apple.com/app/id6849102298">iOS App Store</a></p>
 </div>
 
 ---
@@ -39,6 +40,11 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
   - 无头 Agent（`axon` worker）也列在派它的 Agent 下面，图标是虚线框；`Enter` 看它的步骤，`j` / `k` 滚动，`Esc` 关闭。
   - 仅接收派单的常驻窗口绝不隐藏。
   - 毛玻璃关系画板以实线绘制派生子 Agent、虚线绘制跨窗口派单，支持 `h/j/k/l` 移动、`↵` 跳转与 `v` 拉入分屏。
+- **跨机贴图**：`⌘V`（Agent 窗口里 `⌃V` 也行）或直接拖入，剪贴板里的图会存到 pane 所在的主机，并填入路径，另一台机器上的 Agent 可以直接打开。复制的文件也能这样发给远端 pane。
+- **Markdown 文档窗口，任意主机可用**：
+  - 用 `⌘O`、在终端里 `⌘` 点击路径，或由 Agent 执行 `axon send <文件.md>` 打开文档。支持表格、代码高亮、Mermaid 和 LaTeX，配色跟随主题，文件变化时自动更新。
+  - 按 `i` 用 Vim 键位编辑，`:w` 存回文件所在的主机。
+  - 按 `c` 给段落或选中的文字写批注，`⌘↵` 一次发给写文档的 Agent。
 - **全局搜索、历史续聊与持久化**：
   - **`⇧⌘F`**：Axon 跨节点全局搜索（屏幕 / 对话 / 元数据）。
   - **`⇧⌘H`**：历史会话搜索与一键续聊。
@@ -71,6 +77,14 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 ### 2. 安装并启动 Axon 后端（推荐）
 
 [**Axon**](https://github.com/fingergohappy/axon)（MIT 开源，Rust 编写）是去中心化对等守护进程与单 pane `axon-shim` PTY 宿主，负责多主机实时同步、Agent 状态检测、跨节点全局搜索/历史续聊、无头 Worker 以及 iOS 客户端直连。Nekox 启动后会自动连接本机 `~/.local/state/axon/axon.sock`。*（只使用传统 SSH `tmux -C` 主机时也可以不装 Axon。）*
+
+#### 一键安装（macOS 与 Linux）
+
+```bash
+curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh
+```
+
+[脚本](./site/axon.sh)会下载最新版本，用 `SHA256SUMS.txt` 校验，安装到 `~/.local/bin/axon` 并启动服务。再运行一次即可更新。通过安装包装的 Axon，请用包管理器更新。
 
 #### 方式 A：下载预编译包
 
@@ -113,11 +127,28 @@ axon peers              # 查看已连接的 Mesh 节点
 - 如果不安装系统服务而是手动运行 `axon daemon`，请先执行一次 `axon setup` 安装 Agent hooks（支持 `claude`、`codex`、`agy`、`pi`）。
 - 如需**多机协同**，在每台同一局域网或 Tailscale 网络内的 Linux / macOS / WSL2 机器上安装 `axon` 即可；对等节点与 TLS/WSS/QUIC 配置详见 [**Axon README**](https://github.com/fingergohappy/axon)。
 
+#### 安装 skill
+
+skill 在 Axon 仓库里，复制到各个 Agent 的 skill 目录即可使用。以 Claude Code 为例：
+
+```bash
+git clone https://github.com/fingergohappy/axon.git
+mkdir -p ~/.claude/skills
+cp -R axon/skills/* ~/.claude/skills/
+```
+
+- `lane-lead`：和你对话，拆分任务，一个任务开一个 Agent。
+- `agent-crew`：开几个 Agent 并行执行，或分头审查同一份改动。
+- `axon-dispatch`：把任务派给已经打开的 Agent，可以跨机器，完成后回报。
+
 ### 3. 配对 Nekox iOS 端（可选）
 
 1. 在 iPhone 前往 App Store 下载 [**Nekox iOS 版**](https://apps.apple.com/app/id6849102298)。
 2. 确保 iPhone 与你的 Axon 节点处于同一局域网或 Tailscale 网络。
 3. 在终端执行 `axon pair`（或在 Nekox macOS **设置（`⌘,`）→ 手机** 中打开二维码），用 iOS 端扫码配对。
+
+- 正在使用电脑时手机不响。请求 20 秒没有处理，才推送到手机；推送经过苹果的服务器，内容是标题和最多 160 字的预览。
+- 语音使用 Google 的 Gemini Live，需要在 App 里填自己的 API key。说的话和它查到的会话内容由手机直接发给 Google，不打开就不会发送。
 
 ## 从源码构建
 
@@ -178,6 +209,7 @@ control_mode = true
 | `⇧⌘H` | 历史会话搜索与续聊 |
 | `⌘G` | Agent 派单关系画板 |
 | `⇧⌘J` | 待办 |
+| `⌘O` | 从当前 pane 所在目录里选一个 Markdown 文档打开 |
 | `⌘T` | 新建终端 Tab（优先复用/创建本机 Axon `default` 会话，离线回退本地终端） |
 | `⌘W` | 远端标签（含多分屏）仅关闭本地查看器，不杀远端 pane/进程；本机标签关闭焦点 shell/分屏；混合分屏移出焦点 pane |
 | `⌘E` / `⌥H` | 聚焦左侧边栏 |
@@ -227,6 +259,14 @@ git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
 ./scripts/release.sh --publish v0.2.0
 ```
+
+官网的下载按钮指向 `site/build.py` 里 `RELEASE` 写的版本。发布后改掉它，运行 `python3 site/build.py` 并提交。`site/publish.sh` 把已提交的网站发布到 GitHub Pages。
+
+## 致谢
+
+- [Ghostty](https://github.com/ghostty-org/ghostty)：Nekox 的终端由它的 libghostty 驱动（MIT，Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors）。
+- [libghostty-spm](https://github.com/Lakr233/libghostty-spm)：把 libghostty 打包成 Swift 包（MIT）。
+- [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes)：485 套终端主题（MIT）。
 
 ## 许可证
 

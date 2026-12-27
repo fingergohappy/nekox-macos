@@ -1,0 +1,46 @@
+%header%
+
+<main id="main">
+<section class="keys" id="keys">
+  <div class="head">
+    <h1>⟦快捷键¦Shortcuts⟧</h1>
+    <p>⟦侧边栏里直接按 vim 键位，其他地方配合修饰键，开着中文输入法也能用。带 <kbd>⌘</kbd>、<kbd>⌥</kbd>、<kbd>⌃</kbd> 的大多可以在设置里改。¦The sidebar uses plain vim keys, everything else uses modifiers. They work with any input method. Most shortcuts with <kbd>⌘</kbd>, <kbd>⌥</kbd> or <kbd>⌃</kbd> can be changed in Settings.⟧</p>
+  </div>
+  <div class="layers" id="layers" role="tablist" aria-label="⟦修饰键¦Modifiers⟧"></div>
+  <div class="board" id="board"></div>
+  <ul class="klist" id="klist"></ul>
+  <p class="say" id="say" aria-live="polite"></p>
+</section>
+
+<section class="vim" id="vim">
+  <div class="text">
+    <h2>⟦复制模式¦Copy mode⟧</h2>
+    <p>⟦按 <kbd>⌥⌘Y</kbd> 进入，用 vim 键位在终端输出里移动、搜索、选择，<kbd>y</kbd> 复制并退出。¦<kbd>⌥⌘Y</kbd> starts it. Move, search and select in the terminal output with vim keys. <kbd>y</kbd> copies and leaves.⟧</p>
+    <dl class="moves">
+      <div><dt>⟦移动¦Move⟧</dt><dd><kbd>h j k l</kbd> <kbd>w b e</kbd> <kbd>0 ^ $</kbd> <kbd>g G</kbd> <kbd>⌃D ⌃U</kbd></dd></div>
+      <div><dt>⟦选择¦Select⟧</dt><dd><kbd>v</kbd> ⟦按字¦characters⟧ <kbd>V</kbd> ⟦按行¦lines⟧ <kbd>⌃V</kbd> ⟦按块¦block⟧ <kbd>o</kbd> ⟦换一头¦other end⟧</dd></div>
+      <div><dt>⟦搜索¦Search⟧</dt><dd><kbd>/</kbd> <kbd>?</kbd> <kbd>n</kbd> <kbd>N</kbd></dd></div>
+    </dl>
+  </div>
+  <div>
+    <div class="pad" id="pad" tabindex="0" role="application" aria-label="⟦复制模式示意。可以用 vim 的键移动、选择和复制¦A mock-up of copy mode. Move, select and copy with vim keys⟧">
+      <div class="bar"><b>⟦订单导出¦Order export⟧</b><small>devbox · api</small></div>
+      <div class="lines" id="lines"></div>
+      <div class="mode" id="mode"></div>
+    </div>
+    <div class="hands vk" id="vk" aria-label="⟦复制模式的按键¦Keys of copy mode⟧"></div>
+    <p class="note"><button type="button" id="vplay">⟦自动演示¦Play⟧</button><span>⟦点击终端可以自己操作。¦Click the terminal to try it yourself.⟧</span></p>
+  </div>
+</section>
+
+<section class="all" id="all">
+  <div class="head">
+    <h2>⟦全部快捷键¦The full list⟧</h2>
+    <label class="sift"><span>⟦筛选¦Filter⟧</span><input id="sift" type="search" autocomplete="off" spellcheck="false" placeholder="⟦比如：分屏¦e.g. split⟧"><kbd>/</kbd></label>
+  </div>
+  <div class="sheet" id="sheet"></div>
+  <p class="none-at-all" id="empty" hidden>⟦没有这样的键。¦No such shortcut.⟧</p>
+</section>
+</main>
+
+%footer%

@@ -1,6 +1,7 @@
 <div align="center">
   <img src="Resources/AppIconMaster.png" width="96" alt="Nekox icon" />
   <h1>Nekox</h1>
+  <p><strong>Vibe, everywhere.</strong></p>
   <p><strong>Native macOS multi-host terminal &amp; coding-agent workbench powered by libghostty and Axon</strong></p>
 
   <p>
@@ -12,7 +13,7 @@
     <img src="https://img.shields.io/badge/Swift-6.0-f05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.0" />
   </p>
 
-  <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/fingergohappy/axon">Axon Repo</a> · <a href="https://apps.apple.com/app/id6849102298">iOS App Store</a></p>
+  <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> · <a href="https://fingergohappy.github.io/nekox-macos/en/">Website</a> · <a href="https://github.com/fingergohappy/axon">Axon Repo</a> · <a href="https://apps.apple.com/app/id6849102298">iOS App Store</a></p>
 </div>
 
 ---
@@ -39,6 +40,11 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
   - Headless agents (`axon` workers) are listed there too, with a dashed icon. `Enter` shows their steps, `j` / `k` scroll, `Esc` closes.
   - Persistent peer windows are never hidden.
   - Interactive frosted-glass graph overlay renders solid edges for spawned children and dashed edges for cross-pane dispatches, with keyboard navigation (`h/j/k/l`), jump (`↵`), and pull-into-split (`v`).
+- **Pictures Pasted to Remote Agents**: `⌘V` (in agent panes `⌃V` too) or a drop stores the picture of your clipboard on the host of the pane and types its path there, so an agent on another machine can open it. Copied files go to remote panes the same way.
+- **Markdown Window for Every Host**:
+  - `⌘O`, `⌘`-click on a path in the terminal, or `axon send <file.md>` from an agent opens a document: tables, highlighted code, Mermaid and LaTeX, in the colors of the theme. It follows changes of the file.
+  - `i` edits it with Vim keys, and `:w` saves it on its own host.
+  - `c` writes a note on a paragraph or a selection, and `⌘↵` sends all notes to the agent that wrote the document.
 - **Cluster Search, History & Persistence**:
   - **`⇧⌘F`**: Axon cross-node global search across screens, conversations, and metadata.
   - **`⇧⌘H`**: Session history search and one-click resume.
@@ -71,6 +77,14 @@ Open the `.dmg` and drag **Nekox.app** into **Applications**.
 ### 2. Install & Start Axon (Recommended Backend)
 
 [**Axon**](https://github.com/fingergohappy/axon) (MIT, Rust) is the decentralized peer-to-peer daemon and per-pane `axon-shim` PTY host that powers multi-host sync, agent state detection, cross-node search/history, headless workers, and iOS connectivity. Nekox automatically connects to `~/.local/state/axon/axon.sock`. *(Traditional SSH `tmux -C` hosts also work without Axon.)*
+
+#### Quick Install (macOS & Linux)
+
+```bash
+curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh
+```
+
+[The script](./site/axon.sh) downloads the latest release, checks it against `SHA256SUMS.txt`, installs it to `~/.local/bin/axon` and starts the service. Run it again to update. If you installed Axon from a package, update it with your package manager instead.
 
 #### Option A: Prebuilt Binaries
 
@@ -113,11 +127,28 @@ axon peers              # inspect connected mesh nodes
 - If you run `axon daemon` manually without `axon service install`, run `axon setup` once to install agent hooks (`claude`, `codex`, `agy`, `pi`).
 - For **multiple machines**, install `axon` on each Linux / macOS / WSL2 host on your LAN or Tailscale network. See the [**Axon README**](https://github.com/fingergohappy/axon) for peer discovery, TLS/WSS, and QUIC setup.
 
+#### Install the skills
+
+The skills are in the Axon repository. Copy them to the skill directory of your agents, for Claude Code:
+
+```bash
+git clone https://github.com/fingergohappy/axon.git
+mkdir -p ~/.claude/skills
+cp -R axon/skills/* ~/.claude/skills/
+```
+
+- `lane-lead`: talks to you, splits the work and opens one agent per task.
+- `agent-crew`: opens several agents to work in parallel or to review the same change.
+- `axon-dispatch`: sends a task to an agent that is already open, on any machine, and reports back.
+
 ### 3. Pair Nekox for iOS (Optional)
 
 1. Install [**Nekox for iOS**](https://apps.apple.com/app/id6849102298) from the App Store.
 2. Make sure your iPhone shares a LAN or Tailscale network with your Axon node.
 3. Run `axon pair` (or view the QR code in Nekox macOS **Settings (`⌘,`) → Phone**) and scan it in the iOS app.
+
+- The phone stays quiet while you use the computer. A request is pushed to it after 20 seconds without an answer. Push goes through Apple's servers, with a title and a preview of up to 160 characters.
+- Voice uses Gemini Live from Google with your own API key, which you enter in the app. What you say and the conversations it looks up go from the phone straight to Google. Nothing is sent unless you open it.
 
 ## Build from Source
 
@@ -178,6 +209,7 @@ control_mode = true
 | `⇧⌘H` | Session history search & resume |
 | `⌘G` | Agent Dispatch Graph overlay |
 | `⇧⌘J` | To Do |
+| `⌘O` | Open a Markdown document from the directory of the current pane |
 | `⌘T` | New terminal tab (creates/reuses local Axon `default` session, falls back to local shell) |
 | `⌘W` | Close viewer tab on remote tabs (single or multi-split, keeps remote panes & processes alive); close focused pane/shell on local tabs; undock focused pane on mixed composite tabs |
 | `⌘E` / `⌥H` | Focus sidebar |
@@ -227,6 +259,14 @@ git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
 ./scripts/release.sh --publish v0.2.0
 ```
+
+The download buttons of the site fetch the version in `RELEASE` of `site/build.py`. Change it after a release, run `python3 site/build.py` and commit. `site/publish.sh` puts the committed site on GitHub Pages.
+
+## Acknowledgements
+
+- [Ghostty](https://github.com/ghostty-org/ghostty): its libghostty runs every terminal in Nekox (MIT, Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors).
+- [libghostty-spm](https://github.com/Lakr233/libghostty-spm): libghostty as a Swift package (MIT).
+- [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes): the 485 terminal themes (MIT).
 
 ## License
 

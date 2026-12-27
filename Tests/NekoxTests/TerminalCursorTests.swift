@@ -91,6 +91,30 @@ final class TerminalCursorTests: TerminalMouseTestCase {
         }
     }
 
+    /// The terminal keeps only the last megabyte of what comes before it is in a window.
+    func testMuchOutputBeforeItIsInAWindow() async throws {
+        let done = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: done) }
+        let slot = ShellFactory().shell("yes 'some more text' | head -c 3000000; touch '\(done.path)'; sleep 30")
+        defer { slot.terminate() }
+        try slot.start()
+        try await wait("output") { FileManager.default.fileExists(atPath: done.path) }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let window = show(slot.terminalView, isInFront: false)
+        slot.setVisible(true)
+        let first = try await picture(of: slot.terminalView)
+        XCTAssertEqual((slot.terminalView as? LinkTerminalView)?.showsCursor, false)
+        window.isInFront = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        slot.focus(in: window)
+        try await wait("cursor") { self.pixels(of: slot.terminalView) != first }
+        window.makeFirstResponder(nil)
+        // This one was told while the terminal was there.
+        let later = try await picture(of: slot.terminalView)
+        XCTAssertEqual(first, later)
+    }
+
     // MARK: What the terminal is told
 
     private func run(_ parts: [String], hiddenFrom start: Int = 0) -> String {
@@ -107,13 +131,18 @@ final class TerminalCursorTests: TerminalMouseTestCase {
         return String(decoding: result, as: UTF8.self)
     }
 
+    /// Ghostty takes 24 numbers, and with more of them it ignores all.
+    private func manyModes(_ count: Int) -> String {
+        "\u{1B}[?" + String(repeating: "2004;", count: count - 1) + "25h"
+    }
+
     func testOnlyWhatShowsTheCursorIsFollowedByAnotherWord() {
         let off = "\u{1B}[?25l"
         XCTAssertEqual(run(["a", "b"]), off + "ab")
-        for text in ["\u{1B}[?25h", "\u{1B}[?12;25h", "\u{1B}[?25;1h", "\u{1B}c", "\u{1B}[!p", "\u{1B}[?25r"] {
+        for text in ["\u{1B}[?25h", "\u{1B}[?12;25h", "\u{1B}[?25;1h", "\u{1B}c", "\u{1B}[!p", "\u{1B}[?25r", "\u{1B}[?025h", "\u{1B}[?;25h", manyModes(24)] {
             XCTAssertEqual(run(["a\(text)b"]), "\(off)a\(text)\(off)b", text.debugDescription)
         }
-        for text in ["\u{1B}[25h", "\u{1B}[?25l", "\u{1B}[?250h", "\u{1B}[?1049h", "\u{1B}(c", "\u{1B}]0;\u{07}", "\u{1B}P[?25h\u{1B}\\", "\u{1B}[?25$p", "\u{1B}[?25s"] {
+        for text in ["\u{1B}[25h", "\u{1B}[?25l", "\u{1B}[?250h", "\u{1B}[?1049h", "\u{1B}(c", "\u{1B}]0;\u{07}", "\u{1B}P[?25h\u{1B}\\", "\u{1B}[?25$p", "\u{1B}[?25s", "\u{1B}[?25:1h", "\u{1B}[?25;1$h", "\u{1B}[?25;1?h", "\u{1B}[1!p", manyModes(25)] {
             XCTAssertEqual(run(["a\(text)b"]), "\(off)a\(text)b", text.debugDescription)
         }
         // With the user in it nothing changes at all.
@@ -135,6 +164,31 @@ final class TerminalCursorTests: TerminalMouseTestCase {
         XCTAssertEqual(shown(after: "\u{1B}[?25s\u{1B}[?25l\u{1B}[?25r"), CursorFilter.on)
         XCTAssertNil(shown(after: "\u{1B}[?25l\u{1B}[?25s\u{1B}[?25h\u{1B}[?25r"))
         XCTAssertEqual(shown(after: "\u{1B}[?25l\u{1B}c"), CursorFilter.on)
+        XCTAssertNil(shown(after: "\u{1B}[?025l"))
+        for ignored in ["\u{1B}[?25;1$l", "\u{1B}[?25;1?l", "\u{1B}[?25:1l"] {
+            XCTAssertEqual(shown(after: ignored), CursorFilter.on, ignored.debugDescription)
+        }
+    }
+
+    /// Ghostty takes the controls with 8 bits in some places only.
+    func testControlsWithEightBits() {
+        func told(after bytes: [UInt8]) -> Data? {
+            var filter = CursorFilter()
+            _ = filter.filter(Data(bytes))
+            return filter.show(false)
+        }
+        // These are over, so the terminal can be told at once.
+        for start in ["\u{1B}_G", "\u{1B}^a", "\u{1B}Xa", "\u{1B}[1", "\u{1B}", "\u{1B}("] {
+            XCTAssertEqual(told(after: start.utf8 + [0x9C]), CursorFilter.off, start.debugDescription)
+        }
+        // These go on: it may be a part of a character.
+        for start in ["\u{1B}Pq", "\u{1B}]0;"] {
+            XCTAssertNil(told(after: start.utf8 + [0x9C]), start.debugDescription)
+        }
+        // And these begin another one.
+        for start: UInt8 in [0x90, 0x98, 0x9B, 0x9D, 0x9E, 0x9F] {
+            XCTAssertNil(told(after: Array("\u{1B}_G".utf8) + [start]), "\(start)")
+        }
     }
 
     /// The focus can go in the middle of a character, a sequence or a string, and none of them may break.
