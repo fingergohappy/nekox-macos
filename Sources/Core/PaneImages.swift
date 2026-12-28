@@ -105,6 +105,12 @@ public final class PaneImagesModel {
     public var selectedIndex: Int { images.firstIndex { $0.id == selectedID } ?? 0 }
     public var selected: PaneImage? { images.isEmpty ? nil : images[selectedIndex] }
 
+    /// The one in view and those beside it.
+    public var nearImages: [PaneImage] {
+        let images = images
+        return images.isEmpty ? [] : Array(images[max(selectedIndex - 1, 0) ... min(selectedIndex + 1, images.count - 1)])
+    }
+
     /// Follows the focus. Pictures sent while the user was elsewhere open now.
     public func focus(paneKey key: String?) {
         guard !isViewing else { return }
@@ -197,16 +203,20 @@ public final class PaneImagesModel {
         if open, let key { unseen.remove(key) }
     }
 
+    /// The same if it is there already.
+    public func loadedBitmap(of image: PaneImage, maxPixels: Int) -> NSImage? {
+        bitmaps.object(forKey: "\(image.id)@\(maxPixels)" as NSString)
+    }
+
     /// The picture, scaled down so that neither side is longer than `maxPixels`.
     public func bitmap(of image: PaneImage, maxPixels: Int) async -> NSImage? {
-        let cacheKey = "\(image.id)@\(maxPixels)" as NSString
-        if let cached = bitmaps.object(forKey: cacheKey) { return cached }
+        if let cached = loadedBitmap(of: image, maxPixels: maxPixels) { return cached }
         guard let data = try? await data(of: image) else { return nil }
         guard let cgImage = await Task.detached(operation: { Self.decode(data, maxPixels: maxPixels) }).value else {
             return NSImage(data: data)
         }
         let result = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        bitmaps.setObject(result, forKey: cacheKey, cost: cgImage.bytesPerRow * cgImage.height)
+        bitmaps.setObject(result, forKey: "\(image.id)@\(maxPixels)" as NSString, cost: cgImage.bytesPerRow * cgImage.height)
         return result
     }
 
@@ -221,18 +231,29 @@ public final class PaneImagesModel {
     }
 
     /// 160 MB once it is decoded.
-    private nonisolated static let maxArea = 40_000_000.0
+    nonisolated static let maxArea = 40_000_000.0
 
-    nonisolated static func decode(_ data: Data, maxPixels: Int) -> CGImage? {
+    /// The size it has when it is decoded with these limits.
+    nonisolated static func size(of data: Data, maxPixels: Int, maxArea: Double = maxArea) -> CGSize? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap { size(of: $0, maxPixels: maxPixels, maxArea: maxArea) }
+    }
+
+    private nonisolated static func size(of source: CGImageSource, maxPixels: Int, maxArea: Double) -> CGSize? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Double,
+              let height = properties[kCGImagePropertyPixelHeight] as? Double, width > 0, height > 0
+        else { return nil }
+        let scale = min(1, Double(maxPixels) / max(width, height), (maxArea / (width * height)).squareRoot())
+        // From 5 on it lies on its side.
+        let isTurned = (properties[kCGImagePropertyOrientation] as? Int ?? 1) >= 5
+        let size = CGSize(width: max(1, (width * scale).rounded()), height: max(1, (height * scale).rounded()))
+        return isTurned ? CGSize(width: size.height, height: size.width) : size
+    }
+
+    nonisolated static func decode(_ data: Data, maxPixels: Int, maxArea: Double = maxArea) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         var maxPixels = maxPixels
-        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           let width = properties[kCGImagePropertyPixelWidth] as? Double,
-           let height = properties[kCGImagePropertyPixelHeight] as? Double,
-           width * height > maxArea
-        {
-            maxPixels = min(maxPixels, Int(max(width, height) * (maxArea / (width * height)).squareRoot()))
-        }
+        if let size = size(of: source, maxPixels: maxPixels, maxArea: maxArea) { maxPixels = Int(max(size.width, size.height)) }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
