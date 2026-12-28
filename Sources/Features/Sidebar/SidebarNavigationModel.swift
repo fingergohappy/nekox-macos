@@ -128,7 +128,8 @@ public final class SidebarNavigationModel {
     /// Where every row belongs in the list, as it was last drawn. A header that stays at the top is somewhere else.
     @ObservationIgnored private(set) var places: [String: CGRect] = [:]
     /// The list has other rows since. What it looks like is known once it is drawn again.
-    @ObservationIgnored private var placesAreOld = false
+    @ObservationIgnored private(set) var placesAreOld = false
+    @ObservationIgnored private var listChanges = 0
     /// The titles above the first row of a section, and where they begin in the list.
     @ObservationIgnored private var sectionTitles: [UUID: (firstRow: String, top: CGFloat)] = [:]
     /// The list has scrolled to this one.
@@ -221,8 +222,11 @@ public final class SidebarNavigationModel {
             let ids = Set(nextRows.map(\.id))
             sectionTitles = sectionTitles.filter { ids.contains($0.value.firstRow) }
             placesAreOld = true
+            listChanges &+= 1
             // Nothing is told if every row stays where it was, as when only the last ones are gone.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.placesAreOld = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, change = listChanges] in
+                if self?.listChanges == change { self?.placesAreNew() }
+            }
         }
 
         if let currentID = selectedRowID,
@@ -365,11 +369,18 @@ public final class SidebarNavigationModel {
     /// The row was drawn there.
     func place(_ rowID: String, at rect: CGRect) {
         places[rowID] = rect
-        placesAreOld = false
+        placesAreNew()
         // The list changed below the highlight.
         if awaitedRowID == rowID, selectionDrop?.follow(to: rect) != true { landSelection() }
         // The title above it can get its place after it.
         if rowToShow == rowID { DispatchQueue.main.async { [weak self] in self?.scroll(to: rowID) } }
+    }
+
+    private func placesAreNew() {
+        guard placesAreOld else { return }
+        placesAreOld = false
+        // It waited for them. The others get theirs along with this one.
+        if let rowToShow { DispatchQueue.main.async { [weak self] in self?.scroll(to: rowToShow) } }
     }
 
     /// The row draws the highlight now. The list goes to it unless it is there already.
@@ -385,7 +396,7 @@ public final class SidebarNavigationModel {
     }
 
     private func scroll(to rowID: String) {
-        guard rowToShow == rowID, let rect = places[rowID], let selectionDrop else { return }
+        guard !placesAreOld, rowToShow == rowID, let rect = places[rowID], let selectionDrop else { return }
         rowToShow = nil
         shownRowID = rowID
         selectionDrop.scroll(to: rect, above: roomAbove(rowID))
