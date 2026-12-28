@@ -1654,6 +1654,12 @@ public final class TabSurfacePool {
             // Something newer can have come meanwhile.
             guard tab.tmuxLayoutUpdates == number else { return }
             self.applyTmuxLayout(update, toTabID: tab.id, connection: conn)
+            // Nobody heard of a change between the answer and the observer.
+            guard let now = await conn.fetchWindowLayout(paneID: paneID), tab.tmuxLayoutUpdates == number, tab.tmuxWindowID == now.windowID,
+                  now.layout.paneIDs != update.layout.paneIDs || now.isZoomed != update.isZoomed
+            else { return }
+            tab.isTmuxZoomed = now.isZoomed
+            self.applyTmuxLayout(now, toTabID: tab.id, connection: conn)
         }
     }
 

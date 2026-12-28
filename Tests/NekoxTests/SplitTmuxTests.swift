@@ -163,6 +163,44 @@ final class SplitTmuxTests: SplitTestCase {
         XCTAssertTrue(try isZoomed(tmux))
     }
 
+    /// The app is busy when tmux answers what the layout is, and by the time it listens for changes there has been one.
+    func testAPaneThatComesWhileTheTabOpens() async throws {
+        let (rig, tmux) = try await start("cat")
+        for round in 0 ..< 5 {
+            let ids = try run(tmux, "new-window", "-d", "-P", "-F", "#{pane_id} #{window_id}", "-t", "work", "-n", "w\(round)", "cat").split(whereSeparator: \.isWhitespace).map(String.init)
+            var item = try XCTUnwrap(rig.main.tabPool.tabs.first?.item)
+            item.key = "local:\(ids[0])"
+            item.pane.paneID = ids[0]
+            item.pane.windowID = ids[1]
+            item.pane.windowName = "w\(round)"
+            let log = URL(filePath: tmux).deletingLastPathComponent().appending(path: "said"), pane = ids[0]
+            let split = Task.detached {
+                let file = try FileHandle(forReadingFrom: log)
+                _ = try file.seekToEnd()
+                var text = ""
+                for _ in 0 ..< 5000 {
+                    text += try String(decoding: file.readToEnd() ?? Data(), as: UTF8.self)
+                    if text.split(separator: "\n").contains(where: { $0.contains("-t \(pane) ") && $0.contains("#{window_layout}") }) { break }
+                    usleep(500)
+                }
+                let process = Process()
+                process.executableURL = URL(filePath: tmux)
+                process.arguments = ["split-window", "-h", "-t", pane, "cat"]
+                process.standardOutput = FileHandle.nullDevice
+                try process.run()
+                process.waitUntilExit()
+            }
+            rig.stage.commitTmuxItem(item)
+            for _ in 0 ..< 40 {
+                usleep(40_000)
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            try await split.value
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertEqual(rig.main.tabPool.activeTab?.paneCount, 2, "round \(round)")
+        }
+    }
+
     func testTmuxIsNotAskedAgainAndAgain() async throws {
         let (rig, _) = try await start("cat")
         let slot = try XCTUnwrap(rig.main.tabPool.activeSurfaceSlots().first as? TmuxCCSlot)
