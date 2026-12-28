@@ -400,6 +400,8 @@ public final class SidebarNavigationModel {
     @discardableResult
     public func selectRow(id: String, clicked: Bool = false) -> SidebarNavigationCommand {
         guard let row = rows.first(where: { $0.id == id }) else { return .none }
+        // Also when the cursor came here by itself, as the row it was on got folded.
+        endTabRound()
         if selectedRowID != row.id {
             move(to: row.id, clicked: clicked)
         }
