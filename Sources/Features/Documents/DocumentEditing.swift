@@ -62,7 +62,7 @@ extension DocumentWindowController {
             }
             updateInputMethod()
             // The file can have come to say the same as the draft.
-            guard draft != nil, await askWhetherDirty(tab) == false, page === self.page, tab.isEditing, tab.saving == nil else { return }
+            guard draft != nil, await askWhetherDirty(tab) == false, page === self.page, isOpen(tab), tab.isEditing, tab.saving == nil else { return }
             tab.version = tab.newerVersion ?? tab.version
             tab.newerVersion = nil
             // The user can have gone on writing since the page answered.

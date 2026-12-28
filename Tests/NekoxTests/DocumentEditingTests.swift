@@ -749,6 +749,36 @@ final class DocumentEditingTests: XCTestCase {
         XCTAssertFalse(other.isDirty)
     }
 
+    /// The page can answer late, for a document that was closed and opened again by then.
+    func testAnAnswerForAClosedDocumentRemovesNoDraft() async throws {
+        let location = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        await files.set("one\n", at: "/w/a.md")
+        _ = try await edit("b\n", at: "/w/b.md")
+        drafts.keep(.init(version: Files.version("one\n"), text: "one\n"), of: location)
+        try await slow("isDirty", answer: true, by: 2500)
+        let start = ContinuousClock.now
+        controller.open(location)
+        let first = try XCTUnwrap(controller.model.selected)
+        try await wait { first.isEditing }
+        _ = try await js("nekox.editor.isDirty = nekox.editor.own.isDirty")
+        controller.perform(.closeTab)
+        try await wait { !controller.model.tabs.contains { $0.id == first.id } }
+        controller.open(location)
+        let second = try XCTUnwrap(controller.model.selected)
+        XCTAssertNotEqual(second.id, first.id)
+        try await wait { second.hasContent && second.version != nil && second.load == nil }
+        await controller.edit(second)
+        try await wait {
+            let shown = try await text
+            return second.isEditing && shown == "one\n"
+        }
+        try await write("x", in: second)
+        try await wait { drafts.draft(of: location)?.text == "xone\n" }
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(2400), "the first answer is still to come")
+        try await Task.sleep(until: start + .milliseconds(3200))
+        XCTAssertEqual(drafts.draft(of: location)?.text, "xone\n")
+    }
+
     func testOneAnswerForAllTheKeysBeforeIt() async throws {
         let tab = try await edit("one\n")
         try await write("x", in: tab)
