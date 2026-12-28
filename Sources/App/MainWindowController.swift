@@ -143,6 +143,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     private var sidebarWidthPersistTask: Task<Void, Never>?
     private var didShutdown = false
+    /// A window of `windowsWithSecrets` is there, or has just become one of them.
+    var onSecret: (NSWindow) -> Void = { _ in }
+    private var wasConfigSelected = false
+    private var configLeft: ContinuousClock.Instant?
     private var loadedDocuments: DocumentWindowController?
     private var documents: DocumentWindowController {
         if let loadedDocuments { return loadedDocuments }
@@ -150,8 +154,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         controller.openInNvim = { [weak self] in try await self?.openInNvim($0) }
         controller.agents = documentAgents
         controller.mainFrame = { [weak self] in self?.window.flatMap { $0.isVisible && !$0.isMiniaturized ? $0.frame : nil } }
-        loadedDocuments = controller
+        use(controller)
         return controller
+    }
+
+    func use(_ controller: DocumentWindowController) {
+        controller.onSelect = { [weak self] in self?.documentWasSelected() }
+        loadedDocuments = controller
     }
 
     /// For the notes on documents.
@@ -224,6 +233,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return QuickTerminalHost(id: "", name: appState.resolveLocalAxonHostID() ?? "")
     }
     private var quickTerminalHotKey: GlobalHotKey?
+    private(set) var desktopCenter: DesktopCenter?
     /// Where the user stepped with "next" or "previous". They may only be on their way to another one.
     private var steppedKey: String?
     private var isProgrammaticResize = false
@@ -814,6 +824,87 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             title: L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
             body: L10n.s("临时终端可以在设置里换一个快捷键", "Choose another shortcut for the quick terminal in the settings")
         )
+    }
+
+    /// Nil until the user has switched it on.
+    private(set) var voice: VoiceCoordinator?
+    /// It has just been switched on for the first time.
+    var onVoice: (VoiceCoordinator) -> Void = { _ in }
+
+    /// Voice and desktop control, at the start and after every change of the config. As long as one of them has never been on, there
+    /// is nothing of it.
+    func applySwitches() {
+        if let voice { voice.settingsChanged() } else if appState.config.voice { startVoice() }
+        if appState.config.desktopControl { loadDesktopCenter() }
+        desktopCenter?.apply(appState.config)
+    }
+
+    private func startVoice() {
+        use(VoiceCoordinator(
+            appState: appState, theme: themeRegistry,
+            select: { [weak self] in self?.activateAndSelectItem(key: $0) },
+            onTaken: { [weak self] shortcut, action in
+                self?.showNote(
+                    title: action.map { L10n.s("\(shortcut.displayString) 已被「\($0.localizedTitle)」占用", "\(shortcut.displayString) is already used by “\($0.localizedTitle)”") }
+                        ?? L10n.s("\(shortcut.displayString) 已被其他应用占用", "\(shortcut.displayString) is taken by another app"),
+                    body: L10n.s("语音可以在设置里换一个快捷键", "Choose another shortcut for the voice in the settings")
+                )
+            }
+        ))
+    }
+
+    func use(_ voice: VoiceCoordinator) {
+        self.voice = voice
+        voice.onShow = { [weak self] in self?.onSecret($0) }
+        activeFocusRouter?.isVoiceAvailable = { [weak voice] in voice?.takesShortcut ?? false }
+        appState.onAxonConnected = { [weak voice] in voice?.axonConnected() }
+        settingsViewModel?.voice = voice
+        onVoice(voice)
+        voice.start()
+    }
+
+    /// Also for its page in the settings, which shows what the system allows.
+    @discardableResult
+    func loadDesktopCenter() -> DesktopCenter {
+        if let desktopCenter { return desktopCenter }
+        let center = DesktopCenter(
+            theme: themeRegistry, protected: { [weak self] in self?.windowsForTheUserAlone ?? [] }, secret: { [weak self] in self?.windowsWithSecrets ?? [] },
+            shortcuts: { [weak self] in self?.voice?.shortcuts ?? [] }
+        )
+        desktopCenter = center
+        onSecret = { [weak center] in center?.secretAppeared(in: $0) }
+        settingsViewModel?.desktop = center.control
+        return center
+    }
+
+    /// Whoever can operate these decides what Nekox runs, so no agent may.
+    var windowsForTheUserAlone: [NSWindow] {
+        let runs = switch activeOverlay {
+        case .agentLauncher, .templateStart, .templateForm, .sessionHistory: true
+        default: false
+        }
+        return windowsWithSecrets + (runs ? [window].compactMap { $0 } : [])
+    }
+
+    /// The settings and `config.toml` have tokens and the code for a phone. The voice shows what it hears, and what the user is to
+    /// confirm.
+    var windowsWithSecrets: [NSWindow] {
+        var windows = [settingsWindowController?.window, voice?.window]
+        // The page needs a moment to show the next document.
+        if isConfigSelected || configLeft.map({ .now - $0 < .seconds(1) }) == true { windows.append(loadedDocuments?.window) }
+        return windows.compactMap { $0 }
+    }
+
+    private var isConfigSelected: Bool {
+        guard case let .file(_, path)? = loadedDocuments?.model.selected?.location else { return false }
+        return DesktopNekoxWindows.isConfig(path)
+    }
+
+    private func documentWasSelected() {
+        let isConfig = isConfigSelected
+        if isConfig, let window = loadedDocuments?.window { onSecret(window) }
+        if !isConfig, wasConfigSelected { configLeft = .now }
+        wasConfigSelected = isConfig
     }
 
     private func showNote(title: String, body: String) {
@@ -1653,6 +1744,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.cancelPendingPreview()
         desktopPresenceReporter.stopAndRevoke()
         quickTerminalHotKey?.unregister()
+        voice?.shutdown()
+        desktopCenter?.shutdown()
         loadedQuickTerminal?.shutdown()
         loadedDocuments?.close()
         loadedDocuments?.drafts.finish()
@@ -2166,12 +2259,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func openSettings(initialTab: SettingsTab = .appearance) {
+        loadSettings(initialTab: initialTab)
+        settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
+    }
+
+    func loadSettings(initialTab: SettingsTab) {
         if settingsWindowController == nil {
             let model = SettingsViewModel(
                 initialTab: initialTab,
                 config: appState.config,
                 activeSelection: themeRegistry.selection
             )
+            model.voice = voice
+            model.desktop = desktopCenter?.control
+            model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }
             let controller = SettingsWindowController(
                 model: model,
                 onSelectTheme: { [weak self, weak model] selection in
@@ -2272,7 +2373,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.statusMessage = nil
             model.errorMessage = nil
         }
-        settingsWindowController?.present(relativeTo: window, appearance: themeRegistry.preferredNSAppearance)
+        if let window = settingsWindowController?.window { onSecret(window) }
     }
 
     @discardableResult
@@ -2308,7 +2409,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return (reboundHostIDs, updatedEndpoint)
     }
 
-    private func applyConfigChange(previous: NekoxConfig, current: NekoxConfig, model: SettingsViewModel?) {
+    func applyConfigChange(previous: NekoxConfig, current: NekoxConfig, model: SettingsViewModel?) {
         let effects = Self.applyReloadableConfigEffects(
             previous: previous,
             current: current,
@@ -2342,6 +2443,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeFocusRouter?.shortcutRegistry = shortcutRegistry
         onShortcutsDidChange?(shortcutRegistry)
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
+        applySwitches()
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         sidebarNav.sync(with: appState.projection)
         if AxonEndpoint.fromConfig(previous) != AxonEndpoint.fromConfig(current) {
@@ -2771,6 +2873,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 HelpOverlayView(
                     palette: palette,
                     shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty,
+                    showsVoice: voice?.isAvailable ?? false,
                     onDismiss: { [weak self] in
                         self?.dismissOverlay()
                     }
@@ -3745,6 +3848,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             enterCopyMode()
         case .toggleQuickTerminal:
             quickTerminal.toggle()
+        case .toggleVoice:
+            voice?.toggle(byKey: true)
         case .pageUp:
             scrollActivePane(up: true)
         case .pageDown:

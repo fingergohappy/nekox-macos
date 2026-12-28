@@ -127,8 +127,14 @@ public struct ConfigStore: Sendable {
         if let language = try optionalString(table, key: "language") {
             config.language = language
         }
+        if let desktopControl = try optionalBool(table, key: "desktop_control") {
+            config.desktopControl = desktopControl
+        }
         if let glowEnabled = try optionalBool(table, key: "terminal_focus_glow") {
             config.terminalFocusGlow = glowEnabled
+        }
+        if let voice = try optionalBool(table, key: "voice") {
+            config.voice = voice
         }
         if let glowColor = try optionalString(table, key: "terminal_focus_glow_color") {
             config.terminalFocusGlowColor = glowColor
@@ -273,8 +279,14 @@ public struct ConfigStore: Sendable {
         if normalized.language != AppLanguage.system.rawValue {
             lines.append("language = \(tomlQuote(normalized.language))")
         }
+        if normalized.desktopControl {
+            lines.append("desktop_control = true")
+        }
         if !normalized.terminalFocusGlow {
             lines.append("terminal_focus_glow = false")
+        }
+        if normalized.voice {
+            lines.append("voice = true")
         }
         if normalized.terminalFocusGlowColor != NekoxConfig.defaultTerminalFocusGlowColor {
             lines.append("terminal_focus_glow_color = \(tomlQuote(normalized.terminalFocusGlowColor))")

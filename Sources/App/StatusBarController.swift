@@ -76,6 +76,7 @@ public struct StatusBarSummary: Equatable, Sendable {
 final class StatusBarPopoverModel {
     var summary: StatusBarSummary
     var palette: NekoxThemePalette
+    var voice: VoiceCoordinator?
 
     init(summary: StatusBarSummary = StatusBarSummary(), palette: NekoxThemePalette = ThemePresets.githubLight) {
         self.summary = summary
@@ -150,6 +151,10 @@ public final class StatusBarController: NSObject {
             onToggleMute: { [weak self] in
                 self?.onToggleMute()
             },
+            onToggleVoice: { [weak self] in
+                self?.closePopover()
+                self?.popoverModel.voice?.toggle()
+            },
             onQuit: { [weak self] in
                 self?.closePopover()
                 self?.onQuit()
@@ -160,6 +165,10 @@ public final class StatusBarController: NSObject {
         popover.contentViewController = hostingController
 
         self.statusItem = item
+    }
+
+    func setVoice(_ voice: VoiceCoordinator) {
+        popoverModel.voice = voice
     }
 
     /// Minimalist symmetric `> _ •` wink cat silhouette (18×18pt template image).
@@ -382,6 +391,7 @@ private struct StatusBarPopoverView: View {
     let onOpenSearch: () -> Void
     let onOpenAttentionQueue: () -> Void
     let onToggleMute: () -> Void
+    let onToggleVoice: () -> Void
     let onQuit: () -> Void
 
     private var palette: NekoxThemePalette { model.palette }
@@ -480,6 +490,14 @@ private struct StatusBarPopoverView: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 4) {
+                if let voice = model.voice, voice.isAvailable {
+                    headerIconButton(
+                        systemName: "mic.fill",
+                        active: voice.controller.isActive,
+                        help: voice.controller.isActive ? L10n.s("结束语音", "End Voice") : L10n.s("语音", "Voice"),
+                        action: onToggleVoice
+                    )
+                }
                 headerIconButton(
                     systemName: summary.isMuted ? "bell.slash.fill" : "bell.fill",
                     active: summary.isMuted,

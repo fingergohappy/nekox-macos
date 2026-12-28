@@ -56,7 +56,9 @@ targets:
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSPrincipalClass: NSApplication
         NSHighResolutionCapable: true
+        NSMicrophoneUsageDescription: Nekox listens while a voice conversation is open.
         NSSupportsAutomaticGraphicsSwitching: true
+        NSAppleEventsUsageDescription: "Agents that you allow run AppleScript to operate other apps."
     dependencies:
       - package: libghostty-spm
         product: GhosttyTerminal
@@ -69,6 +71,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.nekox.app
         PRODUCT_NAME: Nekox
         ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_ENTITLEMENTS: Resources/Nekox.entitlements
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/../Frameworks"

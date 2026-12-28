@@ -11,6 +11,8 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case presets
     case hosts
     case phone
+    case voice
+    case desktop
 
     public var id: String { rawValue }
 
@@ -23,6 +25,8 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .presets: L10n.s("Agent 预设", "Agent Presets")
         case .hosts: L10n.s("主机", "Hosts")
         case .phone: L10n.s("手机", "Phone")
+        case .voice: L10n.s("语音", "Voice")
+        case .desktop: L10n.s("桌面控制", "Desktop Control")
         }
     }
 
@@ -34,6 +38,8 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .presets: "sparkles"
         case .hosts: "server.rack"
         case .phone: "iphone"
+        case .voice: "waveform"
+        case .desktop: "cursorarrow.rays"
         }
     }
 }
@@ -125,6 +131,11 @@ public final class SettingsViewModel {
     public var statusMessage: String?
     public var errorMessage: String?
     public weak var settingsWindow: NSWindow?
+    var voice: VoiceCoordinator?
+    let microphone = VoiceMicrophoneName()
+    var desktop: DesktopControl?
+    /// Its page needs desktop control also while that is off.
+    var onDesktopPage: () -> Void = {}
 
     private let allCommunityThemes: [GhosttyThemeDefinition]
 
@@ -509,7 +520,7 @@ public struct SettingsView: View {
             targetWindow: model.settingsWindow,
             onCapture: { shortcut in
                 let registry = ShortcutRegistry(configMap: model.config.shortcuts)
-                if let conflict = registry.conflictingAction(for: shortcut, excluding: action) {
+                if let conflict = registry.conflictingAction(for: shortcut, excluding: action, isVoiceAvailable: model.voice?.isConfigured == true) {
                     model.errorMessage = L10n.s(
                         "快捷键 \(shortcut.displayString) 已被「\(conflict.localizedTitle)」占用",
                         "\(shortcut.displayString) is already used by “\(conflict.localizedTitle)”"
@@ -625,6 +636,13 @@ public struct SettingsView: View {
                 hostsSections
             case .phone:
                 phoneSections
+            case .voice:
+                voiceSections
+            case .desktop:
+                DesktopSettingsSections(isOn: model.config.desktopControl, control: model.desktop, window: model.settingsWindow, palette: chrome) { isOn in
+                    onUpdateConfig { $0.desktopControl = isOn }
+                }
+                .onAppear { model.onDesktopPage() }
             }
         }
         .formStyle(.grouped)
@@ -1657,7 +1675,7 @@ public struct SettingsView: View {
         let registry = ShortcutRegistry(configMap: model.config.shortcuts)
 
         ForEach(ShortcutCategory.allCases) { category in
-            let actions = ShortcutActionID.allCases.filter { $0.category == category }
+            let actions = ShortcutActionID.allCases.filter { $0.category == category && ($0 != .voice || model.voice?.isAvailable == true) }
             Section(category.localizedTitle) {
                 ForEach(actions) { action in
                     shortcutRecorderRow(action: action, registry: registry)
@@ -1692,13 +1710,13 @@ public struct SettingsView: View {
         }
     }
 
-    private func shortcutRecorderRow(action: ShortcutActionID, registry: ShortcutRegistry) -> some View {
+    private func shortcutRecorderRow(action: ShortcutActionID, registry: ShortcutRegistry, title: String? = nil) -> some View {
         let isRecording = model.recordingAction == action
         let isCustomized = registry.isCustomized(action)
         let currentShortcut = registry.binding(for: action)
 
         return HStack(spacing: 10) {
-            Text(action.localizedTitle)
+            Text(title ?? action.localizedTitle)
                 .font(.system(size: 13))
                 .foregroundStyle(chrome.textPrimary.swiftUIColor)
 
@@ -1755,6 +1773,72 @@ public struct SettingsView: View {
             }
             .buttonStyle(.plain)
             .help(isRecording ? L10n.s("按下组合键，Esc 取消", "Press the keys, Esc to cancel") : L10n.s("修改快捷键", "Change Shortcut"))
+        }
+    }
+
+    // MARK: - Voice Sections
+
+    private func lookAtVoice() {
+        model.microphone.watch()
+        model.voice?.look()
+    }
+
+    @ViewBuilder
+    private var voiceSections: some View {
+        let isConfigured = model.voice?.isConfigured ?? false
+
+        Section {
+            Toggle(L10n.s("语音", "Voice"), isOn: Binding(
+                get: { model.config.voice },
+                set: { newValue in onUpdateConfig { $0.voice = newValue } }
+            ))
+            if isConfigured {
+                shortcutRecorderRow(
+                    action: .voice, registry: ShortcutRegistry(configMap: model.config.shortcuts), title: L10n.s("快捷键", "Shortcut")
+                )
+            }
+            LabeledContent(L10n.s("麦克风", "Microphone")) {
+                if model.microphone.isDenied, model.microphone.name != nil {
+                    Button(L10n.s("允许…", "Allow…")) {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Text(model.microphone.name ?? L10n.s("没有", "None"))
+                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
+                }
+            }
+        }
+        .onAppear(perform: lookAtVoice)
+        .onDisappear { model.microphone.stop() }
+        // The closed window keeps its views.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            if $0.object as? NSWindow === model.settingsWindow { model.microphone.stop() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+            if $0.object as? NSWindow === model.settingsWindow { lookAtVoice() }
+        }
+
+        // Off, nobody has asked.
+        if model.config.voice {
+            Section {
+                LabeledContent("Gemini") {
+                    let color = isConfigured ? chrome.readable(chrome.stateDone) : chrome.textSecondary
+                    HStack(spacing: 6) {
+                        Circle().fill(color.swiftUIColor).frame(width: 8, height: 8)
+                        Text(isConfigured ? L10n.s("已配置", "Configured") : L10n.s("未配置", "Not Configured"))
+                            .foregroundStyle(color.swiftUIColor)
+                    }
+                }
+                if isConfigured {
+                    LabeledContent(L10n.s("模型", "Model")) {
+                        Text(verbatim: model.voice?.model ?? "")
+                            .foregroundStyle(chrome.textSecondary.swiftUIColor)
+                    }
+                }
+            }
         }
     }
 

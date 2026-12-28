@@ -237,6 +237,8 @@ public final class AppState {
     public var hiddenStore: HiddenStore
     public let discoveryEngine: DiscoveryEngine
     public var axonClient: AxonControlClient?
+    /// Every time, also after a break.
+    @ObservationIgnored var onAxonConnected: (() -> Void)?
     public let paneImages = PaneImagesModel()
     public let paneDocuments = PaneDocumentsModel()
     public private(set) var documentSource: DocumentSource?
@@ -399,7 +401,10 @@ public final class AppState {
             Task { @MainActor [weak self, weak client] in
                 guard let self, let client, self.axonClient === client else { return }
                 self.paneImages.handle(event)
-                if case .connected = event { self.paneDocuments.forgetAsked() }
+                if case .connected = event {
+                    self.paneDocuments.forgetAsked()
+                    self.onAxonConnected?()
+                }
                 guard case let .sentDocuments(sessionID, documents) = event else { return }
                 let key = try? await client.paneKey(ofAgentSession: sessionID)
                 guard self.axonClient === client else { return }

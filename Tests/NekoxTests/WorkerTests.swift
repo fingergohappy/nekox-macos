@@ -24,6 +24,34 @@ final class WorkerTests: XCTestCase {
         return state
     }
 
+    func testTheVoiceDoesNotKnowWhatIsHidden() {
+        let state = makeState([agent("mini:p-1"), agent("mini:p-2"), agent("ffl:p-3")], workers: [])
+        let session = { (host: String, pane: String) in
+            AxonOverview.Session(
+                id: "s-\(pane)", title: pane, provider: "claude", machineId: host, paneId: pane, cwd: "/", status: "idle", preview: "",
+                supportsSendNow: false, queue: []
+            )
+        }
+        let overview = AxonOverview(
+            machines: [.init(id: "mini", online: true), .init(id: "ffl", online: true)],
+            sessions: [session("mini", "p-1"), session("mini", "p-2"), session("ffl", "p-3")],
+            pendingApprovals: ["s-p-1", "s-p-2"].map { .init(permId: $0, sessionId: $0, command: "ls", summary: "", status: "pending") },
+            pendingQuestions: [.init(sessionId: "s-p-2", questions: [])]
+        )
+        let workspace = AxonVoiceWorkspace(appState: state, select: { _ in })
+        XCTAssertEqual(AxonVoiceWorkspace.visible(overview, in: state), overview)
+        XCTAssertEqual(Set(workspace.names), ["p-1", "p-2", "p-3"])
+
+        state.hiddenStore.togglePane("mini:p-2")
+        state.hiddenStore.toggleHost("ffl")
+        let seen = AxonVoiceWorkspace.visible(overview, in: state)
+        XCTAssertEqual(seen.sessions.map(\.id), ["s-p-1"])
+        XCTAssertEqual(seen.pendingApprovals.map(\.permId), ["s-p-1"])
+        XCTAssertEqual(seen.pendingQuestions, [])
+        XCTAssertEqual(seen.machines.map(\.id), ["mini"])
+        XCTAssertEqual(workspace.names, ["p-1"])
+    }
+
     func testDecodesTheAnswerOfAxon() throws {
         let json = #"{"workers":[{"workerKey":"mini:w-1","name":"","provider":"pi","cwd":"/tmp/ck-worker","channelId":"ffl/1","state":"idle_cold","queued":0,"parentPaneKey":"ffl:p-1","createdAt":"2026-12-25T20:07:43Z","updatedAt":"2026-12-25T20:07:43Z"}]}"#
         let reply = try JSONDecoder().decode(AxonWorkersResponse.self, from: Data(json.utf8))

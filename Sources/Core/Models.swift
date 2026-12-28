@@ -179,11 +179,14 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var axonPreferQuic: Bool
     public var theme: String
     public var terminalFocusGlow: Bool
+    public var voice: Bool
     public var terminalFocusGlowColor: String
     public var themeCustom: [String: String]
     public var shortcuts: [String: String]
     public var agentPresets: [AgentPreset]
     public var language: String
+    /// Whether agents may look at this Mac and operate it.
+    public var desktopControl = false
 
     public var isAxonConfigured: Bool {
         !axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -210,6 +213,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         axonPreferQuic: Bool = true,
         theme: String = defaultTheme,
         terminalFocusGlow: Bool = true,
+        voice: Bool = false,
         terminalFocusGlowColor: String = defaultTerminalFocusGlowColor,
         themeCustom: [String: String] = [:],
         shortcuts: [String: String] = [:],
@@ -235,6 +239,7 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         self.axonPreferQuic = axonPreferQuic
         self.theme = theme
         self.terminalFocusGlow = terminalFocusGlow
+        self.voice = voice
         self.terminalFocusGlowColor = terminalFocusGlowColor
         self.themeCustom = themeCustom
         self.shortcuts = shortcuts

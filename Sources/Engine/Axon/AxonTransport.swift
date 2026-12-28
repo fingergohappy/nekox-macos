@@ -78,7 +78,8 @@ public enum AxonTransportError: Error, LocalizedError, Sendable {
 
 final class AxonRawFD: @unchecked Sendable {
     private let lock = NSLock()
-    private var fd: Int32
+    private let fd: Int32
+    private var isClosed = false
     private var readBuffer = Data()
     private var timeoutSeconds: TimeInterval?
 
@@ -87,8 +88,10 @@ final class AxonRawFD: @unchecked Sendable {
         self.readBuffer = initialBuffer
     }
 
+    /// Only now can nobody be reading or writing: before, the system could give the number to another file.
     deinit {
         close()
+        if fd >= 0 { Darwin.close(fd) }
     }
 
     static func connectUnix(path: String) throws -> AxonRawFD {
@@ -128,20 +131,17 @@ final class AxonRawFD: @unchecked Sendable {
         return AxonRawFD(fd: fd)
     }
 
+    /// Ends the connection for both sides, and whoever waits for it.
     func close() {
-        let toClose: Int32 = lock.withLock {
-            let current = fd
-            fd = -1
-            return current
-        }
-        if toClose >= 0 {
-            Darwin.shutdown(toClose, SHUT_RDWR)
-            Darwin.close(toClose)
+        lock.withLock {
+            guard !isClosed, fd >= 0 else { return }
+            isClosed = true
+            Darwin.shutdown(fd, SHUT_RDWR)
         }
     }
 
     func currentFD() -> Int32 {
-        lock.withLock { fd }
+        lock.withLock { isClosed ? -1 : fd }
     }
 
     func applyTimeouts(seconds: TimeInterval) {
@@ -395,7 +395,9 @@ final class AxonRawFD: @unchecked Sendable {
         try writeAll(frame)
     }
 
-    func readWSFrame() throws -> (fin: Bool, opcode: UInt8, payload: Data) {
+    func readWSFrame(
+        maxPayload: Int = AxonTermFrame.maxPayloadLength + AxonTermFrame.headerLength
+    ) throws -> (fin: Bool, opcode: UInt8, payload: Data) {
         let header = try readExact(2)
         let fin = (header[0] & 0x80) != 0
         let opcode = header[0] & 0x0F
@@ -411,7 +413,7 @@ final class AxonRawFD: @unchecked Sendable {
                 payloadLen = (payloadLen << 8) | UInt64(ext[i])
             }
         }
-        guard payloadLen <= UInt64(AxonTermFrame.maxPayloadLength + AxonTermFrame.headerLength) else {
+        guard payloadLen <= UInt64(max(0, maxPayload)) else {
             throw AxonTransportError.webSocketProtocolError("frame exceeds max size")
         }
         let maskKey: Data? = isMasked ? try readExact(4) : nil
