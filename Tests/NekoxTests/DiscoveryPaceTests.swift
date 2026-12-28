@@ -78,16 +78,16 @@ final class DiscoveryPaceTests: XCTestCase {
 
         // Without an answer there is nothing to rest on.
         runner.set(offline: ["quiet"])
-        for seconds in [60, 61.5, 63] {
+        for seconds in [65, 66.5, 68] {
             seen = await look(seconds, [quiet])
             XCTAssertEqual(seen, ["quiet"])
         }
         runner.set()
-        seen = await look(64.5, [quiet])
+        seen = await look(69.5, [quiet])
         XCTAssertEqual(seen, ["quiet"])
-        seen = await look(66, [quiet])
+        seen = await look(71, [quiet])
         XCTAssertEqual(seen, [])
-        seen = await look(67, [HostConfig(id: "quiet", ssh: "elsewhere")])
+        seen = await look(72, [HostConfig(id: "quiet", ssh: "elsewhere")])
         XCTAssertEqual(seen, ["quiet"], "that is another machine")
         seen = await look(10, [HostConfig(id: "quiet", ssh: "elsewhere")])
         XCTAssertEqual(seen, ["quiet"], "the clock was set back")
