@@ -13,7 +13,9 @@ final class SplitTmuxTests: SplitTestCase {
             self.folder = folder
             manager = TmuxCCSessionManager(controlDir: folder)
         }
-        override func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle { makeControlModePaneSlot(item: item, deckID: deckID)! }
+        override func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
+            item.pane.backendKind == .native ? super.makeTmuxSlot(item: item, deckID: deckID) : makeControlModePaneSlot(item: item, deckID: deckID)!
+        }
         override func makeControlModePaneSlot(item: AgentItem, deckID: String) -> TmuxCCSlot? {
             TmuxCCSlot(deckID: deckID, target: item, controller: shells.controller, sessionManager: manager, hostConfig: host, controlDir: folder)
         }
@@ -32,17 +34,24 @@ final class SplitTmuxTests: SplitTestCase {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private func start(_ command: String) async throws -> (Rig, tmux: String) {
-        let own = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin/tmux").path
-        guard let binary = ShellRunner.findExecutable(named: "tmux") ?? (FileManager.default.isExecutableFile(atPath: own) ? own : nil) else { throw XCTSkip("no tmux") }
+    /// What the app has said to tmux.
+    private var said: () -> [String] = { [] }
+
+    /// `prepare` runs before the app knows of the window.
+    private func start(_ command: String, _ prepare: (_ tmux: String) throws -> Void = { _ in }) async throws -> (Rig, tmux: String) {
+        let installed = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin/tmux").path
+        guard let binary = ShellRunner.findExecutable(named: "tmux") ?? (FileManager.default.isExecutableFile(atPath: installed) ? installed : nil) else { throw XCTSkip("no tmux") }
         let folder = URL(filePath: "/tmp/nx-split-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let tmux = folder.appending(path: "tmux").path
-        try Data("#!/bin/sh\nexec \(ShellRunner.shellQuote(binary)) -S \(folder.path)/socket -f /dev/null \"$@\"\n".utf8).write(to: URL(filePath: tmux))
+        let own = "\(ShellRunner.shellQuote(binary)) -S \(folder.path)/socket -f /dev/null \"$@\"", log = folder.appending(path: "said")
+        try Data("#!/bin/sh\ncase \" $* \" in *\" -C\"*) tee -a \(log.path) | \(own);; *) exec \(own);; esac\n".utf8).write(to: URL(filePath: tmux))
+        said = { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init) }
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmux)
         _ = try run(tmux, "new-session", "-d", "-s", "work", "-n", "main", command)
         _ = try run(tmux, "set-option", "-g", "default-command", command)
         let ids = try run(tmux, "list-panes", "-t", "work", "-F", "#{pane_id} #{window_id}").split(whereSeparator: \.isWhitespace).map(String.init)
+        try prepare(tmux)
         let host = HostConfig(id: "local", label: "split", local: true, tmuxBin: tmux)
         let factory = TmuxFactory(host: host, folder: folder.path)
         let item = AgentItem(
@@ -94,6 +103,98 @@ final class SplitTmuxTests: SplitTestCase {
     func testQuiet() async throws { try check(await reveals("cat")) }
     func testSteadyOutput() async throws {
         try check(await reveals("while :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; sleep 0.01; done"))
+    }
+
+    private func isZoomed(_ tmux: String) throws -> Bool { try run(tmux, "display-message", "-p", "-t", "work", "#{window_zoomed_flag}").hasPrefix("1") }
+
+    /// Nothing is covered, tmux has the sizes of the views, and it is not told anything any more.
+    private func settles(_ rig: Rig, _ what: String, panes: Int) async throws {
+        try await wait("\(what): \(panes) panes") { rig.main.tabPool.activeSurfaceSlots().count == panes && rig.curtains.isEmpty && rig.check().isEmpty }
+        try await Task.sleep(for: .milliseconds(700))
+        let count = said().count { $0.contains("resize-window") }
+        try await Task.sleep(for: .milliseconds(1000))
+        XCTAssertEqual(said().count { $0.contains("resize-window") }, count, what)
+        XCTAssertEqual(rig.main.tabPool.activeSurfaceSlots().count, panes, what)
+        XCTAssertEqual(rig.check(), [], what)
+        XCTAssertTrue(rig.curtains.isEmpty, what)
+    }
+
+    private func splitAndZoom(_ tmux: String, _ pane: String) throws {
+        _ = try run(tmux, "split-window", "-h", "-t", "work:main", "cat")
+        _ = try run(tmux, "select-pane", "-t", "work:main.\(pane)")
+        _ = try run(tmux, "resize-pane", "-t", "work:main.\(pane)", "-Z")
+    }
+
+    func testAWindowThatIsZoomedAlready() async throws {
+        let (rig, tmux) = try await start("cat") { try splitAndZoom($0, "0") }
+        try await settles(rig, "opened", panes: 1)
+        XCTAssertTrue(try isZoomed(tmux))
+        rig.nudge()
+        try await settles(rig, "another size", panes: 1)
+        XCTAssertTrue(try isZoomed(tmux))
+        rig.main.toggleActiveSplitZoom()
+        try await settles(rig, "unzoomed", panes: 2)
+        XCTAssertFalse(try isZoomed(tmux))
+    }
+
+    func testAPaneBehindAZoomedOne() async throws {
+        let (rig, tmux) = try await start("cat") { try splitAndZoom($0, "1") }
+        try await settles(rig, "opened", panes: 2)
+        XCTAssertFalse(try isZoomed(tmux))
+    }
+
+    func testAZoomThatIsKeptByThePreviewAndTheTabAndGivenUpWithThem() async throws {
+        let (rig, tmux) = try await start("cat") { try splitAndZoom($0, "0") }
+        let pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab), item = try XCTUnwrap(tab.item)
+        try await settles(rig, "opened", panes: 1)
+        // More tabs than are kept alive.
+        for number in 10 ..< 23 { rig.stage.commitTmuxItem(rig.item("p-\(number)")) }
+        XCTAssertNil(tab.tmuxSlot)
+        XCTAssertFalse(tab.isTmuxZoomed)
+        rig.stage.activateTab(id: tab.id, focusTerminal: false)
+        try await settles(rig, "alive again", panes: 1)
+        XCTAssertTrue(tab.isTmuxZoomed)
+        pool.closeTab(id: tab.id)
+        rig.stage.previewTmuxItem(item)
+        try await settles(rig, "preview", panes: 1)
+        rig.stage.commitTmuxItem(item)
+        rig.nudge()
+        try await settles(rig, "kept", panes: 1)
+        XCTAssertTrue(try isZoomed(tmux))
+    }
+
+    func testTmuxIsNotAskedAgainAndAgain() async throws {
+        let (rig, _) = try await start("cat")
+        let slot = try XCTUnwrap(rig.main.tabPool.activeSurfaceSlots().first as? TmuxCCSlot)
+        func count(_ part: String) -> Int { said().count { $0.contains(part) } }
+        let asked = count("#{pane_width}x"), painted = count("capture-pane")
+        slot.syncViewportNowAndRehydrate()
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertLessThanOrEqual(count("#{pane_width}x") - asked, 2)
+        let once = count("capture-pane") - painted
+        for _ in 0 ..< 5 {
+            slot.syncViewportNowAndRehydrate()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(count("capture-pane") - painted, once * 2, "only for the last")
+    }
+
+    func testADragThatBeginsBeforeTheAnswerSendsNothingOnTheWay() async throws {
+        let (rig, _) = try await start("cat")
+        func sizes() -> [String] { said().filter { $0.contains("resize-window") } }
+        let window = try XCTUnwrap(rig.main.window)
+        rig.nudge()
+        try await Task.sleep(for: .milliseconds(30))
+        let before = sizes()
+        for step in 0 ..< 25 {
+            rig.stage.beginInteractiveStageReflow(debounceMs: 90, settleMs: 95)
+            window.setContentSize(NSSize(width: 1000 - step * 12, height: 650))
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(sizes(), before)
+        try await settles(rig, "after it", panes: 1)
+        XCTAssertGreaterThan(sizes().count, before.count)
     }
 
     private func check(_ found: [Step: [Reveal]]) throws {

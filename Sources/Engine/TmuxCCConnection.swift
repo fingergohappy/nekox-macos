@@ -1134,17 +1134,18 @@ public actor TmuxCCConnection {
         layoutObservers.removeValue(forKey: id)
     }
 
+    /// The layout that is seen: of a zoomed window only the zoomed pane, if it is this one.
     public func fetchWindowLayout(paneID: String) async -> TmuxWindowLayoutUpdate? {
         guard state == .connected, DiscoveryScripts.isValidPaneID(paneID) else { return nil }
         let sep = DiscoveryScripts.paneFieldSep
-        let cmd = "display-message -p -t \(paneID) \"#{window_id}\(sep)#{window_zoomed_flag}\(sep)#{pane_id}\(sep)#{window_layout}\""
+        let cmd = "display-message -p -t \(paneID) \"#{window_id}\(sep)#{window_zoomed_flag}\(sep)#{window_visible_layout}\(sep)#{window_layout}\""
         guard let raw = try? await sendCommand(cmd, timeout: 2.5) else { return nil }
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = line.components(separatedBy: sep)
         guard parts.count >= 4 else { return nil }
         let winID = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
         let isZoomed = parts[1].trimmingCharacters(in: .whitespacesAndNewlines) == "1"
-        let activePane = parts[2].trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = TmuxLayoutParser.parse(parts[2])
         let layoutRaw = parts[3...].joined(separator: sep)
         guard DiscoveryScripts.isValidWindowID(winID),
               let parsed = TmuxLayoutParser.parse(layoutRaw)
@@ -1154,9 +1155,9 @@ public actor TmuxCCConnection {
         }
         return TmuxWindowLayoutUpdate(
             windowID: winID,
-            layout: parsed,
+            layout: visible.flatMap { isZoomed && $0.paneIDs == [paneID] ? $0 : nil } ?? parsed,
             isZoomed: isZoomed,
-            activePaneID: parsed.activePaneID ?? (DiscoveryScripts.isValidPaneID(activePane) ? activePane : nil)
+            activePaneID: parsed.activePaneID ?? paneID
         )
     }
 

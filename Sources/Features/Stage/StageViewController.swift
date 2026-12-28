@@ -1572,6 +1572,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         splitCurtains = [:]
         for slot in pool.activeSurfaceSlots() {
             (slot as? AxonTerminalSlot)?.endSync()
+            (slot as? TmuxCCSlot)?.endSync()
         }
         for card in collectVisibleCards(in: stageHost) {
             card.reflowCurtain.cover(palette: themeRegistry.activePalette, limit: reflowLimit)

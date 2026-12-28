@@ -1613,11 +1613,18 @@ public final class TabSurfacePool {
             guard self.tabs.contains(where: { $0.id == tab.id }),
                   tab.item?.pane.paneID == paneID || (tab.tmuxSplitTree?.root.contains(paneID) ?? false)
             else { return }
-            guard let update = await conn.fetchWindowLayout(paneID: paneID) else { return }
+            guard var update = await conn.fetchWindowLayout(paneID: paneID) else { return }
+            if update.isZoomed, update.layout.paneIDs.count > 1 {
+                // It is behind a pane that is zoomed. This ends the zoom.
+                await conn.runControlCommand("select-pane -t \(paneID)")
+                update = await conn.fetchWindowLayout(paneID: paneID) ?? update
+            }
             guard self.tabs.contains(where: { $0.id == tab.id }),
                   tab.item?.pane.paneID == paneID || update.layout.paneIDs.contains(tab.item?.pane.paneID ?? "")
             else { return }
             self.teardownLayoutObserver(for: tab.id)
+            tab.isTmuxZoomed = update.isZoomed
+            let number = tab.tmuxLayoutUpdates
             let obsID = await conn.addLayoutObserver(windowID: update.windowID) { [weak self, weak tab] liveUpdate in
                 Task { @MainActor [weak self, weak tab] in
                     guard let self, let tab, tab.tmuxWindowID == liveUpdate.windowID else { return }
@@ -1644,6 +1651,8 @@ public final class TabSurfacePool {
                     await oldConn.removeLayoutObserver(oldID)
                 }
             }
+            // Something newer can have come meanwhile.
+            guard tab.tmuxLayoutUpdates == number else { return }
             self.applyTmuxLayout(update, toTabID: tab.id, connection: conn)
         }
     }
@@ -2115,6 +2124,11 @@ public final class TabSurfacePool {
     }
 
     private func teardownLayoutObserver(for tabID: UUID) {
+        if let tab = tabs.first(where: { $0.id == tabID }) {
+            // Known again with the next observer. A question to tmux that is still open has no say any more.
+            tab.isTmuxZoomed = false
+            tab.tmuxLayoutUpdates += 1
+        }
         guard let entry = layoutObservers.removeValue(forKey: tabID) else { return }
         let conn = entry.connection
         let obsID = entry.observerID
