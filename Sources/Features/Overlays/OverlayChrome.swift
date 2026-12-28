@@ -579,6 +579,7 @@ public struct OverlayTextField: NSViewRepresentable {
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.delegate = context.coordinator
+        context.coordinator.followUndo(in: field)
 
         if isFocused != false {
             scheduleFocus(on: field, coordinator: context.coordinator, selectAll: selectAllOnAppear)
@@ -640,6 +641,21 @@ public struct OverlayTextField: NSViewRepresentable {
         init(parent: OverlayTextField) {
             self.parent = parent
             self.lastFocusTrigger = parent.focusTrigger
+        }
+
+        private weak var field: NSTextField?
+
+        /// AppKit changes the text then without a word to the delegate.
+        func followUndo(in field: NSTextField) {
+            self.field = field
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(didUndo), name: name, object: nil)
+            }
+        }
+
+        @objc private func didUndo(_ notification: Notification) {
+            guard let field, let manager = field.currentEditor()?.undoManager, manager === notification.object as? UndoManager else { return }
+            controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
         }
 
         public func controlTextDidChange(_ obj: Notification) {

@@ -180,6 +180,33 @@ final class PickModelTests: XCTestCase {
         }
     }
 
+    /// AppKit tells nobody that an undo has changed a text field.
+    func testTheListFollowsAnUndo() async throws {
+        let model = model("https://a.dev/quick https://a.dev/slow\n")
+        defer { model.stop() }
+        let host = NSHostingView(rootView: PickView(model: model, palette: ThemePresets.crispDark, pane: { nil }, onAction: { _ in }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        try await wait("field") { window.firstResponder is NSTextView }
+        let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+        field.insertText("quick", replacementRange: field.selectedRange())
+        try await wait("one") { model.isSettled && model.count == 1 }
+        field.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
+        try await wait("all") { model.isSettled && model.count == 2 }
+        for (action, typed, count) in [("undo:", "quick", 1), ("redo:", "", 2), ("undo:", "quick", 1)] {
+            field.tryToPerform(Selector((action)), with: nil)
+            XCTAssertEqual(field.string, typed)
+            XCTAssertEqual(model.typed, typed, action)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(model.count, count, action)
+        }
+    }
+
     /// How many points of it are not clear.
     private func ink(_ layer: CALayer) -> Int {
         let width = Int(layer.bounds.width), height = Int(layer.bounds.height)
