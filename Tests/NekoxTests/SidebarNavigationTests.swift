@@ -290,6 +290,97 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertEqual(nav.selectedRowID, "item:local:%1")
     }
 
+    /// Goes on with Tab and reads what it finds, unless it waits for an answer.
+    private func tab(_ times: Int, _ state: AppState, _ nav: SidebarNavigationModel, reads: Bool = true) -> [String?] {
+        (0 ..< times).map { _ in
+            guard case let .commitAndFocus(item) = nav.handleJumpNextAttention(appState: state, persist: false) else { return nil }
+            state.selectedKey = item.key
+            for (host, snapshot) in state.snapshots.enumerated() {
+                for index in snapshot.items.indices where reads && snapshot.items[index].key == item.key && item.state == .done {
+                    state.snapshots[host].items[index].state = .idle
+                }
+            }
+            nav.sync(with: state.projection)
+            return nav.selectedRowID
+        }
+    }
+
+    private func makeTabState(done: [String], waiting: [String] = [], pinned: [String] = []) throws -> (AppState, SidebarNavigationModel) {
+        let hosts = [HostConfig(id: "local", label: "mini", local: true), HostConfig(id: "linux", label: "linux", ssh: "linux")]
+        let state = AppState(config: NekoxConfig(hosts: hosts), hiddenStore: HiddenStore())
+        state.snapshots = hosts.map { host in
+            HostSnapshot(host: host, online: true, error: "", items: (1 ... 4).map { index in
+                let key = "\(host.id):%\(index)"
+                return AgentItem(
+                    key: key,
+                    pane: PaneInfo(hostID: host.id, hostLabel: host.label, local: host.local, paneID: "%\(index)", session: "work", windowIndex: index, windowName: "win", paneIndex: 0, fgCommand: "claude"),
+                    provider: .claude, state: waiting.contains(key) ? .waiting : done.contains(key) ? .done : .idle, displayName: key
+                )
+            })
+        }
+        for key in pinned { _ = try state.togglePinned(key: key, persist: false) }
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        return (state, nav)
+    }
+
+    func testTabStaysInTheSectionOfTheCursor() throws {
+        var (state, nav) = try makeTabState(done: ["local:%3", "linux:%2"], pinned: ["linux:%2", "local:%1"])
+        nav.selectRow(id: "item:linux:%1")
+        XCTAssertEqual(tab(3, state, nav), ["item:linux:%2", "item:local:%3", nil])
+
+        // From the pinned section it goes on there, and then down the list. Nobody is visited twice.
+        (state, nav) = try makeTabState(done: ["local:%3", "linux:%2", "linux:%4"], pinned: ["linux:%2", "local:%1"])
+        nav.selectRow(id: "pin:local:%1")
+        XCTAssertEqual(tab(4, state, nav), ["pin:linux:%2", "item:local:%3", "item:linux:%4", nil])
+    }
+
+    func testTabGoesDownFromTheCursorAndStartsAgainAtTheTop() throws {
+        let news = ["local:%1", "local:%2", "local:%4", "linux:%1", "linux:%3"]
+        var (state, nav) = try makeTabState(done: news, pinned: ["linux:%3"])
+        nav.selectRow(id: "item:local:%3")
+        let way = ["item:local:%4", "item:linux:%1", "item:linux:%3", "item:local:%1", "item:local:%2"]
+        XCTAssertEqual(tab(6, state, nav), way + [nil])
+
+        // The same when nothing is read on the way, from a session, and through what is folded.
+        (state, nav) = try makeTabState(done: news)
+        XCTAssertEqual(tab(6, state, nav, reads: false), ["item:local:%1", "item:local:%2", "item:local:%4", "item:linux:%1", "item:linux:%3", "item:local:%1"])
+        state.hiddenStore.setHostCollapsed("linux", collapsed: true)
+        state.hiddenStore.setSessionCollapsed("local:work", collapsed: true)
+        nav.sync(with: state.projection)
+        nav.selectRow(id: "session:local:work")
+        XCTAssertEqual(tab(5, state, nav), ["item:local:%1", "item:local:%2", "item:local:%4", "item:linux:%1", "item:linux:%3"])
+        XCTAssertFalse(state.hiddenStore.hasAnyCollapsed)
+
+        // Without a cursor it starts at the agent that is open.
+        (state, nav) = try makeTabState(done: news)
+        state.selectedKey = "local:%4"
+        nav = SidebarNavigationModel()
+        XCTAssertEqual(nav.handleJumpNextAttention(appState: state, persist: false), .commitAndFocus(state.snapshots[1].items[0]))
+
+        // By state, one that is read goes down to the others. The next one is at the top then.
+        (state, nav) = try makeTabState(done: news)
+        state.groupingMode = .byStatus
+        nav.sync(with: state.projection)
+        let listed = state.projection.statusGroups[0].items.map { "sitem:\($0.id)" }
+        nav.selectRow(id: nav.rows.last!.id)
+        XCTAssertEqual(tab(6, state, nav), listed + [nil])
+    }
+
+    func testTabGoesToWhoWaitsFirst() throws {
+        let (state, nav) = try makeTabState(done: ["local:%2", "linux:%1", "linux:%4"], waiting: ["local:%1", "linux:%3"], pinned: ["linux:%4"])
+        nav.selectRow(id: "item:local:%3")
+        // Those who still wait come up again after the others, not after every one of them.
+        XCTAssertEqual(tab(7, state, nav), [
+            "item:linux:%3", "item:local:%1", "item:local:%2", "item:linux:%1", "item:linux:%4", "item:local:%1", "item:linux:%3",
+        ])
+        // Another question of the same agent is new, and comes before what is done.
+        state.snapshots[1].items[0].state = .done
+        state.snapshots[0].items[0].summary = "Another question?"
+        nav.sync(with: state.projection)
+        XCTAssertEqual(tab(2, state, nav), ["item:local:%1", "item:linux:%1"])
+    }
+
     func testFlattenMoveAndJumpBounds() throws {
         let state = makeFixtureState()
         try state.togglePinned(key: "linux:%10", persist: false)
