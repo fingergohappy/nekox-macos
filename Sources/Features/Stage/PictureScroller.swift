@@ -8,9 +8,13 @@ final class PictureScroller {
         /// Not enough of it yet. The events wait for whom they are for.
         case undecided([NSEvent])
         case swiping
+        /// The fingers are gone, but what rolls on is still of that swipe.
+        case swiped
         case passing
     }
 
+    /// How long the fingers move before the first event tells of it.
+    private static let frame: TimeInterval = 1 / 60
     /// The least distance that has a direction.
     private static let slack: CGFloat = 4
     /// Turns of a wheel that are further apart have nothing to do with each other.
@@ -49,14 +53,18 @@ final class PictureScroller {
         }
         guard !event.phase.isEmpty else { return turn(event) }
         if !event.phase.isDisjoint(with: [.mayBegin, .began]) {
+            drop()
             gesture = .undecided([])
             way = .zero
-            last = []
+            last = [(event.timestamp - Self.frame, 0)]
             // Two fingers that only rest there.
             if event.phase.contains(.mayBegin) { return onPass(event) }
         }
         way.x += event.scrollingDeltaX
         way.y += event.scrollingDeltaY
+        // A flick can be over before it is clear that it is one.
+        last.append((event.timestamp, way.x))
+        last.removeAll { event.timestamp - $0.time > 0.1 }
         let isOver = !event.phase.isDisjoint(with: [.ended, .cancelled])
         switch gesture {
         case .passing:
@@ -75,14 +83,36 @@ final class PictureScroller {
             }
         case .swiping:
             swipe(event, isOver: isOver)
+        case .swiped:
+            // This one began somewhere else, and is not for the pictures.
+            guard !isOver else { return }
+            gesture = .passing
+            onPass(event)
         }
     }
 
+    /// Whether Command makes a zoom of the event. A gesture that began without it stays what it was.
+    func zooms(with event: NSEvent) -> Bool {
+        if !event.phase.isDisjoint(with: [.changed, .stationary, .ended, .cancelled]) {
+            switch gesture {
+            case .undecided, .swiping: return false
+            case .swiped, .passing: break
+            }
+        }
+        drop()
+        return true
+    }
+
+    /// Nothing more comes of the gesture there is.
+    func drop() {
+        if case .swiping = gesture { onSwipeEnd(nil) }
+        gesture = .passing
+    }
+
     private func swipe(_ event: NSEvent, isOver: Bool) {
-        last.append((event.timestamp, way.x))
-        last.removeAll { event.timestamp - $0.time > 0.1 }
         onSwipe(way.x)
         guard isOver else { return }
+        gesture = .swiped
         let time = last.count > 1 ? event.timestamp - last[0].time : 0
         onSwipeEnd(event.phase.contains(.cancelled) ? nil : time > 0 ? (way.x - last[0].x) / time : 0)
     }

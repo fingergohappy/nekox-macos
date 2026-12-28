@@ -115,6 +115,62 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertEqual(swipe.offset, 0)
     }
 
+    /// A flick can be over within a frame or three. `frames` is how far the fingers went in each.
+    private func flick(_ frames: [CGFloat], every: TimeInterval = 0.01, rest: TimeInterval = 0.01, isAnnounced: Bool = true) throws -> [NSEvent] {
+        // The fingers can lie there for a while before.
+        let start = isAnnounced ? [try event(0, 0, .mayBegin)] : []
+        let moves = try frames.enumerated().map { try event($1, 0, $0 == 0 ? .began : .changed, after: $0 == 0 ? 1 : every) }
+        return start + moves + [try event(0, 0, .ended, after: rest)]
+    }
+
+    func testAShortFlickBringsAPicture() async throws {
+        let model = try await makeModel(3)
+        let swipe = makeSwipe(model)
+        for frames: [CGFloat] in [[-30], [-3, -30], [-12, -12], [-30, -2], [-8, -8, -8], [-3, -25, -10], [-1, -1, -30]] {
+            for isAnnounced in [true, false] {
+                try (flick(frames, isAnnounced: isAnnounced) + momentum(-20)).forEach(swipe.handle)
+                XCTAssertEqual(model.selectedID, "1", "\(frames)")
+                try flick(frames.map { -$0 }, isAnnounced: isAnnounced).forEach(swipe.handle)
+                XCTAssertEqual(model.selectedID, "0", "\(frames) back")
+                XCTAssertEqual(swipe.offset, 0)
+            }
+        }
+        for (frames, every, rest) in [([-30], 0.01, 0.3), ([-12], 0.01, 0.01), ([-8, -8, -8], 0.06, 0.01), ([-40, 30], 0.01, 0.01)] as [([CGFloat], Double, Double)] {
+            try flick(frames, every: every, rest: rest).forEach(swipe.handle)
+            XCTAssertEqual(model.selectedID, "0", "\(frames) is not enough")
+            XCTAssertEqual(swipe.offset, 0)
+        }
+    }
+
+    func testAGestureLeavesNothingToTheNextOne() async throws {
+        let model = try await makeModel(5)
+        let swipe = makeSwipe(model)
+        var passed = 0
+        swipe.onPass = { _ in passed += 1 }
+        try fingers(-60).forEach(swipe.handle)
+        XCTAssertEqual(model.selectedID, "1")
+        passed = 0
+        // The rest of one that began somewhere else.
+        for _ in 0 ..< 5 { swipe.handle(try event(-60, 0, .changed)) }
+        XCTAssertEqual(swipe.offset, 0)
+        swipe.handle(try event(0, 0, .ended))
+        XCTAssertEqual(model.selectedID, "1")
+        XCTAssertEqual(passed, 6)
+        try fingers(-60).forEach(swipe.handle)
+        XCTAssertEqual(model.selectedID, "2")
+        passed = 0
+        swipe.handle(try event(0, 0, .ended))
+        try momentum(-60).forEach(swipe.handle)
+        XCTAssertEqual(passed, 0, "one end more is no reason to move the new picture")
+
+        // Nobody told the end of this one.
+        try fingers(-30).dropLast().forEach(swipe.handle)
+        XCTAssertEqual(swipe.offset, -300)
+        swipe.handle(try event(0, 0, .mayBegin))
+        XCTAssertEqual(swipe.offset, 0)
+        XCTAssertEqual(model.selectedID, "2")
+    }
+
     func testTheEndsHoldAgainst() async throws {
         let model = try await makeModel(2)
         let swipe = makeSwipe(model)
@@ -224,6 +280,35 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertEqual(model.selectedID, "1")
         try await wait { places() == [-824, 24, 872] }
         XCTAssertTrue(try zoom() === next, "the view that came in is the one that stays")
+    }
+
+    func testCommandDuringASwipeLeavesNoPictureHalfway() async throws {
+        let data = try png(1600, 1000)
+        let model = try await makeModel(3) { _ in data }
+        let (window, zoom) = try await open(model)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        func places() -> [CGFloat] { zoomViews(in: content).map { $0.convert($0.bounds, to: content).minX.rounded() }.sorted() }
+        try await wait { places() == [24, 872] }
+        let view = try zoom()
+        let size = view.magnification
+        try fingers(-20, steps: 5).dropLast().forEach(view.scrollWheel)
+        try await wait { places() == [-76, 772] }
+        view.scrollWheel(with: try event(-20, -9, .changed, flags: .maskCommand))
+        view.scrollWheel(with: try event(0, 0, .ended, after: 0.3, flags: .maskCommand))
+        try await wait { places() == [24, 872] }
+        XCTAssertEqual(model.selectedID, "0")
+        XCTAssertEqual(view.magnification, size, "it was a swipe to its end")
+
+        // Pressed before the fingers move, it is a zoom to its end.
+        view.scrollWheel(with: try event(0, 0, .mayBegin))
+        view.scrollWheel(with: try event(0, 20, .began, flags: .maskCommand))
+        view.scrollWheel(with: try event(0, 20, .changed, flags: .maskCommand))
+        XCTAssertEqual(view.magnification, size * exp(0.4), accuracy: 0.01)
+        for _ in 0 ..< 5 { view.scrollWheel(with: try event(-60, 0, .changed)) }
+        view.scrollWheel(with: try event(0, 0, .ended))
+        XCTAssertEqual(model.selectedID, "0")
+        XCTAssertEqual(places(), [24, 872])
     }
 
     func testALargerPictureMovesFirst() async throws {

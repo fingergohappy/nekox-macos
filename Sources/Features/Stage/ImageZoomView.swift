@@ -71,6 +71,8 @@ final class ImageZoomView: NSScrollView, PictureViewer {
     var onClickBeside: (() -> Void)?
     /// Gets what the fingers and the wheel do, unless they zoom.
     var onScroll: ((NSEvent) -> Void)?
+    /// Asked for what comes with Command.
+    var zooms: (NSEvent) -> Bool = { _ in true }
     private let canvas: Canvas
     private(set) var startMagnification: CGFloat = 1
     private var isEnlarged = false {
@@ -222,7 +224,7 @@ final class ImageZoomView: NSScrollView, PictureViewer {
 
     override func scrollWheel(with event: NSEvent) {
         // A list that still rolls when the user presses ⌘C is no zoom.
-        guard event.modifierFlags.contains(.command), event.momentumPhase.isEmpty else {
+        guard event.modifierFlags.contains(.command), event.momentumPhase.isEmpty, zooms(event) else {
             if let onScroll { onScroll(event) } else { pan(with: event) }
             return
         }

@@ -39,8 +39,16 @@ final class PictureSwipe {
     }
 
     func handle(_ event: NSEvent) {
-        if model.images.count > 1 { scroller.handle(event) } else { pass(event) }
+        guard model.images.count > 1 else {
+            // The others can go in the middle of a swipe.
+            scroller.drop()
+            return pass(event)
+        }
+        scroller.handle(event)
     }
+
+    /// Whether Command makes a zoom of the event.
+    func zooms(with event: NSEvent) -> Bool { scroller.zooms(with: event) }
 
     private func pass(_ event: NSEvent) {
         if let view { view.pan(with: event) } else { onPass(event) }
@@ -229,6 +237,7 @@ struct ZoomableImage: NSViewRepresentable {
     func makeNSView(context _: Context) -> ImageZoomView {
         let view = ImageZoomView(bitmap ?? NSImage())
         view.onScroll = { [weak swipe] in swipe?.handle($0) }
+        view.zooms = { [weak swipe] in swipe?.zooms(with: $0) ?? true }
         return view
     }
 
