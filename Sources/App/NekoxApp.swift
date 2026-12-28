@@ -232,7 +232,8 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pickTextAction(_: Any?) {
-        mainWindowController?.pickText()
+        guard let controller = mainWindowController else { return }
+        controller.pickTextFromMenu(bringToFront: controller.bringToFront)
     }
 
     @objc private func openAttentionQueueAction(_: Any?) {

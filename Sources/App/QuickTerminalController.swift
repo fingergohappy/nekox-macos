@@ -274,11 +274,14 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
 
     // MARK: Picking text
 
-    private func togglePicker() {
+    func togglePicker() {
         guard picker == nil else { return performInPicker(.overlayDismiss) }
-        guard isShown, let slot, let terminal = LinkTerminalView.of(slot) else { return }
-        let model = PickModel(terminal: terminal)
+        guard isShown, let slot, let model = PickModel(slot: slot) else { return }
         picker = model
+        model.onDone = { [weak self, weak model] in
+            guard let model, self?.picker === model else { return }
+            self?.leavePicker()
+        }
         model.read()
         show(model)
     }
@@ -299,7 +302,10 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     }
 
     private func performInPicker(_ action: FocusAction) {
-        guard picker?.perform(action) == true else { return }
+        if picker?.perform(action) == true { leavePicker() }
+    }
+
+    private func leavePicker() {
         closePicker()
         slot?.focus(in: panel)
     }
@@ -312,8 +318,26 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     }
 
     private func handleKeyInPicker(_ event: NSEvent) -> Bool {
-        guard picker != nil, let action = FocusRouter.matchOverlayAction(KeyEventSnapshot(event: event), kind: .pickText) else { return false }
-        performInPicker(action)
+        let pressed = KeyShortcut.from(event: event)
+        // One without ⌘, ⌥ or ⌃, such as F5, only comes this way.
+        if let pressed, pressed == shortcuts.binding(for: .pickText) {
+            togglePicker()
+            return true
+        }
+        guard picker != nil else { return false }
+        if let action = FocusRouter.matchOverlayAction(KeyEventSnapshot(event: event), kind: .pickText) {
+            performInPicker(action)
+            return true
+        }
+        guard let pressed, let editor = panel.firstResponder as? NSTextView else { return false }
+        if [shortcuts.binding(for: .pageUp), shortcuts.binding(for: .pageDown)].contains(pressed) { return true }
+        guard pressed.command else { return false }
+        switch Int(event.keyCode) {
+        case kVK_ANSI_W: performInPicker(.overlayDismiss)
+        case kVK_ANSI_Z: editor.tryToPerform(Selector((event.modifierFlags.contains(.shift) ? "redo:" : "undo:")), with: nil)
+        case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_Delete, kVK_ForwardDelete: editor.keyDown(with: event)
+        default: return false
+        }
         return true
     }
 

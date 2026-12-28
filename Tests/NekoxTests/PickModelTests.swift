@@ -1,0 +1,140 @@
+import AppKit
+@testable import Nekox
+import SwiftUI
+import XCTest
+
+/// Picking while the terminal is still being read and looked through.
+@MainActor
+final class PickModelTests: XCTestCase {
+    private var done = 0
+
+    override func setUp() async throws { NSPasteboard.general.clearContents() }
+
+    private var copied: String? { NSPasteboard.general.string(forType: .string) }
+
+    private func wait(_ what: String, until isThere: () -> Bool) async throws {
+        for _ in 0 ..< 2000 where !isThere() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(isThere(), what)
+    }
+
+    private func model(_ string: String) -> PickModel {
+        let model = PickModel(terminal: nil)
+        model.onDone = { self.done += 1 }
+        model.read(string)
+        return model
+    }
+
+    /// As the controllers do it.
+    private func press(_ action: FocusAction, _ model: PickModel) { if model.perform(action) { done += 1 } }
+
+    private let mixed = (0 ..< 3000).map { "https://a.dev/\($0)/\($0 % 2 == 0 ? "even" : "odd") src/\($0).rs\n" }.joined()
+
+    // MARK: Return before the list is there
+
+    func testReturnGetsWhatHasBeenTyped() async throws {
+        let model = model(mixed)
+        try await wait("read") { model.isComplete }
+        model.typed = "2990"
+        press(.overlayConfirm, model)
+        XCTAssertNil(copied, "not the last one of the old list")
+        try await wait("copied") { self.done == 1 }
+        XCTAssertEqual(copied, "https://a.dev/2990/even")
+    }
+
+    func testReturnGetsWhatIsInTheCategory() async throws {
+        let model = model(mixed)
+        try await wait("read") { model.isComplete }
+        press(.overlayPickCategory, model)
+        press(.overlayConfirm, model)
+        try await wait("copied") { self.done == 1 }
+        XCTAssertEqual(copied, "src/2999.rs")
+    }
+
+    func testReturnBeforeAnythingHasBeenRead() async throws {
+        let model = model(mixed)
+        press(.overlayConfirm, model)
+        try await wait("copied") { self.done == 1 }
+        XCTAssertEqual(copied, "https://a.dev/2999/odd")
+    }
+
+    func testTheArrowKeysCountForTheNewList() async throws {
+        let model = model(mixed)
+        try await wait("read") { model.isComplete }
+        model.typed = "even"
+        press(.overlayMoveDown, model)
+        press(.overlayMoveDown, model)
+        press(.overlayConfirm, model)
+        try await wait("copied") { self.done == 1 }
+        XCTAssertEqual(copied, "https://a.dev/2994/even")
+    }
+
+    func testReturnIsForgottenWhenNothingFitsOrTheUserGoesOn() async throws {
+        let model = model(mixed)
+        try await wait("read") { model.isComplete }
+        model.typed = "nothing"
+        press(.overlayConfirm, model)
+        try await wait("filtered") { model.isComplete }
+        model.typed = "299"
+        try await wait("filtered again") { model.isComplete }
+        model.typed = "2"
+        press(.overlayConfirm, model)
+        model.typed = "29"
+        try await wait("filtered once more") { model.isComplete }
+        XCTAssertEqual(done, 0)
+        XCTAssertNil(copied)
+        model.typed = "299"
+        press(.overlayConfirm, model)
+        press(.overlayDismiss, model)
+        model.stop()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(done, 1, "only the overlay has been closed")
+        XCTAssertNil(copied)
+    }
+
+    // MARK: A long history
+
+    private let long = (0 ..< 40000).map { "https://old.dev/\($0) needle/\($0).rs\n" }.joined() + (0 ..< 4000).map { "https://new.dev/\($0) src/\($0).rs\n" }.joined()
+
+    func testTheFirstRowsDoNotWaitForTheRest() async throws {
+        let model = model(long)
+        while model.count == 0 { await Task.yield() }
+        XCTAssertFalse(model.isComplete)
+        XCTAssertEqual(model.selected, "https://new.dev/3999")
+        try await wait("all") { model.isComplete }
+        XCTAssertEqual(model.count, 44000)
+    }
+
+    func testTheRowsAreThoseOfTheNewListWhenItStartsEmpty() async throws {
+        let model = model(long), host = NSHostingView(rootView: PickView(model: model, palette: ThemePresets.crispDark, pane: { nil }, onAction: { _ in }))
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        while model.count == 0 { await Task.yield() }
+        host.layoutSubtreeIfNeeded()
+        func table(in view: NSView) -> NSTableView? { (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first }
+        let list = try XCTUnwrap(table(in: host))
+        for _ in 0 ..< 30 { model.move(by: 1) }
+        list.layoutSubtreeIfNeeded()
+        XCTAssertFalse(model.isComplete, "the test is too slow")
+        // Only what has not been read yet has this.
+        model.typed = "old.dev/39"
+        try await wait("all") { model.isComplete }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(list.numberOfRows, model.count)
+        XCTAssertEqual(list.enclosingScrollView?.contentView.bounds.minY, -8)
+        for row in 0 ..< 8 {
+            XCTAssertEqual(list.view(atColumn: 0, row: row, makeIfNecessary: false)?.accessibilityValue() as? String, model.item(at: row)?.text, "\(row)")
+        }
+    }
+
+    func testWithoutAnAddressTheCategoryChangesAlsoWhileTheUserTypes() async throws {
+        let model = model((0 ..< 40000).map { "see src/\($0).rs\n" }.joined())
+        model.typed = "src/39"
+        try await wait("read") { model.isComplete }
+        XCTAssertEqual(model.category, .path)
+        XCTAssertEqual(model.selected, "src/39999.rs")
+    }
+}

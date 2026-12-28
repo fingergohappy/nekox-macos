@@ -15,6 +15,7 @@ final class PickModel {
             let query = PickQuery(typed)
             if query != self.query {
                 self.query = query
+                waiting = nil
                 // The letter is on the screen first. Both in one turn of the main thread take too long.
                 start(after: .milliseconds(5))
             }
@@ -33,7 +34,16 @@ final class PickModel {
     /// Whether everything has been read and looked through.
     private(set) var isComplete = false
 
+    /// Return or Tab that came before the list was there. It gets what the user has asked for, not what is still on the screen.
+    @ObservationIgnored private var waiting: FocusAction?
+    /// The same for the arrow keys.
+    @ObservationIgnored private var steps = 0
+    /// What was waiting is done, and the overlay can close.
+    @ObservationIgnored var onDone: (() -> Void)?
+
     @ObservationIgnored private(set) weak var terminal: LinkTerminalView?
+    /// Before anything goes into the terminal.
+    @ObservationIgnored private var showTerminal: (() -> Void)?
     @ObservationIgnored private var text: PickText?
     @ObservationIgnored private var items: [PickItem] = []
     @ObservationIgnored private var filled: Set<PickCategory> = []
@@ -48,12 +58,19 @@ final class PickModel {
 
     init(terminal: LinkTerminalView?) { self.terminal = terminal }
 
+    convenience init?(slot: any SurfaceSlotHandle) {
+        guard let terminal = LinkTerminalView.of(slot) else { return nil }
+        self.init(terminal: terminal)
+        // Copy mode lies over the terminal, and the user would not see what has been inserted.
+        showTerminal = { [weak slot = slot as? AxonTerminalSlot] in slot?.endCopyMode() }
+    }
+
     /// Without it the tasks would go on reading for nobody.
     func stop() {
         reading?.cancel()
         filtering?.cancel()
         generation += 1
-        onChange = nil
+        (onChange, onDone, waiting) = (nil, nil, nil)
         (text, items, results, count) = (nil, [], [], 0)
     }
 
@@ -90,6 +107,7 @@ final class PickModel {
 
     /// A new list. The old one stays on the screen until there is something else to show.
     private func start(after pause: Duration = .zero) {
+        steps = 0
         filtering?.cancel()
         filtering = nil
         generation += 1
@@ -112,12 +130,22 @@ final class PickModel {
         guard generation == self.generation else { return }
         filtering = nil
         filteredCount = end
-        if isStale {
-            (results, selection, isStale) = (found, 0, false)
+        if isStale || results.isEmpty && !found.isEmpty {
+            // Nothing of the last list may stay, also if this one had been empty until now.
+            (results, isStale) = (found, false)
+            selection = results.isEmpty ? 0 : (steps % results.count + results.count) % results.count
             changed(.new)
+            if !results.isEmpty { steps = 0 }
         } else if !found.isEmpty {
             results += found
             changed(.longer)
+        }
+        if !results.isEmpty, let action = waiting {
+            waiting = nil
+            if perform(action) {
+                onDone?()
+                return
+            }
         }
         filter()
     }
@@ -132,12 +160,13 @@ final class PickModel {
     private func settle() {
         guard isRead else { return }
         // Only now it is certain that there is no address.
-        if isCategoryOpen, query.isEmpty, results.isEmpty, let first = PickCategory.allCases.first(where: filled.contains) {
+        if isCategoryOpen, !filled.contains(category), let first = PickCategory.allCases.first(where: filled.contains) {
             isCategoryOpen = false
             category = first
             return start()
         }
         isComplete = true
+        waiting = nil
     }
 
     // MARK: What the user does
@@ -146,6 +175,7 @@ final class PickModel {
         isCategoryOpen = false
         guard category != self.category else { return }
         self.category = category
+        waiting = nil
         start()
     }
 
@@ -154,6 +184,7 @@ final class PickModel {
     }
 
     func move(by offset: Int) {
+        guard isSettled else { return steps += offset }
         guard !results.isEmpty else { return }
         select((selection + offset + results.count) % results.count)
     }
@@ -171,9 +202,12 @@ final class PickModel {
         return (text.start(of: item), item.kind)
     }
 
+    /// Whether the list is the one that the user has asked for.
+    var isSettled: Bool { !isStale && (!results.isEmpty || isComplete) }
+
     /// All of it, also what is too long for the row.
     var selected: String? {
-        guard let text, results.indices.contains(selection) else { return nil }
+        guard !isStale, let text, results.indices.contains(selection) else { return nil }
         return text[items[Int(results[selection])]]
     }
 
@@ -188,11 +222,17 @@ final class PickModel {
     /// The user presses Return, or goes on typing. What is picked never has a line break.
     func insert() -> Bool {
         guard let selected, let terminal, terminal.window != nil else { return false }
+        showTerminal?()
         return terminal.pasteWithProtection(text: selected)
     }
 
     /// What a key does in the overlay. Returns whether it closes.
     func perform(_ action: FocusAction) -> Bool {
+        waiting = nil
+        if [.overlayConfirm, .overlayPickInsert].contains(action), !isSettled {
+            waiting = action
+            return false
+        }
         switch action {
         case .overlayDismiss, .pickText: return true
         case .overlayConfirm: return copy()

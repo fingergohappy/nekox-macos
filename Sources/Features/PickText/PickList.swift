@@ -65,8 +65,10 @@ struct PickList: NSViewRepresentable {
             table.dataSource = self
             table.delegate = self
             table.onClick = { [weak self] row in
-                self?.model.select(row)
-                self?.parent.onClick()
+                // A list that is about to go has nothing to click on.
+                guard let self, model.isSettled else { return }
+                model.select(row)
+                parent.onClick()
             }
             scroller.documentView = table
             scroller.drawsBackground = false
@@ -118,6 +120,7 @@ struct PickList: NSViewRepresentable {
                 guard row < self.model.results.count, let cell = view.view(atColumn: 0) as? PickCell else { return }
                 self.fill(cell, row)
             }
+            if model.selection > 0 { show(model.selection) }
         }
 
         private func cell(_ row: Int) -> PickCell? {

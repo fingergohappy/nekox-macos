@@ -959,11 +959,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public func pickText() {
         if case .pickText = activeOverlay { return dismissOverlay() }
         if case .overlay = focusZone { return }
-        guard let tab = tabPool.activeTab, let slot = tabPool.activeSlot(for: tab), let terminal = LinkTerminalView.of(slot) else { return }
+        guard let tab = tabPool.activeTab, let slot = tabPool.activeSlot(for: tab), let model = PickModel(slot: slot) else { return }
         if focusZone != .terminal { focusTerminal() }
-        let model = PickModel(terminal: terminal)
+        model.onDone = { [weak self, weak model] in
+            guard let model, self?.picker === model else { return }
+            self?.dismissOverlay()
+        }
         model.read()
         presentOverlay(.pickText(model))
+    }
+
+    /// From the menu, which also other windows have.
+    func pickTextFromMenu(bringToFront: () -> Void) {
+        if let loadedQuickTerminal, loadedQuickTerminal.isShown { return loadedQuickTerminal.togglePicker() }
+        if window?.isKeyWindow != true { bringToFront() }
+        pickText()
     }
 
     var picker: PickModel? {

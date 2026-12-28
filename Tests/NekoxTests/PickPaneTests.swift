@@ -171,6 +171,25 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(pane.transport.input, "src/main.rs:12:5\u{1B}[200~src/main.rs:12:5\u{1B}[201~")
     }
 
+    func testCopyModeDoesNotHideWhatIsInserted() async throws {
+        let pane = try await makePane("src/main.rs\r\n")
+        pane.slot.beginCopyMode(ansi: "one two") { ThemePresets.crispDark }
+        XCTAssertTrue(pane.slot.isInCopyMode)
+        let model = try XCTUnwrap(PickModel(slot: pane.slot))
+        model.read()
+        try await wait("read") { model.isComplete }
+        XCTAssertTrue(model.perform(.overlayConfirm))
+        XCTAssertTrue(pane.slot.isInCopyMode, "copying changes nothing")
+        // Before the list is there.
+        var isDone = false
+        model.onDone = { isDone = true }
+        model.typed = "main"
+        XCTAssertFalse(model.perform(.overlayPickInsert))
+        try await wait("inserted") { isDone && !pane.transport.input.isEmpty }
+        XCTAssertEqual(pane.transport.input, "src/main.rs")
+        XCTAssertFalse(pane.slot.isInCopyMode)
+    }
+
     func testAProgramThatFillsTheScreen() async throws {
         let pane = try await makePane("https://a.dev/below\r\n")
         pane.output("\u{1B}[?1049h\u{1B}[H│ https://a.dev/above │")
@@ -247,6 +266,24 @@ final class PickPaneTests: TerminalMouseTestCase {
         model = PickModel(terminal: nil)
         try await wait("nobody keeps it") { last == nil }
 
+        // Return is quicker than the list.
+        main.pickText()
+        model = try XCTUnwrap(main.picker)
+        try await wait("read") { model.isComplete }
+        model.typed = "wonder"
+        main.handleFocusAction(.overlayConfirm)
+        try await wait("closed") { main.picker == nil }
+        XCTAssertEqual(copied, "wonderful")
+        XCTAssertEqual(main.focusZone, .terminal)
+
+        // The menu, while another window is in front.
+        var isInFront = false
+        XCTAssertFalse(window.isKeyWindow)
+        main.pickTextFromMenu { isInFront = true }
+        XCTAssertTrue(isInFront)
+        XCTAssertNotNil(main.picker)
+        main.pickText()
+
         main.toggleAttentionQueue()
         main.pickText()
         XCTAssertNil(main.picker, "something else is open")
@@ -292,7 +329,36 @@ final class PickPaneTests: TerminalMouseTestCase {
         }
         try await wait("inserted") { slots[0].terminalView.window != nil && LinkTerminalView.of(slots[0])?.surface?.readScreenText()?.components(separatedBy: "a.dev/quick").count == 3 }
 
+        // Those keys belong to the text field, and to the overlay, not to the terminal behind it.
         try press(kVK_ANSI_E, [.control, .option])
+        try await Task.sleep(for: .milliseconds(300))
+        let field = try XCTUnwrap(controller.panel.firstResponder as? NSTextView)
+        field.insertText("quick", replacementRange: NSRange(location: 0, length: 0))
+        try press(kVK_LeftArrow, .command)
+        XCTAssertEqual(field.selectedRange(), NSRange(location: 0, length: 0))
+        try press(kVK_RightArrow, .command)
+        XCTAssertEqual(field.selectedRange(), NSRange(location: 5, length: 0))
+        try press(kVK_Delete, .command)
+        XCTAssertEqual(field.string, "")
+        try press(kVK_ANSI_Z, .command)
+        XCTAssertEqual(field.string, "quick")
+        try press(kVK_ANSI_W, .command)
+        XCTAssertNil(controller.picker)
+        XCTAssertTrue(controller.isShown, "only the overlay closes")
+
+        // Without ⌘, ⌥ or ⌃ a key never is an equivalent.
+        controller.shortcuts = ShortcutRegistry(configMap: ["pickText": "f5"])
+        let function = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .function, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
+            characters: "\u{F708}", charactersIgnoringModifiers: "\u{F708}", isARepeat: false, keyCode: UInt16(kVK_F5)
+        ))
+        controller.panel.sendEvent(function)
+        XCTAssertNotNil(controller.picker)
+        controller.panel.sendEvent(function)
+        XCTAssertNil(controller.picker)
+
+        controller.togglePicker()
+        XCTAssertNotNil(controller.picker)
         controller.hide()
         XCTAssertNil(controller.picker)
     }
