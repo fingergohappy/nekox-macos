@@ -251,4 +251,49 @@ final class PickPaneTests: TerminalMouseTestCase {
         main.pickText()
         XCTAssertNil(main.picker, "something else is open")
     }
+
+    func testTheQuickTerminal() async throws {
+        let shells = ShellFactory()
+        var slots: [LocalTerminalSlot] = []
+        let controller = QuickTerminalController(theme: ThemeRegistry(), shortcuts: .empty) { _ in
+            slots.append(shells.shell("printf 'https://a.dev/quick\\n'; cat"))
+            return slots[slots.count - 1]
+        }
+        defer { controller.shutdown() }
+        controller.panel.takesKeyboard = false
+        controller.place = { (NSRect(x: -30000, y: 0, width: 1000, height: 800), NSRect(x: -30000, y: 60, width: 1000, height: 715)) }
+        func press(_ code: Int, _ flags: NSEvent.ModifierFlags = []) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code)
+            ))
+            if !controller.panel.performKeyEquivalent(with: event) { controller.panel.sendEvent(event) }
+        }
+        controller.show()
+        try await Task.sleep(for: .milliseconds(900))
+        try press(kVK_ANSI_E, [.control, .option])
+        let model = try XCTUnwrap(controller.picker)
+        try await wait("read") { model.isComplete }
+        XCTAssertEqual(texts(model), ["https://a.dev/quick"])
+        try press(kVK_ANSI_F, .control)
+        XCTAssertEqual(model.category, .path)
+        try press(kVK_Escape)
+        XCTAssertNil(controller.picker)
+        XCTAssertTrue(controller.isShown, "only the overlay closes")
+        XCTAssertTrue(controller.panel.firstResponder === slots[0].terminalView)
+
+        for key in [kVK_Return, kVK_Tab] {
+            try press(kVK_ANSI_E, [.control, .option])
+            let model = try XCTUnwrap(controller.picker)
+            try await wait("read") { model.isComplete }
+            try press(key)
+            XCTAssertNil(controller.picker)
+            XCTAssertEqual(copied, "https://a.dev/quick")
+        }
+        try await wait("inserted") { slots[0].terminalView.window != nil && LinkTerminalView.of(slots[0])?.surface?.readScreenText()?.components(separatedBy: "a.dev/quick").count == 3 }
+
+        try press(kVK_ANSI_E, [.control, .option])
+        controller.hide()
+        XCTAssertNil(controller.picker)
+    }
 }
