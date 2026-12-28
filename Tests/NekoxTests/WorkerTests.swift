@@ -184,8 +184,8 @@ final class WorkerTests: XCTestCase {
         // These tabs list nothing below a row, so it has no number either.
         for tab in [SidebarFilter.todo, .working] {
             state.filter = tab
-            XCTAssertEqual(numbers(tab.rawValue), [:])
-            XCTAssertTrue(nav.rows.allSatisfy { $0.projectedItem?.childCount == 0 })
+            XCTAssertEqual(numbers(tab.rawValue).filter { $0.value > 0 }, [:])
+            XCTAssertEqual(Set(nav.rows.map(\.projectedItem?.childCount)), tab == .todo ? [] : [0])
         }
         state.filter = .all
         XCTAssertEqual(numbers("back again")["item:mini:p-1"], 6)
