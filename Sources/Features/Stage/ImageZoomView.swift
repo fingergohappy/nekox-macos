@@ -1,23 +1,4 @@
 import AppKit
-import SwiftUI
-
-struct ZoomableImage: NSViewRepresentable {
-    let model: PaneImagesModel
-    let bitmap: NSImage
-    let onDismiss: () -> Void
-
-    func makeNSView(context _: Context) -> ImageZoomView {
-        let view = ImageZoomView(bitmap)
-        view.onClickBeside = onDismiss
-        model.viewer = view
-        return view
-    }
-
-    func updateNSView(_ view: ImageZoomView, context _: Context) {
-        view.onClickBeside = onDismiss
-        view.show(bitmap)
-    }
-}
 
 /// A picture to look at closely. It starts as large as fits, a very long one as wide as fits and at its top.
 final class ImageZoomView: NSScrollView, PictureViewer {
@@ -88,6 +69,10 @@ final class ImageZoomView: NSScrollView, PictureViewer {
     }
 
     var onClickBeside: (() -> Void)?
+    /// Gets what the fingers and the wheel do, unless they zoom.
+    var onScroll: ((NSEvent) -> Void)?
+    /// Asked for what comes with Command.
+    var zooms: (NSEvent) -> Bool = { _ in true }
     private let canvas: Canvas
     private(set) var startMagnification: CGFloat = 1
     private var isEnlarged = false {
@@ -123,9 +108,12 @@ final class ImageZoomView: NSScrollView, PictureViewer {
     /// The keys belong to the viewer around it.
     override var acceptsFirstResponder: Bool { false }
 
+    /// One of the same size is the same picture with more pixels. It stays as large and where it is.
     func show(_ image: NSImage) {
         guard image !== canvas.image else { return }
+        let size = canvas.image.size
         canvas.image = image
+        if size == image.size { return }
         isEnlarged = false
         updateSize()
     }
@@ -174,6 +162,17 @@ final class ImageZoomView: NSScrollView, PictureViewer {
         canvas.isEnlarged = isEnlarged && magnification > startMagnification
     }
 
+    /// Whether there is more of it where `distance` would bring it from.
+    func canPan(_ distance: CGFloat) -> Bool {
+        let visible = contentView.bounds
+        guard visible.width < canvas.frame.width - 1 else { return false }
+        return distance > 0 ? visible.minX > 1 : visible.maxX < canvas.frame.width - 1
+    }
+
+    private var showsWholeHeight: Bool { contentView.bounds.height >= canvas.frame.height - 1 }
+
+    var showsWhole: Bool { showsWholeHeight && contentView.bounds.width >= canvas.frame.width - 1 }
+
     private func enlarge(to value: CGFloat, at point: NSPoint) {
         setMagnification(min(max(value, minMagnification), maxMagnification), centeredAt: point)
         noteMagnification()
@@ -206,7 +205,7 @@ final class ImageZoomView: NSScrollView, PictureViewer {
 
     func scroll(_ direction: Int) -> Bool {
         let visible = contentView.bounds
-        guard visible.height < canvas.frame.height - 1 else { return false }
+        guard !showsWholeHeight else { return false }
         contentView.scroll(to: contentView.constrainBoundsRect(visible.offsetBy(dx: 0, dy: CGFloat(direction) * visible.height * 0.8)).origin)
         reflectScrolledClipView(contentView)
         return true
@@ -225,10 +224,15 @@ final class ImageZoomView: NSScrollView, PictureViewer {
 
     override func scrollWheel(with event: NSEvent) {
         // A list that still rolls when the user presses ⌘C is no zoom.
-        guard event.modifierFlags.contains(.command), event.momentumPhase.isEmpty else { return super.scrollWheel(with: event) }
+        guard event.modifierFlags.contains(.command), event.momentumPhase.isEmpty, zooms(event) else {
+            if let onScroll { onScroll(event) } else { pan(with: event) }
+            return
+        }
         let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1)
         enlarge(to: magnification * exp(delta), at: canvas.convert(event.locationInWindow, from: nil))
     }
+
+    func pan(with event: NSEvent) { super.scrollWheel(with: event) }
 
     // Only clicks beside the picture get here.
     override func mouseDown(with _: NSEvent) {}

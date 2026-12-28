@@ -18,6 +18,8 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
     public let record: ChildRecord?
     /// How many rows are below this one while its children are shown.
     public fileprivate(set) var childCount = 0
+    /// How many agents below this one wait for the user, also where more is folded.
+    public fileprivate(set) var waitingBelow = 0
 
     public var isHidden: Bool {
         hiddenReason != nil
@@ -166,8 +168,6 @@ public struct ChildAgentSummary: Sendable, Equatable {
     public let runningCount: Int
     public let waitingCount: Int
     public let doneCount: Int
-
-    public var hasWaiting: Bool { waitingCount > 0 }
 
     public init(totalCount: Int, runningCount: Int, waitingCount: Int, doneCount: Int) {
         self.totalCount = totalCount
@@ -466,7 +466,8 @@ public final class AppState {
                 // Not asked yet is not the same as gone.
                 if !self.knowsWorkers, key.contains(":w-") { return false }
                 return onlineHosts.contains(self.canonicalHostID(for: String(key.prefix { $0 != ":" })))
-            }
+            },
+            unlisted: Set(axonWorkers.filter(\.isFinished).map(\.workerKey)).subtracting(heldWorkerKeys)
         )
         guard isChanged else { return }
         childHistory = next
@@ -500,6 +501,7 @@ public final class AppState {
             let held = heldWorkerKeys.filter { $0 == self.cursorKey }
             guard held != heldWorkerKeys else { return }
             heldWorkerKeys = held
+            updateChildHistory()
             onDispatchesUpdated?(dispatchEdges)
         }
     }
@@ -602,6 +604,7 @@ public final class AppState {
     ) -> [String: [AgentItem]] {
         let byParent = Dictionary(grouping: candidates.filter { parents[$0.key] != nil }, by: { parents[$0.key] ?? "" })
         let listedKeys = Set(listed.map(\.key))
+        let candidateKeys = Set(candidates.map(\.key))
         var placed = Set<String>()
         var result: [String: [AgentItem]] = [:]
         func place(_ key: String) {
@@ -617,6 +620,8 @@ public final class AppState {
             var seen: Set<String> = [key]
             while let up = parents[key], seen.insert(up).inserted {
                 if listedKeys.contains(up) { return true }
+                // Without that one there is no way down from the others above it.
+                guard candidateKeys.contains(up) else { return false }
                 key = up
             }
             return false
@@ -1238,9 +1243,14 @@ public final class AppState {
         let nested = children.filter { !foldedParents.contains($0.key) }
         let nestedKeys = Set(nested.values.joined().map(\.key))
         decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
-        func childCount(of key: String, leavingOut skipped: Set<String>) -> Int {
-            (children[key] ?? []).filter { !skipped.contains($0.key) }.reduce(0) {
-                $0 + 1 + (foldedParents.contains($1.key) ? 0 : childCount(of: $1.key, leavingOut: skipped))
+        /// The rows that are there when `key` is unfolded, and all that wait below it, however far.
+        func below(_ key: String, leavingOut skipped: Set<String>) -> (rows: Int, waiting: Int) {
+            (children[key] ?? []).filter { !skipped.contains($0.key) }.reduce((0, 0)) { sum, child in
+                let more = below(child.key, leavingOut: skipped)
+                return (
+                    sum.0 + 1 + (foldedParents.contains(child.key) ? 0 : more.rows),
+                    sum.1 + (child.isWaitingForConfirmation ? 1 : 0) + more.waiting
+                )
             }
         }
         func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
@@ -1257,7 +1267,7 @@ public final class AppState {
                 ), leavingOut: skipped)
             }
             var parent = parent
-            parent.childCount = childCount(of: parent.item.key, leavingOut: skipped)
+            (parent.childCount, parent.waitingBelow) = below(parent.item.key, leavingOut: skipped)
             return [parent] + opened
         }
         // A pinned child already has its own row in that section, with its own children below it.

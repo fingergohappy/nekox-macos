@@ -1344,7 +1344,8 @@ public final class StageViewController: NSViewController {
             imagesPanelHost = nil
             return
         }
-        let panel = PaneImagesPanel(model: model, palette: themeRegistry.activePalette) { [weak self] in self?.onEnlargeImage?() }
+        let swipe = imagesPanelHost?.rootView.swipe ?? PictureSwipe(model)
+        let panel = PaneImagesPanel(model: model, palette: themeRegistry.activePalette, swipe: swipe) { [weak self] in self?.onEnlargeImage?() }
         if let host = imagesPanelHost {
             if host.rootView.palette != panel.palette { host.rootView = panel }
             return

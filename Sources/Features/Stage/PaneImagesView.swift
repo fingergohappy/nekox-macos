@@ -3,32 +3,27 @@ import SwiftUI
 
 /// Loads a picture in the size it is shown in.
 private struct PaneImageContent: View {
+    static let thumbnail = 400
+
     let model: PaneImagesModel
     let image: PaneImage
     let maxPixels: Int
     var fills = false
     let tint: Color
-    /// Set in full size, where the picture can be made larger still.
-    var onDismiss: (() -> Void)?
 
     @State private var bitmap: NSImage?
     @State private var failed = false
 
     var body: some View {
         ZStack {
-            if let bitmap, let onDismiss {
-                ZoomableImage(model: model, bitmap: bitmap, onDismiss: onDismiss)
-            } else if let bitmap {
+            // Its thumbnail is there before the picture is.
+            if let bitmap = bitmap ?? model.loadedBitmap(of: image, maxPixels: maxPixels) ?? model.loadedBitmap(of: image, maxPixels: Self.thumbnail) {
                 Image(nsImage: bitmap)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: fills ? .fill : .fit)
             } else if failed {
-                VStack(spacing: 5) {
-                    Image(systemName: "photo.badge.exclamationmark")
-                    if !fills { Text(L10n.s("图片取不到", "Picture not available")).font(.system(size: 11)) }
-                }
-                .foregroundStyle(tint)
+                PictureFailure(hasText: !fills).foregroundStyle(tint)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -44,14 +39,27 @@ private struct PaneImageContent: View {
     }
 }
 
+private struct PictureFailure: View {
+    var hasText = true
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: "photo.badge.exclamationmark")
+            if hasText { Text(L10n.s("图片取不到", "Picture not available")).font(.system(size: 11)) }
+        }
+    }
+}
+
 /// Hangs below its button at the top right, over the terminal.
 struct PaneImagesPanel: View {
     static let width: CGFloat = 360
+    private static let space = "panel"
     /// Room for the shadow.
     static let margins = EdgeInsets(top: 4, leading: 22, bottom: 26, trailing: 6)
 
     let model: PaneImagesModel
     let palette: NekoxThemePalette
+    let swipe: PictureSwipe
     let onEnlarge: () -> Void
 
     var body: some View {
@@ -60,14 +68,17 @@ struct PaneImagesPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             if let selected = model.selected {
                 Button(action: onEnlarge) {
-                    PaneImageContent(model: model, image: selected, maxPixels: 1000, tint: palette.textSecondary.swiftUIColor)
-                        .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 260)
-                        .background(palette.textPrimary.swiftUIColor.opacity(0.05))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(Rectangle())
+                    PicturePages(model: model, swipe: swipe, gap: 8) { image, _ in
+                        PaneImageContent(model: model, image: image, maxPixels: 1000, tint: palette.textSecondary.swiftUIColor)
+                            .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 260)
+                    }
+                    .background(palette.textPrimary.swiftUIColor.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(L10n.s("点开放大", "Click to enlarge"))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { swipe.area = $0 }
 
                 HStack(spacing: 6) {
                     Text(selected.name)
@@ -102,13 +113,14 @@ struct PaneImagesPanel: View {
         .overlay(shape.strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 0.8))
         .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.20), radius: 14, y: 6)
         .padding(Self.margins)
+        .coordinateSpace(.named(Self.space))
         .animation(nil, value: model.selectedID)
     }
 
     private func thumbnail(_ image: PaneImage, isSelected: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         return Button { model.select(image.id) } label: {
-            PaneImageContent(model: model, image: image, maxPixels: 400, fills: true, tint: palette.textSecondary.swiftUIColor)
+            PaneImageContent(model: model, image: image, maxPixels: PaneImageContent.thumbnail, fills: true, tint: palette.textSecondary.swiftUIColor)
                 .frame(width: 78, height: 50)
                 .background(palette.textPrimary.swiftUIColor.opacity(0.05))
                 .clipShape(shape)
@@ -132,6 +144,8 @@ struct PaneImagesPanel: View {
 
 /// Lets clicks on the shadow through to the terminal.
 final class PaneImagesPanelHost: NSHostingView<PaneImagesPanel> {
+    private var isOnPicture = false
+
     func isOnCard(_ point: NSPoint) -> Bool {
         let margins = PaneImagesPanel.margins
         let top = isFlipped ? margins.top : margins.bottom
@@ -142,7 +156,55 @@ final class PaneImagesPanelHost: NSHostingView<PaneImagesPanel> {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        isOnCard(convert(point, from: superview)) ? super.hitTest(point) : nil
+        guard isOnCard(convert(point, from: superview)) else { return nil }
+        return NSApp.currentEvent?.type == .scrollWheel ? self : super.hitTest(point)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        scroll(with: event, at: convert(event.locationInWindow, from: nil))
+    }
+
+    func scroll(with event: NSEvent, at point: NSPoint) {
+        let swipe = rootView.swipe
+        // A gesture stays with the picture it began on, also when the next one is not as high.
+        if event.momentumPhase.isEmpty, event.phase.isDisjoint(with: [.changed, .stationary, .ended, .cancelled]) {
+            isOnPicture = swipe.area.contains(point)
+        }
+        if isOnPicture {
+            swipe.onPass = { [weak self] in self?.passOn($0) }
+            swipe.handle(event)
+        } else if let thumbnails = Self.scrollView(in: self), thumbnails.convert(thumbnails.bounds, to: self).contains(point) {
+            thumbnails.scrollWheel(with: Self.sideways(event) ?? event)
+        } else {
+            passOn(event)
+        }
+    }
+
+    private func passOn(_ event: NSEvent) { super.scrollWheel(with: event) }
+
+    private static func scrollView(in view: NSView) -> NSScrollView? {
+        for child in view.subviews {
+            if let found = child as? NSScrollView ?? scrollView(in: child) { return found }
+        }
+        return nil
+    }
+
+    /// What a wheel turns up and down, for a row that goes from left to right.
+    private static func sideways(_ event: NSEvent) -> NSEvent? {
+        guard event.phase.isEmpty, event.momentumPhase.isEmpty, event.scrollingDeltaX == 0, let turned = event.cgEvent?.copy() else { return nil }
+        let fields: [(CGEventField, CGEventField)] = [
+            (.scrollWheelEventDeltaAxis1, .scrollWheelEventDeltaAxis2),
+            (.scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2),
+        ]
+        let fixed = turned.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+        let values = fields.map { turned.getIntegerValueField($0.0) }
+        for ((up, across), value) in zip(fields, values) {
+            turned.setIntegerValueField(up, value: 0)
+            turned.setIntegerValueField(across, value: value)
+        }
+        turned.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0)
+        turned.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: fixed)
+        return NSEvent(cgEvent: turned)
     }
 }
 
@@ -152,6 +214,17 @@ struct ImageViewerOverlay: View {
     let onCopy: () -> Void
     let onSave: () -> Void
     let onDismiss: () -> Void
+    @State private var swipe: PictureSwipe
+    @State private var loader: PictureLoader
+
+    init(model: PaneImagesModel, onCopy: @escaping () -> Void, onSave: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+        self.model = model
+        self.onCopy = onCopy
+        self.onSave = onSave
+        self.onDismiss = onDismiss
+        _swipe = State(initialValue: PictureSwipe(model))
+        _loader = State(initialValue: PictureLoader(model))
+    }
 
     var body: some View {
         ZStack {
@@ -160,9 +233,10 @@ struct ImageViewerOverlay: View {
                 .onTapGesture(perform: onDismiss)
             VStack(spacing: 12) {
                 if let selected = model.selected {
-                    // A long page is still sharp when it is as wide as the stage.
-                    PaneImageContent(model: model, image: selected, maxPixels: 16384, tint: .white, onDismiss: onDismiss)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    PicturePages(model: model, swipe: swipe, gap: Self.margins.leading + Self.margins.trailing) { image, isCurrent in
+                        page(image, isCurrent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     ViewThatFits(in: .horizontal) {
                         footer(selected, showsLabels: true)
                         footer(selected, showsLabels: false)
@@ -171,8 +245,35 @@ struct ImageViewerOverlay: View {
                     .foregroundStyle(.white)
                 }
             }
-            .padding(EdgeInsets(top: 20, leading: 24, bottom: 14, trailing: 24))
+            .padding(Self.margins)
         }
+        .clipped()
+        .onChange(of: near, initial: true) { _, images in loader.load(images) }
+        .onDisappear { loader.stop() }
+    }
+
+    private static let margins = EdgeInsets(top: 20, leading: 24, bottom: 14, trailing: 24)
+
+    /// The one in view first.
+    private var near: [PaneImage] {
+        guard let selected = model.selected else { return [] }
+        return [selected] + model.nearImages.filter { $0 != selected }
+    }
+
+    private func page(_ image: PaneImage, _ isCurrent: Bool) -> some View {
+        let bitmap = loader.pictures[image.id]
+        return ZStack {
+            ZoomableImage(model: model, swipe: swipe, bitmap: bitmap, isCurrent: isCurrent, isSettling: swipe.isSettling, onDismiss: onDismiss)
+            if bitmap == nil {
+                Group {
+                    if loader.failed.contains(image.id) { PictureFailure() } else { ProgressView().controlSize(.small) }
+                }
+                .foregroundStyle(.white)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityLabel(image.name)
     }
 
     private func footer(_ selected: PaneImage, showsLabels: Bool) -> some View {

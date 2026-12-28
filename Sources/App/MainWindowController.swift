@@ -479,6 +479,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
             self.syncSidebarRows()
             self.syncActiveOverlayData()
+            self.settingsViewModel?.noteTmux(in: self.appState.tmuxSnapshots)
             // The user sees all of the window they work in, not only the pane with the focus.
             let visibleKeys = self.itemKeysInView(canSeeWindow: self.canUserSeeMainWindow)
             let events = self.notificationManager.processSnapshots(
@@ -2405,6 +2406,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let model = settingsViewModel {
             model.configLoadError = configLoadError
             model.sync(config: appState.config, activeSelection: themeRegistry.selection)
+            model.noteTmux(in: appState.tmuxSnapshots)
             model.selectedTab = initialTab
             model.statusMessage = nil
             model.errorMessage = nil
