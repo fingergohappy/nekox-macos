@@ -144,6 +144,8 @@ struct PaneImagesPanel: View {
 
 /// Lets clicks on the shadow through to the terminal.
 final class PaneImagesPanelHost: NSHostingView<PaneImagesPanel> {
+    private var isOnPicture = false
+
     func isOnCard(_ point: NSPoint) -> Bool {
         let margins = PaneImagesPanel.margins
         let top = isFlipped ? margins.top : margins.bottom
@@ -164,7 +166,11 @@ final class PaneImagesPanelHost: NSHostingView<PaneImagesPanel> {
 
     func scroll(with event: NSEvent, at point: NSPoint) {
         let swipe = rootView.swipe
-        if swipe.area.contains(point) {
+        // A gesture stays with the picture it began on, also when the next one is not as high.
+        if event.momentumPhase.isEmpty, event.phase.isDisjoint(with: [.changed, .stationary, .ended, .cancelled]) {
+            isOnPicture = swipe.area.contains(point)
+        }
+        if isOnPicture {
             swipe.onPass = { [weak self] in self?.passOn($0) }
             swipe.handle(event)
         } else if let thumbnails = Self.scrollView(in: self), thumbnails.convert(thumbnails.bounds, to: self).contains(point) {
