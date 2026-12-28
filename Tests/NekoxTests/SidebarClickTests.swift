@@ -422,6 +422,54 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(first, index - 3, "it scrolled no further than it had to")
     }
 
+    /// The first row of a section brings the title above it, and the first one of the list everything.
+    func testCursorKeysShowTheTitleOfASection() throws {
+        var all = items(44, session: "a")
+        for index in all.indices {
+            all[index].state = index < 22 ? .waiting : .idle
+            all[index].unreadDone = index >= 22
+        }
+        let sidebar = makeSidebar(all)
+        let list = try list(in: sidebar.host)
+        for key in ["local:%a3", "local:%a5"] { _ = try sidebar.state.togglePinned(key: key, persist: false) }
+        let drop = try XCTUnwrap(sidebar.nav.selectionDrop)
+        /// The first rows of the sections, from below.
+        func check(_ name: String, _ sections: [String]) {
+            sidebar.nav.sync(with: sidebar.state.projection)
+            pump(sidebar.host)
+            for moves in [false, true] {
+                drop.movesUnseen = moves
+                sidebar.nav.jumpBottom()
+                pump(sidebar.host)
+                XCTAssertGreaterThan(list.documentVisibleRect.minY, 500, name)
+                var seen: [String] = []
+                while let index = sidebar.nav.selectedIndex, index > 0 {
+                    let before = list.documentVisibleRect.minY
+                    sidebar.nav.moveUp()
+                    let atOnce = list.documentVisibleRect.minY
+                    pump(sidebar.host, 2)
+                    let top = list.documentVisibleRect.minY
+                    let id = sidebar.nav.rows[index - 1].id
+                    if moves { XCTAssertEqual(top, atOnce, accuracy: 0.5, "\(name): it scrolls once for \(id)") }
+                    XCTAssertLessThanOrEqual(top, before + 0.5, name)
+                    guard sections.contains(id) else { continue }
+                    seen.append(id)
+                    guard index > 1, let above = sidebar.nav.places[sidebar.nav.rows[index - 2].id] else { continue }
+                    // The letters of the title begin a little below the last row of the section above.
+                    XCTAssertLessThanOrEqual(top, above.maxY + 12, "\(name): \(id)")
+                }
+                XCTAssertEqual(seen, sections, name)
+                XCTAssertEqual(list.documentVisibleRect.minY, 0, accuracy: 0.5, name)
+            }
+        }
+        check("pinned", ["pin:local:%a3"])
+        sidebar.state.groupingMode = .byStatus
+        check("by state", ["sitem:local:%a22", "sitem:local:%a0", "pin:local:%a3"])
+        sidebar.state.groupingMode = .byHost
+        sidebar.state.filter = .todo
+        check("to do", ["active:local:%a22", "active:local:%a0"])
+    }
+
     func testTabsWithoutTheTree() throws {
         let sidebar = makeSidebar(items(30, session: "a", running: 2))
         let list = try list(in: sidebar.host)

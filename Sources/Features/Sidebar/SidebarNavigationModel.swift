@@ -126,6 +126,8 @@ public final class SidebarNavigationModel {
     @ObservationIgnored weak var selectionDrop: SelectionDropView?
     /// Where every row belongs in the list, as it was last drawn. A header that stays at the top is somewhere else.
     @ObservationIgnored private(set) var places: [String: CGRect] = [:]
+    /// The titles above the first row of a section, and where they begin in the list.
+    @ObservationIgnored private var sectionTitles: [UUID: (firstRow: String, top: CGFloat)] = [:]
     /// The list has scrolled to this one.
     @ObservationIgnored private var shownRowID: String?
     /// The list has to scroll to this one once it has a place.
@@ -326,7 +328,16 @@ public final class SidebarNavigationModel {
 
     /// What has to stay in sight above a row. Headers that stay at the top cover some of it.
     private func roomAbove(_ rowID: String) -> CGFloat {
-        rowID.hasPrefix("item:") ? StickyHeaderMetrics.coveredHeight + 4 : 20
+        let room = rowID.hasPrefix("item:") ? StickyHeaderMetrics.coveredHeight + 4 : 20
+        guard let top = places[rowID]?.minY else { return room }
+        if rows.first?.id == rowID { return max(room, top) }
+        guard let title = sectionTitles.values.first(where: { $0.firstRow == rowID }) else { return room }
+        return max(room, top - title.top)
+    }
+
+    /// The title of a section was drawn there. Nil when it is gone.
+    func placeTitle(_ id: UUID, above firstRow: String, at top: CGFloat?) {
+        sectionTitles[id] = top.map { (firstRow, $0) }
     }
 
     /// The row was drawn there.
@@ -334,7 +345,8 @@ public final class SidebarNavigationModel {
         places[rowID] = rect
         // The list changed below the highlight.
         if awaitedRowID == rowID, selectionDrop?.follow(to: rect) != true { landSelection() }
-        if rowToShow == rowID { scroll(to: rowID) }
+        // The title above it can get its place after it.
+        if rowToShow == rowID { DispatchQueue.main.async { [weak self] in self?.scroll(to: rowID) } }
     }
 
     /// The row draws the highlight now. The list goes to it unless it is there already.

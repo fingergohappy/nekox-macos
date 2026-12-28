@@ -23,7 +23,9 @@ struct SidebarList: View {
                             meta: "\(group.items.count)",
                             color: sectionColor(group.state),
                             topPadding: index == 0 && projection.pinnedItems.isEmpty ? 6 : 12,
-                            palette: palette
+                            palette: palette,
+                            firstRow: "sitem:\(group.items[0].id)",
+                            navModel: navModel
                         )
                         ForEach(group.items) { projected in
                             SidebarItemRow(
@@ -73,7 +75,9 @@ struct SidebarList: View {
                 meta: "\(projection.pinnedItems.count(where: { $0.depth == 0 }))",
                 color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
                 topPadding: 6,
-                palette: palette
+                palette: palette,
+                firstRow: "pin:\(projection.pinnedItems[0].id)",
+                navModel: navModel
             )
             rowCard(
                 projection.pinnedItems,
@@ -86,7 +90,8 @@ struct SidebarList: View {
         if filter == .todo {
             ForEach(Self.todoGroups(projection.activeItems), id: \.state) { group in
                 SidebarSectionHeader(
-                    title: group.state.title, meta: "\(group.items.count)", color: sectionColor(group.state), topPadding: 6, palette: palette
+                    title: group.state.title, meta: "\(group.items.count)", color: sectionColor(group.state), topPadding: 6, palette: palette,
+                    firstRow: "active:\(group.items[0].id)", navModel: navModel
                 )
                 rowCard(group.items, idPrefix: "active", tint: palette.color(of: group.state).swiftUIColor)
             }
@@ -156,6 +161,15 @@ private struct SidebarSectionHeader: View {
     let color: Color
     let topPadding: CGFloat
     let palette: NekoxThemePalette
+    let firstRow: String
+    let navModel: SidebarNavigationModel
+
+    private struct Place: Equatable {
+        let firstRow: String
+        let top: CGFloat
+    }
+
+    @State private var id = UUID()
 
     var body: some View {
         HStack(spacing: 4.5) {
@@ -184,5 +198,12 @@ private struct SidebarSectionHeader: View {
         .padding(.horizontal, 8)
         .padding(.top, topPadding)
         .padding(.bottom, 3)
+        // The list has to show it together with the row below it.
+        .onGeometryChange(for: Place.self) { [firstRow] in
+            Place(firstRow: firstRow, top: $0.frame(in: .named(RowPlace.list)).minY)
+        } action: { [navModel, id] in
+            navModel.placeTitle(id, above: $0.firstRow, at: $0.top)
+        }
+        .onDisappear { navModel.placeTitle(id, above: firstRow, at: nil) }
     }
 }
