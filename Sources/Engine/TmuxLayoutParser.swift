@@ -45,6 +45,15 @@ public struct TmuxParsedLayout: Sendable, Equatable {
     public var paneIDs: [String] {
         root.paneIDs
     }
+
+    /// Nil if nothing else is left.
+    func removing(_ paneID: String) -> TmuxParsedLayout? {
+        root.removing(paneID).node.map {
+            TmuxParsedLayout(
+                root: $0, paneRects: paneRects.filter { $0.key != paneID }, activePaneID: activePaneID, windowWidth: windowWidth, windowHeight: windowHeight
+            )
+        }
+    }
 }
 
 /// Parses both tmux JSON v2 `window_layout` (`{"V":2,"L":{...}}`) and classic compact

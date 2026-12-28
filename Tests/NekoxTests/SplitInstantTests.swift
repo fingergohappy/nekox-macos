@@ -154,14 +154,74 @@ final class SplitInstantTests: SplitTestCase {
         try await waitUntilFinished(rig)
     }
 
+    /// p-1 on the left, p-2 above p-3 on the right.
+    func testClosingMovesTheFocusOnceAndWhatIsTypedGoesThere() async throws {
+        let rig = try await start(.init(delay: 20)), pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab)
+        func whole(_ focused: String) { pool.syncAxonWindowLayouts(window(rig, .split(
+            axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p-1"),
+            second: .split(axis: .vertical, ratio: 0.5, first: .leaf(paneId: "p-2"), second: .leaf(paneId: "p-3"))
+        ), focused: focused), allItemsByKey: [:]) }
+        whole("p-1")
+        pool.focusTmuxPane(paneID: "p-3", in: tab.id)
+        try await waitUntilFinished(rig)
+        try await sleep(500)
+        var focus: [String] = []
+        func look() { if let now = tab.tmuxSplitTree?.focusedPaneID, focus.last != now { focus.append(now) } }
+        look()
+        XCTAssertTrue(pool.takeOut("p-3", of: tab, within: .seconds(5)))
+        look()
+        let next = try XCTUnwrap(tab.tmuxPaneSlots["p-2"] as? AxonTerminalSlot)
+        XCTAssertTrue(rig.main.window?.firstResponder === next.terminalView, "at once")
+        next.sendInput(Data("ls".utf8))
+        // The host does not know of it yet.
+        whole("p-1")
+        look()
+        XCTAssertEqual(tab.paneCount, 2)
+        pool.finishTakingOut("p-3", of: tab, isClosed: true)
+        pool.syncAxonWindowLayouts(window(rig, beside("p-1", "p-2")), allItemsByKey: [:])
+        look()
+        XCTAssertEqual(focus, ["p-3", "p-2"])
+        XCTAssertTrue(tab.tmuxPaneSlots["p-2"] === next, "the same terminal")
+        try await wait("what was typed") { rig.factory.panes["host-p-1:p-2"]?.typed == "ls" }
+        XCTAssertEqual(rig.factory.panes["host-p-1:p-3"]?.typed, "")
+        XCTAssertEqual(pool.heir(of: "host-p-1:p-3"), "host-p-1:p-2")
+    }
+
+    func testAPaneThatCouldNotBeClosedComesBackWithoutTheFocus() async throws {
+        let rig = try await start(), pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab)
+        pool.syncAxonWindowLayouts(window(rig, beside("p-1", "p-2")), allItemsByKey: [:])
+        pool.focusTmuxPane(paneID: "p-2", in: tab.id)
+        pool.takeOut("p-2", of: tab, within: .seconds(5))
+        XCTAssertEqual(tab.paneCount, 1)
+        pool.syncAxonWindowLayouts(window(rig, beside("p-1", "p-2")), allItemsByKey: [:])
+        XCTAssertEqual(tab.paneCount, 1)
+        pool.finishTakingOut("p-2", of: tab, isClosed: false)
+        pool.syncAxonWindowLayouts(window(rig, beside("p-1", "p-2")), allItemsByKey: [:])
+        XCTAssertEqual(tab.paneCount, 2)
+        XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p-1")
+        try await waitUntilFinished(rig)
+    }
+
+    func testANewPaneThatIsClosedBeforeItIsThere() async throws {
+        let rig = try await start(), pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab)
+        let new = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+        pool.takeOut(new.id, of: tab, within: .seconds(5))
+        XCTAssertEqual(tab.paneCount, 1)
+        pool.finish(new, paneID: "p-9")
+        pool.syncAxonWindowLayouts(window(rig, beside("p-1", "p-9")), allItemsByKey: [:])
+        XCTAssertEqual(tab.paneCount, 1, "it is closed as soon as it is there")
+        XCTAssertEqual(new.slot.target.key, "host-p-1:p-9")
+        try await waitUntilFinished(rig)
+    }
+
     func testALocalShellGetsWhatIsTypedWhileItStarts() async throws {
         // Reads line by line, only after a while, and throws away what came before, as zsh does with its own settings.
-        let rig = try Rig(command: "sleep 0.3; printf '\\033[?2004hready\\n'; while read -r line; do echo \"got $line.\"; done")
+        let rig = try Rig(command: "sleep 0.15; printf '\\033[?2004hready\\n'; while read -r line; do echo \"got $line.\"; done")
         addTeardownBlock { @MainActor in rig.end() }
         rig.take(.split)
         let tab = try XCTUnwrap(rig.main.tabPool.activeTab), slot = try XCTUnwrap(rig.main.tabPool.activeSlot(for: tab) as? LocalTerminalSlot)
         for letter in "abc" { slot.sendInput(Data(String(letter).utf8)) }
-        try await sleep(100)
+        try await sleep(40)
         slot.sendInput(Data("def\r".utf8))
         func shown() -> String { (slot.terminalView as? LinkTerminalView)?.output?.viewportText ?? "" }
         try await wait("the shell has it") { shown().contains("got abcdef.") }

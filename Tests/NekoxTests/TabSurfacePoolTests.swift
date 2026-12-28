@@ -259,6 +259,123 @@ final class TabSurfacePoolTests: XCTestCase {
         }
     }
 
+    // MARK: - Where the focus goes when a pane closes
+
+    /// The other half of the same split. Of several panes there that touch the closed one, the one used last.
+    private static let closings: [(name: String, root: SplitNode<String>, heirs: [String: [String]])] = [
+        ("2 x 2", row(column("a", "b"), column("c", "d")), ["a": ["b"], "b": ["a"], "c": ["d"], "d": ["c"]]),
+        ("three columns", row(.leaf("a"), row(.leaf("b"), .leaf("c"))), ["a": ["b"], "b": ["c"], "c": ["b"]]),
+        ("one left, two right", row(.leaf("a"), column("b", "c")), ["a": ["b", "c"], "b": ["c"], "c": ["b"]]),
+        ("two left, one right", row(column("a", "b"), .leaf("c")), ["a": ["b"], "b": ["a"], "c": ["a", "b"]]),
+    ]
+    private static func row(_ a: SplitNode<String>, _ b: SplitNode<String>) -> SplitNode<String> { .split(axis: .horizontal, ratio: 0.5, first: a, second: b) }
+    private static func column(_ a: String, _ b: String) -> SplitNode<String> { .split(axis: .vertical, ratio: 0.5, first: .leaf(a), second: .leaf(b)) }
+
+    private struct Split {
+        var focus: (String) -> Void, focused: () -> String?
+        /// Each thing that happens on the way. The focus has to be right after every one of them.
+        var close: (String) -> [() -> Void]
+    }
+
+    private func openLocal(_ root: SplitNode<String>, isZoomed: Bool) -> Split {
+        let pool = TabSurfacePool(slotFactory: MockTabSurfaceSlotFactory()), tab = pool.newLocalTab()
+        for _ in root.paneIDs.dropFirst() { pool.splitFocusedLocal(axis: .horizontal) }
+        let ids = Dictionary(uniqueKeysWithValues: zip(root.paneIDs, tab.localSlots.keys))
+        tab.splitTree = SplitTree(root: root.map { ids[$0] }!, focusedPaneID: ids["a"]!)
+        return Split(focus: { pool.focusLocalPane(paneID: ids[$0]!, in: tab.id) }, focused: { ids.first { $0.value == tab.splitTree?.focusedPaneID }?.key }) { name in
+            [{
+                if isZoomed { tab.zoomedLocalPaneID = tab.splitTree?.focusedPaneID }
+                // As when the shell ends.
+                tab.localSlots[ids[name]!]?.onExit?(0)
+            }]
+        }
+    }
+
+    /// Panes of several hosts in one tab.
+    private func openComposite(_ root: SplitNode<String>) -> Split {
+        let pool = TabSurfacePool(slotFactory: MockTabSurfaceSlotFactory()), tab = pool.commit(item: makeItem(hostID: "h-a", paneID: "a"))
+        for name in root.paneIDs where name != "a" { pool.dockPane(item: makeItem(hostID: "h-\(name)", paneID: name), position: .right, in: tab.id) }
+        let ids = Dictionary(uniqueKeysWithValues: tab.dockedSlots.map { (($1 as! MockSurfaceSlot).target.pane.paneID, $0) })
+        tab.dockedSplitTree = SplitTree(root: root.map { ids[$0] }!, focusedPaneID: ids["a"]!)
+        return Split(focus: { pool.focusDockedPane(paneID: ids[$0]!, in: tab.id) }, focused: { ids.first { $0.value == tab.dockedSplitTree?.focusedPaneID }?.key }) { name in
+            [{ pool.undockPane(paneID: ids[name]!, in: tab.id) }]
+        }
+    }
+
+    private enum News: CaseIterable { case layoutOnly, exitFirst, agentsFirst }
+
+    private func openAxon(_ root: SplitNode<String>, _ news: News) -> Split {
+        func item(_ id: String) -> AgentItem {
+            AgentItem(
+                key: "h1:\(id)", pane: PaneInfo(hostID: "h1", hostLabel: "h1", paneID: id, session: "main", windowName: "w", backendKind: .native, windowID: "w1"),
+                provider: .shell, state: .idle, displayName: id
+            )
+        }
+        func node(_ root: SplitNode<String>) -> AxonSplitNode {
+            switch root {
+            case let .leaf(id): .leaf(paneId: id)
+            case let .split(axis, ratio, a, b): .split(axis: axis == .horizontal ? .horizontal : .vertical, ratio: ratio, first: node(a), second: node(b))
+            }
+        }
+        let pool = TabSurfacePool(slotFactory: MockTabSurfaceSlotFactory()), tab = pool.commit(item: item("a"))
+        func tell(_ root: SplitNode<String>, focused: String) {
+            pool.syncAxonWindowLayouts(["h1:w1": AxonWindowSummary(
+                hostId: "h1", sessionId: "s", windowId: "w1", windowIndex: 0, windowName: "w",
+                splitTree: AxonSplitTree(root: node(root), focusedPaneId: focused), activePaneId: focused
+            )], allItemsByKey: Dictionary(uniqueKeysWithValues: root.paneIDs.map { ("h1:\($0)", item($0)) }))
+        }
+        tell(root, focused: "a")
+        return Split(focus: { pool.focusTmuxPane(paneID: $0, in: tab.id) }, focused: { tab.tmuxSplitTree?.focusedPaneID }) { name in
+            let rest = root.map { $0 == name ? nil : $0 }!
+            // The focus of the server is somewhere else.
+            let layout = { tell(rest, focused: rest.paneIDs.last!) }
+            switch news {
+            case .layoutOnly: return [layout]
+            case .exitFirst: return [{ tab.tmuxPaneSlots[name]?.onExit?(0) }, { tell(root, focused: name) }, layout]
+            case .agentsFirst:
+                let host = HostConfig(id: "h1", label: "h1")
+                // Both come in one go.
+                return [{
+                    pool.syncSnapshots([HostSnapshot(host: host, online: true, items: rest.paneIDs.map(item))], hiddenStore: HiddenStore(fileURL: nil))
+                    layout()
+                }]
+            }
+        }
+    }
+
+    private func checkClosings(_ backend: String, _ open: (SplitNode<String>) -> Split) {
+        for (name, root, heirs) in Self.closings {
+            for (closed, next) in heirs {
+                for heir in next {
+                    let split = open(root), note = "\(backend), \(name): closing \(closed)"
+                    for pane in root.paneIDs where pane != closed && pane != heir { split.focus(pane) }
+                    split.focus(heir)
+                    split.focus(closed)
+                    for (step, act) in split.close(closed).enumerated() {
+                        act()
+                        XCTAssertEqual(split.focused(), heir, "\(note), step \(step)")
+                    }
+                }
+                // Another one has the focus.
+                for other in root.paneIDs where other != closed {
+                    let split = open(root)
+                    split.focus(other)
+                    split.close(closed).forEach { $0() }
+                    XCTAssertEqual(split.focused(), other, "\(backend), \(name): closing \(closed) next to the focus")
+                }
+            }
+        }
+    }
+
+    func testFocusAfterClosingALocalPane() {
+        checkClosings("local") { openLocal($0, isZoomed: false) }
+        checkClosings("local, zoomed") { openLocal($0, isZoomed: true) }
+    }
+
+    func testFocusAfterClosingAPaneOfSeveralHosts() { checkClosings("composite", openComposite) }
+
+    func testFocusAfterClosingAnAxonPane() { for news in News.allCases { checkClosings("Axon \(news)") { openAxon($0, news) } } }
+
     func testCloseFallbackFocusAndLocalSplitClosing() {
         let factory = MockTabSurfaceSlotFactory()
         let pool = TabSurfacePool(slotFactory: factory)

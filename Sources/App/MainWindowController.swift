@@ -476,7 +476,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let endedNvim = self.nvimWindows.takeEnded(in: snapshots).first { $0.paneKey == inView }
             let closedDeadTabs = self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
             let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
-            self.sidebarNav.sync(with: self.appState.projection)
+            self.syncSidebarRows()
             self.syncActiveOverlayData()
             // The user sees all of the window they work in, not only the pane with the focus.
             let visibleKeys = self.itemKeysInView(canSeeWindow: self.canUserSeeMainWindow)
@@ -520,7 +520,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         appState.onDispatchesUpdated = { [weak self] _ in
             guard let self else { return }
-            self.sidebarNav.sync(with: self.appState.projection)
+            self.syncSidebarRows()
             self.syncActiveOverlayData()
             self.refreshSidebar()
         }
@@ -954,6 +954,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// The cursor of the sidebar does not stay on a closed pane or go to its neighbor in the list, but where the focus went.
+    private func syncSidebarRows() {
+        let selected = sidebarNav.selectedItem?.key, projection = appState.projection
+        sidebarNav.sync(with: projection)
+        if let selected, !projection.allItems.contains(where: { $0.key == selected }), let heir = tabPool.heir(of: selected) { sidebarNav.selectItem(key: heir) }
+    }
+
     private func syncSidebarSelectionToActiveTab() {
         guard let key = activeTabSelectionKey else { return }
         if sidebarNav.selectItem(key: key) {
@@ -1110,14 +1117,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        if tab.paneCount > 1 {
+        if tab.paneCount > 1, let paneID = tab.tmuxSplitTree?.focusedPaneID {
             if let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
                let axonClient = appState.axonClient
             {
                 let new = tab.newAxonPanes.first { $0.slot === slot }
+                tabPool.takeOut(paneID, of: tab, within: .seconds(15))
+                refreshAllChrome()
                 Task { @MainActor [weak self] in
                     await new?.wait()
-                    if !slot.isAwaitingPane { try? await axonClient.closeSplitPane(paneKey: slot.target.key) }
+                    if !slot.isAwaitingPane {
+                        let isClosed: Bool
+                        do {
+                            try await axonClient.closeSplitPane(paneKey: slot.target.key)
+                            isClosed = true
+                        } catch {
+                            isClosed = false
+                            self?.showNote(
+                                title: L10n.s("没能关闭分屏", "Could not close the pane"),
+                                body: AxonControlClient.extractServerErrorMessage(from: error)
+                            )
+                        }
+                        self?.tabPool.finishTakingOut(slot.target.pane.paneID, of: tab, isClosed: isClosed)
+                    }
                     await self?.appState.refreshNow()
                 }
                 return
@@ -1125,10 +1147,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
                let conn = slot.activeCCConnection
             {
-                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
-                guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
+                guard DiscoveryScripts.isValidPaneID(paneID) else { return }
+                tabPool.takeOut(paneID, of: tab, within: .seconds(5))
+                refreshAllChrome()
+                let next = tab.tmuxSplitTree?.focusedPaneID
                 Task {
-                    await conn.runControlCommand("kill-pane -t \(activePaneID)")
+                    // Otherwise tmux goes to the pane that was used before, wherever that is.
+                    if let next { await conn.runControlCommand("select-pane -t \(next)") }
+                    await conn.runControlCommand("kill-pane -t \(paneID)")
                 }
                 return
             }

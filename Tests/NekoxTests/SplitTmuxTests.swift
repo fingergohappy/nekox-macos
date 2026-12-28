@@ -201,6 +201,43 @@ final class SplitTmuxTests: SplitTestCase {
         }
     }
 
+    /// The pane that gets the room gets the focus, also in tmux, and whether it is closed here or there.
+    func testFocusAfterClosing() async throws {
+        let (rig, tmux) = try await start("cat")
+        func panes(_ format: String) throws -> [String] { try run(tmux, "list-panes", "-t", "work:main", "-F", format).split(separator: "\n").map(String.init) }
+        // Where to split and how, the closed one, those before it in the order of use, and the one that gets the focus. By the index.
+        let cases: [(name: String, splits: [(Int, String)], closings: [(closed: Int, before: Int, heir: Int)])] = [
+            ("2 x 2", [(0, "-h"), (0, "-v"), (2, "-v")], [(0, 2, 1), (1, 2, 0), (2, 0, 3), (3, 0, 2)]),
+            ("three columns", [(0, "-h"), (1, "-h")], [(0, 2, 1), (1, 0, 2), (2, 0, 1)]),
+            ("one left, two right", [(0, "-h"), (1, "-v")], [(0, 1, 1), (0, 2, 2), (1, 0, 2), (2, 0, 1)]),
+            ("two left, one right", [(0, "-h"), (0, "-v")], [(0, 2, 1), (1, 2, 0), (2, 0, 0), (2, 1, 1)]),
+        ]
+        for (name, splits, closings) in cases {
+            for (number, (closed, before, heir)) in closings.enumerated() {
+                let isHere = number % 2 == 0, note = "\(name): closing \(closed) \(isHere ? "here" : "in tmux")"
+                for (at, way) in splits { _ = try run(tmux, "split-window", way, "-t", "work:main.\(at)", "cat") }
+                let count = splits.count + 1, ids = try panes("#{pane_id}"), pool = rig.main.tabPool
+                try await wait("\(note): \(count) panes") { pool.activeTab?.paneCount == count }
+                let tab = try XCTUnwrap(pool.activeTab)
+                for pane in [before, closed] {
+                    pool.focusTmuxPane(paneID: ids[pane], in: tab.id)
+                    try await Task.sleep(for: .milliseconds(60))
+                }
+                var focus: [String] = []
+                if isHere { rig.main.closeActiveSplitPane() } else { _ = try run(tmux, "kill-pane", "-t", ids[closed]) }
+                for _ in 0 ..< 60 {
+                    if let now = tab.tmuxSplitTree?.focusedPaneID ?? tab.tmuxSlot?.target.pane.paneID, focus.last != now { focus.append(now) }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertEqual(focus.filter { $0 != ids[closed] }, [ids[heir]], note)
+                XCTAssertEqual(tab.paneCount, count - 1, note)
+                XCTAssertEqual(try panes("#{pane_active} #{pane_id}").filter { $0.hasPrefix("1") }, ["1 " + ids[heir]], "\(note), in tmux")
+                _ = try run(tmux, "kill-pane", "-a", "-t", ids[heir])
+                try await wait("\(note): one pane") { pool.activeTab?.paneCount == 1 }
+            }
+        }
+    }
+
     func testTmuxIsNotAskedAgainAndAgain() async throws {
         let (rig, _) = try await start("cat")
         let slot = try XCTUnwrap(rig.main.tabPool.activeSurfaceSlots().first as? TmuxCCSlot)
