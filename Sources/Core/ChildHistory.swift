@@ -48,12 +48,13 @@ public struct ChildHistory: Sendable, Equatable {
         try? data.write(to: fileURL, options: .atomic)
     }
 
-    /// Returns true when something changed.
+    /// Returns true when something changed. `unlisted` are agents without a row. What they opened is below their parent.
     public mutating func update(
         items: [AgentItem],
         openers: [String: String],
         edges: [AxonDispatchEdge],
         isOnline: (_ key: String) -> Bool,
+        unlisted: Set<String> = [],
         now: Date = Date()
     ) -> Bool {
         let live = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
@@ -86,7 +87,12 @@ public struct ChildHistory: Sendable, Equatable {
         }
 
         // An agent that opens another one after all of its children are gone starts unfolded again.
-        let stillFolded = folded.intersection(next.values.map(\.parent))
+        let stillFolded = folded.intersection(next.values.filter { !unlisted.contains($0.child) }.map { record in
+            var parent = record.parent
+            var seen: Set<String> = []
+            while unlisted.contains(parent), seen.insert(parent).inserted, let up = next[parent]?.parent { parent = up }
+            return parent
+        })
         let isChanged = next != records || stillFolded != folded
         records = next
         folded = stillFolded

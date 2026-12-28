@@ -127,6 +127,8 @@ public final class SidebarNavigationModel {
     @ObservationIgnored weak var selectionDrop: SelectionDropView?
     /// Where every row belongs in the list, as it was last drawn. A header that stays at the top is somewhere else.
     @ObservationIgnored private(set) var places: [String: CGRect] = [:]
+    /// The list has other rows since. What it looks like is known once it is drawn again.
+    @ObservationIgnored private var placesAreOld = false
     /// The titles above the first row of a section, and where they begin in the list.
     @ObservationIgnored private var sectionTitles: [UUID: (firstRow: String, top: CGFloat)] = [:]
     /// The list has scrolled to this one.
@@ -216,6 +218,11 @@ public final class SidebarNavigationModel {
         if !previousRows.lazy.map(\.id).elementsEqual(nextRows.lazy.map(\.id)) {
             landSelection()
             selectionDrop?.finish(fades: false)
+            let ids = Set(nextRows.map(\.id))
+            sectionTitles = sectionTitles.filter { ids.contains($0.value.firstRow) }
+            placesAreOld = true
+            // Nothing is told if every row stays where it was, as when only the last ones are gone.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.placesAreOld = false }
         }
 
         if let currentID = selectedRowID,
@@ -333,7 +340,7 @@ public final class SidebarNavigationModel {
     }
 
     private func highlightGoes(from old: String?, to new: String?) -> Bool {
-        guard let selectionDrop, let old, let new, let start = places[old], let goal = places[new] else { return false }
+        guard !placesAreOld, let selectionDrop, let old, let new, let start = places[old], let goal = places[new] else { return false }
         guard selectionDrop.move(from: start, to: goal, scrollingAbove: clickedRowID == new ? nil : roomAbove(new)) else { return false }
         clickedRowID = nil
         shownRowID = new
@@ -345,8 +352,9 @@ public final class SidebarNavigationModel {
         let room = rowID.hasPrefix("item:") ? StickyHeaderMetrics.coveredHeight + 4 : 20
         guard let top = places[rowID]?.minY else { return room }
         if rows.first?.id == rowID { return max(room, top) }
-        guard let title = sectionTitles.values.first(where: { $0.firstRow == rowID }) else { return room }
-        return max(room, top - title.top)
+        // One that goes away can still be there. It is the closest one above.
+        guard let title = sectionTitles.values.filter({ $0.firstRow == rowID && $0.top <= top }).map(\.top).max() else { return room }
+        return max(room, top - title)
     }
 
     /// The title of a section was drawn there. Nil when it is gone.
@@ -357,6 +365,7 @@ public final class SidebarNavigationModel {
     /// The row was drawn there.
     func place(_ rowID: String, at rect: CGRect) {
         places[rowID] = rect
+        placesAreOld = false
         // The list changed below the highlight.
         if awaitedRowID == rowID, selectionDrop?.follow(to: rect) != true { landSelection() }
         // The title above it can get its place after it.
@@ -451,6 +460,7 @@ public final class SidebarNavigationModel {
         }
         guard let index = forward ? candidates.first : candidates.last else { return .none }
         settleOnSelection()
+        endTabRound()
         if index == selectedIndex, let item = selectedItem { return .preview(item) }
         return moveToIndex(index)
     }
@@ -481,6 +491,7 @@ public final class SidebarNavigationModel {
     @discardableResult
     public func handleEnter(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         guard let row = selectedRow else { return .none }
+        chooseSelection()
         switch row {
         case let .pinnedItem(p),
              let .activeItem(p),
@@ -504,6 +515,7 @@ public final class SidebarNavigationModel {
     @discardableResult
     public func handleCommitL() -> SidebarNavigationCommand {
         guard let item = selectedItem else { return .none }
+        chooseSelection()
         return .commitAndFocus(item)
     }
 
@@ -511,12 +523,14 @@ public final class SidebarNavigationModel {
     @discardableResult
     public func handleOpenBackground() -> SidebarNavigationCommand {
         guard let item = selectedItem else { return .none }
+        chooseSelection()
         return .openInBackground(item)
     }
 
     @discardableResult
     public func handleRightArrow(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         guard let row = selectedRow else { return .none }
+        chooseSelection()
         switch row {
         case let .pinnedItem(p),
              let .activeItem(p),
@@ -726,6 +740,12 @@ public final class SidebarNavigationModel {
         visitedNews = [:]
     }
 
+    /// The user does something with the selected row. If the cursor went there by itself, the next `Tab` starts from it.
+    private func chooseSelection() {
+        settleOnSelection()
+        if selectedItem?.key != jumpedTo { endTabRound() }
+    }
+
     /// `Tab`: goes to the terminal of the next agent that waits or has something new, also in what is folded.
     /// Who waits comes first. The others follow from the cursor on, and it starts again at the top.
     @discardableResult
@@ -739,8 +759,8 @@ public final class SidebarNavigationModel {
             ?? [selectedItem?.key, appState.selectedKey].lazy.compactMap(\.self).compactMap { self.index(of: $0, in: stops, parents: parents) }.first
         var current = here.map { stops[$0] }
         if let index = here, let jumpedTo, current?.item?.key != jumpedTo {
-            // The last one is read and left the list. The cursor went on to this one by itself, so it is the next.
-            here = index - 1
+            // The last one is read and left the list. The cursor went on to this one by itself, so nobody saw it yet.
+            here = rowsAboveGap.map { above in stops.lastIndex { above.contains($0.rowID) } ?? -1 } ?? index - 1
             current = nil
         }
 
@@ -790,6 +810,7 @@ public final class SidebarNavigationModel {
         guard index < itemRows.count else { return .none }
         let target = itemRows[index]
         selectedRowID = target.id
+        chooseSelection()
         guard let item = target.agentItem else { return .none }
         return .commitAndFocus(item)
     }
@@ -797,6 +818,7 @@ public final class SidebarNavigationModel {
     @discardableResult
     public func handleTogglePin(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         guard let item = selectedItem, !item.isWorker else { return .none }
+        chooseSelection()
         let key = item.key
         _ = try? appState.togglePinned(key: key, persist: persist)
         sync(with: appState.projection)
