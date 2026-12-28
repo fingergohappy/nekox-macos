@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 @testable import Nekox
 import XCTest
@@ -485,6 +486,79 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertEqual(sidebar.nav.rows.map(\.id), ["active:local:%a1"])
         try click(45, in: list, of: sidebar)
         XCTAssertEqual(sidebar.log.calls.last, "select active:local:%a1")
+    }
+
+    /// What VoiceOver reads in the window. The test asks about itself only.
+    private func labels(in window: NSWindow) -> [String] {
+        let app = AXUIElementCreateApplication(getpid())
+        AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var result: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success ? result : nil
+        }
+        func all(_ element: AXUIElement, _ depth: Int) -> [String] {
+            guard depth < 40 else { return [] }
+            return [value(element, "AXDescription") as? String].compactMap(\.self)
+                + (value(element, "AXChildren") as? [AXUIElement] ?? []).flatMap { all($0, depth + 1) }
+        }
+        return (value(app, "AXWindows") as? [AXUIElement] ?? []).filter { value($0, "AXTitle") as? String == window.title }.flatMap { all($0, 0) }
+    }
+
+    func testTheNumbersAboveAndBelowTheListAgree() throws {
+        let language = L10n.shared.language
+        defer { L10n.shared.language = language }
+        L10n.shared.language = .zhHans
+        var all = items(7, session: "a", running: 6)
+        all[1].parentPaneKey = all[0].key // works for another one
+        all[2].provider = .shell
+        let sidebar = makeSidebar(all + items(1, session: "b", running: 1, host: "linux"))
+        sidebar.window.title = "sidebar of the test"
+        let state = sidebar.state
+        _ = try state.hidePane(key: all[3].key, persist: false)
+        state.applyAxonWorkers([
+            AxonWorker(workerKey: "local:w-1", state: "running", parentPaneKey: all[0].key),
+            AxonWorker(workerKey: "local:w-2", state: "idle_cold", parentPaneKey: all[0].key),
+        ])
+        func check(_ working: Int, _ hosts: String, line: UInt = #line) {
+            sidebar.nav.sync(with: state.projection)
+            pump(sidebar.host)
+            XCTAssertEqual(state.tabItems.working.count, working, line: line)
+            let found = labels(in: sidebar.window)
+            for label in [working > 0 ? "工作中 \(working)" : "工作中", "\(working) 个工作中", hosts] {
+                XCTAssertTrue(found.contains(label), "\(label) is not in \(found)", line: line)
+            }
+        }
+        check(5, "2 台主机在线")
+        state.snapshots[1].online = false
+        check(5, "1/2 台主机在线，掉线：linux")
+        // Nobody wants to hear about a host that is hidden.
+        _ = try state.hideHost(hostID: "linux", persist: false)
+        check(4, "1 台主机在线")
+        state.snapshots[0].items = []
+        check(0, "1 台主机在线")
+
+        L10n.shared.language = .en
+        XCTAssertEqual(SidebarFooter.hostLabel(count: 1, offline: []), "1 host online")
+        XCTAssertEqual(SidebarFooter.hostLabel(count: 3, offline: ["mbp", "fedora"]), "1 of 3 hosts online, offline: mbp, fedora")
+    }
+
+    func testTheTabsFitIntoTheNarrowestSidebar() {
+        let language = L10n.shared.language
+        defer { L10n.shared.language = language }
+        let room = MainWindowController.minSidebarWidth - 20
+        for (language, filter) in [AppLanguage.zhHans, .en].flatMap({ language in [SidebarFilter.all, .todo, .working].map { (language, $0) } }) {
+            L10n.shared.language = language
+            func width(_ count: Int, in room: CGFloat) -> CGFloat {
+                NSHostingController(rootView: SidebarTabBar(
+                    palette: ThemePresets.crispLight, filter: filter, totalCount: count, todoCount: count, workingCount: count,
+                    isWaiting: true, onFilterChange: { _ in }
+                )).sizeThatFits(in: NSSize(width: room, height: 26)).width
+            }
+            // What it needs. It takes no less than that.
+            XCTAssertLessThanOrEqual(width(888, in: 1), room, "\(language) \(filter)")
+            XCTAssertGreaterThan(width(888, in: 1), width(8, in: 1) + 20, "the numbers are there")
+            XCTAssertEqual(width(888, in: 300), 300, accuracy: 0.5)
+        }
     }
 
     func testToDoGroups() {

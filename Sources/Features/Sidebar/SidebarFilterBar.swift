@@ -221,19 +221,12 @@ struct SidebarTabBar: View {
 
     var body: some View {
         let trackShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        ViewThatFits(in: .horizontal) {
-            // The numbers go before a name is cut off.
-            ForEach([true, false], id: \.self) { showsCounts in
-                HStack(spacing: 0) {
-                    tab(L10n.s("全部", "All"), key: "a", filter: .all, count: showsCounts ? totalCount : 0)
-                    segmentDivider
-                    tab(
-                        L10n.s("待办", "To Do"), key: "b", filter: .todo, count: showsCounts ? todoCount : 0, hasDot: isWaiting
-                    )
-                    segmentDivider
-                    tab(L10n.s("工作中", "Working"), key: "w", filter: .working, count: showsCounts ? workingCount : 0)
-                }
-            }
+        SidebarTabRow {
+            tab(L10n.s("全部", "All"), icon: "rectangle.grid.1x2", key: "a", filter: .all, count: totalCount)
+            segmentDivider
+            tab(L10n.s("待办", "To Do"), icon: "bell", key: "b", filter: .todo, count: todoCount, hasDot: isWaiting)
+            segmentDivider
+            tab(L10n.s("工作中", "Working"), icon: "bolt", key: "w", filter: .working, count: workingCount)
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: filter)
         .padding(2)
@@ -263,7 +256,7 @@ struct SidebarTabBar: View {
     }
 
     private func tab(
-        _ label: String, key: String, filter: SidebarFilter, count: Int, hasDot: Bool = false
+        _ label: String, icon: String, key: String, filter: SidebarFilter, count: Int, hasDot: Bool = false
     ) -> some View {
         let thumbShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         let active = self.filter == filter
@@ -271,14 +264,24 @@ struct SidebarTabBar: View {
             onFilterChange(filter)
         } label: {
             HStack(spacing: 4) {
-                if hasDot {
-                    Circle()
-                        .fill(palette.stateDanger.swiftUIColor)
-                        .frame(width: 6, height: 6)
-                }
-                Text(label)
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                     .foregroundStyle(active ? palette.textPrimary.swiftUIColor : palette.textSecondary.swiftUIColor)
+                    .overlay(alignment: .topTrailing) {
+                        if hasDot {
+                            Circle()
+                                .fill(palette.stateDanger.swiftUIColor)
+                                .frame(width: 5.5, height: 5.5)
+                                .offset(x: 2, y: -1)
+                        }
+                    }
+                // The others tell their name to the pointer and to VoiceOver.
+                if active {
+                    Text(label)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary.swiftUIColor)
+                        .transition(.opacity)
+                }
                 if count > 0 {
                     Text("\(count)")
                         .font(.system(size: 10, design: .monospaced))
@@ -322,6 +325,30 @@ struct SidebarTabBar: View {
         .help("\(label) (\(key))")
         .accessibilityLabel(count > 0 ? "\(label) \(count)" : label)
         .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// Every tab gets the room it needs, and the same share of what is left. The lines between them get none.
+private struct SidebarTabRow: Layout {
+    private func widths(_ subviews: Subviews, in room: CGFloat?) -> [CGFloat] {
+        let own = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let left = max(0, (room ?? 0) - own.reduce(0, +)) / CGFloat(max(1, own.count { $0 > 1 }))
+        return own.map { $0 > 1 ? $0 + left : $0 }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        CGSize(
+            width: widths(subviews, in: proposal.width.map { $0.isFinite ? $0 : 0 }).reduce(0, +),
+            height: subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(subviews, in: bounds.width)) {
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
+        }
     }
 }
 
