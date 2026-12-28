@@ -497,7 +497,7 @@ final class AxonIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testTabSurfacePoolAppliesAxonSplitLayoutAndCollapsesPromotingSurvivor() {
+    func testTabSurfacePoolAppliesAxonSplitLayoutAndCollapsesPromotingSurvivor() async throws {
         final class AxonMockSlot: TmuxSlotHandle {
             let id = UUID()
             let kind: TerminalBackendKind
@@ -599,6 +599,7 @@ final class AxonIntegrationTests: XCTestCase {
 
         // Focus switch invokes onFocusAxonPane
         pool.focusTmuxPane(paneID: "p-1", in: tab.id)
+        for _ in 0 ..< 100 where focusedKeys.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(focusedKeys, ["alpha:p-1"])
 
         // 2 -> 1 collapse when original primary p-1 closes promotes surviving slot2 & terminates dead slot1

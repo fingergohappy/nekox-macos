@@ -56,8 +56,15 @@ public struct TmuxWindowLayoutUpdate: Sendable, Equatable {
     public let layout: TmuxParsedLayout
     public let isZoomed: Bool
     public let activePaneID: String?
+    /// All panes, where `layout` is only the zoomed one.
+    let layoutBehindZoom: TmuxParsedLayout?
 
     public init(windowID: String, layout: TmuxParsedLayout, isZoomed: Bool, activePaneID: String?) {
+        self.init(windowID: windowID, layout: layout, isZoomed: isZoomed, activePaneID: activePaneID, layoutBehindZoom: nil)
+    }
+
+    init(windowID: String, layout: TmuxParsedLayout, isZoomed: Bool, activePaneID: String?, layoutBehindZoom: TmuxParsedLayout?) {
+        self.layoutBehindZoom = layoutBehindZoom
         self.windowID = windowID
         self.layout = layout
         self.isZoomed = isZoomed
@@ -1153,11 +1160,13 @@ public actor TmuxCCConnection {
         for leaf in parsed.paneIDs {
             paneToWindowID[leaf] = winID
         }
+        let zoomed = visible.flatMap { isZoomed && $0.paneIDs == [paneID] ? $0 : nil }
         return TmuxWindowLayoutUpdate(
             windowID: winID,
-            layout: visible.flatMap { isZoomed && $0.paneIDs == [paneID] ? $0 : nil } ?? parsed,
+            layout: zoomed ?? parsed,
             isZoomed: isZoomed,
-            activePaneID: parsed.activePaneID ?? paneID
+            activePaneID: parsed.activePaneID ?? paneID,
+            layoutBehindZoom: zoomed == nil ? nil : parsed
         )
     }
 
@@ -2021,7 +2030,8 @@ public actor TmuxCCConnection {
                     windowID: windowID,
                     layout: parsed,
                     isZoomed: isZoomed,
-                    activePaneID: parsed.activePaneID
+                    activePaneID: parsed.activePaneID,
+                    layoutBehindZoom: isZoomed && parsed.paneIDs.count == 1 ? TmuxLayoutParser.parse(layoutStr) : nil
                 )
                 for observer in layoutObservers.values where observer.windowID == windowID {
                     observer.handler(update)

@@ -271,6 +271,7 @@ final class ZenModeTests: TerminalMouseTestCase {
             main.toggleZenMode()
             let looks = try await looks(within: 1800)
             XCTAssertEqual(looks.map(\.isHeld), [true, false])
+            XCTAssertGreaterThan(looks[1].at, 240)
             XCTAssertLessThan(looks[1].at, 700)
             XCTAssertEqual(problems("zen \(isZen)"), [])
         }

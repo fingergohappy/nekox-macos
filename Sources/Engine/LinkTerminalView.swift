@@ -67,6 +67,36 @@ class LinkTerminalView: TerminalView {
         event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
     }
 
+    /// The user does something with what the pane shows, so that has to be what is really there.
+    var onUse: (() -> Void)?
+    /// Takes a paste while the shell does not read yet. Ghostty does not know then whether it can tell a paste from keys.
+    var holdsPaste: ((String) -> Bool)?
+
+    private func takesPaste(from pasteboard: NSPasteboard) -> Bool {
+        guard let holdsPaste, !pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]),
+              let text = pasteboard.string(forType: .string) else { return false }
+        return holdsPaste(text)
+    }
+
+    override func paste(_ sender: Any?) {
+        if !takesPaste(from: .general) { super.paste(sender) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, window?.firstResponder === self, Self.isCommandAlone(event),
+           event.charactersIgnoringModifiers?.lowercased() == "v", takesPaste(from: .general) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        takesPaste(from: sender.draggingPasteboard) || super.performDragOperation(sender)
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        onUse?()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
     private var lastKey: ContinuousClock.Instant?
 
     override func keyDown(with event: NSEvent) {
@@ -155,11 +185,14 @@ class LinkTerminalView: TerminalView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // Not for what is left of a movement from before.
+        if event.momentumPhase.isEmpty { onUse?() }
         takeShiftBack(for: event)
         super.scrollWheel(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        onUse?()
         takeShiftBack(for: event)
         super.rightMouseDown(with: event)
     }
@@ -172,6 +205,7 @@ class LinkTerminalView: TerminalView {
     // MARK: Clicks
 
     override func mouseDown(with event: NSEvent) {
+        onUse?()
         endPress()
         let point = event.locationInWindow
         if Self.isCommandAlone(event) {

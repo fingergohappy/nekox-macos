@@ -235,6 +235,10 @@ final class SplitInstantTests: SplitTestCase {
         private let lock = NSLock()
         private var data = Data()
         func add(_ more: Data) { lock.withLock { data.append(more) } }
+        @Sendable func take(_ more: Data, _ done: (Bool) -> Void) {
+            add(more)
+            done(true)
+        }
         var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
     }
 
@@ -244,25 +248,25 @@ final class SplitInstantTests: SplitTestCase {
     }
 
     func testAProgramThatDoesNotEditLines() async throws {
-        let sent = Sent(), ahead = TypeAhead { sent.add($0) }
+        let sent = Sent(), ahead = TypeAhead(send: sent.take)
         type("a", ahead, sent)
-        ahead.programRuns()
+        ahead.paneIsOpen(true)
         ahead.saw(Data("$ ".utf8))
         type("b", ahead, sent)
         XCTAssertEqual(sent.text, "")
-        try await sleep(450)
+        try await sleep(900)
         type("c", ahead, sent)
         XCTAssertEqual(sent.text, "abc")
     }
 
     func testAProgramThatNeverStopsOrSaysNothing() async throws {
-        let quiet = Sent(), a = TypeAhead { quiet.add($0) }
-        a.programRuns()
+        let quiet = Sent(), a = TypeAhead(send: quiet.take)
+        a.paneIsOpen(true)
         type("a", a, quiet)
         try await sleep(3300)
         XCTAssertEqual(quiet.text, "a")
-        let busy = Sent(), b = TypeAhead { busy.add($0) }
-        b.programRuns()
+        let busy = Sent(), b = TypeAhead(send: busy.take)
+        b.paneIsOpen(true)
         type("b", b, busy)
         for _ in 0 ..< 36 {
             b.saw(Data("x".utf8))
@@ -273,7 +277,8 @@ final class SplitInstantTests: SplitTestCase {
 
     /// A program asks the terminal what it is, and waits for the answer.
     func testAnswersOfTheTerminalDoNotWait() {
-        let sent = Sent(), ahead = TypeAhead { sent.add($0) }
+        let sent = Sent(), ahead = TypeAhead(send: sent.take)
+        ahead.paneIsOpen(true)
         type("a", ahead, sent)
         type("\u{1B}[?62;22c", ahead, sent)
         XCTAssertEqual(sent.text, "\u{1B}[?62;22c")

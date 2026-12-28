@@ -18,6 +18,7 @@ final class SplitPanesView: NSView {
     /// While the user drags a divider, and when they let go of it.
     var onDrag: (() -> Void)?
     var onDrop: (() -> Void)?
+    var onPlaced: (() -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -65,6 +66,7 @@ final class SplitPanesView: NSView {
 
     private func place() {
         guard bounds.width > 10, bounds.height > 10, !cards.isEmpty else { return }
+        defer { onPlaced?() }
         if let zoomed {
             if let card = cards[zoomed], card.frame != bounds { card.frame = bounds }
             return
@@ -76,7 +78,7 @@ final class SplitPanesView: NSView {
                 if let card = cards[id], card.frame != rect { card.frame = rect }
             case let .split(axis, ratio, first, second):
                 let length = max(0, (axis == .horizontal ? rect.width : rect.height) - Self.gap)
-                let least = min(Self.smallest, (length / 2).rounded(.down))
+                let least = Self.least(of: length)
                 let part = min(max((length * ratio).rounded(), least), length - least)
                 let edge: CGRectEdge = axis == .horizontal ? .minXEdge : .minYEdge
                 let (a, rest) = rect.divided(atDistance: part, from: edge)
@@ -89,6 +91,8 @@ final class SplitPanesView: NSView {
         }
         put(tree, bounds)
     }
+
+    private static func least(of length: CGFloat) -> CGFloat { min(smallest, (length / 2).rounded(.down)) }
 
     // MARK: - Dividers
 
@@ -124,7 +128,7 @@ final class SplitPanesView: NSView {
 
     private final class Divider: NSView {
         private let index: Int
-        private unowned let panes: SplitPanesView
+        private weak var panes: SplitPanesView?
         private var whole = NSRect.zero
         private var axis = SplitAxis.horizontal
         private var ratio = 0.5
@@ -161,22 +165,25 @@ final class SplitPanesView: NSView {
             addCursorRect(bounds, cursor: axis == .horizontal ? .resizeLeftRight : .resizeUpDown)
         }
 
-        private func place(of event: NSEvent) -> CGFloat {
+        private func place(of event: NSEvent, in panes: SplitPanesView) -> CGFloat {
             let point = panes.convert(event.locationInWindow, from: nil)
             return axis == .horizontal ? point.x - whole.minX : point.y - whole.minY
         }
 
         override func mouseDown(with event: NSEvent) {
-            grip = place(of: event) - (axis == .horizontal ? frame.minX - whole.minX : frame.minY - whole.minY)
+            guard let panes else { return }
+            grip = place(of: event, in: panes) - (axis == .horizontal ? frame.minX - whole.minX : frame.minY - whole.minY)
         }
 
         override func mouseDragged(with event: NSEvent) {
             let length = (axis == .horizontal ? whole.width : whole.height) - SplitPanesView.gap
-            guard length > 0 else { return }
+            guard length > 0, let panes else { return }
             panes.onDrag?()
-            panes.moveDivider(index, to: (place(of: event) - grip) / length)
+            // Beyond what the panes need, the divider would stay behind the mouse on the way back.
+            let least = SplitPanesView.least(of: length)
+            panes.moveDivider(index, to: min(max(place(of: event, in: panes) - grip, least), length - least) / length)
         }
 
-        override func mouseUp(with _: NSEvent) { panes.onDrop?() }
+        override func mouseUp(with _: NSEvent) { panes?.onDrop?() }
     }
 }

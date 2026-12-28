@@ -9,6 +9,8 @@ class SplitTestCase: TerminalMouseTestCase {
         let shells = ShellFactory()
         var plan = PretendAxon.Plan()
         var command = "sleep 300"
+        /// Gets the key of the pane that the files are for, and says where they are now.
+        var upload: @Sendable (String) async throws -> [String] = { _ in [] }
         /// By the key of the pane.
         private(set) var panes: [String: PretendAxon.Pane] = [:]
 
@@ -17,9 +19,11 @@ class SplitTestCase: TerminalMouseTestCase {
         func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
             let pane = PretendAxon.Pane(plan)
             panes[item.key] = pane
+            let upload = upload
             return AxonTerminalSlot(
                 deckID: deckID, target: item, controller: shells.controller,
-                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), initialViewport: plan.estimate.map { ($0[0], $0[1]) }, transportFactory: { _ in PretendAxon(pane) }
+                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), initialViewport: plan.estimate.map { ($0[0], $0[1]) },
+                uploader: { _, key, _ in try await upload(key) }, transportFactory: { _ in PretendAxon(pane) }
             )
         }
     }

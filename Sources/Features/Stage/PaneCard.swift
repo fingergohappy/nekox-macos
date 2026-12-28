@@ -50,6 +50,8 @@ final class PaneCard: NSView {
                 view.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
             ])
         }
+        // What they click, scroll or write into has to be what they see.
+        (terminal as? LinkTerminalView)?.onUse = { [weak self] in self?.picture.release() }
     }
 
     @available(*, unavailable)

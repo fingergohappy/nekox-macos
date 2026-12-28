@@ -275,10 +275,8 @@ final class SplitSizeTests: SplitTestCase {
         let before = rig.slots.map { ($0.target.displayName, rig.pane($0.target.displayName).sizes.count) }
         var isOfPhone = false
         for act in acts {
-            // Before it hears of the phone, a pane that keeps its size here has nothing to take back. Then either is right.
-            let isKnown = rig.slot("p-1").serverViewportSize.map { [$0.columns, $0.rows] == phone } == true
             let isOurs = perform(act, rig)
-            if act == .phone { isOfPhone = true } else if isOurs, isKnown, rig.slots.contains(where: { $0.target.displayName == "p-1" }) { isOfPhone = false }
+            if act == .phone { isOfPhone = true } else if isOurs, rig.slots.contains(where: { $0.target.displayName == "p-1" }) { isOfPhone = false }
             try await sleep(pause)
         }
         try await rest(isOfPhone: isOfPhone)

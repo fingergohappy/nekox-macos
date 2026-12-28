@@ -632,7 +632,11 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         ioBridge.submitInput(data)
     }
 
-    public func terminate() {
+    public func terminate() { terminate(leavingConnectionTo: nil) }
+
+    /// The connection ends with its last terminal. When `heir` has only just begun, this one keeps it until then, also for what tmux
+    /// is still to be told.
+    func terminate(leavingConnectionTo heir: TmuxCCSlot?) {
         guard !didTerminate else { return }
         didTerminate = true
         switchEpoch &+= 1
@@ -664,10 +668,14 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         if let key, let token {
             let manager = sessionManager
             Task.detached(priority: .utility) {
+                let end = ContinuousClock.now + .seconds(5)
+                while .now < end, await heir?.isWaitingForConnection == true { try? await Task.sleep(for: .milliseconds(20)) }
                 await manager.releaseSubscriber(for: key, token: token)
             }
         }
     }
+
+    private var isWaitingForConnection: Bool { didStart && !didTerminate && fallbackSlot == nil && activeToken == nil }
 
     // MARK: - Private Helpers
 
@@ -838,6 +846,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             if managesWindowSize, postSnap.columns > 1 && postSnap.rows > 1 {
                 await conn.setPaneViewportSize(paneID: paneID, columns: postSnap.columns, rows: postSnap.rows)
                 guard !didTerminate, switchEpoch == expectedEpoch else { return }
+            } else if postSnap.columns > 1, postSnap.rows > 1 {
+                // Changes from before it had its pane were not told.
+                onViewportSizeChange?(paneID, postSnap.columns, postSnap.rows)
             }
             if isVisibleNow {
                 terminalView.fitToSize()

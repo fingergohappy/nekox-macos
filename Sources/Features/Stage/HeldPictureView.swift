@@ -74,15 +74,15 @@ final class HeldPictureView: NSView {
     private static func copy(of layer: CALayer) -> Any? {
         guard let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() else { return nil }
         let source = contents as! IOSurface
-        guard let copy = IOSurface(properties: [
+        guard source.planeCount == 0, source.allocationSize >= source.bytesPerRow * source.height, let copy = IOSurface(properties: [
             .width: source.width, .height: source.height, .bytesPerElement: source.bytesPerElement,
             .bytesPerRow: source.bytesPerRow, .pixelFormat: source.pixelFormat,
         ]), copy.bytesPerRow == source.bytesPerRow else { return nil }
-        source.lock(options: .readOnly, seed: nil)
-        copy.lock(options: [], seed: nil)
+        guard source.lock(options: .readOnly, seed: nil) == KERN_SUCCESS else { return nil }
+        defer { source.unlock(options: .readOnly, seed: nil) }
+        guard copy.lock(options: [], seed: nil) == KERN_SUCCESS else { return nil }
         memcpy(copy.baseAddress, source.baseAddress, source.bytesPerRow * source.height)
         copy.unlock(options: [], seed: nil)
-        source.unlock(options: .readOnly, seed: nil)
         // The color space is one of them.
         if let all = source.allAttachments() { copy.setAllAttachments(all) }
         return copy

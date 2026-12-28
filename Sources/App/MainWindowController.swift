@@ -200,7 +200,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         ) { [terminalController, weak self] host in
             LocalTerminalSlot(
                 controller: terminalController,
-                launchConfig: host.launchConfig(controlDir: self?.appState.config.sshControlDir ?? NekoxConfig.defaultSSHControlDir)
+                launchConfig: host.launchConfig(controlDir: self?.appState.config.sshControlDir ?? NekoxConfig.defaultSSHControlDir),
+                isNewShell: host.remote == nil
             )
         }
         controller.currentHost = { [weak self] in self?.quickTerminalHost ?? QuickTerminalHost(id: "", name: "") }
@@ -458,10 +459,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         pool.onFocusAxonPane = { [weak state] paneKey in
-            guard let axonClient = state?.axonClient else { return }
-            Task {
-                try? await axonClient.focusPane(paneKey: paneKey)
-            }
+            try? await state?.axonClient?.focusPane(paneKey: paneKey)
+        }
+        pool.onUnsentInput = { [weak self] count in
+            self?.showNote(title: L10n.s("面板已经关了", "The pane is closed"), body: Self.unsentNote(count))
         }
 
         pool.onOpenDocument = { [weak self] path, paneKey in self?.openDocument(path, inPane: paneKey) }
@@ -908,6 +909,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         wasConfigSelected = isConfig
     }
 
+    private static func unsentNote(_ count: Int) -> String {
+        L10n.s("刚才在里面打的 \(count) 个字没有送出去", "\(count) characters that were typed there were not sent")
+    }
+
     private func showNote(title: String, body: String) {
         stageViewController.showNotificationToast(
             NotificationEvent(itemKey: "", title: title, body: body, reason: .unreadDone, paneID: ""),
@@ -934,7 +939,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if focusZone != .terminal { focusTerminal() }
-        guard !slot.isInCopyMode else { return }
+        guard !slot.isInCopyMode, !slot.isAwaitingPane else { return }
         let key = slot.target.key
         Task { @MainActor [weak self, weak slot] in
             do {
@@ -986,29 +991,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
            let axonClient = appState.axonClient
         {
             let cwd = slot.workingDirectory
-            // The user can split a pane that is new itself.
-            let before = tab.newAxonPanes.first { $0.slot === slot }
             guard let new = tabPool.beginAxonSplit(axis: axis) else { return }
             stageViewController.focusActiveTerminal()
-            Task { @MainActor [weak self] in
-                await before?.wait()
+            tabPool.runErrand(at: slot.target.pane.hostID) { [weak self] in
+                guard let self else { return }
+                // The user can split a pane that is new itself. That one was refused, and they know.
+                guard !slot.isAwaitingPane else { return tabPool.finish(new, paneID: nil) }
                 do {
                     let spawned = try await axonClient.splitPane(
                         paneKey: slot.target.key,
                         axis: axis == .horizontal ? .horizontal : .vertical,
                         cwd: cwd
                     )
-                    self?.tabPool.finish(new, paneID: spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init))
+                    tabPool.finish(new, paneID: spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init))
                 } catch {
-                    self?.tabPool.finish(new, paneID: nil)
-                    self?.showNote(
+                    let unsent = new.slot.unsentInput
+                    new.slot.onUnsentInput = nil
+                    tabPool.finish(new, paneID: nil)
+                    showNote(
                         title: L10n.s("没能分屏", "Could not split the pane"),
-                        body: AxonControlClient.extractServerErrorMessage(from: error)
+                        body: AxonControlClient.extractServerErrorMessage(from: error) + (unsent > 0 ? "\n" + Self.unsentNote(unsent) : "")
                     )
                 }
-                guard let self else { return }
-                await self.appState.syncAxonProjectionFromClient()
-                _ = self.syncAxonLayoutsIfNeeded()
+                await appState.syncAxonProjectionFromClient()
+                _ = syncAxonLayoutsIfNeeded()
                 syncSidebarSelectionToActiveTab()
             }
         } else if let tab = tabPool.activeTab,
@@ -1019,7 +1025,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
             let flag = axis == .horizontal ? "-h" : "-v"
             tabPool.expectUserSplit(in: tab.id)
-            Task {
+            tabPool.runErrand(at: slot.target.pane.hostID) {
                 await conn.runControlCommand("split-window -t \(activePaneID) \(flag) -c \"#{pane_current_path}\"")
             }
         } else {
@@ -1117,15 +1123,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        if tab.paneCount > 1, let paneID = tab.tmuxSplitTree?.focusedPaneID {
+        // Also of a window that tmux shows only one pane of.
+        if let tree = tab.split.wholeTree, tree.paneCount > 1 {
+            let paneID = tree.focusedPaneID
             if let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
                let axonClient = appState.axonClient
             {
-                let new = tab.newAxonPanes.first { $0.slot === slot }
-                tabPool.takeOut(paneID, of: tab, within: .seconds(15))
+                tabPool.takeOut(paneID, of: tab, within: .seconds(60))
                 refreshAllChrome()
-                Task { @MainActor [weak self] in
-                    await new?.wait()
+                tabPool.runErrand(at: slot.target.pane.hostID) { [weak self] in
                     if !slot.isAwaitingPane {
                         let isClosed: Bool
                         do {
@@ -1140,7 +1146,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         }
                         self?.tabPool.finishTakingOut(slot.target.pane.paneID, of: tab, isClosed: isClosed)
                     }
-                    await self?.appState.refreshNow()
+                    Task { await self?.appState.refreshNow() }
                 }
                 return
             }
@@ -1148,13 +1154,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                let conn = slot.activeCCConnection
             {
                 guard DiscoveryScripts.isValidPaneID(paneID) else { return }
-                tabPool.takeOut(paneID, of: tab, within: .seconds(5))
+                tabPool.takeOut(paneID, of: tab, within: .seconds(60))
                 refreshAllChrome()
-                let next = tab.tmuxSplitTree?.focusedPaneID
-                Task {
-                    // Otherwise tmux goes to the pane that was used before, wherever that is.
-                    if let next { await conn.runControlCommand("select-pane -t \(next)") }
-                    await conn.runControlCommand("kill-pane -t \(paneID)")
+                tabPool.runErrand(at: slot.target.pane.hostID) { [weak self] in
+                    guard let self, await !tabPool.close(paneID, of: tab, at: conn) else { return }
+                    showNote(title: L10n.s("没能关闭分屏", "Could not close the pane"), body: L10n.s("tmux 没有关掉它", "tmux did not close it"))
                 }
                 return
             }

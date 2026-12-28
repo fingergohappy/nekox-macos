@@ -903,6 +903,7 @@ public final class StageViewController: NSViewController {
 
     override public func viewDidLayout() {
         super.viewDidLayout()
+        moveLoadingOverlay()
         let size = stageHost.bounds.size
         guard size.width > 10, size.height > 10, size != lastFittedStageSize else { return }
         if isHoldingStageReflow || view.window?.inLiveResize == true {
@@ -1681,7 +1682,7 @@ public final class StageViewController: NSViewController {
             discard(detachedSplitForFade)
             cancelPendingReveal()
             pendingColdEntranceAfterLoading = false
-            transitioningOutView = nil
+            endTransitionOut(to: incomingStageView)
             currentActiveStageView = incomingStageView
             stageHost.layoutSubtreeIfNeeded()
             pool.syncVisibility()
@@ -1719,6 +1720,22 @@ public final class StageViewController: NSViewController {
         }
     }
 
+    /// The tab before this one is gone at once. Its view would lie over what comes now.
+    private func endTransitionOut(to incoming: NSView?) {
+        guard transitioningOutView != nil || fadingOutSplitView != nil else { return }
+        transitionGeneration &+= 1
+        for view in [transitioningOutView, incoming] {
+            view?.layer?.removeAnimation(forKey: "nekox.stage.transition")
+            view?.layer?.opacity = 1
+            view?.layer?.transform = CATransform3DIdentity
+            view?.layer?.zPosition = 0
+        }
+        if let out = transitioningOutView, out !== fadingOutSplitView, out !== incoming, out.superview === stageHost { out.isHidden = true }
+        discard(fadingOutSplitView)
+        transitioningOutView = nil
+        fadingOutSplitView = nil
+    }
+
     private func cancelPendingReveal() {
         pendingRevealTask?.cancel()
         pendingRevealTask = nil
@@ -1750,20 +1767,7 @@ public final class StageViewController: NSViewController {
         guard let incomingView else {
             cancelPendingReveal()
             pendingColdEntranceAfterLoading = false
-            if let prevOut = transitioningOutView {
-                prevOut.layer?.removeAnimation(forKey: "nekox.stage.transition")
-                prevOut.layer?.opacity = 1.0
-                prevOut.layer?.transform = CATransform3DIdentity
-                prevOut.layer?.zPosition = 0
-                if prevOut !== fadingOutSplitView {
-                    prevOut.isHidden = true
-                }
-                transitioningOutView = nil
-            }
-            if let prevFade = fadingOutSplitView {
-                discard(prevFade)
-                fadingOutSplitView = nil
-            }
+            endTransitionOut(to: nil)
             discard(detachedSplit)
             return
         }
@@ -2069,6 +2073,7 @@ public final class StageViewController: NSViewController {
                 guard let self, isHoldingStageReflow else { return }
                 endStageReflowTransition()
             }
+            panes.onPlaced = { [weak self] in self?.moveLoadingOverlay() }
             panes.translatesAutoresizingMaskIntoConstraints = false
             stageHost.addSubview(panes)
             panes.frame = stageHost.bounds
@@ -2079,8 +2084,11 @@ public final class StageViewController: NSViewController {
         let new = shown.filter { $0.superview == nil }, hidden = shown.filter { $0.superview === panes && $0.isHidden }
         panes.show(layout.root, zoomed: layout.zoomed, cards: Dictionary(uniqueKeysWithValues: shown.map { ($0.slot.id, $0) }))
         stageHost.layoutSubtreeIfNeeded()
-        // A pane that comes back with the size it had takes that again if a phone has it by now.
-        for card in hidden where !card.isHidden && !card.isAwaitingSize && (card.slot as? AxonTerminalSlot)?.isTakenOver == true { hold(card) }
+        // A pane that comes back with the size it had takes that again if a phone has it by now, or if that is only just heard.
+        for card in hidden where !card.isHidden && !card.isAwaitingSize {
+            guard let slot = card.slot as? AxonTerminalSlot else { continue }
+            if slot.isTakenOver { hold(card) } else { slot.takeSizeBackIfNewsComes() }
+        }
         // The whole tab has its own transition.
         guard mountedTabID == tab.id else { return }
         shown.forEach(endTabTransition)
@@ -2372,6 +2380,11 @@ public final class StageViewController: NSViewController {
             view?.layer?.zPosition = 1
             CATransaction.commit()
         }
+    }
+
+    private func moveLoadingOverlay() {
+        guard !loadingOverlay.isHidden, let tab = pool.activeTab else { return }
+        placeLoadingOverlay(over: pool.activeSlot(for: tab).flatMap { cards[$0.id] })
     }
 
     /// Only over the pane that loads.

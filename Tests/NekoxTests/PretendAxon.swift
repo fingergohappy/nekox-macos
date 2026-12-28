@@ -22,12 +22,16 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var isMute = false
         /// The snapshot after a new size comes this much later, in milliseconds.
         var late = 0.0
+        /// The first snapshot comes this much later, in milliseconds.
+        var firstLate = 0.0
         /// So long until a frame is sent, in milliseconds.
         var sending = 0.0
         /// The size of a phone that uses the pane already.
         var phone: [Int]?
         /// What the slot takes for its size until the terminal has told.
         var estimate: [Int]?
+        /// Whoever connects may look, but not type.
+        var isReadOnly = false
     }
 
     /// What becomes of the next size.
@@ -95,6 +99,11 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         func write(_ text: String) { connection?.queue.async { [weak connection] in connection?.answer(.output(Data(text.utf8))) } }
 
         func disconnect() { connection?.close() }
+        /// Whoever is connected may type from now on.
+        func grant() {
+            plan.isReadOnly = false
+            connection?.queue.async { [weak connection] in connection?.grant(9) }
+        }
         var plan: Plan {
             get { lock.withLock { _plan } }
             set { lock.withLock { _plan = newValue } }
@@ -155,8 +164,9 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         }
     }
 
-    private func grant(_ number: UInt64) {
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: true, leaseGen: number)))
+    fileprivate func grant(_ number: UInt64) {
+        let isGranted = !pane.plan.isReadOnly
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: isGranted, leaseGen: isGranted ? number : nil)))
     }
 
     private func take(_ frame: AxonTermFrame) {
@@ -167,8 +177,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             size = (pane.size[0], pane.size[1])
             painted = size
             grant(1)
-            answer(snapshot())
-            start()
+            guard pane.plan.firstLate == 0 else { return after(pane.plan.firstLate) { [weak self] in self?.begin() } }
+            begin()
         case let .resize(cols, rows):
             switch pane.takeFate(.lost, .refused, .unanswered) {
             case .refused?:
@@ -204,6 +214,11 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private func snapshot() -> AxonTermPayload {
         let text = "\u{1B}[?2026h\u{1B}[H\u{1B}[J" + screen() + "\u{1B}[?2026l"
         return .hydrateSnapshot(cursorX: 2, cursorY: 2, cols: UInt16(size.cols), rows: UInt16(size.rows), rawBytes: Data(text.utf8))
+    }
+
+    private func begin() {
+        answer(snapshot())
+        start()
     }
 
     private func start() {

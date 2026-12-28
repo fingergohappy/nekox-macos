@@ -238,6 +238,55 @@ final class SplitTmuxTests: SplitTestCase {
         }
     }
 
+    /// Behind a zoomed pane are others. They stay when it is closed here, or when its program ends.
+    func testClosingAZoomedPane() async throws {
+        let (rig, tmux) = try await start("cat")
+        func panes(_ format: String) throws -> [String] { try run(tmux, "list-panes", "-t", "work:main", "-F", format).split(separator: "\n").map(String.init) }
+        let pool = rig.main.tabPool, tabID = try XCTUnwrap(pool.activeTabID)
+        // One beside two that are one above the other. The first one was used last before.
+        for (count, closed, heir) in [(2, 0, 1), (2, 1, 0), (3, 1, 2), (3, 0, 2)] {
+            for isHere in [true, false] {
+                let note = "\(closed) of \(count), \(isHere ? "here" : "in tmux")"
+                _ = try run(tmux, "split-window", "-h", "-t", "work:main.0", "cat")
+                if count == 3 { _ = try run(tmux, "split-window", "-v", "-t", "work:main.1", "cat") }
+                try await wait("\(note): \(count) panes") { pool.activeTab?.paneCount == count }
+                let ids = try panes("#{pane_id}"), tab = try XCTUnwrap(pool.activeTab)
+                for pane in [heir, closed] {
+                    pool.focusTmuxPane(paneID: ids[pane], in: tab.id)
+                    try await Task.sleep(for: .milliseconds(80))
+                }
+                rig.main.toggleActiveSplitZoom()
+                try await wait("\(note): zoomed") { (try? self.isZoomed(tmux)) == true && pool.activeSurfaceSlots().count == 1 }
+                try await Task.sleep(for: .milliseconds(300))
+                if isHere { rig.main.closeActiveSplitPane() } else { _ = try run(tmux, "send-keys", "-t", ids[closed], "C-d") }
+                try await wait("\(note): it is gone") { (try? panes("#{pane_id}").count) == count - 1 }
+                try await settles(rig, note, panes: count - 1)
+                XCTAssertEqual(pool.activeTabID, tabID, note)
+                XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID ?? pool.activeSlot(for: tab).flatMap { $0 as? TmuxCCSlot }?.target.pane.paneID, ids[heir], note)
+                XCTAssertEqual(try panes("#{pane_active} #{pane_id}").filter { $0.hasPrefix("1") }, ["1 " + ids[heir]], "\(note), in tmux")
+                XCTAssertFalse(try isZoomed(tmux), note)
+                _ = try run(tmux, "kill-pane", "-a", "-t", ids[heir])
+                try await wait("\(note): one pane") { pool.activeTab?.paneCount == 1 }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    /// tmux does not close it, so it is there again.
+    func testAPaneThatTmuxDoesNotClose() async throws {
+        let (rig, tmux) = try await start("cat"), pool = rig.main.tabPool
+        _ = try run(tmux, "split-window", "-h", "-t", "work:main", "cat")
+        try await settles(rig, "split", panes: 2)
+        _ = try run(tmux, "set-option", "-s", "command-alias[100]", "kill-pane=display-message -t nosuch x")
+        rig.main.closeActiveSplitPane()
+        XCTAssertEqual(pool.activeTab?.paneCount, 1, "at once")
+        try await wait("it comes back") { pool.activeTab?.paneCount == 2 }
+        try await settles(rig, "back", panes: 2)
+        _ = try run(tmux, "set-option", "-su", "command-alias[100]")
+        rig.main.closeActiveSplitPane()
+        try await settles(rig, "closed", panes: 1)
+    }
+
     func testTmuxIsNotAskedAgainAndAgain() async throws {
         let (rig, _) = try await start("cat")
         let slot = try XCTUnwrap(rig.main.tabPool.activeSurfaceSlots().first as? TmuxCCSlot)

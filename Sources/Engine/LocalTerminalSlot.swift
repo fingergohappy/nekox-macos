@@ -28,7 +28,11 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     private var lastSync = 0
     private var ptyProcess: PTYProcess?
     private var session: InMemoryTerminalSession?
+    /// Only for a new shell. Any other program, as a login to another computer, gets its keys at once.
+    private let isNewShell: Bool
     private var typeAhead: TypeAhead?
+    /// It ends, and so many characters were typed that it has not got.
+    var onUnsentInput: ((Int) -> Void)?
     private var didStart = false
     private var didTerminate = false
 
@@ -40,11 +44,13 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         id: UUID = UUID(),
         controller: TerminalController,
         launchConfig: PTYProcess.LaunchConfig = .init(),
-        initialTitle: String = "zsh"
+        initialTitle: String = "zsh",
+        isNewShell: Bool = false
     ) {
         self.id = id
         self.controller = controller
         self.launchConfig = launchConfig
+        self.isNewShell = isNewShell
         self.title = initialTitle
         self.workingDirectory = launchConfig.workingDirectory
         self.terminalView = LinkTerminalView(frame: .zero)
@@ -74,12 +80,18 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         }
 
         let processBox = ProcessBox()
-        let typeAhead = TypeAhead { processBox.get()?.write($0) }
+        let typeAhead = isNewShell ? TypeAhead(ask: { [weak self] text, answer in
+            DispatchQueue.main.async { self.map { NekoxClipboardConfirmation.ask(aboutPaste: text, into: $0.terminalView, answer) } }
+        }, send: { data, done in
+            processBox.get()?.write(data)
+            done(true)
+        }) : nil
         self.typeAhead = typeAhead
+        (terminalView as? LinkTerminalView)?.holdsPaste = { typeAhead?.hold(paste: $0) == true }
 
         let memorySession = InMemoryTerminalSession(
             write: { data in
-                if !typeAhead.hold(data) { processBox.get()?.write(data) }
+                if typeAhead?.hold(data) != true { processBox.get()?.write(data) }
             },
             resize: { [weak self] viewport in
                 let cols = Int(viewport.columns)
@@ -107,7 +119,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
             config: launchConfig,
             onOutput: {
                 output.receive($0)
-                typeAhead.saw($0)
+                typeAhead?.saw($0)
             },
             onExit: { [weak self] exitCode, runtimeMs in
                 let safeExit = exitCode >= 0 ? UInt32(exitCode) : 1
@@ -129,7 +141,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         )
 
         try process.start()
-        typeAhead.programRuns()
+        typeAhead?.paneIsOpen(true)
         terminalView.fitToSize()
     }
 
@@ -137,6 +149,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         terminalView.setSurfaceVisible(visible)
         if visible {
             terminalView.fitToSize()
+            typeAhead?.askAgain()
         }
     }
 
@@ -190,6 +203,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
+        if let unsent = typeAhead?.unsent, unsent > 0 { onUnsentInput?(unsent) }
         terminalView.setSurfaceVisible(false)
         ptyProcess?.terminate()
         ptyProcess = nil
@@ -328,16 +342,18 @@ public enum NekoxClipboardConfirmation {
             request.respond(allow: false)
             return
         }
-        let window = terminal.window
+        confirmPaste(request.contents, in: terminal.window) { request.respond(allow: $0) }
+    }
 
-        if let presenter = pastePresenterForTesting {
-            presenter(request.contents, window) { allow in
-                request.respond(allow: allow)
-            }
-            return
-        }
+    /// For a paste that did not go through Ghostty. Nil if the user does not see the terminal now.
+    static func ask(aboutPaste contents: String, into terminal: NSView, _ answer: @escaping @Sendable (Bool?) -> Void) {
+        guard let window = terminal.window, !terminal.isHiddenOrHasHiddenAncestor else { return answer(nil) }
+        confirmPaste(contents, in: window) { answer($0) }
+    }
 
-        let prompt = localizedPastePrompt(for: request.contents)
+    private static func confirmPaste(_ contents: String, in window: NSWindow?, _ answer: @escaping @MainActor (Bool) -> Void) {
+        if let presenter = pastePresenterForTesting { return presenter(contents, window, answer) }
+        let prompt = localizedPastePrompt(for: contents)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = prompt.title
@@ -363,13 +379,10 @@ public enum NekoxClipboardConfirmation {
 
         if let window {
             alert.beginSheetModal(for: window) { response in
-                MainActor.assumeIsolated {
-                    request.respond(allow: response == .alertFirstButtonReturn)
-                }
+                MainActor.assumeIsolated { answer(response == .alertFirstButtonReturn) }
             }
         } else {
-            let response = alert.runModal()
-            request.respond(allow: response == .alertFirstButtonReturn)
+            answer(alert.runModal() == .alertFirstButtonReturn)
         }
     }
 }

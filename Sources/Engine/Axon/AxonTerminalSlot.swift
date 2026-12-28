@@ -328,7 +328,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Counts what `syncViewportNowAndWait` began. Only the last one still does something.
     private var lastSync = 0
     private var isSyncing = false
-    public private(set) var leaseMachine = AxonLeaseStateMachine()
+    public private(set) var leaseMachine = AxonLeaseStateMachine() {
+        didSet {
+            if oldValue.canSendInteractive != leaseMachine.canSendInteractive { typeAhead?.paneIsOpen(leaseMachine.canSendInteractive) }
+        }
+    }
 
     public private(set) var endpoint: AxonEndpoint
     private let transportFactory: @Sendable (AxonEndpoint) -> any AxonTermTransport
@@ -349,6 +353,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private static let gridLog = Logger(subsystem: "Nekox", category: "grid")
     /// Focus arrived before the server size was known. The next snapshot settles it once.
     private var reclaimOnNextSnapshot = false
+    /// The user brought the pane back, and nobody seemed to have its size. If somebody took it just before, their snapshot comes until then.
+    private var takesSizeBackUntil: ContinuousClock.Instant?
+    static let newsOfAnotherDevice: Duration = .milliseconds(500)
     private var switchEpoch: UInt64 = 0
     private var nextStreamID: UInt32 = 0
     private var didStart = false
@@ -356,9 +363,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var isVisibleNow = false
     /// For a pane that the user has just asked for, until its shell reads.
     private var typeAhead: TypeAhead?
+    /// It ends, and so many characters were typed that it has not got.
+    var onUnsentInput: ((Int) -> Void)?
     /// Axon has not told yet which pane this is. The connection is made meanwhile.
     private(set) var isAwaitingPane = false
-    private var paneWaiter: CheckedContinuation<Void, Never>?
+    private var paneWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(
         id: UUID = UUID(),
@@ -440,21 +449,41 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Before `start`: `paneIsThere` tells later which pane it is. What the user types until then goes to its shell.
     func awaitPane() {
         isAwaitingPane = true
-        typeAhead = TypeAhead { [weak self] data in
-            MainActor.assumeIsolated { self?.transmit(data) }
-        }
+        let typeAhead = TypeAhead(ask: { [weak self] text, answer in
+            DispatchQueue.main.async { self.map { NekoxClipboardConfirmation.ask(aboutPaste: text, into: $0.terminalView, answer) } }
+        }, send: { [weak self] data, done in
+            // In order also with what goes past it.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.transmit(data, done) }
+            } else {
+                DispatchQueue.main.async { self?.transmit(data, done) }
+            }
+        })
+        self.typeAhead = typeAhead
+        interactiveTerminalView.holdsPaste = { typeAhead.hold(paste: $0) }
+    }
+
+    /// How many characters the user has typed that the shell has not got yet.
+    var unsentInput: Int { typeAhead?.unsent ?? 0 }
+
+    /// Nobody sees it any more, but its pane lives on. What the user has typed there still has to arrive.
+    func sendTheRest(within time: Duration) async {
+        let end = ContinuousClock.now + time
+        while unsentInput > 0, !didTerminate, leaseMachine.streamStatus != .exited, .now < end { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     func paneIsThere(_ item: AgentItem) {
         guard isAwaitingPane else { return }
         isAwaitingPane = false
         updateMetadata(from: item)
-        resumePaneWaiter()
+        resumePaneWaiters()
     }
 
-    private func resumePaneWaiter() {
-        paneWaiter?.resume()
-        paneWaiter = nil
+    /// Those who still have to wait see so and wait again.
+    private func resumePaneWaiters() {
+        let waiters = paneWaiters
+        paneWaiters = []
+        waiters.forEach { $0.resume() }
     }
 
     public func switchTarget(to item: AgentItem) async {
@@ -531,6 +560,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         isVisibleNow = visible
         terminalView.setSurfaceVisible(visible)
         if visible {
+            typeAhead?.askAgain()
             terminalView.fitToSize()
             if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
                 Task { @MainActor [weak self] in
@@ -614,6 +644,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         send(size, on: sender)
         // This takes the size over already.
         reclaimOnNextSnapshot = false
+        takesSizeBackUntil = nil
     }
 
     private func send(_ size: (columns: Int, rows: Int), on sender: AxonOutboundSender) {
@@ -653,6 +684,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Shows the pane's history over the terminal, which keeps running underneath.
     func beginCopyMode(ansi: String, palette: @escaping @MainActor () -> NekoxThemePalette) {
         guard !didTerminate, copyModeView == nil, let metrics = lastCellMetrics else { return }
+        interactiveTerminalView.onUse?()
         let screen = serverViewportSize ?? lastViewportSize
         var rows = CopyScreenParser.rows(ansi: ansi, columns: screen.columns)
         // The history ends at the last line with text. Add the blank ones below it, so that no line jumps.
@@ -728,14 +760,17 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         transmit(data)
     }
 
-    private func transmit(_ data: Data) {
+    private func transmit(_ data: Data, _ done: (@Sendable (_ isSent: Bool) -> Void)? = nil) {
         // Never queue or replay input without an active server-granted lease.
-        guard leaseMachine.canSendInteractive, let sender = outboundSender else { return }
+        guard leaseMachine.canSendInteractive, let sender = outboundSender else {
+            done?(false)
+            return
+        }
         if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty, !Self.isFromNobody(data) {
             reclaimViewportSizeIfNeeded()
         }
         let streamID = leaseMachine.activeStreamID
-        sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)))
+        sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)), completion: done)
     }
 
     /// Whether this is only the mouse passing by with no button down, or the news that the keyboard went elsewhere.
@@ -750,7 +785,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Uploads pasted files to the pane's host and pastes the remote paths.
     /// Returns false to leave the pasteboard to the terminal's normal text paste.
     func uploadFiles(from pasteboard: NSPasteboard, isDrop: Bool) -> Bool {
-        let paneKey = target.key
         let files: [AxonAttachmentFile]
         do {
             guard let found = try AxonAttachmentFile.read(
@@ -765,14 +799,19 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         let endpoint = endpoint
         let uploader = uploader
+        // Of the pane that is here now, also when Axon has not made it yet.
+        let target = isAwaitingPane ? nil : target.key
         Task { @MainActor [weak self] in
+            while let self, isAwaitingPane, !didTerminate { await withCheckedContinuation { self.paneWaiters.append($0) } }
+            guard let self, !didTerminate else { return }
+            let paneKey = target ?? self.target.key
             do {
                 let paths = try await uploader(endpoint, paneKey, files)
                 // The tab may show another pane by now.
-                guard let self, !self.didTerminate, self.target.key == paneKey else { return }
-                self.pasteUploadedPaths(paths)
+                guard !didTerminate, self.target.key == paneKey else { return }
+                pasteUploadedPaths(paths)
             } catch {
-                self?.reportUploadError(error)
+                reportUploadError(error)
             }
         }
         return true
@@ -800,7 +839,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
-        resumePaneWaiter()
+        if unsentInput > 0 { onUnsentInput?(unsentInput) }
+        resumePaneWaiters()
         endCopyMode()
         discardHeldOutput()
         switchEpoch &+= 1
@@ -899,7 +939,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func restartConnectionLoop(isReconnect: Bool = false) {
         guard !didTerminate else { return }
         connectionEpoch &+= 1
-        resumePaneWaiter()
+        resumePaneWaiters()
         let epoch = connectionEpoch
         discardHeldOutput()
         connectTask?.cancel()
@@ -949,8 +989,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 outboundSender = sender
                 transport = conn
                 nextStreamID = 0
-                if isAwaitingPane {
-                    await withCheckedContinuation { paneWaiter = $0 }
+                while isAwaitingPane {
+                    await withCheckedContinuation { paneWaiters.append($0) }
                     guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
                         sender.stopAndDiscard()
                         conn.close()
@@ -963,7 +1003,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     for: target,
                     on: sender,
                     epoch: epoch,
-                    forceObserver: isReconnect && !isVisibleNow
+                    forceObserver: isReconnect && !isVisibleNow && unsentInput == 0
                 )
                 guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
                     sender.stopAndDiscard()
@@ -1323,6 +1363,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Somebody at another device has given the pane another size than it has room for here.
     var isTakenOver: Bool { serverViewportSize.map { $0 != lastViewportSize } ?? false }
 
+    /// The pane is on the screen again with the size it had, so there is nothing to send. Somebody else may have it all the same.
+    func takeSizeBackIfNewsComes() { takesSizeBackUntil = .now + Self.newsOfAnotherDevice }
+
     /// Reclaims the canvas viewport size from another active client (e.g. tmux) on user interaction.
     ///
     /// Not while the mouse is down: the snapshot that follows would replace the text the user is selecting.
@@ -1371,7 +1414,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             switch state.state {
             case .connected:
                 setConnectionState(.connected)
-                if leaseMachine.canSendInteractive { typeAhead?.programRuns() }
                 syncViewportToServerIfNeeded()
                 return (.continue, true)
             case .reconnecting:
@@ -1401,14 +1443,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             sizesOnTheirWay.removeFirst(sizesOnTheirWay.lastIndex { $0 == size }.map { $0 + 1 } ?? sizesOnTheirWay.count)
             applyTerminalViewportLayout()
             checkGridAfterSnapshot()
-            if reclaimOnNextSnapshot, leaseMachine.canSendInteractive {
+            if reclaimOnNextSnapshot || (isTakenOver && takesSizeBackUntil.map { .now < $0 } == true), leaseMachine.canSendInteractive {
                 reclaimOnNextSnapshot = false
                 reclaimViewportSizeIfNeeded()
             }
             // A snapshot repaints everything, so it replaces whatever is still held.
             heldOutput = HeldOutput(snapshot: rawBytes)
             flushHeldOutputSoon()
-            typeAhead?.saw(rawBytes)
+            typeAhead?.saw(rawBytes, isPicture: true)
             // While output is held, `flushHeldOutput` ends the loading state.
             if heldOutput == nil { setLoading(false) }
             return (.continue, true)
