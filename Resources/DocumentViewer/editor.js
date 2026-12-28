@@ -15,6 +15,8 @@ globalThis.nekox.editor = (() => {
   const edits = new Map();
   let shown = null;
   let labels = {};
+  /// Ends when the document that was left last has everything that is drawn in it.
+  let drawing = null;
 
   // MARK: Text as it is in the file
 
@@ -221,7 +223,7 @@ globalThis.nekox.editor = (() => {
   if (inside.current) mount(inside.current.id);
 
   /// Back to reading. What is not saved would be gone, so without `discards` the editor stays then. Returns whether it left.
-  async function leave(id, discards = false) {
+  function leave(id, discards = false) {
     const edit = edits.get(id);
     if (!edit) return true;
     if (!discards && isDirty(edit)) return false;
@@ -237,11 +239,9 @@ globalThis.nekox.editor = (() => {
       return true;
     }
     // The document is there at once. What is drawn in it comes later, and leaves the caret where it is.
-    const isDone = nekox.show(id, text);
+    drawing = nekox.show(id, text).then((needs) => { if (needs.length) post({ needs }); });
     // Without a change the user is still where they came from.
     nekox.caret.toLine(docs.get(id), line, y, line === edit.start.line && text === edit.start.text);
-    const needs = await isDone;
-    if (needs.length) post({ needs });
     return true;
   }
   function drop(id) {
@@ -323,6 +323,7 @@ globalThis.nekox.editor = (() => {
 
   return {
     open, leave, drop, take, saved, reload, reloadIfClean, compare,
+    get drawing() { return drawing; },
     isOpen: (id) => edits.has(id),
     isDirty: (id) => edits.has(id) && isDirty(edits.get(id)),
     focus: () => shown?.view.focus(),

@@ -727,6 +727,58 @@ final class DocumentEditingTests: XCTestCase {
         XCTAssertEqual(now, "one\n")
     }
 
+    func testWritingWhileADraftIsFoundToBeTheFile() async throws {
+        let location = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        await files.set("one\n", at: "/w/a.md")
+        let other = try await edit("b\n", at: "/w/b.md")
+        drafts.keep(.init(version: Files.version("older\n"), text: "one\n"), of: location)
+        try await slow("isDirty", answer: true)
+        controller.open(location)
+        let tab = try XCTUnwrap(controller.model.selected)
+        try await wait { tab.isEditing }
+        try await type("x")
+        try await wait { tab.load == nil && tab.opening == nil }
+        XCTAssertTrue(tab.isDirty)
+        try await wait { drafts.draft(of: location)?.text == "xone\n" }
+        controller.perform(.closeTab)
+        try await wait { questions == [.save(name: "a.md")] }
+        // It is made from the file as it is now.
+        let isSaved = await controller.save(tab)
+        XCTAssertTrue(isSaved)
+        XCTAssertEqual(questions.count, 1)
+        XCTAssertFalse(other.isDirty)
+    }
+
+    /// The page can answer late, for a document that was closed and opened again by then.
+    func testAnAnswerForAClosedDocumentRemovesNoDraft() async throws {
+        let location = DocumentLocation.file(hostID: "h", path: "/w/a.md")
+        await files.set("one\n", at: "/w/a.md")
+        _ = try await edit("b\n", at: "/w/b.md")
+        drafts.keep(.init(version: Files.version("one\n"), text: "one\n"), of: location)
+        try await slow("isDirty", answer: true, by: 2500)
+        let start = ContinuousClock.now
+        controller.open(location)
+        let first = try XCTUnwrap(controller.model.selected)
+        try await wait { first.isEditing }
+        _ = try await js("nekox.editor.isDirty = nekox.editor.own.isDirty")
+        controller.perform(.closeTab)
+        try await wait { !controller.model.tabs.contains { $0.id == first.id } }
+        controller.open(location)
+        let second = try XCTUnwrap(controller.model.selected)
+        XCTAssertNotEqual(second.id, first.id)
+        try await wait { second.hasContent && second.version != nil && second.load == nil }
+        await controller.edit(second)
+        try await wait {
+            let shown = try await text
+            return second.isEditing && shown == "one\n"
+        }
+        try await write("x", in: second)
+        try await wait { drafts.draft(of: location)?.text == "xone\n" }
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(2400), "the first answer is still to come")
+        try await Task.sleep(until: start + .milliseconds(3200))
+        XCTAssertEqual(drafts.draft(of: location)?.text, "xone\n")
+    }
+
     func testOneAnswerForAllTheKeysBeforeIt() async throws {
         let tab = try await edit("one\n")
         try await write("x", in: tab)
@@ -747,15 +799,48 @@ final class DocumentEditingTests: XCTestCase {
 
     func testWhatIsWrittenWhileTheEditorClosesIsNotLost() async throws {
         let tab = try await edit("one\n")
+        for (key, act) in [("the key", { try self.switchOver() }), (":q", { try await self.ex("q") })] as [(String, () async throws -> Void)] {
+            for closes in [false, true] {
+                try await slow("leave")
+                questions = []
+                try await act()
+                try await Task.sleep(for: .milliseconds(100))
+                try await type("x")
+                // The page has not said yet that it stays.
+                if closes { controller.perform(.closeTab) }
+                try await Task.sleep(for: .milliseconds(500))
+                try await isInFront(tab, editing: "xone\n")
+                XCTAssertTrue(tab.isDirty, key)
+                XCTAssertEqual(questions, closes ? [.save(name: "a.md")] : [], key)
+                try await wait { drafts.draft(of: tab.location)?.text == "xone\n" }
+                try await press("u")
+                try await wait { !tab.isDirty && tab.load == nil }
+            }
+        }
+        // Nothing to save any more, and no word about it.
         try await slow("leave")
+        try await slow("take", by: 600)
         try switchOver()
-        try await wait { !tab.isEditing }
+        controller.perform(.save)
+        try await wait { !tab.isEditing && tab.load == nil && tab.saving == nil }
+        XCTAssertNil(controller.model.notice)
+        try await isInFront(tab, editing: nil)
+    }
+
+    func testSavingWhatIsWrittenWhileTheEditorCloses() async throws {
+        let other = try await open("b\n", at: "/w/b.md")
+        let tab = try await edit("one\n")
+        try await slow("leave", by: 600)
+        try switchOver()
+        try await Task.sleep(for: .milliseconds(100))
         try await type("x")
-        try await wait { tab.isEditing }
-        try await Task.sleep(for: .milliseconds(500))
-        try await isInFront(tab, editing: "xone\n")
-        XCTAssertTrue(tab.isDirty)
-        try await wait { drafts.draft(of: tab.location)?.text == "xone\n" }
+        answers = [.save]
+        controller.perform(.closeTab)
+        try await wait { controller.model.tabs.map(\.id) == [other.id] }
+        XCTAssertEqual(questions, [.save(name: "a.md")])
+        let saved = await disk()
+        XCTAssertEqual(saved, "xone\n")
+        XCTAssertNil(drafts.draft(of: tab.location))
     }
 
     func testNeovim() async throws {

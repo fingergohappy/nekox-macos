@@ -154,6 +154,8 @@ public final class ManagedTab: Identifiable {
     public var previousFocusedTmuxPaneID: String?
     public var pendingUserSplitAt: ContinuousClock.Instant?
     public var needsPostSplitRehydrate: Bool = false
+    var isTmuxZoomed = false
+    var tmuxLayoutUpdates = 0
 
     public func consumePendingUserSplit(now: ContinuousClock.Instant = .now) -> Bool {
         guard let markedAt = pendingUserSplitAt else { return false }
@@ -1611,14 +1613,30 @@ public final class TabSurfacePool {
             guard self.tabs.contains(where: { $0.id == tab.id }),
                   tab.item?.pane.paneID == paneID || (tab.tmuxSplitTree?.root.contains(paneID) ?? false)
             else { return }
-            guard let update = await conn.fetchWindowLayout(paneID: paneID) else { return }
+            guard var update = await conn.fetchWindowLayout(paneID: paneID) else { return }
+            if update.isZoomed, update.layout.paneIDs.count > 1 {
+                // It is behind a pane that is zoomed. This ends the zoom.
+                await conn.runControlCommand("select-pane -t \(paneID)")
+                update = await conn.fetchWindowLayout(paneID: paneID) ?? update
+            }
             guard self.tabs.contains(where: { $0.id == tab.id }),
                   tab.item?.pane.paneID == paneID || update.layout.paneIDs.contains(tab.item?.pane.paneID ?? "")
             else { return }
             self.teardownLayoutObserver(for: tab.id)
+            tab.isTmuxZoomed = update.isZoomed
+            let number = tab.tmuxLayoutUpdates
             let obsID = await conn.addLayoutObserver(windowID: update.windowID) { [weak self, weak tab] liveUpdate in
                 Task { @MainActor [weak self, weak tab] in
                     guard let self, let tab, tab.tmuxWindowID == liveUpdate.windowID else { return }
+                    tab.tmuxLayoutUpdates += 1
+                    // To resize a zoomed window, tmux unzooms it and zooms it again, and tells both. Taken as the end of the zoom, the
+                    // first would bring the split back, whose sizes make tmux do it again, without end.
+                    if tab.isTmuxZoomed, !liveUpdate.isZoomed, let paneID = liveUpdate.layout.paneIDs.first {
+                        let number = tab.tmuxLayoutUpdates
+                        let isStillZoomed = await conn.fetchWindowLayout(paneID: paneID)?.isZoomed ?? false
+                        guard !isStillZoomed, tab.tmuxLayoutUpdates == number, tab.tmuxWindowID == liveUpdate.windowID else { return }
+                    }
+                    tab.isTmuxZoomed = liveUpdate.isZoomed
                     self.applyTmuxLayout(liveUpdate, toTabID: tab.id, connection: conn)
                 }
             }
@@ -1633,7 +1651,15 @@ public final class TabSurfacePool {
                     await oldConn.removeLayoutObserver(oldID)
                 }
             }
+            // Something newer can have come meanwhile.
+            guard tab.tmuxLayoutUpdates == number else { return }
             self.applyTmuxLayout(update, toTabID: tab.id, connection: conn)
+            // Nobody heard of a change between the answer and the observer.
+            guard let now = await conn.fetchWindowLayout(paneID: paneID), tab.tmuxLayoutUpdates == number, tab.tmuxWindowID == now.windowID,
+                  now.layout.paneIDs != update.layout.paneIDs || now.isZoomed != update.isZoomed
+            else { return }
+            tab.isTmuxZoomed = now.isZoomed
+            self.applyTmuxLayout(now, toTabID: tab.id, connection: conn)
         }
     }
 
@@ -2104,6 +2130,11 @@ public final class TabSurfacePool {
     }
 
     private func teardownLayoutObserver(for tabID: UUID) {
+        if let tab = tabs.first(where: { $0.id == tabID }) {
+            // Known again with the next observer. A question to tmux that is still open has no say any more.
+            tab.isTmuxZoomed = false
+            tab.tmuxLayoutUpdates += 1
+        }
         guard let entry = layoutObservers.removeValue(forKey: tabID) else { return }
         let conn = entry.connection
         let obsID = entry.observerID

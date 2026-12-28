@@ -62,12 +62,11 @@ extension DocumentWindowController {
             }
             updateInputMethod()
             // The file can have come to say the same as the draft.
-            guard draft != nil, await askWhetherDirty(tab) == false, tab.isEditing, tab.saving == nil else { return }
+            guard draft != nil, await askWhetherDirty(tab) == false, page === self.page, isOpen(tab), tab.isEditing, tab.saving == nil else { return }
             tab.version = tab.newerVersion ?? tab.version
             tab.newerVersion = nil
-            tab.isDirty = false
-            drafts.remove(tab.location)
-            updateEdited()
+            // The user can have gone on writing since the page answered.
+            if !tab.isDirty { drafts.remove(tab.location) }
         } catch {
             if page === self.page { notify(.other(error.localizedDescription), in: tab) }
         }
@@ -93,34 +92,30 @@ extension DocumentWindowController {
         // What the page shows afterwards is what was saved last.
         await waitForTheText(of: tab)
         guard tab.isEditing else { return true }
-        func forget() {
-            tab.isDirty = false
-            if discarding { drafts.remove(tab.location) }
-            updateEdited()
-        }
-        tab.isEditing = false
-        forget()
-        updateInputMethod()
         // A newer text must not come in between, and be replaced by the old one.
         let load = UUID()
         tab.load = load
+        defer { if tab.load == load { tab.load = nil } }
         let page = page
-        let hasLeft = try? await page?.call("return await nekox.editor.leave(id, discards)", ["id": tab.id, "discards": discarding]) as? Bool
+        // Not to come back if the page goes away now.
+        if discarding { drafts.remove(tab.location) }
+        // Until the page has answered it is still being edited, and the user can go on writing.
+        let hasLeft = try? await page?.call("return nekox.editor.leave(id, discards)", ["id": tab.id, "discards": discarding]) as? Bool
         guard page === self.page, isOpen(tab) else { return true }
         if hasLeft == false {
-            // Something was written since the caller looked.
-            if tab.load == load { tab.load = nil }
-            tab.isEditing = true
             tab.isDirty = true
             updateEdited()
-            updateInputMethod()
             return false
         }
+        tab.isEditing = false
+        tab.isDirty = false
+        if discarding { drafts.remove(tab.location) }
+        updateEdited()
+        updateInputMethod()
+        _ = try? await page?.call("await nekox.editor.drawing")
         // It can be open again.
-        guard tab.load == load else { return true }
+        guard page === self.page, tab.load == load else { return true }
         tab.load = nil
-        // The page can have told about it in the meantime.
-        forget()
         if tab.newerVersion != nil {
             tab.newerVersion = nil
             await refresh(tab)
@@ -300,6 +295,8 @@ extension DocumentWindowController {
         // Without an editor there is the draft, after the web process ended.
         let draft = wasEditing ? nil : drafts.draft(of: tab.location)
         let taken = wasEditing ? try? await page?.call("return nekox.editor.take(id)", id) as? String : nil
+        // The editor has closed before, and it does so only without changes.
+        if wasEditing, taken == nil, !tab.isEditing, !tab.isDirty { return nil }
         guard let text = taken ?? draft?.text, let version = wasEditing ? base : version ?? draft?.version else {
             return .other(L10n.s("无法存储", "Could not save"))
         }

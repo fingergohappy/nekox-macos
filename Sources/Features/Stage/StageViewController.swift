@@ -1178,10 +1178,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private nonisolated(unsafe) var resignActiveObserver: NSObjectProtocol?
     private var isCommandBadgesVisible: Bool = false
     private var commandHoldDelayTask: Task<Void, Never>?
-    private var zenReflowGeneration: UInt64 = 0
+    /// The curtains belong to the last change that began. What an earlier one still planned uncovers nothing.
+    private var curtainOwner = 0
     private var isHoldingStageReflow: Bool = false
     /// Everything that was covered and not uncovered yet. The user can be at another tab by then.
     private let coveredCards = NSHashTable<NSView>.weakObjects()
+    /// The panes that wait for their new size after a split, a zoom or the end of one.
+    private var splitCurtains: [UUID: any ReflowCard] = [:]
+    /// Until when they slide to their place, and how long they may be covered.
+    private var slide = (end: ContinuousClock.now, limit: ContinuousClock.now)
     private let reflowLimit = ReflowLimit()
     private nonisolated(unsafe) var stageReflowDeadline: Task<Void, Never>?
     private nonisolated(unsafe) var interactiveReflowEndTask: Task<Void, Never>?
@@ -1563,7 +1568,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             self?.endStageReflowTransition()
         }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        zenReflowGeneration &+= 1
+        curtainOwner += 1
+        splitCurtains = [:]
+        for slot in pool.activeSurfaceSlots() {
+            (slot as? AxonTerminalSlot)?.endSync()
+            (slot as? TmuxCCSlot)?.endSync()
+        }
         for card in collectVisibleCards(in: stageHost) {
             card.reflowCurtain.cover(palette: themeRegistry.activePalette, limit: reflowLimit)
             coveredCards.add(card)
@@ -1603,22 +1613,26 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         lastFittedStageSize = stageHost.bounds.size
         let activeSlots = pool.activeSurfaceSlots()
         activeSlots.forEach { $0.fitToSize() }
-        let gen = zenReflowGeneration
+        curtainOwner += 1
+        splitCurtains = [:]
+        let owner = curtainOwner
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             uncoverCards(animated: false)
             return
         }
 
         let revealAll: @MainActor () -> Void = { [weak self] in
-            guard let self, self.zenReflowGeneration == gen else { return }
+            guard let self, self.curtainOwner == owner else { return }
             self.uncoverCards(animated: true)
         }
 
-        let maxCapMs = max(settleMs + 140, 240)
+        // A split can have begun just before.
+        let now = ContinuousClock.now
+        let earliest = max(now + .milliseconds(settleMs), slide.end)
+        let latest = max(now + .milliseconds(max(settleMs + 140, 240)), slide.limit)
         if activeSlots.isEmpty {
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(settleMs))
-                guard !Task.isCancelled, self != nil else { return }
+            Task { @MainActor in
+                try? await Task.sleep(until: earliest)
                 revealAll()
             }
             return
@@ -1641,23 +1655,22 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             if let ccSlot = slot as? TmuxCCSlot {
                 ccSlot.syncViewportNowAndRehydrate(isEntering: false, onSettled: onSettled)
             } else if let axonSlot = slot as? AxonTerminalSlot {
-                axonSlot.syncViewportNowAndWait(isEntering: false, onSettled: onSettled)
+                axonSlot.syncViewportNowAndWait(onSettled: onSettled)
             } else if let localSlot = slot as? LocalTerminalSlot {
-                localSlot.syncViewportNowAndWait(isEntering: false, onSettled: onSettled)
+                localSlot.syncViewportNowAndWait(onSettled: onSettled)
             } else {
                 remaining -= 1
             }
         }
 
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(settleMs))
-            guard !Task.isCancelled, self != nil else { return }
+        Task { @MainActor in
+            try? await Task.sleep(until: earliest)
             minElapsed = true
             tryReveal()
         }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(maxCapMs))
-            guard !Task.isCancelled, self != nil, !didReveal else { return }
+        Task { @MainActor in
+            try? await Task.sleep(until: latest)
+            guard !didReveal else { return }
             didReveal = true
             revealAll()
         }
@@ -2795,11 +2808,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 onSettled()
             }
         } else if let axonSlot = slot as? AxonTerminalSlot {
-            axonSlot.syncViewportNowAndWait(isEntering: isEntering) {
+            axonSlot.syncViewportNowAndWait {
                 onSettled()
             }
         } else if let localSlot = slot as? LocalTerminalSlot {
-            localSlot.syncViewportNowAndWait(isEntering: isEntering) {
+            localSlot.syncViewportNowAndWait {
                 onSettled()
             }
         } else {
@@ -2828,48 +2841,58 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
         let palette = themeRegistry.activePalette
 
-        // Unconditionally cover ALL panes in the transition and lift all curtains in lockstep
-        // only after every pane settles AND the 260ms slide animation completes.
-        let covered = currentViews.values.compactMap { $0 as? any ReflowCard }
-        covered.forEach { $0.reflowCurtain.cover(palette: palette, limit: reflowLimit) }
-
-        var didRevealAll = false
-        let revealAllOnce: @MainActor () -> Void = { [weak self] in
-            guard !didRevealAll else { return }
-            didRevealAll = true
-            covered.forEach { $0.reflowCurtain.reveal(animated: true) }
-            if let self, self.focusZone == .terminal {
-                self.syncSplitSurfaceCursors()
+        // All panes are covered at once, and none of them is seen before it is where it stays. Then each is uncovered when it is
+        // painted for its new size. One on a slow host does not keep the others.
+        let curtains = currentViews.compactMapValues { $0 as? any ReflowCard }
+        curtainOwner += 1
+        let owner = curtainOwner
+        slide = (.now + .milliseconds(260), .now + Repaint.limit)
+        curtains.values.forEach { card in
+            card.reflowCurtain.cover(palette: palette, limit: reflowLimit)
+            coveredCards.add(card)
+        }
+        // While the sidebar, a divider or the edge of the window moves, all of them wait for the end of that.
+        splitCurtains = isHoldingStageReflow ? [:] : curtains
+        if !isHoldingStageReflow {
+            for case let card as any ReflowCard in coveredCards.allObjects where !curtains.values.contains(where: { $0 === card }) {
+                card.reflowCurtain.reveal(animated: false)
+                coveredCards.remove(card)
             }
         }
 
-        var remaining = currentViews.count + 1
-        let markOneSettled: @MainActor () -> Void = {
-            remaining -= 1
-            if remaining <= 0 {
-                revealAllOnce()
-            }
+        var isInPlace = false
+        var painted: Set<UUID> = []
+        let uncover: @MainActor (UUID) -> Void = { [weak self] id in
+            guard let self, curtainOwner == owner, let card = splitCurtains.removeValue(forKey: id) else { return }
+            card.reflowCurtain.reveal(animated: true)
+            coveredCards.remove(card)
         }
-
-        // Minimum hold matching the card slide animation so curtains never lift mid-slide.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(260))
-            markOneSettled()
+        Task { @MainActor [weak self, slide] in
+            try? await Task.sleep(until: slide.end)
+            guard let self else { return }
+            if focusZone == .terminal { syncSplitSurfaceCursors() }
+            guard curtainOwner == owner else { return }
+            isInPlace = true
+            painted.forEach(uncover)
         }
-
-        // Safety fallback so panes can never remain covered if a remote connection stalls.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1400))
-            revealAllOnce()
+        Task { @MainActor [slide] in
+            try? await Task.sleep(until: slide.limit)
+            curtains.keys.forEach(uncover)
         }
 
         // A. Entering panes & B. Surviving/reflowing panes
         for (slotID, view) in currentViews {
-            triggerSlotReflowSettle(
-                slot: resolveSlot(id: slotID, in: tab),
-                isEntering: previousFrames[slotID] == nil,
-                onSettled: markOneSettled
-            )
+            // The end of the drag gives all of them their size.
+            if !isHoldingStageReflow {
+                triggerSlotReflowSettle(
+                    slot: resolveSlot(id: slotID, in: tab),
+                    isEntering: previousFrames[slotID] == nil,
+                    onSettled: {
+                        painted.insert(slotID)
+                        if isInPlace { uncover(slotID) }
+                    }
+                )
+            }
 
             view.wantsLayer = true
             guard let layer = view.layer else { continue }
