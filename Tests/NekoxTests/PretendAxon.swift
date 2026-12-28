@@ -3,7 +3,7 @@ import GhosttyTerminal
 @testable import Nekox
 
 /// A pane of Axon with a program in it. As the real one, it answers a new size at once with the old text, cut to that size. The
-/// program paints for the new size a little later.
+/// program paints for the new size a little later. Who has given the size last is remembered, by the rules of `should_apply_resize`.
 final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     enum Program {
         /// A prompt, painted again after a new size.
@@ -22,6 +22,19 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var isMute = false
         /// The snapshot after a new size comes this much later, in milliseconds.
         var late = 0.0
+        /// So long until a frame is sent, in milliseconds.
+        var sending = 0.0
+        /// The size of a phone that uses the pane already.
+        var phone: [Int]?
+        /// What the slot takes for its size until the terminal has told.
+        var estimate: [Int]?
+    }
+
+    /// What becomes of the next size.
+    enum Fate {
+        case lost, failed, refused
+        /// The program gets it, but its snapshot is lost.
+        case unanswered
     }
 
     /// Shared by the test and the connections of one pane.
@@ -29,14 +42,58 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         private let lock = NSLock()
         private var _plan: Plan
         private var _sizes: [[Int]] = []
-        init(_ plan: Plan) { _plan = plan }
+        private var _fate: Fate?
+        private var isOfPhone = false
+        private var lastOfOurs: [Int] = []
+        fileprivate weak var connection: PretendAxon?
+        init(_ plan: Plan) {
+            _plan = plan
+            if let phone = plan.phone { _sizes = [phone]; isOfPhone = true }
+        }
+        /// What the program has now.
+        var size: [Int] { sizes.last ?? [] }
+        var nextFate: Fate? {
+            get { lock.withLock { _fate } }
+            set { lock.withLock { _fate = newValue } }
+        }
+        fileprivate func takeFate(_ fates: Fate...) -> Fate? {
+            lock.withLock {
+                guard let fate = _fate, fates.contains(fate) else { return nil }
+                _fate = nil
+                return fate
+            }
+        }
+
+        /// Whether the program has another size now.
+        fileprivate func resize(to size: [Int], isSubscription: Bool) -> Bool {
+            lock.withLock {
+                defer { lastOfOurs = size }
+                if isOfPhone, isSubscription || lastOfOurs == size { return false }
+                isOfPhone = false
+                guard _sizes.last != size else { return false }
+                _sizes.append(size)
+                return true
+            }
+        }
+
+        /// Somebody uses the pane at a phone.
+        func phoneTakes(_ size: [Int]) {
+            let isNew = lock.withLock {
+                isOfPhone = true
+                guard _sizes.last != size else { return false }
+                _sizes.append(size)
+                return true
+            }
+            if isNew { connection?.sizeChanged() }
+        }
+
+        func disconnect() { connection?.close() }
         var plan: Plan {
             get { lock.withLock { _plan } }
             set { lock.withLock { _plan = newValue } }
         }
         /// Each size that the program was told, one after the other.
         var sizes: [[Int]] { lock.withLock { _sizes } }
-        fileprivate func add(_ size: [Int]) { lock.withLock { _sizes.append(size) } }
     }
 
     private let pane: Pane
@@ -55,7 +112,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private var waiter: CheckedContinuation<AxonTermFrame, Error>?
     private var isClosed = false
 
-    init(_ pane: Pane) { self.pane = pane }
+    init(_ pane: Pane) {
+        self.pane = pane
+        pane.connection = self
+    }
 
     private func after(_ ms: Double, _ body: @escaping @Sendable () -> Void) {
         queue.asyncAfter(deadline: .now() + ms / 1000, execute: body)
@@ -64,34 +124,57 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     func connect() async throws {}
 
     func send(_ frame: AxonTermFrame) async throws {
+        if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
+        if case .resize = frame.payload, pane.takeFate(.failed) != nil { throw AxonQuicError.streamClosed }
         after(pane.plan.delay) { [weak self] in self?.take(frame) }
+    }
+
+    fileprivate func sizeChanged() {
+        queue.async { [weak self] in self?.tellSize() }
+    }
+
+    private func tellSize() {
+        size = (pane.size[0], pane.size[1])
+        sizeCount += 1
+        let count = sizeCount
+        after(pane.plan.late) { [weak self] in
+            guard let self, count == sizeCount else { return }
+            answer(snapshot())
+            switch pane.plan.program {
+            // As zsh was measured, and an agent that takes its time.
+            case .shell, .flood: after(100) { [weak self] in self?.repaint(count) }
+            case .agent: after(40) { [weak self] in self?.repaint(count) }
+            }
+        }
+    }
+
+    private func grant(_ number: UInt64) {
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: true, leaseGen: number)))
     }
 
     private func take(_ frame: AxonTermFrame) {
         switch frame.payload {
         case let .subscribe(wanted):
             stream = frame.streamID
-            size = (Int(wanted.cols), Int(wanted.rows))
+            _ = pane.resize(to: [Int(wanted.cols), Int(wanted.rows)], isSubscription: true)
+            size = (pane.size[0], pane.size[1])
             painted = size
-            pane.add([size.cols, size.rows])
-            answer(.streamState(AxonStreamState(state: .connected, paneKey: wanted.paneKey, leaseGranted: true, leaseGen: 1)))
+            grant(1)
             answer(snapshot())
             start()
         case let .resize(cols, rows):
-            guard size != (Int(cols), Int(rows)) else { return }
-            size = (Int(cols), Int(rows))
-            pane.add([size.cols, size.rows])
-            sizeCount += 1
-            let count = sizeCount
-            after(pane.plan.late) { [weak self] in
-                guard let self, count == sizeCount else { return }
-                answer(snapshot())
-                switch pane.plan.program {
-                // As zsh was measured, and an agent that takes its time.
-                case .shell, .flood: after(100) { [weak self] in self?.repaint(count) }
-                case .agent: after(40) { [weak self] in self?.repaint(count) }
-                }
+            switch pane.takeFate(.lost, .refused, .unanswered) {
+            case .refused?:
+                answer(.error(AxonStreamError(code: "lease_required", message: "refused")))
+                after(30) { [weak self] in self?.grant(2) }
+            case nil: if pane.resize(to: [Int(cols), Int(rows)], isSubscription: false) { tellSize() }
+            case .unanswered?: _ = pane.resize(to: [Int(cols), Int(rows)], isSubscription: false); size = (pane.size[0], pane.size[1])
+            default: break
             }
+        case .resume:
+            size = (pane.size[0], pane.size[1])
+            grant(3)
+            answer(snapshot())
         case .unsubscribe:
             timer?.cancel()
         default: break

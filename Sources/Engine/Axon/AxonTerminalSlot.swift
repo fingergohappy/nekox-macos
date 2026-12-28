@@ -9,7 +9,7 @@ import os
 private final class AxonOutboundSender: @unchecked Sendable {
     private struct Entry {
         let frame: AxonTermFrame
-        let completion: CheckedContinuation<Bool, Never>?
+        let completion: (@Sendable (Bool) -> Void)?
     }
 
     private let transport: any AxonTermTransport
@@ -31,53 +31,33 @@ private final class AxonOutboundSender: @unchecked Sendable {
         stopAndDiscard()
     }
 
-    func enqueue(_ frame: AxonTermFrame) {
-        let pendingWaiter: CheckedContinuation<Entry?, Never>? = lock.withLock {
-            guard !stopped else { return nil }
-            let entry = Entry(frame: frame, completion: nil)
-            if let w = waiter {
-                waiter = nil
-                return w
+    /// `completion` hears whether it was sent.
+    func enqueue(_ frame: AxonTermFrame, completion: (@Sendable (Bool) -> Void)? = nil) {
+        let entry = Entry(frame: frame, completion: completion)
+        let (isAccepted, pendingWaiter): (Bool, CheckedContinuation<Entry?, Never>?) = lock.withLock {
+            guard !stopped else { return (false, nil) }
+            guard let w = waiter else {
+                queue.append(entry)
+                return (true, nil)
             }
-            queue.append(entry)
-            return nil
+            waiter = nil
+            return (true, w)
         }
-        pendingWaiter?.resume(returning: Entry(frame: frame, completion: nil))
+        pendingWaiter?.resume(returning: entry)
+        if !isAccepted { completion?(false) }
     }
 
     func sendAndWait(_ frame: AxonTermFrame) async -> Bool {
         await withCheckedContinuation { cont in
-            enum EnqueueResult {
-                case rejected
-                case delivered(CheckedContinuation<Entry?, Never>, Entry)
-                case queued
-            }
-            let result: EnqueueResult = lock.withLock {
-                guard !stopped else { return .rejected }
-                let entry = Entry(frame: frame, completion: cont)
-                if let w = waiter {
-                    waiter = nil
-                    return .delivered(w, entry)
-                }
-                queue.append(entry)
-                return .queued
-            }
-            switch result {
-            case .rejected:
-                cont.resume(returning: false)
-            case let .delivered(w, entry):
-                w.resume(returning: entry)
-            case .queued:
-                break
-            }
+            enqueue(frame) { cont.resume(returning: $0) }
         }
     }
 
     func discardPending(forStreamID streamID: UInt32) {
-        let dropped: [CheckedContinuation<Bool, Never>] = lock.withLock {
+        let dropped: [@Sendable (Bool) -> Void] = lock.withLock {
             guard head < queue.count else { return [] }
             var kept: [Entry] = []
-            var removed: [CheckedContinuation<Bool, Never>] = []
+            var removed: [@Sendable (Bool) -> Void] = []
             kept.reserveCapacity(queue.count - head)
             for idx in head ..< queue.count {
                 let entry = queue[idx]
@@ -94,18 +74,18 @@ private final class AxonOutboundSender: @unchecked Sendable {
             return removed
         }
         for c in dropped {
-            c.resume(returning: false)
+            c(false)
         }
     }
 
     func stopAndDiscard() {
         let (pendingWaiter, dropped, toCancel): (
             CheckedContinuation<Entry?, Never>?,
-            [CheckedContinuation<Bool, Never>],
+            [@Sendable (Bool) -> Void],
             Task<Void, Never>?
         ) = lock.withLock {
             stopped = true
-            var removed: [CheckedContinuation<Bool, Never>] = []
+            var removed: [@Sendable (Bool) -> Void] = []
             if head < queue.count {
                 for idx in head ..< queue.count {
                     if let c = queue[idx].completion {
@@ -123,7 +103,7 @@ private final class AxonOutboundSender: @unchecked Sendable {
         }
         pendingWaiter?.resume(returning: nil)
         for c in dropped {
-            c.resume(returning: false)
+            c(false)
         }
         toCancel?.cancel()
     }
@@ -185,7 +165,7 @@ private final class AxonOutboundSender: @unchecked Sendable {
             guard let entry = await dequeue() else { return }
             let isStopped = lock.withLock { stopped }
             if isStopped {
-                entry.completion?.resume(returning: false)
+                entry.completion?(false)
                 return
             }
             let ok: Bool
@@ -195,7 +175,7 @@ private final class AxonOutboundSender: @unchecked Sendable {
             } catch {
                 ok = false
             }
-            entry.completion?.resume(returning: ok)
+            entry.completion?(ok)
         }
     }
 }
@@ -311,7 +291,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public private(set) var lastViewportSize: (columns: Int, rows: Int) = (80, 24)
     public private(set) var serverViewportSize: (columns: Int, rows: Int)?
     private var lastRequestedServerSize: (columns: Int, rows: Int)?
-    private var pendingReclaim: (server: (columns: Int, rows: Int), target: (columns: Int, rows: Int))?
     /// Grid Ghostty last reported for `terminalView`. It must match the server grid, or output is garbled.
     private(set) var reportedGrid: (columns: Int, rows: Int)?
     private static let paddingXPt = CGFloat(ThemePresets.terminalPaddingX * 2)
@@ -339,11 +318,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
-    /// The size that the server has once it has read everything, and whether its snapshot for that is still to come.
-    private var expectedSize: (columns: Int, rows: Int)?
-    private var awaitsSnapshot = false
-    /// While the size is sent for a split, nothing else sends it.
-    private var splitSyncs = 0
+    /// The sizes that were sent and whose snapshots are still to come, in this order.
+    private var sizesOnTheirWay: [(columns: Int, rows: Int)] = []
+    private var lastSizeSentAt = ContinuousClock.now
+    /// The last one. When there is no answer for this long, it does not count any more and can be sent again.
+    private var sizeOnItsWay: (columns: Int, rows: Int)? {
+        lastSizeSentAt.duration(to: .now) < Repaint.limit ? sizesOnTheirWay.last : nil
+    }
+    /// Counts what `syncViewportNowAndWait` began. Only the last one still does something.
+    private var lastSync = 0
+    private var isSyncing = false
     public private(set) var leaseMachine = AxonLeaseStateMachine()
 
     public private(set) var endpoint: AxonEndpoint
@@ -544,7 +528,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         syncViewportToServerIfNeeded(immediate: true)
     }
 
-    /// Gives the server the size at once, and calls back when the pane can be seen with it.
+    /// Gives the server the size at once, and calls back when the pane can be seen with it. A later call ends this one.
     public func syncViewportNowAndWait(onSettled: (@MainActor () -> Void)? = nil) {
         guard !didTerminate else {
             onSettled?()
@@ -552,57 +536,90 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
-        splitSyncs += 1
-        let end = ContinuousClock.now + Repaint.limit
+        lastSync += 1
+        isSyncing = true
+        let number = lastSync, end = ContinuousClock.now + Repaint.limit
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                self.splitSyncs -= 1
-                onSettled?()
-            }
-            try? await Task.sleep(for: .milliseconds(16))
-            guard !self.didTerminate else { return }
-            self.terminalView.fitToSize()
+            await self?.sync(number, until: end)
+            onSettled?()
+        }
+    }
+
+    /// While the user drags, no size goes out on the way. The end of the drag begins a new one. Whoever waits for this one hears so.
+    func endSync() {
+        lastSync += 1
+        isSyncing = false
+    }
+
+    private func sync(_ number: Int, until end: ContinuousClock.Instant) async {
+        try? await Task.sleep(for: .milliseconds(16))
+        var sent: (columns: Int, rows: Int)?
+        await Repaint.wait(until: end, unless: { self.didTerminate || self.lastSync != number }) {
             // A new pane has its connection to make first.
-            while !self.didTerminate, self.isLoading || !self.leaseMachine.canSendInteractive, .now < end {
-                try? await Task.sleep(for: .milliseconds(10))
+            guard !self.isLoading, self.leaseMachine.canSendInteractive else { return false }
+            if sent == nil { self.terminalView.fitToSize() }
+            // The size can still change, as with a new pane that began with an estimate.
+            if sent.map({ $0 == self.lastViewportSize }) != true {
+                sent = self.lastViewportSize
+                self.sendSize(takingOver: true)
             }
-            guard !self.didTerminate else { return }
-            self.terminalView.fitToSize()
-            self.resizeDebounceTask?.cancel()
-            self.resizeDebounceTask = nil
-            await self.sendViewportSize()
-            await Repaint.wait(until: end) { self.didTerminate || self.isDrawn }
-            // If it has not come by now, the size is sent again next time.
-            if .now >= end { self.awaitsSnapshot = false }
+            return self.isDrawn
         }
+        guard lastSync == number else { return }
+        isSyncing = false
+        syncViewportToServerIfNeeded()
     }
 
-    private func sendViewportSize() async {
-        let target = lastViewportSize
-        guard leaseMachine.canSendInteractive, let sender = outboundSender, target.columns >= 2, target.rows >= 2 else { return }
+    /// Everything that gives the server the size of the view goes through here. When somebody at another device has given it theirs
+    /// since, it stays with that, unless the user here does something: `takingOver`.
+    private func sendSize(takingOver: Bool) {
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        let size = lastViewportSize
+        guard !didTerminate, leaseMachine.canSendInteractive, let sender = outboundSender, size.columns >= 2, size.rows >= 2 else { return }
         // Each size makes the program paint once more, so one that is on its way is not sent again.
-        if awaitsSnapshot, let expectedSize, expectedSize == target { return }
-        let streamID = leaseMachine.activeStreamID
-        if let server = serverViewportSize, server != target, let requested = lastRequestedServerSize, requested == target {
-            _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: resize(to: server)))
+        if let sizeOnItsWay, sizeOnItsWay == size { return }
+        if let requested = lastRequestedServerSize, requested == size {
+            guard takingOver, let server = serverViewportSize, server != size else { return }
+            // The server ignores a size that we have given it before (`should_apply_resize`), so it gets its own first. That changes
+            // nothing for the program.
+            send(server, on: sender)
         }
-        lastRequestedServerSize = target
-        _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: resize(to: target)))
+        send(size, on: sender)
+        // This takes the size over already.
+        reclaimOnNextSnapshot = false
     }
 
-    /// Everything that is sent goes through here, so that it is known which snapshot is still to come.
-    private func resize(to size: (columns: Int, rows: Int)) -> AxonTermPayload {
-        // The server does nothing about a size that it has already.
-        if (expectedSize ?? serverViewportSize).map({ $0 == size }) != true { awaitsSnapshot = true }
-        expectedSize = size
-        return .resize(cols: UInt16(size.columns), rows: UInt16(size.rows))
+    private func send(_ size: (columns: Int, rows: Int), on sender: AxonOutboundSender) {
+        // There is no snapshot for a size that the server has already.
+        if (sizeOnItsWay ?? serverViewportSize).map({ $0 == size }) != true {
+            if sizeOnItsWay == nil { sizesOnTheirWay = [] }
+            sizesOnTheirWay.append(size)
+            lastSizeSentAt = .now
+        }
+        lastRequestedServerSize = size
+        let streamID = leaseMachine.activeStreamID
+        sender.enqueue(AxonTermFrame(streamID: streamID, payload: .resize(cols: UInt16(size.columns), rows: UInt16(size.rows)))) { [weak self, weak sender] isSent in
+            guard !isSent else { return }
+            Task { @MainActor [weak self] in
+                // Not when it was the connection before this one.
+                guard let self, let sender, sender === outboundSender else { return }
+                forgetSentSizes()
+            }
+        }
     }
 
-    /// The server, Ghostty and the view have the same size, and what the server sent for it is in the terminal.
+    /// The server may not have them, so the next one is sent in any case.
+    private func forgetSentSizes() {
+        sizesOnTheirWay = []
+        lastRequestedServerSize = nil
+    }
+
+    /// The server, Ghostty and the view have the same size, and what the server sent for it is in the terminal. When somebody else has
+    /// taken the size over, it is theirs.
     var isDrawn: Bool {
-        guard !awaitsSnapshot, heldOutput == nil, let serverViewportSize, let appliedGrid, let reportedGrid else { return false }
-        return serverViewportSize == lastViewportSize && appliedGrid == serverViewportSize && reportedGrid == serverViewportSize
+        guard sizeOnItsWay == nil, heldOutput == nil, let lastRequestedServerSize, let serverViewportSize, let appliedGrid, let reportedGrid else { return false }
+        return lastRequestedServerSize == lastViewportSize && appliedGrid == serverViewportSize && reportedGrid == serverViewportSize
     }
 
     var isInCopyMode: Bool { copyModeView != nil }
@@ -774,8 +791,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         memorySession = nil
         interactiveTerminalView.output = nil
         serverViewportSize = nil
-        lastRequestedServerSize = nil
-        pendingReclaim = nil
+        forgetSentSizes()
         leaseMachine.markDisconnected()
         setConnectionState(.disconnected)
 
@@ -833,7 +849,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                         return
                     }
                     self.lastViewportSize = (cols, rows)
-                    self.pendingReclaim = nil
                     self.onViewportSizeChange?(self.target.pane.paneID, cols, rows)
                     self.syncViewportToServerIfNeeded(immediate: false)
                 }
@@ -865,8 +880,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let oldStreamID = leaseMachine.activeStreamID
         transport = nil
         serverViewportSize = nil
-        lastRequestedServerSize = nil
-        pendingReclaim = nil
+        forgetSentSizes()
         subscribedAsOwner = false
         leaseMachine.markDisconnected()
         setConnectionState(.reconnecting)
@@ -950,8 +964,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             outboundSender = nil
             transport = nil
             serverViewportSize = nil
-            lastRequestedServerSize = nil
-            pendingReclaim = nil
+            forgetSentSizes()
             subscribedAsOwner = false
             leaseMachine.markDisconnected()
             setConnectionState(.reconnecting)
@@ -983,10 +996,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let wantOwner = forceObserver ? false : isOwner
         subscribedAsOwner = wantOwner
         serverViewportSize = nil
-        pendingReclaim = nil
-        lastRequestedServerSize = (Int(cols), Int(rows))
-        expectedSize = lastRequestedServerSize
-        awaitsSnapshot = true
+        let size = (columns: Int(cols), rows: Int(rows))
+        lastRequestedServerSize = size
+        sizesOnTheirWay = [size]
+        lastSizeSentAt = .now
         leaseMachine.beginSubscription(streamID: streamID)
         let sub = AxonSubscribePayload(
             paneKey: item.key,
@@ -1019,7 +1032,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard let sender = outboundSender, leaseMachine.activeStreamID != 0, !leaseMachine.isPaused else { return }
         let streamID = leaseMachine.activeStreamID
         serverViewportSize = nil
-        pendingReclaim = nil
+        sizesOnTheirWay = []
         leaseMachine.markPaused()
         _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: .pause))
     }
@@ -1142,7 +1155,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func syncContainerCanvasIfChanged() {
         guard let canvas = containerCanvasSize(), canvas != lastViewportSize else { return }
         lastViewportSize = canvas
-        pendingReclaim = nil
         onViewportSizeChange?(target.pane.paneID, canvas.columns, canvas.rows)
         syncViewportToServerIfNeeded(immediate: false)
     }
@@ -1268,39 +1280,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     /// Reclaims the canvas viewport size from another active client (e.g. tmux) on user interaction.
-    /// If `axon` would ignore the unchanged canvas size per `should_apply_resize`, primes `last_size`
-    /// with the current server size first (no PTY resize / SIGWINCH), then requests the canvas size once.
     ///
     /// Not while the mouse is down: the snapshot that follows would replace the text the user is selecting.
     public func reclaimViewportSizeIfNeeded() {
-        guard !didTerminate, !interactiveTerminalView.isMouseDown,
-              leaseMachine.canSendInteractive,
-              let sender = outboundSender,
-              let server = serverViewportSize,
-              lastViewportSize.columns >= 2,
-              lastViewportSize.rows >= 2,
-              server != lastViewportSize
-        else { return }
-
-        if let pending = pendingReclaim,
-           pending.server == server,
-           pending.target == lastViewportSize
-        {
-            return
-        }
-        pendingReclaim = (server: server, target: lastViewportSize)
-        let streamID = leaseMachine.activeStreamID
-        if let requested = lastRequestedServerSize, requested == lastViewportSize {
-            sender.enqueue(AxonTermFrame(
-                streamID: streamID,
-                payload: resize(to: server)
-            ))
-        }
-        sender.enqueue(AxonTermFrame(
-            streamID: streamID,
-            payload: resize(to: lastViewportSize)
-        ))
-        lastRequestedServerSize = lastViewportSize
+        guard !interactiveTerminalView.isMouseDown, let server = serverViewportSize, server != lastViewportSize else { return }
+        sendSize(takingOver: true)
     }
 
     /// A click brings the focus before the terminal hears of the click itself, so this lets it go first.
@@ -1309,37 +1293,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     func syncViewportToServerIfNeeded(immediate: Bool = true) {
-        guard !didTerminate,
-              leaseMachine.canSendInteractive,
-              let sender = outboundSender,
-              lastViewportSize.columns >= 2,
-              lastViewportSize.rows >= 2
-        else { return }
-        if let requested = lastRequestedServerSize,
-           requested.columns == lastViewportSize.columns,
-           requested.rows == lastViewportSize.rows
-        {
-            resizeDebounceTask?.cancel()
-            resizeDebounceTask = nil
+        guard !didTerminate, leaseMachine.canSendInteractive else { return }
+        if immediate || lastRequestedServerSize.map({ $0 == lastViewportSize }) != false {
+            sendSize(takingOver: false)
             return
         }
-        if immediate || lastRequestedServerSize == nil {
-            resizeDebounceTask?.cancel()
-            resizeDebounceTask = nil
-            let targetSize = lastViewportSize
-            lastRequestedServerSize = targetSize
-            // This Resize already takes the size over.
-            reclaimOnNextSnapshot = false
-            let streamID = leaseMachine.activeStreamID
-            sender.enqueue(AxonTermFrame(
-                streamID: streamID,
-                payload: resize(to: targetSize)
-            ))
-            return
-        }
-        if splitSyncs > 0 {
-            return
-        }
+        // It sends the size itself.
+        if isSyncing { return }
         resizeDebounceTask?.cancel()
         resizeDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
@@ -1367,28 +1327,19 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             switch state.state {
             case .connected:
                 setConnectionState(.connected)
-                if leaseMachine.canSendInteractive {
-                    let matchesRequested = lastRequestedServerSize.map {
-                        $0.columns == lastViewportSize.columns && $0.rows == lastViewportSize.rows
-                    } ?? false
-                    if !matchesRequested {
-                        syncViewportToServerIfNeeded(immediate: true)
-                    }
-                }
+                syncViewportToServerIfNeeded()
                 return (.continue, true)
             case .reconnecting:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverViewportSize = nil
-                lastRequestedServerSize = nil
-                pendingReclaim = nil
+                forgetSentSizes()
                 setConnectionState(.reconnecting)
                 return (.reconnect, false)
             case .exited:
                 flushHeldOutput()
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverViewportSize = nil
-                lastRequestedServerSize = nil
-                pendingReclaim = nil
+                forgetSentSizes()
                 setLoading(false)
                 setConnectionState(.disconnected)
                 leaseMachine.markExited()
@@ -1398,11 +1349,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
             // Render strictly at server dimensions (leaving blank margin on mismatch) and NEVER echo Resize,
             // except once for a focus that came before this snapshot.
-            serverViewportSize = (Int(cols), Int(rows))
-            if let expectedSize, expectedSize == (Int(cols), Int(rows)) { awaitsSnapshot = false }
-            // Somebody else has changed it.
-            if !awaitsSnapshot { expectedSize = serverViewportSize }
-            pendingReclaim = nil
+            let size = (columns: Int(cols), rows: Int(rows))
+            serverViewportSize = size
+            // Several sizes can have one snapshot, for the last of them. If this one is not ours, somebody else has the size now, and none
+            // is on its way any more.
+            sizesOnTheirWay.removeFirst(sizesOnTheirWay.lastIndex { $0 == size }.map { $0 + 1 } ?? sizesOnTheirWay.count)
             applyTerminalViewportLayout()
             checkGridAfterSnapshot()
             if reclaimOnNextSnapshot, leaseMachine.canSendInteractive {
@@ -1427,12 +1378,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             NSLog("Nekox axon stream error (%@): %@ - %@", target.key, err.code, err.message)
             switch err.code {
             case "lease_required":
+                forgetSentSizes()
                 return (.continue, false)
             case "pane_not_found", "pane_exited":
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverViewportSize = nil
-                lastRequestedServerSize = nil
-                pendingReclaim = nil
+                forgetSentSizes()
                 setConnectionState(.disconnected)
                 leaseMachine.markExited()
                 onExit?(0)
@@ -1440,8 +1391,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             default:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverViewportSize = nil
-                lastRequestedServerSize = nil
-                pendingReclaim = nil
+                forgetSentSizes()
                 setConnectionState(.reconnecting)
                 return (.reconnect, false)
             }
@@ -1492,7 +1442,6 @@ extension AxonTerminalSlot:
             )
             if clamped != lastViewportSize {
                 lastViewportSize = clamped
-                pendingReclaim = nil
                 onViewportSizeChange?(target.pane.paneID, clamped.columns, clamped.rows)
                 syncViewportToServerIfNeeded(immediate: false)
             }

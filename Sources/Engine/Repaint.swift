@@ -12,10 +12,10 @@ enum Repaint {
     /// A slow connection does not keep a pane covered for longer. What comes later is painted where the user sees it.
     static let limit: Duration = .milliseconds(600)
 
-    /// Waits until all of it has had the same size for a moment, but not beyond `end`.
-    static func wait(until end: ContinuousClock.Instant, hasSize: () -> Bool) async {
+    /// Waits until `hasSize` has held for a moment, but not beyond `end`, and no longer once `isOver`.
+    static func wait(until end: ContinuousClock.Instant, unless isOver: () -> Bool, hasSize: () -> Bool) async {
         var start: ContinuousClock.Instant?
-        while .now < end, !Task.isCancelled {
+        while .now < end, !Task.isCancelled, !isOver() {
             start = hasSize() ? start ?? .now : nil
             if let start, start.duration(to: .now) >= moment { return }
             try? await Task.sleep(for: .milliseconds(10))

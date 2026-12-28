@@ -19,7 +19,7 @@ class SplitTestCase: TerminalMouseTestCase {
             panes[item.key] = pane
             return AxonTerminalSlot(
                 deckID: deckID, target: item, controller: shells.controller,
-                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), transportFactory: { _ in PretendAxon(pane) }
+                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), initialViewport: plan.estimate.map { ($0[0], $0[1]) }, transportFactory: { _ in PretendAxon(pane) }
             )
         }
     }
@@ -33,6 +33,7 @@ class SplitTestCase: TerminalMouseTestCase {
         let factory: Factory
         let isLocal: Bool
 
+        var last = ""
         /// What else is not as it stays.
         var check: () -> [String] = { [] }
 
@@ -95,6 +96,34 @@ class SplitTestCase: TerminalMouseTestCase {
 
         var slots: [AxonTerminalSlot] {
             main.tabPool.activeSurfaceSlots().compactMap { $0 as? AxonTerminalSlot }.filter { $0.nsView?.isHiddenOrHasHiddenAncestor == false && $0.nsView?.window != nil }
+        }
+
+        var isSplit: Bool { factory.panes["host-p-2:p-2"].map { _ in main.tabPool.activeTab?.dockedSlots.count == 2 } ?? false }
+        func pane(_ name: String) -> PretendAxon.Pane { factory.panes["host-\(name):\(name)"]! }
+        func each(_ body: (PretendAxon.Pane) -> Void) { factory.panes.values.forEach(body) }
+        func slot(_ name: String) -> AxonTerminalSlot { main.tabPool.activeSurfaceSlots().compactMap { $0 as? AxonTerminalSlot }.first { $0.target.displayName == name }! }
+        /// What the view has room for.
+        func size(_ name: String) -> [Int] { let size = slot(name).lastViewportSize; return [size.columns, size.rows] }
+
+        private var splitView: NSSplitView? {
+            func find(in view: NSView) -> NSSplitView? { (view as? NSSplitView) ?? view.subviews.lazy.filter { !$0.isHidden }.compactMap { find(in: $0) }.first }
+            return find(in: stage.view)
+        }
+        /// Where the divider is, from 0 to 1.
+        var divider: Double { splitView.map { $0.arrangedSubviews[0].frame.width / $0.bounds.width } ?? 0 }
+        func setDivider(to place: Double) {
+            guard let splitView else { return }
+            splitView.setPosition(splitView.bounds.width * place, ofDividerAt: 0)
+        }
+        /// The divider, let go at once.
+        func drag(to place: Double) {
+            stage.beginInteractiveStageReflow(debounceMs: 90, settleMs: 95)
+            setDivider(to: place)
+        }
+        /// The user takes the edge of the window and lets go of it again, without a new size.
+        func nudge() {
+            stage.beginStageReflowTransition()
+            stage.endStageReflowTransition()
         }
 
         /// What is not as it stays: a pane whose text is for another size than it has room for.
@@ -197,7 +226,8 @@ final class SplitSpeedTests: SplitTestCase {
             for pane in rig.factory.panes.values { if isLost { pane.plan.isMute = true } else { pane.plan.late = 1200 } }
             for step in [Step.zoom, .unzoom] {
                 let reveal = try await follow(rig) { rig.take(step) }
-                XCTAssertTrue(late.contains(reveal.start), "\(step), lost: \(isLost): \(reveal.start)")
+                // The text for the size from before the zoom is still there, so there is nothing to wait for on the way back.
+                XCTAssertTrue(step == .zoom ? late.contains(reveal.start) : reveal.start < late.upperBound, "\(step), lost: \(isLost): \(reveal.start)")
                 XCTAssertEqual(reveal.again, 0)
             }
             guard !isLost else { continue }
@@ -208,6 +238,8 @@ final class SplitSpeedTests: SplitTestCase {
 
     func testASlowHostDoesNotKeepTheOthersCovered() async throws {
         let rig = try await start(.init(program: .agent))
+        // The window still finds its size when it opens, and until the end of that all of them wait together.
+        try await Task.sleep(for: .milliseconds(500))
         rig.factory.plan.late = 1200
         rig.factory.plan.isMute = true
         let start = ContinuousClock.now

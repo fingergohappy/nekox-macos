@@ -25,6 +25,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     private let launchConfig: PTYProcess.LaunchConfig
     /// What Ghostty last said of the view. `lastViewportSize` follows once its parser and the program have it.
     private var reportedGrid: (columns: Int, rows: Int)?
+    private var lastSync = 0
     private var ptyProcess: PTYProcess?
     private var session: InMemoryTerminalSession?
     private var didStart = false
@@ -136,20 +137,21 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         terminalView.fitToSize()
     }
 
-    /// Calls back when the pane can be seen with its new size.
+    /// Calls back when the pane can be seen with its new size. A later call ends this one.
     public func syncViewportNowAndWait(onSettled: (@MainActor () -> Void)? = nil) {
         guard !didTerminate else {
             onSettled?()
             return
         }
-        let end = ContinuousClock.now + Repaint.limit
+        lastSync += 1
+        let number = lastSync, end = ContinuousClock.now + Repaint.limit
         Task { @MainActor [weak self] in
-            guard let self else { return }
             defer { onSettled?() }
+            guard let self else { return }
             try? await Task.sleep(for: .milliseconds(16))
             guard !self.didTerminate else { return }
             self.terminalView.fitToSize()
-            await Repaint.wait(until: end) { self.didTerminate || self.isDrawn }
+            await Repaint.wait(until: end, unless: { self.didTerminate || self.lastSync != number }) { self.isDrawn }
         }
     }
 
