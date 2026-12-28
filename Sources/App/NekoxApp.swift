@@ -231,6 +231,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.openSessionHistory()
     }
 
+    @objc private func pickTextAction(_: Any?) {
+        mainWindowController?.pickText()
+    }
+
     @objc private func openAttentionQueueAction(_: Any?) {
         mainWindowController?.toggleAttentionQueue()
     }
@@ -299,6 +303,11 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: L10n.s("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: L10n.s("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        let pickText = editMenu.addItem(withTitle: L10n.s("挑选文字…", "Pick Text…"), action: #selector(pickTextAction(_:)), keyEquivalent: "e")
+        pickText.keyEquivalentModifierMask = [.control, .option]
+        pickText.target = self
+        shortcutMenuItems[.pickText] = pickText
 
         // Shell menu
         let shellMenu = NSMenu(title: L10n.s("终端", "Shell"))

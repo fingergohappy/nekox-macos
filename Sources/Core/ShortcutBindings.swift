@@ -60,6 +60,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case pageUp = "page_up"
     case pageDown = "page_down"
     case copyMode = "copy_mode"
+    case pickText = "pick_text"
     case copyPaneID = "copy_pane_id"
     case togglePersist = "toggle_persist"
     case quickTerminal = "quick_terminal"
@@ -102,6 +103,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pageUp: "终端向上翻页"
         case .pageDown: "终端向下翻页"
         case .copyMode: "复制模式"
+        case .pickText: "挑选文字"
         case .copyPaneID: "复制当前 Pane ID"
         case .togglePersist: "切换 Agent 持久化"
         case .quickTerminal: "临时终端，开在当前机器上（任何应用中可用）"
@@ -145,6 +147,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pageUp: L10n.s("终端向上翻页", "Page Up in Terminal")
         case .pageDown: L10n.s("终端向下翻页", "Page Down in Terminal")
         case .copyMode: L10n.s("复制模式", "Copy Mode")
+        case .pickText: L10n.s("挑选文字", "Pick Text")
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
         case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
         case .quickTerminal: L10n.s("临时终端，开在当前机器上（任何应用中可用）", "Quick Terminal on the current host (from any app)")
@@ -161,7 +164,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
              .splitHorizontal, .splitVertical,
              .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
-             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .pageUp, .pageDown, .copyMode, .copyPaneID, .togglePersist:
+             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .pageUp, .pageDown, .copyMode, .pickText, .copyPaneID, .togglePersist:
             .tabsSplits
         case .quickTerminal, .voice, .openSettings:
             .app
@@ -234,6 +237,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_D), command: true)
         case .copyMode:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Y), command: true, option: true)
+        case .pickText:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_E), option: true, control: true)
         case .copyPaneID:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Y), command: true)
         case .togglePersist:
@@ -281,6 +286,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pageUp: .pageUp
         case .pageDown: .pageDown
         case .copyMode: .enterCopyMode
+        case .pickText: .pickText
         case .copyPaneID: .copyActivePaneID
         case .togglePersist: .toggleActivePersist
         case .quickTerminal: .toggleQuickTerminal
