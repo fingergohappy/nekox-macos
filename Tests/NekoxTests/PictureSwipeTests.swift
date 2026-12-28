@@ -180,7 +180,11 @@ final class PictureSwipeTests: XCTestCase {
 
     // MARK: In full size
 
-    /// A scroll view moves with the screen, and not at all in a window that is on none. Nobody sees or hits this one.
+    private func skipIfTheScreenIsOff() throws {
+        try XCTSkipIf(CGDisplayIsAsleep(CGMainDisplayID()) != 0, "A scroll view moves with the screen, and that is off.")
+    }
+
+    /// It has to be on a screen, or nothing scrolls in it. Nobody sees or hits it.
     private func makeWindow(width: CGFloat) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: width, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -223,6 +227,7 @@ final class PictureSwipeTests: XCTestCase {
     }
 
     func testALargerPictureMovesFirst() async throws {
+        try skipIfTheScreenIsOff()
         let data = try png(3200, 2000)
         let model = try await makeModel(3) { _ in data }
         let (window, zoom) = try await open(model)
@@ -254,6 +259,7 @@ final class PictureSwipeTests: XCTestCase {
     }
 
     func testALongPictureScrollsAsBefore() async throws {
+        try skipIfTheScreenIsOff()
         let data = try png(700, 9000)
         let model = try await makeModel(3) { _ in data }
         let (window, zoom) = try await open(model)
@@ -321,6 +327,7 @@ final class PictureSwipeTests: XCTestCase {
     // MARK: The panel
 
     func testThePanelSwipesAndItsThumbnailsRoll() async throws {
+        try skipIfTheScreenIsOff()
         let data = try png(1600, 1000)
         let model = try await makeModel(12) { _ in data }
         let swipe = PictureSwipe(model)
