@@ -87,6 +87,7 @@ public final class SidebarNavigationModel {
     public private(set) var selectedRowID: String? {
         didSet {
             guard selectedRowID != oldValue else { return }
+            if !isOnTabRound { endTabRound() }
             if rowsAboveGap != nil { rowsAboveGap = nil }
             if !isMoving { clickedRowID = nil }
             shownRowID = nil
@@ -102,6 +103,7 @@ public final class SidebarNavigationModel {
             settleTask?.cancel()
             settleTask = nil
             hasRested = false
+            onSelect?(selectedItem?.key)
             guard let id = selectedRowID else { return }
             settleTask = Task { [weak self] in
                 try? await Task.sleep(for: Self.settleDelay)
@@ -119,10 +121,14 @@ public final class SidebarNavigationModel {
             }
         }
     }
+    /// Gets the agent of the selected row.
+    @ObservationIgnored var onSelect: ((String?) -> Void)?
     /// Draws the highlight between two rows.
     @ObservationIgnored weak var selectionDrop: SelectionDropView?
     /// Where every row belongs in the list, as it was last drawn. A header that stays at the top is somewhere else.
     @ObservationIgnored private(set) var places: [String: CGRect] = [:]
+    /// The titles above the first row of a section, and where they begin in the list.
+    @ObservationIgnored private var sectionTitles: [UUID: (firstRow: String, top: CGFloat)] = [:]
     /// The list has scrolled to this one.
     @ObservationIgnored private var shownRowID: String?
     /// The list has to scroll to this one once it has a place.
@@ -148,6 +154,11 @@ public final class SidebarNavigationModel {
     /// The row that a click just selected.
     @ObservationIgnored private var clickedRowID: String?
     private var parentKeys: [String: String] = [:]
+    /// Where `Tab` went last, and what there was to see at the agents it went to. Forgotten once the user goes elsewhere.
+    @ObservationIgnored private var jumpedTo: String?
+    @ObservationIgnored private var visitedNews: [String: String] = [:]
+    /// The cursor moves for `Tab`, or by itself.
+    @ObservationIgnored private var isOnTabRound = false
 
     public init() {}
 
@@ -184,6 +195,10 @@ public final class SidebarNavigationModel {
     }
 
     private func sync(with projection: SidebarProjection, isOtherTab: Bool) {
+        if isOtherTab { endTabRound() }
+        let wasOnTabRound = isOnTabRound
+        isOnTabRound = true
+        defer { isOnTabRound = wasOnTabRound }
         let previousRows = rows
         let previousIndex = selectedIndex
         let previousKey = selectedItem?.key
@@ -257,6 +272,10 @@ public final class SidebarNavigationModel {
             })
             ?? closest(to: key, row)
         guard let match, selectedRowID != match.id else { return false }
+        // The sidebar follows the terminal that `Tab` opened.
+        let wasOnTabRound = isOnTabRound
+        isOnTabRound = wasOnTabRound || key == jumpedTo
+        defer { isOnTabRound = wasOnTabRound }
         selectedRowID = match.id
         return true
     }
@@ -323,7 +342,16 @@ public final class SidebarNavigationModel {
 
     /// What has to stay in sight above a row. Headers that stay at the top cover some of it.
     private func roomAbove(_ rowID: String) -> CGFloat {
-        rowID.hasPrefix("item:") ? StickyHeaderMetrics.coveredHeight + 4 : 20
+        let room = rowID.hasPrefix("item:") ? StickyHeaderMetrics.coveredHeight + 4 : 20
+        guard let top = places[rowID]?.minY else { return room }
+        if rows.first?.id == rowID { return max(room, top) }
+        guard let title = sectionTitles.values.first(where: { $0.firstRow == rowID }) else { return room }
+        return max(room, top - title.top)
+    }
+
+    /// The title of a section was drawn there. Nil when it is gone.
+    func placeTitle(_ id: UUID, above firstRow: String, at top: CGFloat?) {
+        sectionTitles[id] = top.map { (firstRow, $0) }
     }
 
     /// The row was drawn there.
@@ -331,7 +359,8 @@ public final class SidebarNavigationModel {
         places[rowID] = rect
         // The list changed below the highlight.
         if awaitedRowID == rowID, selectionDrop?.follow(to: rect) != true { landSelection() }
-        if rowToShow == rowID { scroll(to: rowID) }
+        // The title above it can get its place after it.
+        if rowToShow == rowID { DispatchQueue.main.async { [weak self] in self?.scroll(to: rowID) } }
     }
 
     /// The row draws the highlight now. The list goes to it unless it is there already.
@@ -371,6 +400,8 @@ public final class SidebarNavigationModel {
     @discardableResult
     public func selectRow(id: String, clicked: Bool = false) -> SidebarNavigationCommand {
         guard let row = rows.first(where: { $0.id == id }) else { return .none }
+        // Also when the cursor came here by itself, as the row it was on got folded.
+        endTabRound()
         if selectedRowID != row.id {
             move(to: row.id, clicked: clicked)
         }
@@ -632,86 +663,114 @@ public final class SidebarNavigationModel {
 
     // MARK: - Quick Jump & Mutations
 
-    /// `Tab`: opens the next `waiting` or `unread` item across pinned, active, and collapsed groups, and goes to its terminal.
+    /// A place on the way of `Tab` through the sidebar, whether it can be seen now or not.
+    private struct Stop {
+        let rowID: String
+        var item: AgentItem?
+        var hostID: String?
+        var sessionID: String?
+        /// Below an agent whose children are folded.
+        var isFolded = false
+
+        var isNews: Bool { item.map { $0.state == .waiting || $0.unreadDone || $0.state == .done } ?? false }
+        /// Changes once there is something new to see.
+        var news: String { item.map { "\($0.state.rawValue)|\($0.pane.doneRev)|\($0.summary)" } ?? "" }
+    }
+
+    /// Every agent once, from top to bottom: one with two rows is where the cursor is, in the pinned section or in the list.
+    private func stops(in projection: SidebarProjection) -> [Stop] {
+        var stops = projection.todoItems.map { Stop(rowID: "active:\($0.id)", item: $0.item) }
+        let isTree = stops.isEmpty
+        if isTree {
+            var list = projection.statusGroups.flatMap(\.items).map { Stop(rowID: "sitem:\($0.id)", item: $0.item) }
+            for host in projection.hostGroups {
+                list.append(Stop(rowID: "host:\(host.id)"))
+                for session in host.sessions {
+                    list.append(Stop(rowID: "session:\(session.id)"))
+                    list += session.items.map { Stop(rowID: "item:\($0.id)", item: $0.item, hostID: host.id, sessionID: session.id) }
+                }
+            }
+            let pinned = projection.pinnedItems.map { Stop(rowID: "pin:\($0.id)", item: $0.item) }
+            func without(_ others: [Stop], _ stops: [Stop]) -> [Stop] {
+                let keys = Set(others.compactMap(\.item?.key))
+                return stops.filter { $0.item.map { !keys.contains($0.key) } ?? true }
+            }
+            stops = selectedRow?.section == .pinned ? pinned + without(pinned, list) : without(list, pinned) + list
+        }
+        let known = Set(stops.compactMap(\.item?.key))
+        for p in projection.unreadItems where !known.contains(p.item.key) {
+            var place = stops.count
+            if isTree, let parent = index(of: p.item.key, in: stops, parents: projection.parentKeys) {
+                place = parent + 1
+                while place < stops.count, stops[place].isFolded { place += 1 }
+            }
+            stops.insert(Stop(rowID: "item:\(p.id)", item: p.item, isFolded: true), at: place)
+        }
+        return stops
+    }
+
+    /// The place of the agent, or else of the closest one it works for.
+    private func index(of key: String, in stops: [Stop], parents: [String: String]) -> Int? {
+        var current = key
+        var seen: Set<String> = []
+        while seen.insert(current).inserted {
+            if let index = stops.firstIndex(where: { $0.item?.key == current }) { return index }
+            guard let up = parents[current] else { return nil }
+            current = up
+        }
+        return nil
+    }
+
+    private func endTabRound() {
+        jumpedTo = nil
+        visitedNews = [:]
+    }
+
+    /// `Tab`: goes to the terminal of the next agent that waits or has something new, also in what is folded.
+    /// Who waits comes first. The others follow from the cursor on, and it starts again at the top.
     @discardableResult
     public func handleJumpNextAttention(appState: AppState, persist: Bool = true) -> SidebarNavigationCommand {
         let projection = appState.projection
-        var candidates: [(rowID: String, item: AgentItem, expandHostID: String?, expandSessionID: String?)] = []
-        var seenKeys = Set<String>()
-
-        for p in projection.pinnedItems where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
-            if seenKeys.insert(p.item.key).inserted {
-                candidates.append(("pin:\(p.id)", p.item, nil, nil))
-            }
-        }
-        for p in projection.todoItems where seenKeys.insert(p.item.key).inserted {
-            candidates.append(("active:\(p.id)", p.item, nil, nil))
-        }
-        let firstListed = candidates.count
-        if !projection.statusGroups.isEmpty {
-            for group in projection.statusGroups {
-                for p in group.items where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
-                    if seenKeys.insert(p.item.key).inserted {
-                        candidates.append(("sitem:\(p.id)", p.item, nil, nil))
-                    }
-                }
-            }
-        } else {
-            for host in projection.hostGroups {
-                for session in host.sessions {
-                    for p in session.items where p.item.state == .waiting || p.item.unreadDone || p.item.state == .done {
-                        if seenKeys.insert(p.item.key).inserted {
-                            candidates.append((
-                                "item:\(p.id)",
-                                p.item,
-                                host.isCollapsed ? host.id : nil,
-                                session.isCollapsed ? session.id : nil
-                            ))
-                        }
-                    }
-                }
-            }
+        let stops = self.stops(in: projection)
+        let isTree = projection.todoItems.isEmpty
+        let parents = isTree ? projection.parentKeys : [:]
+        // A tab does not have to list the last one it went to.
+        var here = stops.firstIndex { $0.rowID == selectedRowID }
+            ?? [selectedItem?.key, appState.selectedKey].lazy.compactMap(\.self).compactMap { self.index(of: $0, in: stops, parents: parents) }.first
+        var current = here.map { stops[$0] }
+        if let index = here, let jumpedTo, current?.item?.key != jumpedTo {
+            // The last one is read and left the list. The cursor went on to this one by itself, so it is the next.
+            here = index - 1
+            current = nil
         }
 
-        // Who waits comes first, wherever it is in the tree.
-        let listed = candidates[firstListed...]
-        candidates.replaceSubrange(firstListed..., with: listed.filter { $0.item.state == .waiting } + listed.filter { $0.item.state != .waiting })
-
-        // Folded below the agent they work for.
-        let foldedKeys = Set(projection.unreadItems.map(\.item.key)).subtracting(seenKeys)
-        for p in projection.unreadItems where foldedKeys.contains(p.item.key) {
-            candidates.append(("item:\(p.id)", p.item, nil, nil))
-        }
-
+        let all = stops.indices.filter { stops[$0].isNews }
+        var candidates = all.filter { stops[$0].item?.key != current?.item?.key }
+        if candidates.isEmpty { candidates = all }
         guard !candidates.isEmpty else { return .none }
+        // Someone who still waits must not come up again before the others had their turn.
+        if let current, let item = current.item, item.state == .waiting { visitedNews[item.key] = current.news }
+        let fresh = candidates.filter { visitedNews[stops[$0].item?.key ?? ""] != stops[$0].news }
+        if fresh.isEmpty { visitedNews = [:] } else { candidates = fresh }
+        let waiting = candidates.filter { stops[$0].item?.state == .waiting }
+        if !waiting.isEmpty { candidates = waiting }
+        let target = stops[candidates.first { $0 > here ?? -1 } ?? candidates[0]]
+        guard let item = target.item else { return .none }
+        jumpedTo = item.key
+        visitedNews[item.key] = target.news
+        isOnTabRound = true
+        defer { isOnTabRound = false }
 
-        let targetIdx: Int
-        if let currentID = selectedRowID,
-           let existingIdx = candidates.firstIndex(where: { $0.rowID == currentID })
-        {
-            targetIdx = (existingIdx + 1) % candidates.count
-        } else if let currentKey = selectedItem?.key,
-                  let existingIdx = candidates.firstIndex(where: { $0.item.key == currentKey })
-        {
-            targetIdx = (existingIdx + 1) % candidates.count
-        } else if let existingIdx = candidates.firstIndex(where: { $0.item.key == appState.selectedKey }) {
-            // The tab doesn't list the last one it went to.
-            targetIdx = (existingIdx + 1) % candidates.count
-        } else {
-            targetIdx = 0
-        }
-
-        let target = candidates[targetIdx]
-        if foldedKeys.contains(target.item.key) {
-            selectItem(key: target.item.key, appState: appState, persist: persist)
-            return .commitAndFocus(target.item)
+        if target.isFolded {
+            selectItem(key: item.key, appState: appState, persist: persist, inList: isTree && selectedRow?.section != .pinned)
+            return .commitAndFocus(item)
         }
         var expanded = false
-        if let hostID = target.expandHostID {
+        if let hostID = target.hostID, appState.hiddenStore.isHostCollapsed(hostID) {
             appState.hiddenStore.setHostCollapsed(hostID, collapsed: false)
             expanded = true
         }
-        if let sessionID = target.expandSessionID {
+        if let sessionID = target.sessionID, appState.hiddenStore.isSessionCollapsed(sessionID) {
             appState.hiddenStore.setSessionCollapsed(sessionID, collapsed: false)
             expanded = true
         }
@@ -720,7 +779,7 @@ public final class SidebarNavigationModel {
             sync(with: appState.projection)
         }
         if rows.contains(where: { $0.id == target.rowID }) { selectedRowID = target.rowID }
-        return .commitAndFocus(target.item)
+        return .commitAndFocus(item)
     }
 
     /// `1..9`: directly selects the Nth visible item row (0-based index) and commits/focuses it.
@@ -851,15 +910,23 @@ public final class SidebarNavigationModel {
     }
 
     /// Selects an item by key (auto-expanding any collapsed host/session and the agents it works for if needed).
+    /// With `inList` a row in the pinned section is not enough.
     @discardableResult
-    public func selectItem(key: String, appState: AppState, persist: Bool = false) -> AgentItem? {
-        guard let found = appState.projection.allItems.first(where: { $0.key == key }) else {
+    public func selectItem(key: String, appState: AppState, persist: Bool = false, inList: Bool = false) -> AgentItem? {
+        func ownRow() -> SidebarRow? { inList ? rows.first { $0.section == .list && $0.agentItem?.key == key } : row(forKey: key) }
+        let projection = appState.projection
+        guard let found = projection.allItems.first(where: { $0.key == key }) else {
             return nil
         }
-        sync(with: appState.projection)
+        // A finished worker has no row, so it is the agent it worked for that gets the cursor.
+        if projection.finishedWorkerKeys.contains(key) {
+            if let parent = projection.parentKeys[key] { selectItem(key: parent, appState: appState, persist: persist) }
+            return found
+        }
+        sync(with: projection)
         // Its row is in the session of the top agent it works for.
         var home = found
-        if row(forKey: key) == nil, appState.expandParents(of: key, persist: persist) {
+        if ownRow() == nil, appState.expandParents(of: key, persist: persist) {
             sync(with: appState.projection)
         }
         var seen: Set<String> = [key]
@@ -869,7 +936,7 @@ public final class SidebarNavigationModel {
             home = parent
         }
         // Its own session comes second: it is there when none of those agents has a row.
-        for item in [home, found] where row(forKey: key) == nil {
+        for item in [home, found] where ownRow() == nil {
             let hostID = appState.canonicalHostID(for: item.pane.hostID)
             let sessionID = item.isAxonBacked
                 ? "\(hostID):axon:\(item.pane.session)"
@@ -880,7 +947,9 @@ public final class SidebarNavigationModel {
             if persist { try? appState.hiddenStore.save() }
             sync(with: appState.projection)
         }
-        if selectedItem?.key != key, let row = closest(to: key, row) {
+        if inList, let row = ownRow() {
+            selectedRowID = row.id
+        } else if selectedItem?.key != key, let row = closest(to: key, row) {
             selectedRowID = row.id
         }
         return found

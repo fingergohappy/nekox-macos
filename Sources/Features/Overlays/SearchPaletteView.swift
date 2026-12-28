@@ -234,11 +234,8 @@ public final class SearchPaletteModel {
             moveDown()
             return
         }
-        if let currentPos = attentionIndices.firstIndex(of: selectedIndex) {
-            selectedIndex = attentionIndices[(currentPos + 1) % attentionIndices.count]
-        } else {
-            selectedIndex = attentionIndices[0]
-        }
+        // From where the cursor is, also when that one is read by now.
+        selectedIndex = attentionIndices.first { $0 > selectedIndex } ?? attentionIndices[0]
     }
 
     public func selectedItem() -> AgentItem? {
