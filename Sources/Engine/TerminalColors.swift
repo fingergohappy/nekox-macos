@@ -1,0 +1,46 @@
+import AppKit
+import GhosttyKit
+import GhosttyTerminal
+
+/// Gives a single terminal other colours than the rest. The text, the history and the place in it stay.
+///
+/// The package only changes all terminals of a controller together. Ghostty itself can do it for one, and for that it needs the
+/// surface, which the package keeps to itself.
+@MainActor
+enum TerminalColors {
+    static func surface(of session: InMemoryTerminalSession) -> ghostty_surface_t? {
+        Mirror(reflecting: session).children.first { $0.label == "surface" }?.value as? ghostty_surface_t
+    }
+
+    /// Ghostty tells programs "dark" (mode 2031) only if the config has one theme for light and another for dark. These two set
+    /// nothing that the lines after them do not set again.
+    private static let themes: (light: URL, dark: URL)? = {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "nekox-themes-\(ProcessInfo.processInfo.processIdentifier)")
+        let (light, dark) = (folder.appending(path: "light"), folder.appending(path: "dark"))
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("background = ffffff\n".utf8).write(to: light)
+            try Data("background = 000000\n".utf8).write(to: dark)
+        } catch { return nil }
+        return (light, dark)
+    }()
+
+    /// Returns whether the terminal has them now.
+    @discardableResult
+    static func set(_ palette: NekoxThemePalette, over base: String, on surface: ghostty_surface_t) -> Bool {
+        guard let themes, let config = ghostty_config_new() else { return false }
+        defer { ghostty_config_free(config) }
+        let file = FileManager.default.temporaryDirectory.appending(path: "nekox-colors-\(UUID().uuidString).conf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // What comes later counts.
+        let lines = [base, "theme = light:\(themes.light.path),dark:\(themes.dark.path)", palette.toGhosttyTerminalConfiguration().rendered]
+        guard (try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file)) != nil else { return false }
+        ghostty_config_load_file(config, file.path)
+        ghostty_config_finalize(config)
+        guard ghostty_config_diagnostics_count(config) == 0 else { return false }
+        // The config is read for light or dark, so the surface has to know first which one it is.
+        ghostty_surface_set_color_scheme(surface, palette.isDark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
+        ghostty_surface_update_config(surface, config)
+        return true
+    }
+}

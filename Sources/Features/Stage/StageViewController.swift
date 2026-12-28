@@ -1219,7 +1219,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             guard let self else { return }
             self.currentHoverURL = url
             guard self.isViewLoaded else { return }
-            self.hoverLinkPill.configure(url: url, palette: self.themeRegistry.activePalette)
+            self.hoverLinkPill.configure(url: url, palette: self.tabPalette)
         }
     }
 
@@ -1494,13 +1494,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     }
 
     public func applyTheme() {
+        colorTerminals()
         let palette = themeRegistry.activePalette
         view.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = NSColor.clear.cgColor
         emptyPlaceholder.applyPalette(palette)
         updateDividerColors(in: stageHost, color: .clear)
-        hoverLinkPill.configure(url: currentHoverURL, palette: palette)
+        hoverLinkPill.configure(url: currentHoverURL, palette: tabPalette)
         notificationToast.applyTheme(palette: palette)
         for case let slot as AxonTerminalSlot in pool.activeSurfaceSlots() {
             slot.copyModeView?.refreshTheme()
@@ -1575,7 +1576,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             (slot as? TmuxCCSlot)?.endSync()
         }
         for card in collectVisibleCards(in: stageHost) {
-            card.reflowCurtain.cover(palette: themeRegistry.activePalette, limit: reflowLimit)
+            card.reflowCurtain.cover(palette: tabPalette, limit: reflowLimit)
             coveredCards.add(card)
         }
     }
@@ -1708,6 +1709,25 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         onItemOpened?(key)
     }
 
+    /// The colours of what is in the tab. The tabs themselves and what is around them have those of the app.
+    private var tabPalette: NekoxThemePalette { themeRegistry.palette(for: pool.activeTab) }
+
+    /// Also in tabs that are not in front: programs there can ask for the colours at any time.
+    private func colorTerminals() {
+        guard themeRegistry.tabThemes != nil else { return }
+        func color(_ view: NSView, _ palette: NekoxThemePalette) {
+            if let terminal = view as? LinkTerminalView {
+                terminal.palette = palette
+                terminal.applyPalette()
+            }
+            view.subviews.forEach { color($0, palette) }
+        }
+        for tab in pool.tabs {
+            let palette = themeRegistry.palette(for: tab)
+            for slot in tab.slots + [pool.activeSlot(for: tab)].compactMap(\.self) { if let view = slot.nsView { color(view, palette) } }
+        }
+    }
+
     public func refreshUI() {
         guard isViewLoaded else { return }
         let shouldRefocus: Bool = {
@@ -1728,7 +1748,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             imagesPanelHost = nil
             return
         }
-        let panel = PaneImagesPanel(model: model, palette: themeRegistry.activePalette) { [weak self] in self?.onEnlargeImage?() }
+        let panel = PaneImagesPanel(model: model, palette: tabPalette) { [weak self] in self?.onEnlargeImage?() }
         if let host = imagesPanelHost {
             if host.rootView.palette != panel.palette { host.rootView = panel }
             return
@@ -1942,6 +1962,13 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        colorTerminals()
+        defer {
+            // A split or another tab can have brought new terminals.
+            colorTerminals()
+            if themeRegistry.tabThemes != nil { updateActivePaneStyles() }
+        }
+
         guard let tab = pool.activeTab else {
             loadingDelayTask?.cancel()
             loadingDelayTask = nil
@@ -1971,7 +1998,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             loadingOverlay.hideImmediately()
             reconnectingPill.isHidden = true
             currentHoverURL = nil
-            hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
+            hoverLinkPill.configure(url: nil, palette: tabPalette)
             return
         }
 
@@ -1980,7 +2007,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         if didChangeTab {
             lastFittedStageSize = .zero
             currentHoverURL = nil
-            hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
+            hoverLinkPill.configure(url: nil, palette: tabPalette)
         }
 
         emptyPlaceholder.isHidden = true
@@ -2270,11 +2297,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     // Keep the live Metal surface mounted across tab switches & preview promotion (zero flash).
                     card = existing
                     card.applyStyle(
-                        palette: themeRegistry.activePalette,
+                        palette: tabPalette,
                         isTerminalFocused: focusZone == .terminal,
                         isSidebarFocused: focusZone == .sidebar,
                         glowEnabled: terminalFocusGlowEnabled,
-                        accentColor: resolvedTerminalFocusAccent(for: themeRegistry.activePalette),
+                        accentColor: resolvedTerminalFocusAccent(for: tabPalette),
                         animated: false
                     )
                     card.isHidden = false
@@ -2287,11 +2314,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     }
                     let created = SinglePaneCardView(frame: stageHost.bounds, contentView: contentView)
                     created.applyStyle(
-                        palette: themeRegistry.activePalette,
+                        palette: tabPalette,
                         isTerminalFocused: focusZone == .terminal,
                         isSidebarFocused: focusZone == .sidebar,
                         glowEnabled: terminalFocusGlowEnabled,
-                        accentColor: resolvedTerminalFocusAccent(for: themeRegistry.activePalette),
+                        accentColor: resolvedTerminalFocusAccent(for: tabPalette),
                         animated: false
                     )
                     created.translatesAutoresizingMaskIntoConstraints = false
@@ -2839,7 +2866,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         stageHost.wantsLayer = true
         let stageBounds = stageHost.bounds
         let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-        let palette = themeRegistry.activePalette
+        let palette = tabPalette
 
         // All panes are covered at once, and none of them is seen before it is where it stays. Then each is uncovered when it is
         // painted for its new size. One on a slow host does not keep the others.
@@ -3246,7 +3273,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private func updateLoadingOverlay() {
         guard isViewLoaded else { return }
         completePendingRevealIfReady()
-        let palette = themeRegistry.activePalette
+        let palette = tabPalette
         guard let tab = pool.activeTab, (tab.kind != .localNative || tab.isDockedComposite) else {
             loadingDelayTask?.cancel()
             loadingDelayTask = nil
@@ -3278,7 +3305,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     let label = activeTab.hostLabel.isEmpty ? "tmux" : activeTab.hostLabel
                     self.loadingOverlay.configure(
                         text: L10n.s("正在连接 \(label)…", "Connecting to \(label)…"),
-                        palette: self.themeRegistry.activePalette,
+                        palette: self.tabPalette,
                         visible: true
                     )
                 }
@@ -3312,7 +3339,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                     guard let activeTab = self.pool.activeTab, (activeTab.kind != .localNative || activeTab.isDockedComposite) else { return }
                     let activeSlot = self.pool.activeSlot(for: activeTab)
                     guard (activeSlot as? any ConnectionStateReporting)?.connectionState == .reconnecting else { return }
-                    self.reconnectingPill.configure(palette: self.themeRegistry.activePalette, visible: true)
+                    self.reconnectingPill.configure(palette: self.tabPalette, visible: true)
                 }
             } else if !reconnectingPill.isHidden {
                 reconnectingPill.configure(palette: palette, visible: true)
@@ -3383,7 +3410,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
             splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
+            splitView.dividerColorOverride = tabPalette.borderSubtle.nsColor.withAlphaComponent(0.75)
             splitView.addArrangedSubview(firstView)
             splitView.addArrangedSubview(secondView)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
@@ -3428,7 +3455,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
             splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
+            splitView.dividerColorOverride = tabPalette.borderSubtle.nsColor.withAlphaComponent(0.75)
             splitView.addArrangedSubview(firstView)
             splitView.addArrangedSubview(secondView)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
@@ -3475,7 +3502,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             splitView.isVertical = (axis == .horizontal)
             splitView.dividerStyle = .thin
             splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
+            splitView.dividerColorOverride = tabPalette.borderSubtle.nsColor.withAlphaComponent(0.75)
             splitView.addArrangedSubview(firstView)
             splitView.addArrangedSubview(secondView)
             splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
@@ -3588,7 +3615,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     }
 
     private func updateActivePaneStyles(animated: Bool = false) {
-        let palette = themeRegistry.activePalette
+        let palette = tabPalette
         let isTerminalFocused = (focusZone == .terminal)
         let isSidebarFocused = (focusZone == .sidebar)
         let accentColor = resolvedTerminalFocusAccent(for: palette)

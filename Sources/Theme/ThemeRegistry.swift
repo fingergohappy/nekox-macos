@@ -196,6 +196,7 @@ public final class ThemeRegistry {
     public private(set) var customOverrides: [String: String]
     public private(set) var isPreviewing: Bool = false
     public private(set) var systemIsDark: Bool
+    var tabThemes = TabThemes.fromEnvironment
 
     public init(
         mode: ThemeAppearanceMode = .auto,
@@ -292,6 +293,11 @@ public final class ThemeRegistry {
     }
 
     public var terminalTheme: TerminalTheme {
+        // Each terminal says light or dark for itself then, and the package takes that for all of them.
+        if tabThemes != nil {
+            let config = activePalette.toGhosttyTerminalConfiguration()
+            return TerminalTheme(light: config, dark: config)
+        }
         switch selection {
         case .auto:
             let light = ThemePresets.crispLight.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
@@ -484,5 +490,26 @@ public final class ThemeRegistry {
         case .crispLight: .preset(ThemePresets.crispLight.id)
         case .crispDark: .preset(ThemePresets.crispDark.id)
         }
+    }
+}
+
+enum TabColors { case agent, other }
+
+/// Tabs with an agent have one theme and all others have another. The window around them keeps the theme of the app.
+struct TabThemes: Equatable {
+    var agent = ThemeSelection.preset(ThemePresets.githubLight.id)
+    var other = ThemeSelection.preset(ThemePresets.githubDark.id)
+    /// Whether a tab changes when an agent starts or ends in it. If not, it stays as it was when it opened.
+    var follows = false
+
+    /// `NEKOX_TAB_THEMES=follow` or `=open`, for trying it out.
+    static let fromEnvironment = ProcessInfo.processInfo.environment["NEKOX_TAB_THEMES"].map { TabThemes(follows: $0 == "follow") }
+}
+
+extension ThemeRegistry {
+    func palette(for tab: ManagedTab?) -> NekoxThemePalette {
+        guard let tabThemes, let tab else { return activePalette }
+        let colors = tab.chosenColors ?? (tabThemes.follows ? (tab.hasAgent ? .agent : .other) : tab.settledColors())
+        return Self.palette(for: colors == .agent ? tabThemes.agent : tabThemes.other, systemIsDark: false)
     }
 }

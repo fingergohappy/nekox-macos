@@ -63,6 +63,8 @@ targets:
       - package: libghostty-spm
         product: GhosttyTerminal
       - package: libghostty-spm
+        product: GhosttyKit
+      - package: libghostty-spm
         product: GhosttyTheme
       - package: TOMLKit
         product: TOMLKit

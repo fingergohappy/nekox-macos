@@ -1,4 +1,5 @@
 import Foundation
+import GhosttyKit
 import GhosttyTerminal
 
 /// What a program writes, on its way to the terminal. Without the user the terminal shows no cursor.
@@ -11,6 +12,8 @@ final class TerminalOutput: @unchecked Sendable {
     private var cursor = CursorFilter()
 
     init(_ session: InMemoryTerminalSession) { self.session = session }
+
+    @MainActor var surface: ghostty_surface_t? { TerminalColors.surface(of: session) }
 
     func receive(_ data: Data) {
         // The order has to stay, so the terminal gets it before the lock is free.

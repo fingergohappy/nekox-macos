@@ -154,6 +154,9 @@ public final class ManagedTab: Identifiable {
     public var previousFocusedTmuxPaneID: String?
     public var pendingUserSplitAt: ContinuousClock.Instant?
     public var needsPostSplitRehydrate: Bool = false
+    /// What the user has chosen for this tab.
+    @ObservationIgnored var chosenColors: TabColors?
+    @ObservationIgnored private var settled: (colors: TabColors, agents: [String: Bool])?
     var isTmuxZoomed = false
     var tmuxLayoutUpdates = 0
 
@@ -188,6 +191,32 @@ public final class ManagedTab: Identifiable {
         self.tmuxSlot = tmuxSlot
         self.splitTree = splitTree
         self.localSlots = localSlots
+    }
+
+    /// All panes of the tab.
+    var slots: [any SurfaceSlotHandle] {
+        if isDockedComposite { return Array(dockedSlots.values) }
+        if kind == .localNative { return Array(localSlots.values) }
+        return tmuxPaneSlots.isEmpty ? tmuxSlot.map { [$0] } ?? [] : Array(tmuxPaneSlots.values)
+    }
+
+    var hasAgent: Bool {
+        slots.contains { ($0 as? any TmuxSlotHandle)?.target.provider.isAgent == true } || (!isDockedComposite && item?.provider.isAgent == true)
+    }
+
+    /// Decided when the tab opens, and again when a pane with an agent comes or goes. What starts or ends in a pane changes nothing.
+    func settledColors() -> TabColors {
+        var agents: [String: Bool] = [:]
+        for slot in slots {
+            let target = (slot as? any TmuxSlotHandle)?.target
+            agents[target?.key ?? slot.id.uuidString] = target?.provider.isAgent == true
+        }
+        if agents.isEmpty, let item { agents[item.key] = item.provider.isAgent }
+        let before = settled?.agents ?? [:]
+        let hasMoved = agents.contains { before[$0.key] == nil && $0.value } || before.contains { agents[$0.key] == nil && $0.value }
+        let colors: TabColors = if let settled, !hasMoved { settled.colors } else { agents.values.contains(true) ? .agent : .other }
+        settled = (colors, agents)
+        return colors
     }
 
     public var isDockedComposite: Bool {
@@ -1300,6 +1329,7 @@ public final class TabSurfacePool {
         var changed = false
         var deadTabIDs: [UUID] = []
         var dockedToUndock: [(tabID: UUID, paneID: UUID)] = []
+        let hadAgent = tabs.map(\.hasAgent)
 
         for tab in tabs {
             if tab.isDockedComposite {
@@ -1371,7 +1401,7 @@ public final class TabSurfacePool {
             closeTab(id: deadID)
             closedAny = true
         }
-        if changed && !closedAny {
+        if (changed || tabs.map(\.hasAgent) != hadAgent) && !closedAny {
             onChange?()
         }
         return closedAny
