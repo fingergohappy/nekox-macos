@@ -143,7 +143,8 @@ public struct SidebarView: View {
     public var body: some View {
         let projection = appState.projection
         let shownItems = projection.allItems.filter {
-            (appState.showBareShells || $0.provider.isAgent)
+            !projection.finishedWorkerKeys.contains($0.key)
+                && (appState.showBareShells || $0.provider.isAgent)
                 && (appState.hostFilter.isEmpty || appState.canonicalHostID(for: $0.pane.hostID) == appState.hostFilter)
                 && (!appState.hiddenState(of: $0).hidden || appState.peekHidden)
         }
@@ -152,6 +153,8 @@ public struct SidebarView: View {
             !$0.isChild(in: projection.parentKeys) || $0.provider.isAgent || appState.showChildAgents || appState.peekHidden
         }
         let tabItems = appState.tabItems
+        // One that the user hid is no news when it is off.
+        let hosts = appState.snapshots.filter { !appState.hiddenStore.isHostHidden(appState.canonicalHostID(for: $0.host.id)) }
         let hasWaitingFoldedChild = backendItems.contains {
             $0.isChild(in: projection.parentKeys) && !appState.showChildAgents && $0.isWaitingForConfirmation
         }
@@ -215,9 +218,10 @@ public struct SidebarView: View {
             )
             SidebarFooter(
                 palette: palette,
-                onlineHostCount: appState.snapshots.count(where: \.online),
-                paneCount: projection.allItems.count,
-                runCount: projection.allItems.count { SidebarFilter.running.matches($0) && (appState.showBareShells || $0.provider.isAgent) },
+                hostCount: hosts.count,
+                offlineHosts: hosts.filter { !$0.online }.map(\.host.effectiveLabel),
+                // The same as in the tab above.
+                workingCount: tabItems.working.count,
                 onOpenHelp: onOpenHelp
             )
         }

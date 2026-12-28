@@ -28,6 +28,8 @@ public struct AxonWorker: Decodable, Sendable, Equatable {
 
     public var hostID: String { String(workerKey.prefix { $0 != ":" }) }
     public var isWorking: Bool { ["starting", "running"].contains(state) || (queued > 0 && isListed) }
+    /// Its last turn ended as it should and nothing is left to do. A new dispatch wakes it.
+    public var isFinished: Bool { state == "idle_cold" && !isWorking }
     /// A stopped one is like a closed window.
     public var isListed: Bool { !["stopped", "promoted"].contains(state) }
 

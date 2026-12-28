@@ -533,6 +533,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
 
+        sidebarNav.onSelect = { [weak appState] in appState?.cursorKey = $0 }
         sidebarNav.sync(with: appState.projection)
         sidebarVC.installIfNeeded(sidebarView: makeSidebarView())
         observeEffectiveAppearance(on: window)

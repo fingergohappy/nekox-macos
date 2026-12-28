@@ -2,26 +2,34 @@ import SwiftUI
 
 struct SidebarFooter: View {
     let palette: NekoxThemePalette
-    let onlineHostCount: Int
-    let paneCount: Int
-    let runCount: Int
+    let hostCount: Int
+    let offlineHosts: [String]
+    let workingCount: Int
     let onOpenHelp: () -> Void
 
+    /// What the numbers stand for.
+    static func hostLabel(count: Int, offline: [String]) -> String {
+        guard !offline.isEmpty else {
+            return L10n.s("\(count) 台主机在线", count == 1 ? "1 host online" : "\(count) hosts online")
+        }
+        return L10n.s(
+            "\(count - offline.count)/\(count) 台主机在线，掉线：\(offline.joined(separator: "、"))",
+            "\(count - offline.count) of \(count) hosts online, offline: \(offline.joined(separator: ", "))"
+        )
+    }
+
     var body: some View {
-        let hosts = L10n.s("\(onlineHostCount) 台主机", onlineHostCount == 1 ? "1 host" : "\(onlineHostCount) hosts")
-        let detail = runCount > 0
-            ? L10n.s("\(runCount) 个工作中", "\(runCount) working")
-            : L10n.s("\(paneCount) 个 Pane", paneCount == 1 ? "1 pane" : "\(paneCount) panes")
-
-        HStack(spacing: 6) {
-            Circle()
-                .fill(onlineHostCount > 0 ? palette.stateDone.swiftUIColor : palette.textMuted.swiftUIColor)
-                .frame(width: 5.5, height: 5.5)
-
-            Text("\(hosts) · \(detail)")
-                .font(.system(size: 10.5, weight: .regular))
-                .foregroundStyle(palette.textSecondary.swiftUIColor)
-                .lineLimit(1)
+        let isComplete = offlineHosts.isEmpty
+        HStack(spacing: 14) {
+            entry(
+                "display",
+                isComplete
+                    ? Text("\(hostCount)")
+                    : Text("\(Text("\(hostCount - offlineHosts.count)").fontWeight(.semibold))/\(hostCount)"),
+                label: Self.hostLabel(count: hostCount, offline: offlineHosts),
+                color: isComplete ? palette.textSecondary : palette.readable(palette.stateWaiting)
+            )
+            entry("bolt", Text("\(workingCount)"), label: L10n.s("\(workingCount) 个工作中", "\(workingCount) working"), color: palette.textSecondary)
 
             Spacer(minLength: 4)
 
@@ -37,5 +45,22 @@ struct SidebarFooter: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
+    }
+
+    private func entry(_ icon: String, _ number: Text, label: String, color: ThemeColorHex) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .medium))
+            number
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+        }
+        .foregroundStyle(color.swiftUIColor)
+        .lineLimit(1)
+        .fixedSize()
+        .contentShape(Rectangle())
+        .help(label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
     }
 }
