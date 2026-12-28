@@ -80,6 +80,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case sessionHistory(SessionHistoryModel)
         case pullPane(PullPaneModel)
         case documents(DocumentPickerModel)
+        case pickText(PickModel)
         case movePane(MovePaneModel)
         case attentionQueue(AttentionQueueModel)
         case dispatchGraph(DispatchGraphModel)
@@ -101,6 +102,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .sessionHistory: .sessionHistory
             case .pullPane: .pullPane
             case .documents: .documents
+            case .pickText: .pickText
             case .movePane: .movePane
             case .attentionQueue: .attentionQueue
             case .dispatchGraph: .dispatchGraph
@@ -955,6 +957,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Works in every terminal: its text is here already, whatever runs in it.
+    public func pickText() {
+        if case .pickText = activeOverlay { return dismissOverlay() }
+        if case .overlay = focusZone { return }
+        guard let tab = tabPool.activeTab, let slot = tabPool.activeSlot(for: tab), let model = PickModel(slot: slot) else { return }
+        if focusZone != .terminal { focusTerminal() }
+        model.onDone = { [weak self, weak model] in
+            guard let model, self?.picker === model else { return }
+            self?.dismissOverlay()
+        }
+        model.read()
+        presentOverlay(.pickText(model))
+    }
+
+    /// From the menu, which also other windows have.
+    func pickTextFromMenu(bringToFront: () -> Void) {
+        if let loadedQuickTerminal, loadedQuickTerminal.isShown { return loadedQuickTerminal.togglePicker() }
+        if window?.isKeyWindow != true { bringToFront() }
+        pickText()
+    }
+
+    var picker: PickModel? {
+        if case let .pickText(model) = activeOverlay { model } else { nil }
+    }
+
+    private func performInPicker(_ action: FocusAction) {
+        guard case let .pickText(model) = activeOverlay, model.perform(action) else { return }
+        dismissOverlay()
+    }
+
     private func syncSidebarSelectionToActiveTab() {
         guard let key = activeTabSelectionKey else { return }
         if sidebarNav.selectItem(key: key) {
@@ -1734,6 +1766,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask?.cancel()
         killPreviewTask = nil
         if case let .workerSteps(model) = activeOverlay { model.stop() }
+        if case let .pickText(model) = activeOverlay { model.stop() }
         siligoSyncTask?.cancel()
         siligoSyncTask = nil
         appearanceObservation?.invalidate()
@@ -2491,6 +2524,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask?.cancel()
         killPreviewTask = nil
         if case let .workerSteps(model) = activeOverlay { model.stop() }
+        if case let .pickText(model) = activeOverlay { model.stop() }
         if case let .imageViewer(model) = activeOverlay { model.isViewing = false }
         activeOverlay = overlay
 
@@ -2520,6 +2554,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.isViewing = false
         }
         if case let .workerSteps(model) = activeOverlay {
+            model.stop()
+        }
+        if case let .pickText(model) = activeOverlay {
             model.stop()
         }
         activeOverlay = nil
@@ -2596,7 +2633,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case let .pullPane(model):
             let excluded = tabPool.activeTab.map { tabPool.dockedItemKeys(in: $0) } ?? []
             model.updateCandidates(makePullPaneCandidates(excluding: excluded))
-        case .documents:
+        case .documents, .pickText:
             break
         case let .movePane(model):
             model.updateDestinations(movePaneDestinations(for: model.source))
@@ -2692,6 +2729,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onOpen: { [weak self] in self?.open($0) },
                     onDismiss: { [weak self] in self?.dismissOverlay() }
+                )
+            ))
+        case let .pickText(model):
+            stageViewController.setOverlayView(AnyView(
+                PickView(
+                    model: model,
+                    palette: palette,
+                    pane: { [weak stageViewController, weak model] in model?.terminal.flatMap { stageViewController?.placeInOverlay(of: $0) } },
+                    onAction: { [weak self] in self?.performInPicker($0) }
                 )
             ))
         case let .movePane(model):
@@ -3850,6 +3896,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyActiveOrSelectedPaneID()
         case .enterCopyMode:
             enterCopyMode()
+        case .pickText:
+            pickText()
+        case .overlayPickInsert, .overlayPickCategory:
+            performInPicker(action)
         case .toggleQuickTerminal:
             quickTerminal.toggle()
         case .toggleVoice:
@@ -3986,6 +4036,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             case let .documents(model):
                 if let entry = model.selected { open(entry) }
+            case .pickText:
+                performInPicker(action)
             case let .movePane(model):
                 if let destination = model.selectedDestination() {
                     confirmMovePane(destination, source: model.source)
@@ -4063,6 +4115,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .documents(model):
                 model.move(by: -1)
+            case .pickText:
+                performInPicker(action)
             case let .movePane(model):
                 model.moveUp()
             case let .attentionQueue(model):
@@ -4095,6 +4149,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .documents(model):
                 model.move(by: 1)
+            case .pickText:
+                performInPicker(action)
             case let .movePane(model):
                 model.moveDown()
             case let .attentionQueue(model):

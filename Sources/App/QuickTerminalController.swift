@@ -8,10 +8,18 @@ final class QuickTerminalPanel: NSPanel {
     /// For what neither the panel nor the terminal took.
     var onOtherKeyEquivalent: ((NSEvent) -> Bool)?
 
+    /// What an overlay in it takes before anyone else.
+    var onKeyDown: ((NSEvent) -> Bool)?
+
     /// Off in tests: even off screen the panel would take what the user types in another app.
     var takesKeyboard = true
 
     override var canBecomeKey: Bool { takesKeyboard }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onKeyDown?(event) == true { return }
+        super.sendEvent(event)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         onKeyEquivalent?(event) == true || super.performKeyEquivalent(with: event) || onOtherKeyEquivalent?(event) == true
@@ -73,6 +81,8 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     /// Slides inside the panel, so that nothing shows on a screen above this one.
     private let card = NSView()
     private var footer: NSHostingView<QuickTerminalFooter>?
+    private(set) var picker: PickModel?
+    private var pickerView: NSView?
     private weak var previousKeyWindow: NSWindow?
     private var slideCount = 0
     /// The screen to use, whole and without menu bar and Dock.
@@ -112,6 +122,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         panel.title = L10n.s("临时终端", "Quick Terminal")
         panel.delegate = self
         panel.onKeyEquivalent = { [weak self] event in self?.handleKeyEquivalent(event) ?? false }
+        panel.onKeyDown = { [weak self] event in self?.handleKeyInPicker(event) ?? false }
         panel.onOtherKeyEquivalent = { [weak self] event in self?.keepFromMenu(event) ?? false }
         card.wantsLayer = true
         card.layer?.cornerRadius = 14
@@ -162,6 +173,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     func hide(restoringFocus: Bool = true) {
         guard isShown else { return }
         isShown = false
+        closePicker()
         // Right away: what the user types next is not for this shell.
         if restoringFocus, NSApp.isActive { previousKeyWindow?.makeKey() }
         slide(to: panel.frame.height, shadeAlpha: 0) { [weak self] in
@@ -173,6 +185,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
 
     func shutdown() {
         isShown = false
+        closePicker()
         shade.orderOut(nil)
         panel.orderOut(nil)
         for id in slots.keys { dropSlot(of: id) }
@@ -182,6 +195,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         for window in [shade, panel] { window.appearance = theme.preferredNSAppearance }
         card.layer?.backgroundColor = theme.activePalette.bgTerminal.nsColor.cgColor
         if footer != nil { refreshFooter() }
+        if let picker { show(picker) }
     }
 
     /// Only the latest slide calls its completion.
@@ -258,11 +272,83 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         footer = host
     }
 
+    // MARK: Picking text
+
+    func togglePicker() {
+        guard picker == nil else { return performInPicker(.overlayDismiss) }
+        guard isShown, let slot, let model = PickModel(slot: slot) else { return }
+        picker = model
+        model.onDone = { [weak self, weak model] in
+            guard let model, self?.picker === model else { return }
+            self?.leavePicker()
+        }
+        model.read()
+        show(model)
+    }
+
+    private func show(_ model: PickModel) {
+        let root = PickView(model: model, palette: theme.activePalette, pane: { nil }, onAction: { [weak self] in self?.performInPicker($0) })
+        if let view = pickerView as? NSHostingView<PickView> {
+            view.rootView = root
+            return
+        }
+        let view = NSHostingView(rootView: root)
+        view.sizingOptions = []
+        view.safeAreaRegions = []
+        view.frame = NSRect(x: 0, y: Self.footerHeight, width: card.bounds.width, height: card.bounds.height - Self.footerHeight)
+        view.autoresizingMask = [.width, .height]
+        card.addSubview(view)
+        pickerView = view
+    }
+
+    private func performInPicker(_ action: FocusAction) {
+        if picker?.perform(action) == true { leavePicker() }
+    }
+
+    private func leavePicker() {
+        closePicker()
+        slot?.focus(in: panel)
+    }
+
+    private func closePicker() {
+        picker?.stop()
+        picker = nil
+        pickerView?.removeFromSuperview()
+        pickerView = nil
+    }
+
+    private func handleKeyInPicker(_ event: NSEvent) -> Bool {
+        let pressed = KeyShortcut.from(event: event)
+        // One without ⌘, ⌥ or ⌃, such as F5, only comes this way.
+        if let pressed, pressed == shortcuts.binding(for: .pickText) {
+            togglePicker()
+            return true
+        }
+        guard picker != nil else { return false }
+        if let action = FocusRouter.matchOverlayAction(KeyEventSnapshot(event: event), kind: .pickText) {
+            performInPicker(action)
+            return true
+        }
+        guard let pressed, let editor = panel.firstResponder as? NSTextView else { return false }
+        if [shortcuts.binding(for: .pageUp), shortcuts.binding(for: .pageDown)].contains(pressed) { return true }
+        guard pressed.command else { return false }
+        switch Int(event.keyCode) {
+        case kVK_ANSI_W: performInPicker(.overlayDismiss)
+        case kVK_ANSI_Z: editor.tryToPerform(Selector((event.modifierFlags.contains(.shift) ? "redo:" : "undo:")), with: nil)
+        case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_Delete, kVK_ForwardDelete: editor.keyDown(with: event)
+        default: return false
+        }
+        return true
+    }
+
     /// What the panel does itself, before the terminal gets the key.
     func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        if handleKeyInPicker(event) { return true }
         guard let pressed = KeyShortcut.from(event: event) else { return false }
         if pressed == shortcuts.binding(for: .quickTerminal) {
             hide()
+        } else if pressed == shortcuts.binding(for: .pickText) {
+            togglePicker()
         } else if pressed == shortcuts.binding(for: .pageUp) {
             slot?.scrollPage(up: true)
         } else if pressed == shortcuts.binding(for: .pageDown) {

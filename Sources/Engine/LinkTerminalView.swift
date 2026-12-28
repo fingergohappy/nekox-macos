@@ -23,7 +23,12 @@ public extension TerminalLinkDelegate {
         if let view = terminalView as? LinkTerminalView { view.show(url) } else { onHoverLinkChange?(url) }
     }
 
-    func terminalDidAttachSurface(_: TerminalSurface) { (terminalView as? LinkTerminalView)?.output?.terminalIsNew() }
+    func terminalDidAttachSurface(_ surface: TerminalSurface) {
+        guard let view = terminalView as? LinkTerminalView else { return }
+        view.surface = surface
+        view.output?.terminalIsNew()
+    }
+
     func terminalDidDetachSurface() {}
 }
 
@@ -38,6 +43,11 @@ class LinkTerminalView: TerminalView {
         case link(from: NSPoint, open: (() -> Void)?)
         /// Ghostty has it, so it also has to get the end of it.
         case terminal(at: NSPoint, NSEvent.ModifierFlags, selects: Bool)
+    }
+
+    /// The terminal of any kind of pane.
+    static func of(_ slot: any SurfaceSlotHandle) -> LinkTerminalView? {
+        (slot as? any TerminalLinkDelegate)?.terminalView as? LinkTerminalView
     }
 
     /// Tests have no real mouse.
@@ -214,6 +224,9 @@ class LinkTerminalView: TerminalView {
     var output: TerminalOutput? {
         didSet { output?.showCursor(showsCursor) }
     }
+
+    /// Where its text is.
+    fileprivate(set) weak var surface: TerminalSurface?
 
     private(set) var showsCursor = false
 

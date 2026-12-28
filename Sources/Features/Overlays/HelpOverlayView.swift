@@ -112,6 +112,7 @@ extension HelpOverlayView {
         (.tabsSplits, [.toggleSplitZoom, .closeSplitPane]),
         (.tabsSplits, [.pageUp, .pageDown]),
         (.tabsSplits, [.copyMode]),
+        (.tabsSplits, [.pickText]),
         (.tabsSplits, [.copyPaneID]),
         (.tabsSplits, [.togglePersist]),
         (.app, [.quickTerminal]),
