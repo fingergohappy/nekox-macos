@@ -317,6 +317,14 @@ public final class AppState {
     private var pollRequestedSeq: UInt64 = 0
     @ObservationIgnored
     private var pollCompletedSeq: UInt64 = 0
+    /// Somebody wants to know now, also about hosts that rest.
+    @ObservationIgnored
+    private var looksEverywhere = false
+    @ObservationIgnored
+    private var activation: (any NSObjectProtocol)?
+    /// Whether the user can be looking at Nekox.
+    @ObservationIgnored
+    var isInUse: () -> Bool = { NSApp?.isActive == true && CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
     @ObservationIgnored
     private var dismissedWaitingSignatures: [String: String] = [:]
 
@@ -1476,6 +1484,32 @@ public final class AppState {
     // MARK: - Polling
 
     public func refreshNow() async {
+        looksEverywhere = true
+        await poll()
+    }
+
+    /// If the polling goes on at all.
+    func refreshSoon() {
+        guard pollLoopTask != nil else { return }
+        Task { await refreshNow() }
+    }
+
+    /// Hosts that need no look at tmux in every round as long as they have none, and the seconds between two looks.
+    var restingHosts: [String: TimeInterval] {
+        let rest: TimeInterval = isInUse() ? 15 : 60
+        var result: [String: TimeInterval] = [:]
+        for host in config.hosts {
+            let seen = axonSnapshots.filter { canonicalHostID(for: $0.host.id) == host.id }
+            // For any other host these looks are what tells that it is offline.
+            guard host.local || seen.contains(where: \.online) else { continue }
+            // Somebody has just started tmux there.
+            if seen.contains(where: { $0.items.contains { $0.pane.fgCommand.hasPrefix("tmux") } }) { continue }
+            result[host.id] = rest
+        }
+        return result
+    }
+
+    private func poll() async {
         pollRequestedSeq &+= 1
         let targetSeq = pollRequestedSeq
         if let existing = activePollTask {
@@ -1509,7 +1543,9 @@ public final class AppState {
                     _ = try? await client.fetchTopology()
                 }
             }()
-            async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey)
+            let resting = looksEverywhere ? [:] : restingHosts
+            looksEverywhere = false
+            async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey, resting: resting)
             let result = await tmuxResult
             tmuxSnapshots = result
             rebuildMergedSnapshots()
@@ -1525,10 +1561,15 @@ public final class AppState {
                 await axonClient.startEventStream()
             }
         }
+        activation = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshSoon() }
+        }
         pollLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                await self.refreshNow()
+                await self.poll()
                 let intervalMs = max(NekoxConfig.minPollIntervalMs, self.config.pollIntervalMs)
                 do {
                     try await Task.sleep(for: .milliseconds(intervalMs))
@@ -1542,6 +1583,8 @@ public final class AppState {
     public func stopPollingLoop() {
         pollLoopTask?.cancel()
         pollLoopTask = nil
+        if let activation { NotificationCenter.default.removeObserver(activation) }
+        activation = nil
         for key in pausedKeys { endPause(of: key) }
         if let axonClient {
             Task {

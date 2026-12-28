@@ -100,6 +100,23 @@ final class SplitTmuxTests: SplitTestCase {
         return found
     }
 
+    func testTextCanBePicked() async throws {
+        let address = "https://example.com/" + String(repeating: "abcdefghij/", count: 30) + "end"
+        let (rig, tmux) = try await start("cat")
+        _ = try run(tmux, "send-keys", "-t", "work", "-l", "see \(address) in src/main.rs:3")
+        _ = try run(tmux, "send-keys", "-t", "work", "Enter")
+        try await Task.sleep(for: .milliseconds(500))
+        rig.main.pickText()
+        let model = try XCTUnwrap(rig.main.picker)
+        try await wait("read") { model.isComplete }
+        XCTAssertEqual(model.selected, address)
+        rig.main.handleFocusAction(.overlayPickCategory)
+        try await wait("paths") { model.isComplete }
+        rig.main.handleFocusAction(.overlayPickInsert)
+        XCTAssertNil(rig.main.picker)
+        try await wait("inserted") { ((try? self.run(tmux, "capture-pane", "-p", "-t", "work")) ?? "").contains("\nsrc/main.rs:3") }
+    }
+
     func testQuiet() async throws { try check(await reveals("cat")) }
     func testSteadyOutput() async throws {
         try check(await reveals("while :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; sleep 0.01; done"))

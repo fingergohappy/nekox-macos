@@ -83,6 +83,8 @@ public struct OverlayBackdrop<Content: View>: View {
 public struct OverlayGlassCard<Content: View>: View {
     public let palette: NekoxThemePalette
     public var cornerRadius: CGFloat = 16
+    /// A scroll view of AppKit that is scaled ends beside its place.
+    private let grows: Bool
     private let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -91,10 +93,12 @@ public struct OverlayGlassCard<Content: View>: View {
     public init(
         palette: NekoxThemePalette,
         cornerRadius: CGFloat = 16,
+        grows: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.palette = palette
         self.cornerRadius = cornerRadius
+        self.grows = grows
         self.content = content
     }
 
@@ -134,7 +138,7 @@ public struct OverlayGlassCard<Content: View>: View {
                 x: 0,
                 y: 12
             )
-            .scaleEffect(appeared || reduceMotion ? 1.0 : 0.96)
+            .scaleEffect(appeared || reduceMotion || !grows ? 1.0 : 0.96)
             .offset(y: appeared || reduceMotion ? 0 : -6)
             .opacity(appeared || reduceMotion ? 1.0 : 0.0)
             .onAppear {
@@ -241,7 +245,7 @@ struct OverlayHint: View {
     }
 }
 
-/// The keys at the bottom of an overlay, with Esc at the end. The last ones go when there is no room.
+/// The keys at the bottom of an overlay, with Esc or a number at the end. The last ones go when there is no room.
 struct OverlayFooter: View {
     struct Hint {
         let key: String
@@ -256,6 +260,7 @@ struct OverlayFooter: View {
     }
 
     let hints: [Hint]
+    var count: (() -> Int)?
     let palette: NekoxThemePalette
 
     var body: some View {
@@ -270,11 +275,29 @@ struct OverlayFooter: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                OverlayHint("Esc", L10n.s("关闭", "Close"), palette: palette)
+                if let count {
+                    Count(count: count, palette: palette)
+                } else {
+                    OverlayHint("Esc", L10n.s("关闭", "Close"), palette: palette)
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
             .background(palette.bgHeader.swiftUIColor.opacity(0.65))
+        }
+    }
+
+    /// Can change with every key press, and nothing around it has to be laid out again.
+    private struct Count: View {
+        let count: () -> Int
+        let palette: NekoxThemePalette
+
+        var body: some View {
+            Text("\(count())")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                .fixedSize()
+                .frame(width: 48, alignment: .trailing)
         }
     }
 
@@ -350,6 +373,8 @@ struct OverlayChoice: View {
     var icons: [String]?
     let selected: Int
     var isFocused = false
+    /// Beside each title, for one that is only as wide as it has to be.
+    var inset: CGFloat = 0
     let palette: NekoxThemePalette
     let onSelect: (Int) -> Void
 
@@ -368,6 +393,7 @@ struct OverlayChoice: View {
                             .lineLimit(1)
                     }
                     .foregroundStyle((isSelected ? palette.textPrimary : palette.textSecondary).swiftUIColor)
+                    .padding(.horizontal, inset)
                     .frame(maxWidth: .infinity)
                     .frame(height: 26)
                     .overlayRow(isSelected: isSelected, palette: palette)
@@ -553,6 +579,7 @@ public struct OverlayTextField: NSViewRepresentable {
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.delegate = context.coordinator
+        context.coordinator.followUndo(in: field)
 
         if isFocused != false {
             scheduleFocus(on: field, coordinator: context.coordinator, selectAll: selectAllOnAppear)
@@ -614,6 +641,21 @@ public struct OverlayTextField: NSViewRepresentable {
         init(parent: OverlayTextField) {
             self.parent = parent
             self.lastFocusTrigger = parent.focusTrigger
+        }
+
+        private weak var field: NSTextField?
+
+        /// AppKit changes the text then without a word to the delegate.
+        func followUndo(in field: NSTextField) {
+            self.field = field
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(didUndo), name: name, object: nil)
+            }
+        }
+
+        @objc private func didUndo(_ notification: Notification) {
+            guard let field, let manager = field.currentEditor()?.undoManager, manager === notification.object as? UndoManager else { return }
+            controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
         }
 
         public func controlTextDidChange(_ obj: Notification) {

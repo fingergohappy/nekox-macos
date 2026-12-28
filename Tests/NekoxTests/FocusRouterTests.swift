@@ -51,6 +51,7 @@ final class FocusRouterTests: XCTestCase {
             (snap(kVK_ANSI_Y, mods: [.command, .option], charsIgnoringMods: "y"), .enterCopyMode),
             (snap(kVK_ANSI_Y, mods: [.control, .option], charsIgnoringMods: "y"), .enterCopyMode),
             (snap(kVK_ANSI_LeftBracket, mods: [.control, .option], charsIgnoringMods: "["), .enterCopyMode),
+            (snap(kVK_ANSI_E, mods: [.control, .option], charsIgnoringMods: "e"), .pickText),
             (snap(kVK_ANSI_Y, mods: [.command], charsIgnoringMods: "y"), .copyActivePaneID),
             (snap(kVK_ANSI_F, mods: [.command], charsIgnoringMods: "f"), .openSearchPalette),
             (snap(kVK_ANSI_K, mods: [.command], charsIgnoringMods: "k"), .previousAgent),
@@ -346,6 +347,15 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_Return), zone: .overlay(.movePane)), .overlayConfirm)
         XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(.movePane)))
         XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.movePane)), .overlayDismiss)
+
+        // pickText overlay: Tab inserts, Ctrl+F changes the category.
+        for (key, action) in [
+            (snap(kVK_Tab), .overlayPickInsert), (snap(kVK_ANSI_F, mods: [.control]), .overlayPickCategory), (snap(kVK_ANSI_E, mods: [.control, .option]), .pickText),
+            (snap(kVK_UpArrow), .overlayMoveUp), (snap(kVK_DownArrow), .overlayMoveDown), (snap(kVK_ANSI_J, mods: [.control]), .overlayMoveDown),
+            (snap(kVK_ANSI_K, mods: [.control]), .overlayMoveUp), (snap(kVK_Return), .overlayConfirm), (snap(kVK_Escape), .overlayDismiss), (snap(kVK_ANSI_F, charsIgnoringMods: "f"), nil),
+        ] as [(KeyEventSnapshot, FocusAction?)] {
+            XCTAssertEqual(FocusRouter.route(key, zone: .overlay(.pickText)), action)
+        }
 
         // pullPane overlay: Tab cycles direction, Cmd+Arrow docks immediately overriding global tab switch.
         XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.pullPane)), .overlayCycleDirection)

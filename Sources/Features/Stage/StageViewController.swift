@@ -992,6 +992,13 @@ public final class StageViewController: NSViewController {
         refreshTabBar()
     }
 
+    /// From the top left of the overlay. Nil for a view that is not on the screen.
+    func placeInOverlay(of view: NSView) -> CGRect? {
+        guard isViewLoaded, view.window != nil, view.window === overlayHostView.window else { return nil }
+        let frame = overlayHostView.convert(view.bounds, from: view)
+        return overlayHostView.isFlipped ? frame : CGRect(x: frame.minX, y: overlayHostView.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+    }
+
     public func setOverlayView(_ overlay: AnyView?) {
         guard isViewLoaded else { return }
         guard let overlay else {
