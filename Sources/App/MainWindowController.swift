@@ -2372,6 +2372,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.configLoadError = configLoadError
             model.sync(config: appState.config, activeSelection: themeRegistry.selection)
             model.noteTmux(in: appState.tmuxSnapshots)
+            appState.refreshSoon()
             model.selectedTab = initialTab
             model.statusMessage = nil
             model.errorMessage = nil

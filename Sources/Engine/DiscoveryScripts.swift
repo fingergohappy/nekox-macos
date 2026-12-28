@@ -266,6 +266,7 @@ public enum DiscoveryScripts: Sendable {
     }
 
     /// Single-round-trip zero-capture-pane discovery script using `<|NX|>` delimiters.
+    /// The processes only tell which agent is in a pane of tmux. Without one nobody asks for them, as that is most of the work.
     public static func buildCollectScript(tmuxBin: String = NekoxConfig.defaultTmuxBin) -> String {
         let tb = ShellRunner.shellQuote(tmuxBin)
         let paneFmt = [
@@ -289,10 +290,11 @@ public enum DiscoveryScripts: Sendable {
 
         return """
         \(ShellRunner.remotePathExport)TMUX_BIN=\(tb)
+        PANES=$("$TMUX_BIN" -u list-panes -a -F \(fmtQ) 2>/dev/null) || true
         printf '%s\\n' '\(markerPanes)'
-        "$TMUX_BIN" -u list-panes -a -F \(fmtQ) 2>/dev/null || true
+        [ -z "$PANES" ] || printf '%s\\n' "$PANES"
         printf '%s\\n' '\(markerPS)'
-        ps -eo pid=,ppid=,stat=,tty=,args= 2>/dev/null | awk '$4 != "?" && $4 != "??" { print substr($0, 1, 512) }' || true
+        [ -z "$PANES" ] || ps -eo pid=,ppid=,stat=,tty=,args= 2>/dev/null | awk '$4 != "?" && $4 != "??" { print substr($0, 1, 512) }' || true
         """
     }
 
