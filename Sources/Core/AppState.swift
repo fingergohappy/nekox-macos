@@ -611,9 +611,15 @@ public final class AppState {
                 place(child.key)
             }
         }
-        // Items that may end up below a listed parent wait until that parent had its turn.
+        // Items that may end up below a listed one, however far, wait until that one had its turn.
         let waits: (AgentItem) -> Bool = { item in
-            parents[item.key].map(listedKeys.contains) ?? false
+            var key = item.key
+            var seen: Set<String> = [key]
+            while let up = parents[key], seen.insert(up).inserted {
+                if listedKeys.contains(up) { return true }
+                key = up
+            }
+            return false
         }
         for item in listed where !waits(item) { place(item.key) }
         for item in listed where waits(item) { place(item.key) }

@@ -196,6 +196,17 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual([pinned["pin:mini:p-1"], pinned["pin:mini:p-2"], pinned["item:mini:p-1"], pinned["item:mini:p-2"]], [2, 3, 6, 3])
     }
 
+    func testAPinnedOneFarBelowIsStillInTheTree() throws {
+        // Its host is above the one of the agent that all of them work for.
+        let state = makeState([
+            agent("ffl:p-1"), agent("ffl:p-2", parent: "ffl:p-1"), agent("mini:p-3", parent: "ffl:p-2"), agent("mini:p-4", parent: "mini:p-3"),
+        ], workers: [])
+        try state.togglePinned(key: "mini:p-3", persist: false)
+        let nav = SidebarNavigationModel()
+        XCTAssertEqual(list(nav, state), ["mini:p-3", ">mini:p-4", "ffl:p-1", ">ffl:p-2", ">>mini:p-3", ">>>mini:p-4"])
+        XCTAssertEqual(nav.rows.compactMap(\.projectedItem?.childCount), [1, 0, 3, 2, 1, 0])
+    }
+
     func testAFinishedOneHasNoRow() {
         let nav = SidebarNavigationModel()
         let state = makeState([agent("mini:p-1"), agent("mini:p-2")], workers: [])

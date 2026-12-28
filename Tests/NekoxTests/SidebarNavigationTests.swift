@@ -381,6 +381,60 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertEqual(tab(2, state, nav), ["item:local:%1", "item:linux:%1"])
     }
 
+    func testTabForgetsItsRoundOnceTheCursorWasElsewhere() throws {
+        let (state, nav) = try makeTabState(done: ["local:%2", "local:%3", "linux:%1"], waiting: ["local:%1"])
+        nav.selectRow(id: "item:local:%4")
+        XCTAssertEqual(tab(2, state, nav, reads: false), ["item:local:%1", "item:local:%2"])
+        // Following the terminal that it opened is no move of the user.
+        nav.selectItem(key: "local:%2")
+        XCTAssertEqual(tab(1, state, nav, reads: false), ["item:local:%3"])
+        nav.moveDown()
+        nav.moveUp()
+        XCTAssertEqual(nav.selectedRowID, "item:local:%3")
+        XCTAssertEqual(tab(1, state, nav, reads: false), ["item:local:%1"], "who waits comes first again")
+        // One under the cursor that nobody opened has its turn before those who still wait come up again.
+        nav.selectRow(id: "item:local:%2")
+        XCTAssertEqual(tab(5, state, nav), ["item:local:%1", "item:local:%2", "item:local:%3", "item:linux:%1", "item:local:%1"])
+    }
+
+    func testTabGoesThroughTheListOfATabWhileReadOnesLeaveIt() throws {
+        let (state, nav) = try makeTabState(done: ["local:%2", "local:%3", "linux:%1"], waiting: ["linux:%2"])
+        func keys(_ times: Int) -> [String] { (0 ..< times).map { _ in _ = tab(1, state, nav); return state.selectedKey } }
+        nav.applyFilter(.todo, appState: state)
+        XCTAssertEqual(nav.selectedRowID, "active:linux:%2")
+        let done = nav.rows.compactMap(\.agentItem?.key).filter { $0 != "linux:%2" }
+        XCTAssertEqual(keys(5), done + ["linux:%2", "linux:%2"])
+    }
+
+    func testTabGoesToAFoldedOneThatWaitsFirstAndInTheList() throws {
+        for (filter, isCollapsed) in [(SidebarFilter.all, false), (.all, true), (.working, false), (.todo, false)] {
+            let (state, nav) = try makeTabState(done: ["local:%1", "local:%4"], pinned: ["local:%2"])
+            // Works for the pinned one, whose children are folded.
+            state.snapshots[0].items[2].parentPaneKey = "local:%2"
+            state.snapshots[0].items[2].state = .waiting
+            state.toggleChildren(of: "local:%2")
+            nav.sync(with: state.projection)
+            XCTAssertFalse(nav.rows.contains { $0.agentItem?.key == "local:%3" })
+            nav.selectRow(id: "item:local:%1")
+            state.hiddenStore.setSessionCollapsed("local:work", collapsed: isCollapsed)
+            state.hiddenStore.setHostCollapsed("local", collapsed: isCollapsed)
+            nav.applyFilter(filter, appState: state)
+            if isCollapsed { nav.selectRow(id: "host:local") }
+            let row = tab(1, state, nav)
+            XCTAssertEqual(state.selectedKey, "local:%3", "\(filter)")
+            guard filter == .all else { continue }
+            XCTAssertEqual(row, ["item:local:%3"], "the pinned one has it too, but the cursor was in the list")
+            XCTAssertTrue(nav.rows.contains { $0.id == "pin:local:%3" })
+            XCTAssertFalse(state.hiddenStore.hasAnyCollapsed)
+
+            // The other way round, it stays up there.
+            state.toggleChildren(of: "local:%2")
+            nav.sync(with: state.projection)
+            nav.selectRow(id: "pin:local:%2")
+            XCTAssertEqual(tab(1, state, nav), ["pin:local:%3"])
+        }
+    }
+
     func testFlattenMoveAndJumpBounds() throws {
         let state = makeFixtureState()
         try state.togglePinned(key: "linux:%10", persist: false)

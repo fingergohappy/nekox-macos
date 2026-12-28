@@ -87,6 +87,7 @@ public final class SidebarNavigationModel {
     public private(set) var selectedRowID: String? {
         didSet {
             guard selectedRowID != oldValue else { return }
+            if !isOnTabRound { endTabRound() }
             if rowsAboveGap != nil { rowsAboveGap = nil }
             if !isMoving { clickedRowID = nil }
             shownRowID = nil
@@ -153,9 +154,11 @@ public final class SidebarNavigationModel {
     /// The row that a click just selected.
     @ObservationIgnored private var clickedRowID: String?
     private var parentKeys: [String: String] = [:]
-    /// Where `Tab` went last, and what there was to see at the agents it went to since the cursor was moved in another way.
+    /// Where `Tab` went last, and what there was to see at the agents it went to. Forgotten once the user goes elsewhere.
     @ObservationIgnored private var jumpedTo: String?
     @ObservationIgnored private var visitedNews: [String: String] = [:]
+    /// The cursor moves for `Tab`, or by itself.
+    @ObservationIgnored private var isOnTabRound = false
 
     public init() {}
 
@@ -192,6 +195,10 @@ public final class SidebarNavigationModel {
     }
 
     private func sync(with projection: SidebarProjection, isOtherTab: Bool) {
+        if isOtherTab { endTabRound() }
+        let wasOnTabRound = isOnTabRound
+        isOnTabRound = true
+        defer { isOnTabRound = wasOnTabRound }
         let previousRows = rows
         let previousIndex = selectedIndex
         let previousKey = selectedItem?.key
@@ -265,6 +272,10 @@ public final class SidebarNavigationModel {
             })
             ?? closest(to: key, row)
         guard let match, selectedRowID != match.id else { return false }
+        // The sidebar follows the terminal that `Tab` opened.
+        let wasOnTabRound = isOnTabRound
+        isOnTabRound = wasOnTabRound || key == jumpedTo
+        defer { isOnTabRound = wasOnTabRound }
         selectedRowID = match.id
         return true
     }
@@ -708,6 +719,11 @@ public final class SidebarNavigationModel {
         return nil
     }
 
+    private func endTabRound() {
+        jumpedTo = nil
+        visitedNews = [:]
+    }
+
     /// `Tab`: goes to the terminal of the next agent that waits or has something new, also in what is folded.
     /// Who waits comes first. The others follow from the cursor on, and it starts again at the top.
     @discardableResult
@@ -717,30 +733,34 @@ public final class SidebarNavigationModel {
         let isTree = projection.todoItems.isEmpty
         let parents = isTree ? projection.parentKeys : [:]
         // A tab does not have to list the last one it went to.
-        let here = stops.firstIndex { $0.rowID == selectedRowID }
+        var here = stops.firstIndex { $0.rowID == selectedRowID }
             ?? [selectedItem?.key, appState.selectedKey].lazy.compactMap(\.self).compactMap { self.index(of: $0, in: stops, parents: parents) }.first
-        let current = here.map { stops[$0] }
+        var current = here.map { stops[$0] }
+        if let index = here, let jumpedTo, current?.item?.key != jumpedTo {
+            // The last one is read and left the list. The cursor went on to this one by itself, so it is the next.
+            here = index - 1
+            current = nil
+        }
 
         let all = stops.indices.filter { stops[$0].isNews }
         var candidates = all.filter { stops[$0].item?.key != current?.item?.key }
         if candidates.isEmpty { candidates = all }
         guard !candidates.isEmpty else { return .none }
-        if isTree {
-            // Someone who still waits must not come up again before the others had their turn.
-            if jumpedTo != current?.item?.key { visitedNews = [:] }
-            if let current, let key = current.item?.key { visitedNews[key] = current.news }
-            let fresh = candidates.filter { visitedNews[stops[$0].item?.key ?? ""] != stops[$0].news }
-            if fresh.isEmpty { visitedNews = [:] } else { candidates = fresh }
-            let waiting = candidates.filter { stops[$0].item?.state == .waiting }
-            if !waiting.isEmpty { candidates = waiting }
-        }
+        // Someone who still waits must not come up again before the others had their turn.
+        if let current, let item = current.item, item.state == .waiting { visitedNews[item.key] = current.news }
+        let fresh = candidates.filter { visitedNews[stops[$0].item?.key ?? ""] != stops[$0].news }
+        if fresh.isEmpty { visitedNews = [:] } else { candidates = fresh }
+        let waiting = candidates.filter { stops[$0].item?.state == .waiting }
+        if !waiting.isEmpty { candidates = waiting }
         let target = stops[candidates.first { $0 > here ?? -1 } ?? candidates[0]]
         guard let item = target.item else { return .none }
         jumpedTo = item.key
         visitedNews[item.key] = target.news
+        isOnTabRound = true
+        defer { isOnTabRound = false }
 
         if target.isFolded {
-            selectItem(key: item.key, appState: appState, persist: persist)
+            selectItem(key: item.key, appState: appState, persist: persist, inList: isTree && selectedRow?.section != .pinned)
             return .commitAndFocus(item)
         }
         var expanded = false
@@ -888,8 +908,10 @@ public final class SidebarNavigationModel {
     }
 
     /// Selects an item by key (auto-expanding any collapsed host/session and the agents it works for if needed).
+    /// With `inList` a row in the pinned section is not enough.
     @discardableResult
-    public func selectItem(key: String, appState: AppState, persist: Bool = false) -> AgentItem? {
+    public func selectItem(key: String, appState: AppState, persist: Bool = false, inList: Bool = false) -> AgentItem? {
+        func ownRow() -> SidebarRow? { inList ? rows.first { $0.section == .list && $0.agentItem?.key == key } : row(forKey: key) }
         let projection = appState.projection
         guard let found = projection.allItems.first(where: { $0.key == key }) else {
             return nil
@@ -902,7 +924,7 @@ public final class SidebarNavigationModel {
         sync(with: projection)
         // Its row is in the session of the top agent it works for.
         var home = found
-        if row(forKey: key) == nil, appState.expandParents(of: key, persist: persist) {
+        if ownRow() == nil, appState.expandParents(of: key, persist: persist) {
             sync(with: appState.projection)
         }
         var seen: Set<String> = [key]
@@ -912,7 +934,7 @@ public final class SidebarNavigationModel {
             home = parent
         }
         // Its own session comes second: it is there when none of those agents has a row.
-        for item in [home, found] where row(forKey: key) == nil {
+        for item in [home, found] where ownRow() == nil {
             let hostID = appState.canonicalHostID(for: item.pane.hostID)
             let sessionID = item.isAxonBacked
                 ? "\(hostID):axon:\(item.pane.session)"
@@ -923,7 +945,9 @@ public final class SidebarNavigationModel {
             if persist { try? appState.hiddenStore.save() }
             sync(with: appState.projection)
         }
-        if selectedItem?.key != key, let row = closest(to: key, row) {
+        if inList, let row = ownRow() {
+            selectedRowID = row.id
+        } else if selectedItem?.key != key, let row = closest(to: key, row) {
             selectedRowID = row.id
         }
         return found
