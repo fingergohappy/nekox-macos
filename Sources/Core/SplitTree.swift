@@ -119,7 +119,7 @@ public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable
         }
     }
 
-    fileprivate func splitting(
+    func splitting(
         target: PaneID,
         axis: SplitAxis,
         newPaneID: PaneID,
@@ -178,7 +178,7 @@ public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable
         }
     }
 
-    fileprivate func removing(_ target: PaneID) -> (node: SplitNode<PaneID>?, didRemove: Bool) {
+    func removing(_ target: PaneID) -> (node: SplitNode<PaneID>?, didRemove: Bool) {
         switch self {
         case let .leaf(id):
             if id == target {

@@ -28,6 +28,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     private var lastSync = 0
     private var ptyProcess: PTYProcess?
     private var session: InMemoryTerminalSession?
+    private var typeAhead: TypeAhead?
     private var didStart = false
     private var didTerminate = false
 
@@ -73,10 +74,12 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         }
 
         let processBox = ProcessBox()
+        let typeAhead = TypeAhead { processBox.get()?.write($0) }
+        self.typeAhead = typeAhead
 
         let memorySession = InMemoryTerminalSession(
             write: { data in
-                processBox.get()?.write(data)
+                if !typeAhead.hold(data) { processBox.get()?.write(data) }
             },
             resize: { [weak self] viewport in
                 let cols = Int(viewport.columns)
@@ -102,7 +105,10 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
 
         let process = PTYProcess(
             config: launchConfig,
-            onOutput: { output.receive($0) },
+            onOutput: {
+                output.receive($0)
+                typeAhead.saw($0)
+            },
             onExit: { [weak self] exitCode, runtimeMs in
                 let safeExit = exitCode >= 0 ? UInt32(exitCode) : 1
                 memorySession.finish(exitCode: safeExit, runtimeMilliseconds: runtimeMs)
@@ -123,6 +129,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         )
 
         try process.start()
+        typeAhead.programRuns()
         terminalView.fitToSize()
     }
 
@@ -151,7 +158,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
             try? await Task.sleep(for: .milliseconds(16))
             guard !self.didTerminate else { return }
             self.terminalView.fitToSize()
-            await Repaint.wait(until: end, unless: { self.didTerminate || self.lastSync != number }) { self.isDrawn }
+            await Repaint.wait(until: end, in: self.terminalView, unless: { self.didTerminate || self.lastSync != number }) { self.isDrawn }
         }
     }
 
@@ -176,6 +183,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
     }
 
     public func sendInput(_ data: Data) {
+        if typeAhead?.hold(data) == true { return }
         ptyProcess?.write(data)
     }
 

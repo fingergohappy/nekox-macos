@@ -107,16 +107,16 @@ final class SplitTmuxTests: SplitTestCase {
 
     private func isZoomed(_ tmux: String) throws -> Bool { try run(tmux, "display-message", "-p", "-t", "work", "#{window_zoomed_flag}").hasPrefix("1") }
 
-    /// Nothing is covered, tmux has the sizes of the views, and it is not told anything any more.
+    /// No pane has an old picture, tmux has the sizes of the views, and it is not told anything any more.
     private func settles(_ rig: Rig, _ what: String, panes: Int) async throws {
-        try await wait("\(what): \(panes) panes") { rig.main.tabPool.activeSurfaceSlots().count == panes && rig.curtains.isEmpty && rig.check().isEmpty }
+        try await wait("\(what): \(panes) panes") { rig.main.tabPool.activeSurfaceSlots().count == panes && rig.held.isEmpty && rig.check().isEmpty }
         try await Task.sleep(for: .milliseconds(700))
         let count = said().count { $0.contains("resize-window") }
         try await Task.sleep(for: .milliseconds(1000))
         XCTAssertEqual(said().count { $0.contains("resize-window") }, count, what)
         XCTAssertEqual(rig.main.tabPool.activeSurfaceSlots().count, panes, what)
         XCTAssertEqual(rig.check(), [], what)
-        XCTAssertTrue(rig.curtains.isEmpty, what)
+        XCTAssertTrue(rig.held.isEmpty, what)
     }
 
     private func splitAndZoom(_ tmux: String, _ pane: String) throws {
@@ -226,7 +226,7 @@ final class SplitTmuxTests: SplitTestCase {
         try await Task.sleep(for: .milliseconds(30))
         let before = sizes()
         for step in 0 ..< 25 {
-            rig.stage.beginInteractiveStageReflow(debounceMs: 90, settleMs: 95)
+            rig.stage.beginInteractiveStageReflow(debounceMs: 90)
             window.setContentSize(NSSize(width: 1000 - step * 12, height: 650))
             try await Task.sleep(for: .milliseconds(20))
         }

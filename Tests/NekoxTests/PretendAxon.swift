@@ -43,6 +43,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         private var _plan: Plan
         private var _sizes: [[Int]] = []
         private var _fate: Fate?
+        private var _typed = Data()
         private var isOfPhone = false
         private var lastOfOurs: [Int] = []
         fileprivate weak var connection: PretendAxon?
@@ -87,6 +88,12 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             if isNew { connection?.sizeChanged() }
         }
 
+        /// All that the program was sent.
+        var typed: String { lock.withLock { String(decoding: _typed, as: UTF8.self) } }
+        fileprivate func take(_ input: Data) { lock.withLock { _typed.append(input) } }
+        /// The program writes this.
+        func write(_ text: String) { connection?.queue.async { [weak connection] in connection?.answer(.output(Data(text.utf8))) } }
+
         func disconnect() { connection?.close() }
         var plan: Plan {
             get { lock.withLock { _plan } }
@@ -97,7 +104,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     }
 
     private let pane: Pane
-    private let queue = DispatchQueue(label: "pretend-axon")
+    fileprivate let queue = DispatchQueue(label: "pretend-axon")
     // All of these only on the queue.
     private var size = (cols: 0, rows: 0)
     private var painted = (cols: 0, rows: 0)
@@ -177,6 +184,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             answer(snapshot())
         case .unsubscribe:
             timer?.cancel()
+        case let .input(data): pane.take(data)
         default: break
         }
     }
@@ -219,7 +227,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     }
 
     /// In the order in which they were said.
-    private func answer(_ payload: AxonTermPayload) {
+    fileprivate func answer(_ payload: AxonTermPayload) {
         guard !pane.plan.isMute else { return }
         outbox.append(AxonTermFrame(streamID: stream, payload: payload))
         after(pane.plan.delay) { [weak self] in

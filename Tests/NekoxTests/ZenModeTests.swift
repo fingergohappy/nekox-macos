@@ -140,10 +140,8 @@ final class ZenModeTests: TerminalMouseTestCase {
     private var stage: StageViewController { main.stageViewController }
     private func sleep(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
-    private func curtains(in view: NSView? = nil) -> [NSView] {
-        let view = view ?? stage.view
-        return (String(describing: type(of: view)) == "ReflowCurtainView" ? [view] : []) + view.subviews.flatMap { curtains(in: $0) }
-    }
+    /// Terminals that still show the picture from before a change.
+    private var held: [PaneCard] { stage.heldCards.allObjects.filter { !$0.isHiddenOrHasHiddenAncestor && $0.window != nil } }
 
     /// What is wrong with the window once it has come to rest.
     private func problems(_ what: String) -> [String] {
@@ -159,8 +157,7 @@ final class ZenModeTests: TerminalMouseTestCase {
         }
         let left = main.isZenMode ? 0 : width
         if abs(stageFrame.minX - left) > 2 || abs(stageFrame.maxX - content) > 2 { found.append("stage at \(stageFrame)") }
-        let covered = curtains().filter { !$0.isHidden }
-        if !covered.isEmpty { found.append("\(covered.count) covered, \(covered.filter { !$0.isHiddenOrHasHiddenAncestor }.count) of them shown") }
+        if !held.isEmpty { found.append("\(held.count) with an old picture") }
         for slot in main.tabPool.activeSurfaceSlots() {
             guard let view = slot.nsView, view.window === main.window, !view.isHiddenOrHasHiddenAncestor else { 
                 let names = sequence(first: slot.nsView, next: { $0?.superview }).compactMap { $0 }.map { "\(type(of: $0))\($0.isHidden ? "(hidden)" : "") \(Int($0.frame.width))x\(Int($0.frame.height))" }
@@ -243,30 +240,29 @@ final class ZenModeTests: TerminalMouseTestCase {
     }
 
     private struct Look {
-        var isCovered: Bool, isFading: Bool, at: Int
+        var isHeld: Bool, at: Int
     }
 
-    /// Each change of what the user sees, with the time in milliseconds.
+    /// Each change of what the user sees after the first new size, with the time in milliseconds.
     private func looks(within limit: Int, _ act: (Int) -> Void = { _ in }) async throws -> [Look] {
         let start = ContinuousClock.now
         var looks: [Look] = []
         func time() -> Int { Int((ContinuousClock.now - start) / .milliseconds(1)) }
         func note() {
-            let up = curtains().filter { !$0.isHidden }
-            let look = Look(isCovered: !up.isEmpty, isFading: up.contains { $0.layer?.animation(forKey: "nekox.reflow.curtain") != nil }, at: time())
-            if looks.last.map({ $0.isCovered != look.isCovered || $0.isFading != look.isFading }) ?? true { looks.append(look) }
+            let isHeld = !held.isEmpty
+            if isHeld != (looks.last?.isHeld ?? false) { looks.append(Look(isHeld: isHeld, at: time())) }
         }
         while time() < limit {
             act(time())
             note()
             try await sleep(8)
-            // Also before the next act, which can cover again what has just begun to fade.
+            // Also before the next act, which can hold again what was just let go.
             note()
         }
         return looks
     }
 
-    /// Covered at once, uncovered when the sidebar is gone, and never again.
+    /// The old picture from the first new size on, the new one when the sidebar is gone, and never back.
     func testOnce() async throws {
         main.openNewTab()
         let before = try await problemsAtRest("before", within: 3000)
@@ -274,15 +270,13 @@ final class ZenModeTests: TerminalMouseTestCase {
         for isZen in [true, false] {
             main.toggleZenMode()
             let looks = try await looks(within: 1800)
-            XCTAssertEqual(looks.map(\.isCovered), [true, true, false])
-            XCTAssertEqual(looks.map(\.isFading), [false, true, false])
-            XCTAssertGreaterThan(looks[1].at, 240)
+            XCTAssertEqual(looks.map(\.isHeld), [true, false])
             XCTAssertLessThan(looks[1].at, 700)
             XCTAssertEqual(problems("zen \(isZen)"), [])
         }
     }
 
-    /// The divider in hand for longer than anything may stay covered.
+    /// The divider in hand for longer than an old picture may stay otherwise.
     func testTheDividerInHand() async throws {
         stage.commitTmuxItem(item("p-1"))
         let before = try await problemsAtRest("before", within: 3000)
@@ -296,10 +290,10 @@ final class ZenModeTests: TerminalMouseTestCase {
             if factory.sizes.count != sizes + early.count { early.append(time) }
         }
         XCTAssertEqual(early, [], "when a size went out on the way")
-        XCTAssertEqual(looks.map(\.isCovered), [true, true, false], "\(looks)")
-        XCTAssertEqual(looks.map(\.isFading), [false, true, false], "\(looks)")
+        XCTAssertEqual(looks.map(\.isHeld), [true, false], "\(looks)")
         XCTAssertGreaterThan(looks[1].at, 4000)
-        XCTAssertLessThan(looks[1].at, 4600)
+        // The server of this test does not answer a new size, so the old picture stays for as long as it may.
+        XCTAssertLessThan(looks[1].at, 4950)
         XCTAssertGreaterThan(factory.sizes.count, sizes)
         XCTAssertNotEqual(main.sidebarWidth, width)
         width = main.sidebarWidth
@@ -317,7 +311,7 @@ final class ZenModeTests: TerminalMouseTestCase {
         main.window?.setFrame(NSRect(x: 0, y: 0, width: 960, height: 620), display: true)
         main.windowDidEndLiveResize(note)
         let looks = try await looks(within: 1200)
-        XCTAssertEqual(looks.map(\.isCovered), [true, true, false], "\(looks)")
+        XCTAssertEqual(looks.map(\.isHeld), [true, false], "\(looks)")
         XCTAssertGreaterThanOrEqual(looks[1].at, 105)
         XCTAssertEqual(problems("after the drag"), [])
     }
@@ -434,13 +428,13 @@ final class ZenModeTests: TerminalMouseTestCase {
     }
 
     /// Going to full screen can fail, and then nobody says that it is over.
-    func testNothingStaysCovered() async throws {
+    func testNoPictureStays() async throws {
         main.openNewTab()
         let before = try await problemsAtRest("before", within: 3000)
         XCTAssertEqual(before, [])
         stage.beginStageReflowTransition()
-        XCTAssertEqual(curtains().filter { !$0.isHidden }.count, 1)
         main.window?.setFrame(NSRect(x: 0, y: 0, width: 960, height: 620), display: true)
+        XCTAssertEqual(held.count, 1)
         let found = try await problemsAtRest("without an end", within: 2600)
         XCTAssertEqual(found, [])
     }

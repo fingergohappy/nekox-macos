@@ -41,368 +41,6 @@ private final class ReflowLimit {
     }
 }
 
-private final class ReflowCurtainView: NSView {
-    private var revealGeneration: UInt64 = 0
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.zPosition = 50
-        isHidden = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func hitTest(_: NSPoint) -> NSView? {
-        nil
-    }
-
-    func cover(palette: NekoxThemePalette, limit: ReflowLimit) {
-        revealGeneration &+= 1
-        wantsLayer = true
-        layer?.removeAnimation(forKey: "nekox.reflow.curtain")
-        let curtainColor = palette.isDark ? palette.bgElevated.nsColor : palette.bgHeader.nsColor
-        layer?.backgroundColor = curtainColor.cgColor
-        layer?.zPosition = 50
-        layer?.opacity = 1.0
-        alphaValue = 1.0
-        isHidden = false
-        let gen = revealGeneration
-        limit.extend()
-        Task { @MainActor [weak self] in
-            try? await limit.wait { self?.window }
-            guard let self, self.revealGeneration == gen else { return }
-            self.reveal(animated: true)
-        }
-    }
-
-    func reveal(animated: Bool) {
-        guard !isHidden else { return }
-        revealGeneration &+= 1
-        let gen = revealGeneration
-        wantsLayer = true
-        layer?.removeAnimation(forKey: "nekox.reflow.curtain")
-
-        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            layer?.opacity = 0.0
-            isHidden = true
-            return
-        }
-
-        let currentOpacity = layer?.presentation()?.opacity ?? layer?.opacity ?? 1.0
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = currentOpacity
-        fade.toValue = 0.0
-        fade.duration = 0.22
-        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-        fade.fillMode = .forwards
-        fade.isRemovedOnCompletion = false
-        layer?.add(fade, forKey: "nekox.reflow.curtain")
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(240)) { [weak self] in
-            guard let self, self.revealGeneration == gen else { return }
-            self.layer?.removeAnimation(forKey: "nekox.reflow.curtain")
-            self.layer?.opacity = 0.0
-            self.isHidden = true
-        }
-    }
-}
-
-private func updateNeonBorderGeometry(
-    outerLayer: CALayer?,
-    borderLayer: CAShapeLayer,
-    bounds: CGRect,
-    cornerRadius: CGFloat = 10
-) {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    borderLayer.frame = bounds
-    let insetRect = bounds.insetBy(dx: 0.5, dy: 0.5)
-    if insetRect.width > 1, insetRect.height > 1 {
-        let cr = max(0, cornerRadius - 0.5)
-        borderLayer.path = CGPath(roundedRect: insetRect, cornerWidth: cr, cornerHeight: cr, transform: nil)
-    } else {
-        borderLayer.path = nil
-    }
-    if bounds.width > 1, bounds.height > 1 {
-        outerLayer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
-    } else {
-        outerLayer?.shadowPath = nil
-    }
-    CATransaction.commit()
-}
-
-private func applyNeonCardStyle(
-    outerLayer: CALayer?,
-    clipLayer: CALayer?,
-    borderLayer: CAShapeLayer,
-    isFocused: Bool,
-    glowEnabled: Bool,
-    isDark: Bool,
-    accentColor: NSColor,
-    subtleBorderColor: NSColor,
-    backgroundColor: NSColor
-) {
-    outerLayer?.cornerRadius = 10
-    outerLayer?.masksToBounds = false
-    outerLayer?.backgroundColor = backgroundColor.cgColor
-
-    clipLayer?.cornerRadius = 10
-    clipLayer?.masksToBounds = true
-    clipLayer?.backgroundColor = backgroundColor.cgColor
-
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    if isFocused && glowEnabled {
-        let brightCore = accentColor.blended(withFraction: isDark ? 0.30 : 0.16, of: .white) ?? accentColor
-        borderLayer.lineWidth = 1.0
-        borderLayer.strokeColor = brightCore.withAlphaComponent(0.95).cgColor
-        borderLayer.shadowColor = accentColor.cgColor
-        borderLayer.shadowOffset = .zero
-        borderLayer.shadowRadius = isDark ? 5.5 : 3.8
-        borderLayer.shadowOpacity = isDark ? 0.92 : 0.68
-
-        outerLayer?.shadowColor = accentColor.cgColor
-        outerLayer?.shadowOffset = .zero
-        outerLayer?.shadowRadius = isDark ? 8.5 : 6.5
-        outerLayer?.shadowOpacity = isDark ? 0.72 : 0.56
-    } else if isFocused {
-        borderLayer.lineWidth = 1.25
-        borderLayer.strokeColor = accentColor.withAlphaComponent(isDark ? 0.80 : 0.72).cgColor
-        borderLayer.shadowOpacity = 0
-
-        outerLayer?.shadowOpacity = 0
-    } else {
-        borderLayer.lineWidth = 0.75
-        borderLayer.strokeColor = subtleBorderColor.withAlphaComponent(0.65).cgColor
-        borderLayer.shadowOpacity = 0
-
-        outerLayer?.shadowOpacity = 0
-    }
-    CATransaction.commit()
-}
-
-private protocol ReflowCard: NSView {
-    var reflowCurtain: ReflowCurtainView { get }
-}
-
-private final class SplitPaneContainerView: NSView, ReflowCard {
-    let paneID: UUID
-    let contentView: NSView
-    private let clipView = NSView()
-    private let neonBorderLayer = CAShapeLayer()
-    let reflowCurtain = ReflowCurtainView()
-    var onMouseDown: ((UUID) -> Void)?
-    var ownsContentView: Bool { contentView.superview === clipView }
-
-    init(paneID: UUID, contentView: NSView) {
-        self.paneID = paneID
-        self.contentView = contentView
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.masksToBounds = false
-
-        clipView.wantsLayer = true
-        clipView.layer?.cornerRadius = 10
-        clipView.layer?.masksToBounds = true
-        clipView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(clipView)
-
-        contentView.removeFromSuperview()
-        contentView.wantsLayer = true
-        contentView.layer?.zPosition = 0
-        contentView.translatesAutoresizingMaskIntoConstraints = false
-        clipView.addSubview(contentView)
-
-        reflowCurtain.translatesAutoresizingMaskIntoConstraints = false
-        clipView.addSubview(reflowCurtain)
-
-        neonBorderLayer.fillColor = nil
-        neonBorderLayer.zPosition = 50
-        neonBorderLayer.masksToBounds = false
-        clipView.layer?.addSublayer(neonBorderLayer)
-
-        NSLayoutConstraint.activate([
-            clipView.topAnchor.constraint(equalTo: topAnchor),
-            clipView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            clipView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            clipView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            contentView.topAnchor.constraint(equalTo: clipView.topAnchor),
-            contentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-            contentView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
-
-            reflowCurtain.topAnchor.constraint(equalTo: clipView.topAnchor),
-            reflowCurtain.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-            reflowCurtain.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-            reflowCurtain.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
-        ])
-    }
-
-    override func layout() {
-        super.layout()
-        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onMouseDown?(paneID)
-        super.mouseDown(with: event)
-    }
-
-    func applyStyle(
-        isFocused: Bool,
-        showsSplitBorder: Bool,
-        isSidebarFocused: Bool,
-        glowEnabled: Bool,
-        isDark: Bool,
-        accentColor: NSColor,
-        subtleBorderColor: NSColor,
-        backgroundColor: NSColor,
-        animated _: Bool = false
-    ) {
-        contentView.alphaValue = 1.0
-        let paneFocused: Bool
-        if isSidebarFocused {
-            paneFocused = false
-        } else if showsSplitBorder {
-            paneFocused = isFocused
-        } else {
-            paneFocused = true
-        }
-        applyNeonCardStyle(
-            outerLayer: layer,
-            clipLayer: clipView.layer,
-            borderLayer: neonBorderLayer,
-            isFocused: paneFocused,
-            glowEnabled: glowEnabled,
-            isDark: isDark,
-            accentColor: accentColor,
-            subtleBorderColor: subtleBorderColor,
-            backgroundColor: backgroundColor
-        )
-        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
-    }
-}
-
-private final class SinglePaneCardView: NSView, ReflowCard {
-    let contentView: NSView
-    private let clipView = NSView()
-    private let neonBorderLayer = CAShapeLayer()
-    let reflowCurtain = ReflowCurtainView()
-    var ownsContentView: Bool { contentView.superview === clipView }
-
-    init(frame: NSRect = .zero, contentView: NSView) {
-        self.contentView = contentView
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.masksToBounds = false
-
-        clipView.wantsLayer = true
-        clipView.layer?.cornerRadius = 10
-        clipView.layer?.masksToBounds = true
-        clipView.frame = CGRect(origin: .zero, size: frame.size)
-        clipView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(clipView)
-
-        contentView.removeFromSuperview()
-        contentView.wantsLayer = true
-        contentView.layer?.zPosition = 0
-        contentView.frame = CGRect(origin: .zero, size: frame.size)
-        contentView.translatesAutoresizingMaskIntoConstraints = false
-        clipView.addSubview(contentView)
-
-        reflowCurtain.translatesAutoresizingMaskIntoConstraints = false
-        clipView.addSubview(reflowCurtain)
-
-        neonBorderLayer.fillColor = nil
-        neonBorderLayer.zPosition = 50
-        neonBorderLayer.masksToBounds = false
-        clipView.layer?.addSublayer(neonBorderLayer)
-
-        NSLayoutConstraint.activate([
-            clipView.topAnchor.constraint(equalTo: topAnchor),
-            clipView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            clipView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            clipView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            contentView.topAnchor.constraint(equalTo: clipView.topAnchor),
-            contentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-            contentView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
-
-            reflowCurtain.topAnchor.constraint(equalTo: clipView.topAnchor),
-            reflowCurtain.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-            reflowCurtain.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-            reflowCurtain.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
-        ])
-    }
-
-    override func layout() {
-        super.layout()
-        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func applyStyle(
-        palette: NekoxThemePalette,
-        isTerminalFocused: Bool,
-        isSidebarFocused _: Bool,
-        glowEnabled: Bool,
-        accentColor: NSColor,
-        animated _: Bool = false
-    ) {
-        contentView.alphaValue = 1.0
-        applyNeonCardStyle(
-            outerLayer: layer,
-            clipLayer: clipView.layer,
-            borderLayer: neonBorderLayer,
-            isFocused: isTerminalFocused,
-            glowEnabled: glowEnabled,
-            isDark: palette.isDark,
-            accentColor: accentColor,
-            subtleBorderColor: palette.borderSubtle.nsColor,
-            backgroundColor: palette.bgTerminal.nsColor
-        )
-        updateNeonBorderGeometry(outerLayer: layer, borderLayer: neonBorderLayer, bounds: bounds)
-    }
-}
-
-private final class ProportionalSplitView: NSSplitView {
-    var targetRatio: CGFloat = 0.5
-    var dividerColorOverride: NSColor = .clear {
-        didSet { needsDisplay = true }
-    }
-
-    override func viewDidMoveToSuperview() {
-        super.viewDidMoveToSuperview()
-        wantsLayer = true
-        layer?.masksToBounds = false
-    }
-
-    override var dividerColor: NSColor {
-        .clear
-    }
-
-    override var dividerThickness: CGFloat {
-        6.0
-    }
-}
-
 private final class LoadingOverlayView: NSView {
     private let spinner = NSProgressIndicator()
     private let label = NSTextField(labelWithString: "")
@@ -1069,8 +707,17 @@ private final class EmptyStagePlaceholderView: NSView {
     }
 }
 
+/// How a split, a zoom, a new place for a divider and the end of a pane are shown. Panes that keep their size show nothing in any case.
+enum PaneMotion {
+    case none
+    /// New panes fade in within 100 ms, and keys work meanwhile. The others change at once.
+    case brief
+
+    var seconds: TimeInterval { self == .none ? 0 : 0.1 }
+}
+
 @MainActor
-public final class StageViewController: NSViewController, NSSplitViewDelegate {
+public final class StageViewController: NSViewController {
     public let pool: TabSurfacePool
     public let themeRegistry: ThemeRegistry
     private var willNoteOpenedItem = false
@@ -1087,7 +734,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 }
                 noteOpenedItemSoon()
                 refreshTabBar()
-                updateActivePaneStyles(animated: false)
+                updateActivePaneStyles()
             }
         }
     }
@@ -1119,6 +766,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var tabBarHost: NSHostingView<TabBarView>?
     private let stageHost = NSView()
     private let loadingOverlay = LoadingOverlayView()
+    private lazy var loadingOverlayEdges = [
+        loadingOverlay.topAnchor.constraint(equalTo: stageHost.topAnchor),
+        loadingOverlay.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+        loadingOverlay.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+        loadingOverlay.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+    ]
     private let reconnectingPill = ReconnectingPillView()
     private let notificationToast = NotificationToastView()
     private var queuedToasts: [NotificationEvent] = []
@@ -1143,11 +796,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var overlayHostingView: NSHostingView<AnyView>?
     private var overlayAnimationGeneration: UInt64 = 0
 
-    private var paneContainers: [UUID: SplitPaneContainerView] = [:]
-    private var tmuxPaneContainers: [String: SplitPaneContainerView] = [:]
-    private var dockedPaneContainers: [UUID: SplitPaneContainerView] = [:]
-    private var singlePaneCards: [UUID: SinglePaneCardView] = [:]
-    private var activeSplitRootView: NSView?
+    /// By the slot. The one of a single pane lies in `stageHost`, also while its tab is not open, and the others in `panesView`.
+    private var cards: [UUID: PaneCard] = [:]
+    private var panesView: SplitPanesView?
     private var fadingOutSplitView: NSView?
     private var transitioningOutView: NSView?
     private var currentActiveStageView: NSView?
@@ -1163,14 +814,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private var mountedSlotID: UUID?
     private var mountedTabID: UUID?
     private var mountedItemKey: String?
-    private var mountedLocalRoot: SplitNode<UUID>?
-    private var mountedTmuxRoot: SplitNode<String>?
-    private var mountedDockedRoot: SplitNode<UUID>?
+    private var mountedPanes: (root: SplitNode<UUID>, zoomed: UUID?)?
     private var pendingColdEntranceAfterLoading = false
     private var wasLoadingOverlayVisible = false
     private var loadingDelayTask: Task<Void, Never>?
     private var reconnectingDelayTask: Task<Void, Never>?
-    private var isHandlingSplitResize = false
     private var lastFittedStageSize: CGSize = .zero
     private var currentHoverURL: String?
     private nonisolated(unsafe) var clickMonitor: Any?
@@ -1178,15 +826,11 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     private nonisolated(unsafe) var resignActiveObserver: NSObjectProtocol?
     private var isCommandBadgesVisible: Bool = false
     private var commandHoldDelayTask: Task<Void, Never>?
-    /// The curtains belong to the last change that began. What an earlier one still planned uncovers nothing.
-    private var curtainOwner = 0
     private var isHoldingStageReflow: Bool = false
-    /// Everything that was covered and not uncovered yet. The user can be at another tab by then.
-    private let coveredCards = NSHashTable<NSView>.weakObjects()
-    /// The panes that wait for their new size after a split, a zoom or the end of one.
-    private var splitCurtains: [UUID: any ReflowCard] = [:]
-    /// Until when they slide to their place, and how long they may be covered.
-    private var slide = (end: ContinuousClock.now, limit: ContinuousClock.now)
+    /// Those that have a new size and still show the picture from before it.
+    let heldCards = NSHashTable<PaneCard>.weakObjects()
+    private var willSettle = false
+    var paneMotion = PaneMotion.brief
     private let reflowLimit = ReflowLimit()
     private nonisolated(unsafe) var stageReflowDeadline: Task<Void, Never>?
     private nonisolated(unsafe) var interactiveReflowEndTask: Task<Void, Never>?
@@ -1196,7 +840,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
     public func applyTerminalGlowConfig(enabled: Bool, color: String) {
         terminalFocusGlowEnabled = enabled
         terminalFocusGlowColor = color
-        updateActivePaneStyles(animated: false)
+        updateActivePaneStyles()
     }
 
     private func resolvedTerminalFocusAccent(for palette: NekoxThemePalette) -> NSColor {
@@ -1263,14 +907,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         guard size.width > 10, size.height > 10, size != lastFittedStageSize else { return }
         if isHoldingStageReflow || view.window?.inLiveResize == true {
             if !isHoldingStageReflow {
-                beginStageReflowTransition(holdFitToSize: true)
+                beginStageReflowTransition()
             }
             return
         }
         if lastFittedStageSize != .zero,
            abs(size.width - lastFittedStageSize.width) >= 6 || abs(size.height - lastFittedStageSize.height) >= 6
         {
-            beginInteractiveStageReflow(debounceMs: 90, settleMs: 95)
+            beginInteractiveStageReflow(debounceMs: 90)
             return
         }
         lastFittedStageSize = size
@@ -1479,18 +1123,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         lastActiveTabIndex = nil
         currentActiveStageView = nil
         pool.terminateAll()
-        activeSplitRootView?.removeFromSuperview()
-        activeSplitRootView = nil
-        for card in singlePaneCards.values {
+        panesView?.removeFromSuperview()
+        panesView = nil
+        for card in cards.values {
             card.removeFromSuperview()
         }
-        singlePaneCards.removeAll()
-        paneContainers.removeAll()
-        tmuxPaneContainers.removeAll()
+        cards.removeAll()
         mountedSlotID = nil
         mountedTabID = nil
-        mountedLocalRoot = nil
-        mountedTmuxRoot = nil
+        mountedPanes = nil
     }
 
     public func applyTheme() {
@@ -1499,13 +1140,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = NSColor.clear.cgColor
         emptyPlaceholder.applyPalette(palette)
-        updateDividerColors(in: stageHost, color: .clear)
         hoverLinkPill.configure(url: currentHoverURL, palette: palette)
         notificationToast.applyTheme(palette: palette)
         for case let slot as AxonTerminalSlot in pool.activeSurfaceSlots() {
             slot.copyModeView?.refreshTheme()
         }
-        updateActivePaneStyles(animated: false)
+        updateActivePaneStyles()
         updateLoadingOverlay()
         refreshTabBar()
     }
@@ -1555,11 +1195,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         notificationToast.present(event: event, palette: themeRegistry.activePalette, durationMs: durationMs)
     }
 
-    public func beginStageReflowTransition(holdFitToSize: Bool = true) {
+    /// Until the end of it, the panes keep their sizes for themselves.
+    public func beginStageReflowTransition() {
         interactiveReflowEndTask?.cancel()
         interactiveReflowEndTask = nil
         guard isViewLoaded else { return }
-        isHoldingStageReflow = holdFitToSize
+        isHoldingStageReflow = true
         // Not every beginning has an end: going to full screen can fail, for one.
         stageReflowDeadline?.cancel()
         reflowLimit.extend()
@@ -1567,125 +1208,99 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             guard (try? await reflowLimit.wait { self?.view.window }) != nil else { return }
             self?.endStageReflowTransition()
         }
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        curtainOwner += 1
-        splitCurtains = [:]
         for slot in pool.activeSurfaceSlots() {
             (slot as? AxonTerminalSlot)?.endSync()
             (slot as? TmuxCCSlot)?.endSync()
         }
-        for card in collectVisibleCards(in: stageHost) {
-            card.reflowCurtain.cover(palette: themeRegistry.activePalette, limit: reflowLimit)
-            coveredCards.add(card)
-        }
+        heldCards.allObjects.forEach { $0.awaitsSize() }
     }
 
-    private func uncoverCards(animated: Bool) {
-        for case let card as any ReflowCard in coveredCards.allObjects {
-            card.reflowCurtain.reveal(animated: animated && !card.isHiddenOrHasHiddenAncestor)
-        }
-        coveredCards.removeAllObjects()
-    }
-
-    public func beginInteractiveStageReflow(debounceMs: Int = 140, settleMs: Int = 95) {
+    public func beginInteractiveStageReflow(debounceMs: Int = 140) {
         guard isViewLoaded else { return }
         if !isHoldingStageReflow {
-            beginStageReflowTransition(holdFitToSize: true)
+            beginStageReflowTransition()
         }
         reflowLimit.extend()
         interactiveReflowEndTask?.cancel()
         interactiveReflowEndTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(debounceMs))
             guard !Task.isCancelled, let self else { return }
-            self.endStageReflowTransition(settleMs: settleMs)
+            self.endStageReflowTransition()
         }
     }
 
-    public func endStageReflowTransition(settleMs: Int = 95) {
+    public func endStageReflowTransition() {
         interactiveReflowEndTask?.cancel()
         interactiveReflowEndTask = nil
         stageReflowDeadline?.cancel()
         stageReflowDeadline = nil
-        // The terminals settle first, and then all of them are uncovered at once.
-        reflowLimit.extend()
         isHoldingStageReflow = false
         guard isViewLoaded else { return }
         lastFittedStageSize = stageHost.bounds.size
-        let activeSlots = pool.activeSurfaceSlots()
-        activeSlots.forEach { $0.fitToSize() }
-        curtainOwner += 1
-        splitCurtains = [:]
-        let owner = curtainOwner
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            uncoverCards(animated: false)
-            return
+        for slot in pool.activeSurfaceSlots() {
+            slot.fitToSize()
+            // The user has done something here, so the size is theirs again, also where it is the same as before.
+            if cards[slot.id].map(heldCards.contains) != true { sync(slot) {} }
         }
+        settle()
+    }
 
-        let revealAll: @MainActor () -> Void = { [weak self] in
-            guard let self, self.curtainOwner == owner else { return }
-            self.uncoverCards(animated: true)
-        }
-
-        // A split can have begun just before.
-        let now = ContinuousClock.now
-        let earliest = max(now + .milliseconds(settleMs), slide.end)
-        let latest = max(now + .milliseconds(max(settleMs + 140, 240)), slide.limit)
-        if activeSlots.isEmpty {
-            Task { @MainActor in
-                try? await Task.sleep(until: earliest)
-                revealAll()
-            }
-            return
-        }
-
-        var remaining = activeSlots.count
-        var minElapsed = false
-        var didReveal = false
-        let tryReveal: @MainActor () -> Void = {
-            guard !didReveal, minElapsed, remaining <= 0 else { return }
-            didReveal = true
-            revealAll()
-        }
-
-        for slot in activeSlots {
-            let onSettled: @MainActor () -> Void = {
-                remaining -= 1
-                tryReveal()
-            }
-            if let ccSlot = slot as? TmuxCCSlot {
-                ccSlot.syncViewportNowAndRehydrate(isEntering: false, onSettled: onSettled)
-            } else if let axonSlot = slot as? AxonTerminalSlot {
-                axonSlot.syncViewportNowAndWait(onSettled: onSettled)
-            } else if let localSlot = slot as? LocalTerminalSlot {
-                localSlot.syncViewportNowAndWait(onSettled: onSettled)
-            } else {
-                remaining -= 1
-            }
-        }
-
-        Task { @MainActor in
-            try? await Task.sleep(until: earliest)
-            minElapsed = true
-            tryReveal()
-        }
-        Task { @MainActor in
-            try? await Task.sleep(until: latest)
-            guard !didReveal else { return }
-            didReveal = true
-            revealAll()
+    /// A card is about to get another size. The user sees the picture from before, until the terminal is painted for the new one.
+    private func hold(_ card: PaneCard) {
+        guard !card.isHiddenOrHasHiddenAncestor else { return }
+        card.holdPicture(background: themeRegistry.activePalette.bgTerminal.nsColor)
+        card.awaitsSize()
+        heldCards.add(card)
+        guard !willSettle else { return }
+        willSettle = true
+        // All of the change comes first.
+        DispatchQueue.main.async { [weak self] in
+            self?.willSettle = false
+            self?.settle()
         }
     }
 
-    private func collectVisibleCards(in root: NSView) -> [any ReflowCard] {
-        root.subviews.filter { !$0.isHidden }.flatMap { view in
-            (view as? any ReflowCard).map { [$0] } ?? collectVisibleCards(in: view)
+    private func settle() {
+        guard !isHoldingStageReflow else { return }
+        for card in heldCards.allObjects where card.isAwaitingSize {
+            let turn = card.getsSize()
+            let show: @MainActor () -> Void = { [weak self, weak card] in
+                guard let self, let card, card.turn == turn, heldCards.contains(card) else { return }
+                heldCards.remove(card)
+                card.picture.release()
+            }
+            sync(card.slot, then: show)
+            // Whatever becomes of the terminal, the picture does not stay.
+            Task { @MainActor in
+                try? await Task.sleep(for: Repaint.limit * 2)
+                show()
+            }
+        }
+    }
+
+    private var motionSeconds: TimeInterval {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : paneMotion.seconds
+    }
+
+    /// Gives the program the size of the view, and calls back when it has painted for it.
+    private func sync(_ slot: any SurfaceSlotHandle, isNew: Bool = false, then done: @escaping @MainActor () -> Void) {
+        switch slot {
+        case let slot as TmuxCCSlot: slot.syncViewportNowAndRehydrate(isEntering: isNew, onSettled: done)
+        case let slot as AxonTerminalSlot: slot.syncViewportNowAndWait(onSettled: done)
+        case let slot as LocalTerminalSlot: slot.syncViewportNowAndWait(onSettled: done)
+        default:
+            slot.fitToSize()
+            Task { @MainActor in
+                try? await Task.sleep(for: Repaint.moment * 2)
+                done()
+            }
         }
     }
 
     /// Takes the view of an earlier layout away. A single pane is the whole layout, and by now it can be a part of the new one.
     private func discard(_ view: NSView?) {
         guard let view else { return }
-        if let root = activeSplitRootView, view.isDescendant(of: root) { return }
+        if let panesView, view.isDescendant(of: panesView) { return }
         view.removeFromSuperview()
     }
 
@@ -1896,6 +1511,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         // Overlays report through toasts too.
         view.addSubview(notificationToast)
 
+        NSLayoutConstraint.activate(loadingOverlayEdges)
         NSLayoutConstraint.activate([
             headerContainer.topAnchor.constraint(equalTo: view.topAnchor),
             headerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -1911,11 +1527,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             emptyPlaceholder.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
             emptyPlaceholder.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
             emptyPlaceholder.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
-
-            loadingOverlay.topAnchor.constraint(equalTo: stageHost.topAnchor),
-            loadingOverlay.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-            loadingOverlay.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-            loadingOverlay.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
 
             reconnectingPill.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 10),
             reconnectingPill.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor, constant: -12),
@@ -1953,19 +1564,15 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             fadingOutSplitView = nil
             transitioningOutView = nil
             lastActiveTabIndex = nil
-            activeSplitRootView?.removeFromSuperview()
-            activeSplitRootView = nil
+            panesView?.removeFromSuperview()
+            panesView = nil
             currentActiveStageView = nil
-            for card in singlePaneCards.values {
-                card.isHidden = true
-            }
-            pruneOrphanSinglePaneCards()
+            hideCards()
+            pruneCards()
             mountedTabID = nil
             mountedItemKey = nil
             mountedSlotID = nil
-            mountedLocalRoot = nil
-            mountedTmuxRoot = nil
-            mountedDockedRoot = nil
+            mountedPanes = nil
             pendingColdEntranceAfterLoading = false
             emptyPlaceholder.isHidden = false
             loadingOverlay.hideImmediately()
@@ -1996,354 +1603,68 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         lastActiveTabIndex = newTabIndex
 
         let previousStageView = currentActiveStageView
-        let previousSplitView = activeSplitRootView
-        let previousSlotFrames = didChangeTab ? [:] : captureVisibleSlotFrames()
+        let previousSplitView = panesView
         var didChangeSameTabLayout = false
         var incomingStageView: NSView?
         var detachedSplitForFade: NSView?
 
-        if let dockedTree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
-            for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
-                card.isHidden = true
-            }
-            let effectiveRoot: SplitNode<UUID> = {
-                if let zoomed = tab.zoomedDockedPaneID,
-                   dockedTree.paneCount > 1,
-                   dockedTree.root.contains(zoomed)
-                {
-                    return .leaf(zoomed)
+        if let layout = paneLayout(of: tab) {
+            let isNew = didChangeTab || panesView == nil
+            // tmux rounds its ratios to whole characters.
+            let isSame = mountedPanes.map {
+                $0.zoomed == layout.zoomed && !$0.root.hasMateriallyDifferentRatios(from: layout.root, tolerance: 0.035)
+            } ?? false
+            if isNew || !isSame {
+                if !didChangeTab {
+                    didChangeSameTabLayout = true
+                } else {
+                    detachedSplitForFade = panesView
                 }
-                return dockedTree.root
-            }()
-            if mountedTabID != tab.id || mountedDockedRoot != effectiveRoot || activeSplitRootView == nil {
+                mount(layout, in: tab, isNew: isNew)
+                mountedTabID = tab.id
+                mountedSlotID = nil
+                mountedPanes = (layout.root, layout.zoomed)
+            }
+            hideCards()
+            pruneCards()
+            incomingStageView = panesView
+        } else {
+            if let oldSplit = panesView {
                 if !didChangeTab {
                     didChangeSameTabLayout = true
                 }
-                if let oldSplit = activeSplitRootView {
-                    detachedSplitForFade = oldSplit
-                    activeSplitRootView = nil
-                }
-                for slotID in tab.dockedSlots.keys {
-                    if let stale = singlePaneCards.removeValue(forKey: slotID) {
-                        stale.removeFromSuperview()
-                    }
-                }
-                pruneOrphanDockedPaneContainers()
-                if let rootView = buildDockedSplitView(from: effectiveRoot, in: tab) {
-                    rootView.wantsLayer = true
-                    rootView.translatesAutoresizingMaskIntoConstraints = false
-                    stageHost.addSubview(rootView)
-                    rootView.frame = stageHost.bounds
-                    NSLayoutConstraint.activate([
-                        rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
-                        rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-                        rootView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-                        rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
-                    ])
-                    activeSplitRootView = rootView
-                    stageHost.layoutSubtreeIfNeeded()
-                    if stageHost.bounds.width > 10 {
-                        applySplitDividerPositions(in: rootView)
-                    }
-                    let skipExtraFit = didChangeSameTabLayout
-                    DispatchQueue.main.async { [weak self, weak rootView] in
-                        guard let self, let rootView, rootView.superview === self.stageHost else { return }
-                        self.applySplitDividerPositions(in: rootView)
-                        self.pool.syncVisibility()
-                        if !skipExtraFit {
-                            for slot in self.pool.activeSurfaceSlots() {
-                                slot.fitToSize()
-                            }
-                        }
-                        if self.focusZone == .terminal {
-                            self.focusActiveTerminal()
-                        } else {
-                            self.syncSplitSurfaceCursors()
-                        }
-                        Task { @MainActor [weak self] in
-                            try? await Task.sleep(for: .milliseconds(50))
-                            guard let self else { return }
-                            self.syncSplitSurfaceCursors()
-                        }
-                    }
-                }
-                mountedTabID = tab.id
+                detachedSplitForFade = oldSplit
+                panesView = nil
+            }
+            mountedTabID = tab.id
+            mountedPanes = nil
+            guard let slot = pool.activeSlot(for: tab), let card = card(for: slot, in: tab) else {
+                detachedSplitForFade?.removeFromSuperview()
+                hideCards()
+                pruneCards()
+                currentActiveStageView = nil
                 mountedSlotID = nil
-                mountedLocalRoot = nil
-                mountedTmuxRoot = nil
-                mountedDockedRoot = effectiveRoot
+                updateLoadingOverlay()
+                return
             }
-            incomingStageView = activeSplitRootView
-            updateActivePaneStyles()
-        } else {
-        switch tab.kind {
-        case .localNative:
-            for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
-                card.isHidden = true
-            }
-            if let root = tab.splitTree?.root {
-                let effectiveRoot: SplitNode<UUID> = {
-                    if let zoomed = tab.zoomedLocalPaneID,
-                       (tab.splitTree?.paneCount ?? 0) > 1,
-                       root.contains(zoomed)
-                    {
-                        return .leaf(zoomed)
-                    }
-                    return root
-                }()
-                if mountedTabID != tab.id || mountedLocalRoot != effectiveRoot {
-                    if !didChangeTab {
-                        didChangeSameTabLayout = true
-                    }
-                    if let oldSplit = activeSplitRootView {
-                        detachedSplitForFade = oldSplit
-                        activeSplitRootView = nil
-                    }
-                    for slotID in tab.localSlots.keys {
-                        if let stale = singlePaneCards.removeValue(forKey: slotID) {
-                            stale.removeFromSuperview()
-                        }
-                    }
-                    pruneOrphanPaneContainers()
-                    if let rootView = buildSplitView(from: effectiveRoot, in: tab) {
-                        rootView.wantsLayer = true
-                        rootView.translatesAutoresizingMaskIntoConstraints = false
-                        stageHost.addSubview(rootView)
-                        rootView.frame = stageHost.bounds
-                        NSLayoutConstraint.activate([
-                            rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
-                            rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-                            rootView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-                            rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
-                        ])
-                        activeSplitRootView = rootView
-                        stageHost.layoutSubtreeIfNeeded()
-                        if stageHost.bounds.width > 10 {
-                            applySplitDividerPositions(in: rootView)
-                        }
-                        let skipExtraFit = didChangeSameTabLayout
-                        DispatchQueue.main.async { [weak self, weak rootView] in
-                            guard let self, let rootView, rootView.superview === self.stageHost else { return }
-                            self.applySplitDividerPositions(in: rootView)
-                            self.pool.syncVisibility()
-                            if !skipExtraFit {
-                                self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
-                            }
-                            if self.focusZone == .terminal {
-                                self.focusActiveTerminal()
-                            } else {
-                                self.syncSplitSurfaceCursors()
-                            }
-                            Task { @MainActor [weak self] in
-                                try? await Task.sleep(for: .milliseconds(50))
-                                guard let self else { return }
-                                self.syncSplitSurfaceCursors()
-                            }
-                        }
-                    }
-                    mountedTabID = tab.id
-                    mountedSlotID = nil
-                    mountedLocalRoot = effectiveRoot
-                    mountedTmuxRoot = nil
-                    mountedDockedRoot = nil
-                }
-                incomingStageView = activeSplitRootView
-                updateActivePaneStyles()
-            }
-
-        case .committedTmux, .preview:
-            if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty, tmuxTree.paneCount > 1 {
-                for card in singlePaneCards.values where card !== transitioningOutView && card !== pendingRevealPreviousView {
-                    card.isHidden = true
-                }
-                let effectiveRoot: SplitNode<String> = {
-                    if let zoomed = tab.zoomedRemotePaneID, tmuxTree.root.contains(zoomed) {
-                        return .leaf(zoomed)
-                    }
-                    return tmuxTree.root
-                }()
-                let sameStructure = mountedTabID == tab.id
-                    && (mountedTmuxRoot?.hasSameStructure(as: effectiveRoot) ?? false)
-                    && activeSplitRootView != nil
-                if !sameStructure {
-                    if !didChangeTab {
-                        didChangeSameTabLayout = true
-                    }
-                    if let oldSplit = activeSplitRootView {
-                        detachedSplitForFade = oldSplit
-                        activeSplitRootView = nil
-                    }
-                    for slot in tab.tmuxPaneSlots.values {
-                        if let stale = singlePaneCards.removeValue(forKey: slot.id) {
-                            stale.removeFromSuperview()
-                        }
-                    }
-                    pruneOrphanTmuxPaneContainers()
-                    if let rootView = buildTmuxSplitView(from: effectiveRoot, in: tab) {
-                        rootView.wantsLayer = true
-                        rootView.translatesAutoresizingMaskIntoConstraints = false
-                        stageHost.addSubview(rootView)
-                        rootView.frame = stageHost.bounds
-                        NSLayoutConstraint.activate([
-                            rootView.topAnchor.constraint(equalTo: stageHost.topAnchor),
-                            rootView.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-                            rootView.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-                            rootView.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
-                        ])
-                        activeSplitRootView = rootView
-                        stageHost.layoutSubtreeIfNeeded()
-                        if stageHost.bounds.width > 10 {
-                            applySplitDividerPositions(in: rootView)
-                        }
-                        let skipExtraFit = didChangeSameTabLayout
-                        DispatchQueue.main.async { [weak self, weak rootView] in
-                            guard let self, let rootView, rootView.superview === self.stageHost else { return }
-                            self.applySplitDividerPositions(in: rootView)
-                            self.pool.syncVisibility()
-                            if !skipExtraFit {
-                                self.pool.activeSurfaceSlots().forEach { $0.fitToSize() }
-                            }
-                            if self.focusZone == .terminal {
-                                self.focusActiveTerminal()
-                            } else {
-                                self.syncSplitSurfaceCursors()
-                            }
-                            Task { @MainActor [weak self] in
-                                try? await Task.sleep(for: .milliseconds(50))
-                                guard let self else { return }
-                                self.syncSplitSurfaceCursors()
-                            }
-                        }
-                    }
-                    mountedTabID = tab.id
-                    mountedSlotID = nil
-                    mountedLocalRoot = nil
-                    mountedTmuxRoot = effectiveRoot
-                    mountedDockedRoot = nil
-                } else if view.window?.inLiveResize != true,
-                          case .split = effectiveRoot,
-                          let existingRoot = activeSplitRootView,
-                          (mountedTmuxRoot?.hasMateriallyDifferentRatios(from: effectiveRoot, tolerance: 0.035) ?? false)
-                {
-                    updateSplitDividerRatios(in: existingRoot, from: effectiveRoot)
-                    mountedTmuxRoot = effectiveRoot
-                }
-                incomingStageView = activeSplitRootView
-                updateActivePaneStyles()
-            } else {
-                if let oldSplit = activeSplitRootView {
-                    if !didChangeTab {
-                        didChangeSameTabLayout = true
-                    }
-                    detachedSplitForFade = oldSplit
-                    activeSplitRootView = nil
-                }
-                guard let slot = pool.activeSlot(for: tab), let contentView = slot.nsView else {
-                    detachedSplitForFade?.removeFromSuperview()
-                    for card in singlePaneCards.values {
-                        card.isHidden = true
-                    }
-                    pruneOrphanSinglePaneCards()
-                    currentActiveStageView = nil
-                    mountedTabID = tab.id
-                    mountedSlotID = nil
-                    mountedLocalRoot = nil
-                    mountedTmuxRoot = nil
-                    mountedDockedRoot = nil
-                    updateLoadingOverlay()
-                    return
-                }
-                let keyPrefix = "\(tab.id.uuidString):"
-                tmuxPaneContainers = tmuxPaneContainers.filter { !$0.key.hasPrefix(keyPrefix) }
-
-                for (cardSlotID, card) in singlePaneCards
-                    where cardSlotID != slot.id && card !== transitioningOutView && card !== pendingRevealPreviousView
-                {
-                    card.isHidden = true
-                }
-
-                let card: SinglePaneCardView
-                if let existing = singlePaneCards[slot.id],
-                   existing.contentView === contentView,
-                   existing.ownsContentView
-                {
-                    // Keep the live Metal surface mounted across tab switches & preview promotion (zero flash).
-                    card = existing
-                    card.applyStyle(
-                        palette: themeRegistry.activePalette,
-                        isTerminalFocused: focusZone == .terminal,
-                        isSidebarFocused: focusZone == .sidebar,
-                        glowEnabled: terminalFocusGlowEnabled,
-                        accentColor: resolvedTerminalFocusAccent(for: themeRegistry.activePalette),
-                        animated: false
-                    )
-                    card.isHidden = false
-                    if card.bounds.size != stageHost.bounds.size {
-                        card.layoutSubtreeIfNeeded()
-                    }
-                } else {
-                    if let stale = singlePaneCards.removeValue(forKey: slot.id) {
-                        stale.removeFromSuperview()
-                    }
-                    let created = SinglePaneCardView(frame: stageHost.bounds, contentView: contentView)
-                    created.applyStyle(
-                        palette: themeRegistry.activePalette,
-                        isTerminalFocused: focusZone == .terminal,
-                        isSidebarFocused: focusZone == .sidebar,
-                        glowEnabled: terminalFocusGlowEnabled,
-                        accentColor: resolvedTerminalFocusAccent(for: themeRegistry.activePalette),
-                        animated: false
-                    )
-                    created.translatesAutoresizingMaskIntoConstraints = false
-                    stageHost.addSubview(created)
-                    NSLayoutConstraint.activate([
-                        created.topAnchor.constraint(equalTo: stageHost.topAnchor),
-                        created.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
-                        created.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
-                        created.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
-                    ])
-                    singlePaneCards[slot.id] = created
-                    created.frame = stageHost.bounds
-                    stageHost.layoutSubtreeIfNeeded()
-                    card = created
-                }
+            if card.superview !== stageHost {
+                endTabTransition(of: card)
                 card.isHidden = false
-                incomingStageView = card
-                pruneOrphanSinglePaneCards()
-                let wasAnySplit = (mountedTmuxRoot != nil || mountedDockedRoot != nil)
-                let skipExtraFit = didChangeSameTabLayout
-                mountedTabID = tab.id
-                mountedSlotID = slot.id
-                mountedLocalRoot = nil
-                mountedTmuxRoot = nil
-                mountedDockedRoot = nil
-                if wasAnySplit {
-                    card.frame = stageHost.bounds
-                    stageHost.layoutSubtreeIfNeeded()
-                    DispatchQueue.main.async { [weak self, weak slot] in
-                        guard let self else { return }
-                        self.pool.syncVisibility()
-                        if !skipExtraFit, let slot {
-                            slot.fitToSize()
-                            if let ccSlot = slot as? TmuxCCSlot {
-                                ccSlot.syncViewportNowAndRehydrate()
-                            }
-                        }
-                        if self.focusZone == .terminal {
-                            self.focusActiveTerminal()
-                        } else {
-                            self.syncSplitSurfaceCursors()
-                        }
-                        Task { @MainActor [weak self] in
-                            try? await Task.sleep(for: .milliseconds(50))
-                            guard let self else { return }
-                            self.syncSplitSurfaceCursors()
-                        }
-                    }
-                }
+                stageHost.addSubview(card)
+                card.translatesAutoresizingMaskIntoConstraints = false
+                card.stageEdges = fillStage(with: card)
+                card.frame = stageHost.bounds
+                stageHost.layoutSubtreeIfNeeded()
+            } else if card.bounds.size != stageHost.bounds.size {
+                card.layoutSubtreeIfNeeded()
             }
+            hideCards(except: card)
+            card.isHidden = false
+            mountedSlotID = slot.id
+            incomingStageView = card
+            pruneCards()
         }
-        }
+        updateActivePaneStyles()
 
         mountedItemKey = tab.itemKey
 
@@ -2363,11 +1684,8 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             transitioningOutView = nil
             currentActiveStageView = incomingStageView
             stageHost.layoutSubtreeIfNeeded()
-            animateSameTabSplitTransition(
-                previousFrames: previousSlotFrames,
-                currentViews: currentVisibleSlotViews(for: tab),
-                tab: tab
-            )
+            pool.syncVisibility()
+            if focusZone == .terminal { focusActiveTerminal() }
         } else {
             applyStageTransition(
                 from: previousStageView,
@@ -2392,6 +1710,12 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         if focusTerminal {
             focusActiveTerminal()
+        }
+        guard didChangeTab, panesView != nil || previousSplitView != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, mountedTabID == tab.id else { return }
+            pool.syncVisibility()
+            if focusZone == .terminal { focusActiveTerminal() } else { syncSplitSurfaceCursors() }
         }
     }
 
@@ -2710,60 +2034,120 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         CATransaction.commit()
     }
 
-    private func captureVisibleSlotFrames() -> [UUID: CGRect] {
-        var frames: [UUID: CGRect] = [:]
-        guard isViewLoaded, stageHost.bounds.width > 10 else { return frames }
+    // MARK: - Panes
 
-        for (slotID, container) in dockedPaneContainers where container.superview != nil && !container.isHidden {
-            frames[slotID] = container.convert(container.bounds, to: stageHost)
-        }
-        for (slotID, container) in paneContainers where container.superview != nil && !container.isHidden {
-            frames[slotID] = container.convert(container.bounds, to: stageHost)
-        }
-        for container in tmuxPaneContainers.values where container.superview != nil && !container.isHidden {
-            frames[container.paneID] = container.convert(container.bounds, to: stageHost)
-        }
-        for (slotID, card) in singlePaneCards where card.superview === stageHost && !card.isHidden {
-            frames[slotID] = card.convert(card.bounds, to: stageHost)
-        }
-        return frames
+    private struct PaneLayout {
+        var root: SplitNode<UUID>
+        var focused: UUID
+        var zoomed: UUID?
+        var slots: [UUID: any SurfaceSlotHandle]
     }
 
-    private func currentVisibleSlotViews(for tab: ManagedTab) -> [UUID: NSView] {
-        var views: [UUID: NSView] = [:]
-        if tab.isDockedComposite {
-            for slotID in tab.dockedSlots.keys {
-                if let container = dockedPaneContainers[slotID], container.superview != nil && !container.isHidden {
-                    views[slotID] = container
-                }
-            }
-            return views
+    /// Nil for a single terminal of another host, whose card stays where it is while its tab is not open.
+    private func paneLayout(of tab: ManagedTab) -> PaneLayout? {
+        func layout(_ tree: SplitTree<UUID>, zoomed: UUID?, _ slots: [UUID: any SurfaceSlotHandle]) -> PaneLayout? {
+            guard let root = tree.root.map({ slots[$0]?.nsView == nil ? nil : $0 }) else { return nil }
+            return PaneLayout(root: root, focused: tree.focusedPaneID, zoomed: zoomed.flatMap { root.paneIDs.count > 1 && root.contains($0) ? $0 : nil }, slots: slots)
+        }
+        if let tree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
+            return layout(tree, zoomed: tab.zoomedDockedPaneID, tab.dockedSlots)
         }
         if tab.kind == .localNative {
-            for slotID in tab.localSlots.keys {
-                if let container = paneContainers[slotID], container.superview != nil && !container.isHidden {
-                    views[slotID] = container
-                }
+            return tab.splitTree.flatMap { layout($0, zoomed: tab.zoomedLocalPaneID, tab.localSlots) }
+        }
+        guard let tree = tab.tmuxSplitTree, tree.paneCount > 1, let root = tree.root.map({ tab.tmuxPaneSlots[$0]?.id }) else { return nil }
+        let focused = tab.tmuxPaneSlots[tree.focusedPaneID]?.id ?? root.paneIDs[0]
+        let slots = Dictionary(uniqueKeysWithValues: tab.tmuxPaneSlots.values.map { ($0.id, $0 as any SurfaceSlotHandle) })
+        return layout(SplitTree(root: root, focusedPaneID: focused), zoomed: tab.zoomedRemotePaneID.flatMap { tab.tmuxPaneSlots[$0]?.id }, slots)
+    }
+
+    private func mount(_ layout: PaneLayout, in tab: ManagedTab, isNew: Bool) {
+        let panes = isNew ? SplitPanesView(tree: layout.root) : panesView!
+        if isNew {
+            panes.onDrag = { [weak self] in self?.beginInteractiveStageReflow() }
+            panes.onDrop = { [weak self] in
+                guard let self, isHoldingStageReflow else { return }
+                endStageReflowTransition()
             }
-            return views
+            panes.translatesAutoresizingMaskIntoConstraints = false
+            stageHost.addSubview(panes)
+            panes.frame = stageHost.bounds
+            fillStage(with: panes)
+            panesView = panes
         }
-        if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty, tmuxTree.paneCount > 1 {
-            for (paneID, slot) in tab.tmuxPaneSlots {
-                if let container = tmuxPaneContainers["\(tab.id.uuidString):\(paneID)"],
-                   container.superview != nil && !container.isHidden
-                {
-                    views[slot.id] = container
-                }
-            }
-            return views
+        let shown = layout.root.paneIDs.compactMap { id in layout.slots[id].flatMap { card(for: $0, in: tab) } }
+        let new = shown.filter { $0.superview == nil }, hidden = shown.filter { $0.superview === panes && $0.isHidden }
+        panes.show(layout.root, zoomed: layout.zoomed, cards: Dictionary(uniqueKeysWithValues: shown.map { ($0.slot.id, $0) }))
+        stageHost.layoutSubtreeIfNeeded()
+        // A pane that comes back with the size it had takes that again if a phone has it by now.
+        for card in hidden where !card.isHidden && !card.isAwaitingSize && (card.slot as? AxonTerminalSlot)?.isTakenOver == true { hold(card) }
+        // The whole tab has its own transition.
+        guard mountedTabID == tab.id else { return }
+        shown.forEach(endTabTransition)
+        for card in new {
+            sync(card.slot, isNew: true) {}
+            guard motionSeconds > 0 else { continue }
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = motionSeconds
+            card.layer?.add(fade, forKey: "nekox.pane.new")
         }
-        if let slot = pool.activeSlot(for: tab),
-           let card = singlePaneCards[slot.id],
-           card.superview === stageHost && !card.isHidden
-        {
-            views[slot.id] = card
+    }
+
+    private func card(for slot: any SurfaceSlotHandle, in tab: ManagedTab) -> PaneCard? {
+        guard let contentView = slot.nsView else { return nil }
+        if let card = cards[slot.id], card.contentView === contentView, card.ownsContentView { return card }
+        cards.removeValue(forKey: slot.id)?.removeFromSuperview()
+        let card = PaneCard(slot: slot, contentView: contentView)
+        card.willResize = { [weak self] in self?.hold($0) }
+        let id = slot.id
+        card.onMouseDown = { [weak self] in
+            guard let self, let tab = pool.activeTab else { return }
+            focusPane(id, in: tab)
+            onFocusTerminal?()
+            updateActivePaneStyles()
+            refreshTabBar()
         }
-        return views
+        cards[slot.id] = card
+        return card
+    }
+
+    /// A card can become a part of a split while its tab still comes in.
+    private func endTabTransition(of card: PaneCard) {
+        card.layer?.removeAnimation(forKey: "nekox.stage.transition")
+        card.layer?.opacity = 1
+        card.layer?.transform = CATransform3DIdentity
+        card.layer?.zPosition = 0
+    }
+
+    @discardableResult
+    private func fillStage(with view: NSView) -> [NSLayoutConstraint] {
+        let edges = [
+            view.topAnchor.constraint(equalTo: stageHost.topAnchor),
+            view.leadingAnchor.constraint(equalTo: stageHost.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(edges)
+        return edges
+    }
+
+    /// Of the single terminals. Those that are still on their way out stay for that.
+    private func hideCards(except shown: PaneCard? = nil) {
+        for card in cards.values where card.superview === stageHost && card !== shown && card !== transitioningOutView && card !== pendingRevealPreviousView {
+            card.isHidden = true
+        }
+    }
+
+    private func focusPane(_ id: UUID, in tab: ManagedTab) {
+        if tab.isDockedComposite {
+            pool.focusDockedPane(paneID: id, in: tab.id)
+        } else if tab.kind == .localNative {
+            pool.focusLocalPane(paneID: id, in: tab.id)
+        } else if let paneID = tab.tmuxPaneSlots.first(where: { $0.value.id == id })?.key {
+            pool.focusTmuxPane(paneID: paneID, in: tab.id)
+        }
     }
 
     private static func centeredTransform(
@@ -2780,259 +2164,6 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         t = CATransform3DScale(t, sx, sy, 1)
         t = CATransform3DTranslate(t, -cx, -cy, 0)
         return t
-    }
-
-    private func resolveSlot(id: UUID, in tab: ManagedTab) -> (any SurfaceSlotHandle)? {
-        if let docked = tab.dockedSlots[id] {
-            return docked
-        }
-        if let local = tab.localSlots[id] {
-            return local
-        }
-        if let tmux = tab.tmuxPaneSlots.values.first(where: { $0.id == id }) {
-            return tmux
-        }
-        if let active = pool.activeSlot(for: tab), active.id == id {
-            return active
-        }
-        return nil
-    }
-
-    private func triggerSlotReflowSettle(
-        slot: (any SurfaceSlotHandle)?,
-        isEntering: Bool,
-        onSettled: @escaping @MainActor () -> Void
-    ) {
-        if let ccSlot = slot as? TmuxCCSlot {
-            ccSlot.syncViewportNowAndRehydrate(isEntering: isEntering) {
-                onSettled()
-            }
-        } else if let axonSlot = slot as? AxonTerminalSlot {
-            axonSlot.syncViewportNowAndWait {
-                onSettled()
-            }
-        } else if let localSlot = slot as? LocalTerminalSlot {
-            localSlot.syncViewportNowAndWait {
-                onSettled()
-            }
-        } else {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(240))
-                onSettled()
-            }
-        }
-    }
-
-    private func animateSameTabSplitTransition(
-        previousFrames: [UUID: CGRect],
-        currentViews: [UUID: NSView],
-        tab: ManagedTab
-    ) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              stageHost.bounds.width > 10,
-              !previousFrames.isEmpty
-        else {
-            pool.activeSurfaceSlots().forEach { $0.fitToSize() }
-            return
-        }
-
-        stageHost.wantsLayer = true
-        let stageBounds = stageHost.bounds
-        let timing = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-        let palette = themeRegistry.activePalette
-
-        // All panes are covered at once, and none of them is seen before it is where it stays. Then each is uncovered when it is
-        // painted for its new size. One on a slow host does not keep the others.
-        let curtains = currentViews.compactMapValues { $0 as? any ReflowCard }
-        curtainOwner += 1
-        let owner = curtainOwner
-        slide = (.now + .milliseconds(260), .now + Repaint.limit)
-        curtains.values.forEach { card in
-            card.reflowCurtain.cover(palette: palette, limit: reflowLimit)
-            coveredCards.add(card)
-        }
-        // While the sidebar, a divider or the edge of the window moves, all of them wait for the end of that.
-        splitCurtains = isHoldingStageReflow ? [:] : curtains
-        if !isHoldingStageReflow {
-            for case let card as any ReflowCard in coveredCards.allObjects where !curtains.values.contains(where: { $0 === card }) {
-                card.reflowCurtain.reveal(animated: false)
-                coveredCards.remove(card)
-            }
-        }
-
-        var isInPlace = false
-        var painted: Set<UUID> = []
-        let uncover: @MainActor (UUID) -> Void = { [weak self] id in
-            guard let self, curtainOwner == owner, let card = splitCurtains.removeValue(forKey: id) else { return }
-            card.reflowCurtain.reveal(animated: true)
-            coveredCards.remove(card)
-        }
-        Task { @MainActor [weak self, slide] in
-            try? await Task.sleep(until: slide.end)
-            guard let self else { return }
-            if focusZone == .terminal { syncSplitSurfaceCursors() }
-            guard curtainOwner == owner else { return }
-            isInPlace = true
-            painted.forEach(uncover)
-        }
-        Task { @MainActor [slide] in
-            try? await Task.sleep(until: slide.limit)
-            curtains.keys.forEach(uncover)
-        }
-
-        // A. Entering panes & B. Surviving/reflowing panes
-        for (slotID, view) in currentViews {
-            // The end of the drag gives all of them their size.
-            if !isHoldingStageReflow {
-                triggerSlotReflowSettle(
-                    slot: resolveSlot(id: slotID, in: tab),
-                    isEntering: previousFrames[slotID] == nil,
-                    onSettled: {
-                        painted.insert(slotID)
-                        if isInPlace { uncover(slotID) }
-                    }
-                )
-            }
-
-            view.wantsLayer = true
-            guard let layer = view.layer else { continue }
-            layer.removeAnimation(forKey: "nekox.split.transition")
-            layer.removeAnimation(forKey: "nekox.stage.transition")
-
-            let newFrame = view.convert(view.bounds, to: stageHost)
-            if let oldFrame = previousFrames[slotID] {
-                let changed = abs(oldFrame.width - newFrame.width) > 2
-                    || abs(oldFrame.height - newFrame.height) > 2
-                    || abs(oldFrame.minX - newFrame.minX) > 2
-                    || abs(oldFrame.minY - newFrame.minY) > 2
-                guard changed else { continue }
-
-                let dx = (oldFrame.midX - newFrame.midX) * 0.45
-                let dy = (oldFrame.midY - newFrame.midY) * 0.45
-                let sx = min(max(oldFrame.width / max(newFrame.width, 1), 0.92), 1.08)
-                let sy = min(max(oldFrame.height / max(newFrame.height, 1), 0.92), 1.08)
-                let fromTransform = Self.centeredTransform(
-                    size: newFrame.size,
-                    anchorPoint: layer.anchorPoint,
-                    dx: dx,
-                    dy: dy,
-                    sx: sx,
-                    sy: sy
-                )
-
-                let moveAnim = CABasicAnimation(keyPath: "transform")
-                moveAnim.fromValue = fromTransform
-                moveAnim.toValue = CATransform3DIdentity
-
-                let fadeAnim = CABasicAnimation(keyPath: "opacity")
-                fadeAnim.fromValue = 0.82
-                fadeAnim.toValue = 1.0
-
-                let group = CAAnimationGroup()
-                group.animations = [moveAnim, fadeAnim]
-                group.duration = 0.26
-                group.timingFunction = timing
-                layer.opacity = 1.0
-                layer.transform = CATransform3DIdentity
-                layer.add(group, forKey: "nekox.split.transition")
-            } else {
-                let dx: CGFloat
-                let dy: CGFloat
-                if newFrame.width < stageBounds.width * 0.85 {
-                    dx = (newFrame.midX >= stageBounds.midX) ? 34.0 : -34.0
-                    dy = 0
-                } else if newFrame.height < stageBounds.height * 0.85 {
-                    dx = 0
-                    dy = (newFrame.midY >= stageBounds.midY) ? 28.0 : -28.0
-                } else {
-                    dx = 0
-                    dy = -12.0
-                }
-
-                let fromTransform = Self.centeredTransform(
-                    size: newFrame.size,
-                    anchorPoint: layer.anchorPoint,
-                    dx: dx,
-                    dy: dy,
-                    sx: 0.95,
-                    sy: 0.95
-                )
-
-                let moveAnim = CABasicAnimation(keyPath: "transform")
-                moveAnim.fromValue = fromTransform
-                moveAnim.toValue = CATransform3DIdentity
-
-                let fadeAnim = CABasicAnimation(keyPath: "opacity")
-                fadeAnim.fromValue = 0.0
-                fadeAnim.toValue = 1.0
-
-                let group = CAAnimationGroup()
-                group.animations = [moveAnim, fadeAnim]
-                group.duration = 0.28
-                group.timingFunction = timing
-                layer.opacity = 1.0
-                layer.transform = CATransform3DIdentity
-                layer.add(group, forKey: "nekox.split.transition")
-            }
-        }
-
-        // C. Departing panes (lightweight GPU ghost card)
-        if let hostLayer = stageHost.layer {
-            let exitTiming = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
-            for (slotID, oldFrame) in previousFrames where currentViews[slotID] == nil {
-                let ghost = CALayer()
-                ghost.frame = oldFrame
-                ghost.backgroundColor = palette.bgTerminal.nsColor.cgColor
-                ghost.cornerRadius = 10
-                ghost.borderWidth = 1.0
-                ghost.borderColor = palette.borderSubtle.nsColor.cgColor
-                ghost.zPosition = 3
-                ghost.opacity = 0.0
-                hostLayer.addSublayer(ghost)
-
-                let outDX: CGFloat
-                let outDY: CGFloat
-                if oldFrame.width < stageBounds.width * 0.85 {
-                    outDX = (oldFrame.midX >= stageBounds.midX) ? 28.0 : -28.0
-                    outDY = 0
-                } else if oldFrame.height < stageBounds.height * 0.85 {
-                    outDX = 0
-                    outDY = (oldFrame.midY >= stageBounds.midY) ? 24.0 : -24.0
-                } else {
-                    outDX = 0
-                    outDY = -10.0
-                }
-
-                let toTransform = Self.centeredTransform(
-                    size: oldFrame.size,
-                    anchorPoint: ghost.anchorPoint,
-                    dx: outDX,
-                    dy: outDY,
-                    sx: 0.95,
-                    sy: 0.95
-                )
-
-                let moveAnim = CABasicAnimation(keyPath: "transform")
-                moveAnim.fromValue = CATransform3DIdentity
-                moveAnim.toValue = toTransform
-
-                let fadeAnim = CABasicAnimation(keyPath: "opacity")
-                fadeAnim.fromValue = 0.78
-                fadeAnim.toValue = 0.0
-
-                let group = CAAnimationGroup()
-                group.animations = [moveAnim, fadeAnim]
-                group.duration = 0.22
-                group.timingFunction = exitTiming
-                group.fillMode = .forwards
-                group.isRemovedOnCompletion = false
-                ghost.add(group, forKey: "nekox.split.exit")
-
-                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(240)) { [weak ghost] in
-                    ghost?.removeFromSuperlayer()
-                }
-            }
-        }
     }
 
     private func runEntranceAnimation(
@@ -3243,6 +2374,14 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
+    /// Only over the pane that loads.
+    private func placeLoadingOverlay(over card: PaneCard?) {
+        let stage = stageHost.bounds
+        let frame = card.flatMap { $0.superview == nil ? nil : $0.convert($0.bounds, to: stageHost) } ?? stage
+        let insets = [stage.maxY - frame.maxY, frame.minX, frame.maxX - stage.maxX, stage.minY - frame.minY]
+        for (edge, inset) in zip(loadingOverlayEdges, insets) where edge.constant != inset { edge.constant = inset }
+    }
+
     private func updateLoadingOverlay() {
         guard isViewLoaded else { return }
         completePendingRevealIfReady()
@@ -3266,6 +2405,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         let overlayWasShown = !loadingOverlay.isHidden
 
         if isLoading {
+            placeLoadingOverlay(over: slot.flatMap { cards[$0.id] })
             if loadingOverlay.isHidden && loadingDelayTask == nil {
                 loadingDelayTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(300))
@@ -3294,6 +2434,7 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
                 loadingOverlay.dismissSmoothly { [weak self] in
                     guard let self,
                           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                          self.panesView == nil,
                           self.pool.activeTab?.id == activeTabID,
                           self.pendingRevealView == nil,
                           let view = self.currentActiveStageView
@@ -3325,7 +2466,9 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
 
         if !overlayWasShown && (finishedLoading || pendingColdEntranceAfterLoading) && !isLoading {
             pendingColdEntranceAfterLoading = false
+            // In a split, the other panes have nothing to do with it.
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+               panesView == nil,
                let activeTabID = pool.activeTab?.id,
                pendingRevealView == nil
             {
@@ -3346,324 +2489,34 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
-    private func buildDockedSplitView(from node: SplitNode<UUID>, in tab: ManagedTab) -> NSView? {
-        switch node {
-        case let .leaf(paneID):
-            guard let slot = tab.dockedSlots[paneID], let contentView = slot.nsView else { return nil }
-            let container: SplitPaneContainerView
-            if let existing = dockedPaneContainers[paneID],
-               existing.contentView === contentView,
-               existing.ownsContentView
-            {
-                container = existing
-            } else {
-                let created = SplitPaneContainerView(paneID: paneID, contentView: contentView)
-                created.onMouseDown = { [weak self, weak tab] clickedPaneID in
-                    guard let self, let tab else { return }
-                    self.pool.focusDockedPane(paneID: clickedPaneID, in: tab.id)
-                    self.onFocusTerminal?()
-                    self.updateActivePaneStyles()
-                    self.refreshTabBar()
-                }
-                dockedPaneContainers[paneID] = created
-                container = created
-            }
-            container.removeFromSuperview()
-            container.translatesAutoresizingMaskIntoConstraints = true
-            return container
-
-        case let .split(axis, ratio, first, second):
-            guard let firstView = buildDockedSplitView(from: first, in: tab),
-                  let secondView = buildDockedSplitView(from: second, in: tab)
-            else {
-                return buildDockedSplitView(from: first, in: tab) ?? buildDockedSplitView(from: second, in: tab)
-            }
-            let splitView = ProportionalSplitView()
-            splitView.delegate = self
-            splitView.isVertical = (axis == .horizontal)
-            splitView.dividerStyle = .thin
-            splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
-            splitView.addArrangedSubview(firstView)
-            splitView.addArrangedSubview(secondView)
-            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
-            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
-            return splitView
-        }
-    }
-
-    private func buildSplitView(from node: SplitNode<UUID>, in tab: ManagedTab) -> NSView? {
-        switch node {
-        case let .leaf(paneID):
-            guard let slot = tab.localSlots[paneID], let contentView = slot.nsView else { return nil }
-            let container: SplitPaneContainerView
-            if let existing = paneContainers[paneID],
-               existing.contentView === contentView,
-               existing.ownsContentView
-            {
-                container = existing
-            } else {
-                let created = SplitPaneContainerView(paneID: paneID, contentView: contentView)
-                created.onMouseDown = { [weak self, weak tab] clickedPaneID in
-                    guard let self, let tab else { return }
-                    self.pool.focusLocalPane(paneID: clickedPaneID, in: tab.id)
-                    self.onFocusTerminal?()
-                    self.updateActivePaneStyles()
-                }
-                paneContainers[paneID] = created
-                container = created
-            }
-            container.removeFromSuperview()
-            container.translatesAutoresizingMaskIntoConstraints = true
-            return container
-
-        case let .split(axis, ratio, first, second):
-            guard let firstView = buildSplitView(from: first, in: tab),
-                  let secondView = buildSplitView(from: second, in: tab)
-            else {
-                return buildSplitView(from: first, in: tab) ?? buildSplitView(from: second, in: tab)
-            }
-            let splitView = ProportionalSplitView()
-            splitView.delegate = self
-            splitView.isVertical = (axis == .horizontal)
-            splitView.dividerStyle = .thin
-            splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
-            splitView.addArrangedSubview(firstView)
-            splitView.addArrangedSubview(secondView)
-            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
-            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
-            return splitView
-        }
-    }
-
-    private func buildTmuxSplitView(from node: SplitNode<String>, in tab: ManagedTab) -> NSView? {
-        switch node {
-        case let .leaf(paneID):
-            guard let slot = tab.tmuxPaneSlots[paneID], let contentView = slot.nsView else { return nil }
-            let containerKey = "\(tab.id.uuidString):\(paneID)"
-            let container: SplitPaneContainerView
-            if let existing = tmuxPaneContainers[containerKey],
-               existing.contentView === contentView,
-               existing.ownsContentView
-            {
-                container = existing
-            } else {
-                let created = SplitPaneContainerView(paneID: slot.id, contentView: contentView)
-                created.onMouseDown = { [weak self, weak tab] _ in
-                    guard let self, let tab else { return }
-                    self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
-                    self.onFocusTerminal?()
-                    self.updateActivePaneStyles()
-                    self.refreshTabBar()
-                }
-                tmuxPaneContainers[containerKey] = created
-                container = created
-            }
-            container.removeFromSuperview()
-            container.translatesAutoresizingMaskIntoConstraints = true
-            return container
-
-        case let .split(axis, ratio, first, second):
-            guard let firstView = buildTmuxSplitView(from: first, in: tab),
-                  let secondView = buildTmuxSplitView(from: second, in: tab)
-            else {
-                return buildTmuxSplitView(from: first, in: tab) ?? buildTmuxSplitView(from: second, in: tab)
-            }
-            let splitView = ProportionalSplitView()
-            splitView.delegate = self
-            splitView.isVertical = (axis == .horizontal)
-            splitView.dividerStyle = .thin
-            splitView.targetRatio = CGFloat(ratio)
-            splitView.dividerColorOverride = themeRegistry.activePalette.borderSubtle.nsColor.withAlphaComponent(0.75)
-            splitView.addArrangedSubview(firstView)
-            splitView.addArrangedSubview(secondView)
-            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
-            splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
-            return splitView
-        }
-    }
-
-    public func splitViewDidResizeSubviews(_: Notification) {
-        guard !isHandlingSplitResize else { return }
-        isHandlingSplitResize = true
-        defer { isHandlingSplitResize = false }
-        if isHoldingStageReflow || view.window?.inLiveResize == true {
-            return
-        }
-        if NSApp.currentEvent?.type == .leftMouseDragged {
-            beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
-            return
-        }
-        pool.activeSurfaceSlots().forEach { $0.fitToSize() }
-    }
-
-    private func applySplitDividerPositions(in view: NSView) {
-        if let splitView = view as? ProportionalSplitView {
-            splitView.adjustSubviews()
-            let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
-            if total > 10 {
-                let maxPos = max(1.0, total - splitView.dividerThickness - 1.0)
-                let clamped = min(max(total * splitView.targetRatio, 1.0), maxPos)
-                splitView.setPosition(clamped, ofDividerAt: 0)
-            }
-            splitView.layoutSubtreeIfNeeded()
-            for subview in splitView.arrangedSubviews {
-                applySplitDividerPositions(in: subview)
-            }
-            return
-        }
-        for subview in view.subviews {
-            applySplitDividerPositions(in: subview)
-        }
-    }
-
-    private func updateSplitDividerRatios(in view: NSView, from node: SplitNode<String>) {
-        guard let splitView = view as? ProportionalSplitView,
-              case let .split(_, ratio, first, second) = node,
-              splitView.arrangedSubviews.count == 2
-        else { return }
-
-        splitView.targetRatio = CGFloat(ratio)
-        let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
-        let currentFirst = splitView.isVertical
-            ? splitView.arrangedSubviews[0].frame.width
-            : splitView.arrangedSubviews[0].frame.height
-        if total > 10 && abs((currentFirst / total) - CGFloat(ratio)) > 0.035 {
-            let maxPos = max(1.0, total - splitView.dividerThickness - 1.0)
-            let clamped = min(max(total * CGFloat(ratio), 1.0), maxPos)
-            splitView.setPosition(clamped, ofDividerAt: 0)
-        }
-        updateSplitDividerRatios(in: splitView.arrangedSubviews[0], from: first)
-        updateSplitDividerRatios(in: splitView.arrangedSubviews[1], from: second)
-    }
-
-    private func pruneOrphanDockedPaneContainers() {
-        var livePaneIDs = Set<UUID>()
-        for tab in pool.tabs where tab.isDockedComposite {
-            livePaneIDs.formUnion(tab.dockedSlots.keys)
-        }
-        dockedPaneContainers = dockedPaneContainers.filter { livePaneIDs.contains($0.key) }
-    }
-
-    private func pruneOrphanPaneContainers() {
-        var livePaneIDs = Set<UUID>()
-        for tab in pool.tabs where tab.kind == .localNative {
-            livePaneIDs.formUnion(tab.localSlots.keys)
-        }
-        paneContainers = paneContainers.filter { livePaneIDs.contains($0.key) }
-    }
-
-    private func pruneOrphanTmuxPaneContainers() {
-        var liveKeys = Set<String>()
-        for tab in pool.tabs where tab.kind != .localNative {
-            for paneID in tab.tmuxPaneSlots.keys {
-                liveKeys.insert("\(tab.id.uuidString):\(paneID)")
-            }
-        }
-        tmuxPaneContainers = tmuxPaneContainers.filter { liveKeys.contains($0.key) }
-    }
-
-    private func pruneOrphanSinglePaneCards() {
-        var liveSlotIDs = Set<UUID>()
+    private func pruneCards() {
+        var live = Set(pool.previewSlotsByHost.values.map(\.id))
         for tab in pool.tabs {
-            for slot in tab.localSlots.values { liveSlotIDs.insert(slot.id) }
-            for slot in tab.dockedSlots.values { liveSlotIDs.insert(slot.id) }
-            if let slot = tab.tmuxSlot { liveSlotIDs.insert(slot.id) }
-            for slot in tab.tmuxPaneSlots.values { liveSlotIDs.insert(slot.id) }
+            live.formUnion(tab.localSlots.keys)
+            live.formUnion(tab.dockedSlots.keys)
+            live.formUnion(tab.tmuxPaneSlots.values.map(\.id))
+            if let slot = tab.tmuxSlot { live.insert(slot.id) }
         }
-        for slot in pool.previewSlotsByHost.values {
-            liveSlotIDs.insert(slot.id)
-        }
-        var deadIDs: [UUID] = []
-        for (slotID, card) in singlePaneCards {
-            if !liveSlotIDs.contains(slotID) || !card.ownsContentView {
-                card.removeFromSuperview()
-                deadIDs.append(slotID)
-            }
-        }
-        for id in deadIDs {
-            singlePaneCards.removeValue(forKey: id)
+        for (id, card) in cards where !live.contains(id) || !card.ownsContentView {
+            card.removeFromSuperview()
+            cards.removeValue(forKey: id)
         }
     }
 
-    private func updateActivePaneStyles(animated: Bool = false) {
+    private func updateActivePaneStyles() {
         let palette = themeRegistry.activePalette
-        let isTerminalFocused = (focusZone == .terminal)
-        let isSidebarFocused = (focusZone == .sidebar)
         let accentColor = resolvedTerminalFocusAccent(for: palette)
-
-        for card in singlePaneCards.values {
-            card.applyStyle(
-                palette: palette,
-                isTerminalFocused: isTerminalFocused,
-                isSidebarFocused: isSidebarFocused,
-                glowEnabled: terminalFocusGlowEnabled,
-                accentColor: accentColor,
-                animated: animated
-            )
-        }
-
-        guard let tab = pool.activeTab else { return }
-        if let tree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
-            let showsSplitBorder = tree.paneCount > 1 && tab.zoomedDockedPaneID == nil
-            let focusedID = tree.focusedPaneID
-            for paneID in tab.dockedSlots.keys {
-                dockedPaneContainers[paneID]?.applyStyle(
-                    isFocused: paneID == focusedID,
-                    showsSplitBorder: showsSplitBorder,
-                    isSidebarFocused: isSidebarFocused,
-                    glowEnabled: terminalFocusGlowEnabled,
-                    isDark: palette.isDark,
-                    accentColor: accentColor,
-                    subtleBorderColor: palette.borderSubtle.nsColor,
-                    backgroundColor: palette.bgTerminal.nsColor,
-                    animated: animated
-                )
+        let layout = pool.activeTab.flatMap(paneLayout)
+        let showsOne = layout.map { $0.zoomed != nil || $0.root.paneIDs.count == 1 } ?? true
+        for (id, card) in cards {
+            let isFocused = if let layout, layout.slots[id] != nil {
+                focusZone != .sidebar && (showsOne || id == layout.focused)
+            } else {
+                focusZone == .terminal
             }
-        } else if tab.kind == .localNative, let tree = tab.splitTree {
-            let showsSplitBorder = tree.paneCount > 1 && tab.zoomedLocalPaneID == nil
-            let focusedID = tree.focusedPaneID
-            for paneID in tab.localSlots.keys {
-                paneContainers[paneID]?.applyStyle(
-                    isFocused: paneID == focusedID,
-                    showsSplitBorder: showsSplitBorder,
-                    isSidebarFocused: isSidebarFocused,
-                    glowEnabled: terminalFocusGlowEnabled,
-                    isDark: palette.isDark,
-                    accentColor: accentColor,
-                    subtleBorderColor: palette.borderSubtle.nsColor,
-                    backgroundColor: palette.bgTerminal.nsColor,
-                    animated: animated
-                )
-            }
-        } else if let tree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty {
-            let showsSplitBorder = tree.paneCount > 1 && tab.zoomedRemotePaneID == nil
-            let focusedID = tree.focusedPaneID
-            for paneID in tab.tmuxPaneSlots.keys {
-                tmuxPaneContainers["\(tab.id.uuidString):\(paneID)"]?.applyStyle(
-                    isFocused: paneID == focusedID,
-                    showsSplitBorder: showsSplitBorder,
-                    isSidebarFocused: isSidebarFocused,
-                    glowEnabled: terminalFocusGlowEnabled,
-                    isDark: palette.isDark,
-                    accentColor: accentColor,
-                    subtleBorderColor: palette.borderSubtle.nsColor,
-                    backgroundColor: palette.bgTerminal.nsColor,
-                    animated: animated
-                )
-            }
+            card.applyStyle(isFocused: isFocused, glowEnabled: terminalFocusGlowEnabled, accentColor: accentColor, palette: palette)
         }
         syncSplitSurfaceCursors()
-    }
-
-    private func updateDividerColors(in view: NSView, color: NSColor) {
-        if let split = view as? ProportionalSplitView {
-            split.dividerColorOverride = color
-        }
-        for subview in view.subviews {
-            updateDividerColors(in: subview, color: color)
-        }
     }
 
     private func setCommandBadgesVisible(_ visible: Bool) {
@@ -3740,42 +2593,16 @@ public final class StageViewController: NSViewController, NSSplitViewDelegate {
             }
 
             if let tab = self.pool.activeTab {
-                if let dockedTree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty, dockedTree.paneCount > 0 {
-                    for (paneID, container) in self.dockedPaneContainers where tab.dockedSlots[paneID] != nil {
-                        guard Self.isContainerHitTestable(container, in: event.window) else { continue }
-                        let point = container.convert(location, from: nil)
-                        if container.bounds.contains(point) {
-                            self.pool.focusDockedPane(paneID: paneID, in: tab.id)
-                            self.updateActivePaneStyles()
-                            self.refreshTabBar()
-                            self.onActiveTabChanged?(tab)
-                            break
-                        }
-                    }
-                } else if tab.kind == .localNative {
-                    for (paneID, container) in self.paneContainers where tab.localSlots[paneID] != nil {
-                        guard Self.isContainerHitTestable(container, in: event.window) else { continue }
-                        let point = container.convert(location, from: nil)
-                        if container.bounds.contains(point) {
-                            self.pool.focusLocalPane(paneID: paneID, in: tab.id)
-                            self.updateActivePaneStyles()
-                            break
-                        }
-                    }
-                } else if !tab.tmuxPaneSlots.isEmpty {
-                    let prefix = "\(tab.id.uuidString):"
-                    for (key, container) in self.tmuxPaneContainers where key.hasPrefix(prefix) {
-                        let paneID = String(key.dropFirst(prefix.count))
-                        guard tab.tmuxPaneSlots[paneID] != nil else { continue }
-                        guard Self.isContainerHitTestable(container, in: event.window) else { continue }
-                        let point = container.convert(location, from: nil)
-                        if container.bounds.contains(point) {
-                            self.pool.focusTmuxPane(paneID: paneID, in: tab.id)
-                            self.updateActivePaneStyles()
-                            self.refreshTabBar()
-                            self.onActiveTabChanged?(tab)
-                            break
-                        }
+                let hit = self.paneLayout(of: tab)?.slots.keys.first { id in
+                    guard let card = self.cards[id], Self.isContainerHitTestable(card, in: event.window) else { return false }
+                    return card.bounds.contains(card.convert(location, from: nil))
+                }
+                if let hit {
+                    self.focusPane(hit, in: tab)
+                    self.updateActivePaneStyles()
+                    if tab.kind != .localNative || tab.isDockedComposite {
+                        self.refreshTabBar()
+                        self.onActiveTabChanged?(tab)
                     }
                 }
             }

@@ -2,7 +2,7 @@ import AppKit
 @testable import Nekox
 import XCTest
 
-/// Whose size a pane has, and who uncovers it, when several things happen at once.
+/// Whose size a pane has, and how long it keeps its old picture, when several things happen at once.
 final class SplitSizeTests: SplitTestCase {
     private let phone = [50, 20]
 
@@ -87,9 +87,9 @@ final class SplitSizeTests: SplitTestCase {
         try await sleep(500)
         let start = ContinuousClock.now
         rig.take(.unzoom)
-        // Its snapshot does not come in time, so it is covered until the limit of the second change.
-        try await wait("uncovered") { rig.curtains.isEmpty }
-        XCTAssertGreaterThan(start.duration(to: .now), .milliseconds(700))
+        // Its snapshot does not come in time, so it keeps the picture until the limit of the second change.
+        try await wait("its own text") { rig.held.isEmpty }
+        XCTAssertGreaterThan(start.duration(to: .now), .milliseconds(550))
     }
 
     func testAnOldSizeIsNotSentAfterANewerOne() async throws {
@@ -173,32 +173,29 @@ final class SplitSizeTests: SplitTestCase {
         try await wait("the sizes after it") { ["p-1", "p-2"].allSatisfy { rig.pane($0).size == rig.size($0) } }
     }
 
-    // MARK: - Curtains
+    // MARK: - Pictures
 
-    private func isFading(_ rig: Rig) -> Bool { rig.curtains.contains { $0.layer?.animation(forKey: "nekox.reflow.curtain") != nil } }
-
-    func testASplitDoesNotUncoverWhatIsDragged() async throws {
+    func testASplitDoesNotShowWhatIsDragged() async throws {
         let rig = try await start(isSplit: false)
         rig.take(.split)
-        try await sleep(100)
+        try await sleep(30)
         rig.stage.beginStageReflowTransition()
         for _ in 0 ..< 40 {
             try await sleep(20)
-            XCTAssertEqual(rig.curtains.count, 2)
-            XCTAssertFalse(isFading(rig))
+            XCTAssertEqual(rig.held.count, 1)
         }
         rig.stage.endStageReflowTransition()
         try await waitUntilFinished(rig)
     }
 
-    func testTheEndOfADragDoesNotUncoverASplit() async throws {
+    func testTheEndOfADragDoesNotShowASplit() async throws {
         let rig = try await start()
         for step in [Step.zoom, .unzoom, .close, .split] {
             rig.stage.beginStageReflowTransition()
             rig.stage.endStageReflowTransition()
             try await sleep(50)
             let reveal = try await follow(rig) { rig.take(step) }
-            XCTAssertGreaterThan(reveal.start, 245, "\(step)")
+            XCTAssertGreaterThan(reveal.start, 100, "\(step)")
             XCTAssertEqual(reveal.unfinished, [], "\(step)")
             XCTAssertEqual(reveal.again, 0, "\(step)")
             try await waitUntilFinished(rig)
@@ -211,8 +208,7 @@ final class SplitSizeTests: SplitTestCase {
         rig.take(.split)
         for _ in 0 ..< 40 {
             try await sleep(20)
-            XCTAssertEqual(rig.curtains.count, 2)
-            XCTAssertFalse(isFading(rig))
+            XCTAssertEqual(rig.held.count, 1)
         }
         rig.stage.endStageReflowTransition()
         try await waitUntilFinished(rig)
@@ -248,7 +244,7 @@ final class SplitSizeTests: SplitTestCase {
     }
 
     private func problems(_ rig: Rig, isOfPhone: Bool) -> [String] {
-        (rig.curtains.isEmpty ? [] : ["\(rig.curtains.count) covered"]) + rig.slots.compactMap { slot in
+        (rig.held.isEmpty ? [] : ["\(rig.held.count) with an old picture"]) + rig.slots.compactMap { slot in
             let name = slot.target.displayName, size = rig.pane(name).size
             if size == rig.size(name) || (isOfPhone && name == "p-1" && size == phone) { return nil }
             return "\(name) has \(rig.pane(name).sizes.suffix(6)), the view \(rig.size(name)), told \(slot.serverViewportSize.map { "\($0)" } ?? "nothing"), \(slot.connectionState), lease \(slot.leaseMachine.canSendInteractive)"
@@ -279,8 +275,10 @@ final class SplitSizeTests: SplitTestCase {
         let before = rig.slots.map { ($0.target.displayName, rig.pane($0.target.displayName).sizes.count) }
         var isOfPhone = false
         for act in acts {
+            // Before it hears of the phone, a pane that keeps its size here has nothing to take back. Then either is right.
+            let isKnown = rig.slot("p-1").serverViewportSize.map { [$0.columns, $0.rows] == phone } == true
             let isOurs = perform(act, rig)
-            if act == .phone { isOfPhone = true } else if isOurs, rig.slots.contains(where: { $0.target.displayName == "p-1" }) { isOfPhone = false }
+            if act == .phone { isOfPhone = true } else if isOurs, isKnown, rig.slots.contains(where: { $0.target.displayName == "p-1" }) { isOfPhone = false }
             try await sleep(pause)
         }
         try await rest(isOfPhone: isOfPhone)

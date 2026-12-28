@@ -67,6 +67,19 @@ class LinkTerminalView: TerminalView {
         event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
     }
 
+    private var lastKey: ContinuousClock.Instant?
+
+    override func keyDown(with event: NSEvent) {
+        lastKey = .now
+        super.keyDown(with: event)
+    }
+
+    /// Whether a key was pressed since `start`, and something came after it.
+    func hasAnswered(since start: ContinuousClock.Instant) -> Bool {
+        guard let lastKey, lastKey >= start, let last = output?.lastReceived else { return false }
+        return last > lastKey
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
         if hoverLink != nil { addCursorRect(bounds, cursor: .pointingHand) }

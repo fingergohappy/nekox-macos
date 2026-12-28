@@ -383,7 +383,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, !self.isProgrammaticResize, !self.isSidebarMoving, !self.isZenMode else { return }
             let clamped = Self.clampSidebarWidth(width)
             if abs(clamped - self.sidebarWidth) >= 1 {
-                self.stageViewController.beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
+                self.stageViewController.beginInteractiveStageReflow(debounceMs: 140)
                 let crossedHostTagBreakpoint = (self.sidebarWidth >= 245) != (clamped >= 245)
                 self.sidebarWidth = clamped
                 self.sidebarWidthPersistTask?.cancel()
@@ -978,27 +978,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
            let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
            let axonClient = appState.axonClient
         {
-            let paneKey = slot.target.key
             let cwd = slot.workingDirectory
-            tabPool.expectUserSplit(in: tab.id)
+            // The user can split a pane that is new itself.
+            let before = tab.newAxonPanes.first { $0.slot === slot }
+            guard let new = tabPool.beginAxonSplit(axis: axis) else { return }
+            stageViewController.focusActiveTerminal()
             Task { @MainActor [weak self] in
-                let spawned = try? await axonClient.splitPane(
-                    paneKey: paneKey,
-                    axis: axis == .horizontal ? .horizontal : .vertical,
-                    cwd: cwd
-                )
+                await before?.wait()
+                do {
+                    let spawned = try await axonClient.splitPane(
+                        paneKey: slot.target.key,
+                        axis: axis == .horizontal ? .horizontal : .vertical,
+                        cwd: cwd
+                    )
+                    self?.tabPool.finish(new, paneID: spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init))
+                } catch {
+                    self?.tabPool.finish(new, paneID: nil)
+                    self?.showNote(
+                        title: L10n.s("没能分屏", "Could not split the pane"),
+                        body: AxonControlClient.extractServerErrorMessage(from: error)
+                    )
+                }
                 guard let self else { return }
                 await self.appState.syncAxonProjectionFromClient()
                 _ = self.syncAxonLayoutsIfNeeded()
-                if let spawned,
-                   let spawnedPaneID = spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init),
-                   let activeTab = self.tabPool.activeTab,
-                   activeTab.tmuxSplitTree?.root.contains(spawnedPaneID) == true
-                {
-                    self.tabPool.focusTmuxPane(paneID: spawnedPaneID, in: activeTab.id)
-                    self.stageViewController.refreshUI()
-                    self.stageViewController.focusActiveTerminal()
-                }
+                syncSidebarSelectionToActiveTab()
             }
         } else if let tab = tabPool.activeTab,
                   tab.kind != .localNative,
@@ -1110,9 +1114,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
                let axonClient = appState.axonClient
             {
-                let paneKey = slot.target.key
+                let new = tab.newAxonPanes.first { $0.slot === slot }
                 Task { @MainActor [weak self] in
-                    try? await axonClient.closeSplitPane(paneKey: paneKey)
+                    await new?.wait()
+                    if !slot.isAwaitingPane { try? await axonClient.closeSplitPane(paneKey: slot.target.key) }
                     await self?.appState.refreshNow()
                 }
                 return
@@ -1580,7 +1585,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         isSidebarMoving = false
         isProgrammaticResize = false
-        stageViewController.endStageReflowTransition(settleMs: 95)
+        stageViewController.endStageReflowTransition()
     }
 
     public func adjustSidebarWidth(by delta: CGFloat) {
@@ -1606,7 +1611,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         guard !isZenMode else { return }
         if persist && widthChanged {
-            stageViewController.beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
+            stageViewController.beginInteractiveStageReflow(debounceMs: 140)
         }
         isProgrammaticResize = true
         CATransaction.begin()
@@ -1685,31 +1690,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Lifecycle
 
     public func windowWillStartLiveResize(_: Notification) {
-        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+        stageViewController.beginStageReflowTransition()
     }
 
     public func windowDidEndLiveResize(_: Notification) {
-        stageViewController.endStageReflowTransition(settleMs: 110)
+        stageViewController.endStageReflowTransition()
     }
 
     public func windowWillEnterFullScreen(_: Notification) {
-        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+        stageViewController.beginStageReflowTransition()
     }
 
     public func windowDidEnterFullScreen(_: Notification) {
-        stageViewController.endStageReflowTransition(settleMs: 120)
+        stageViewController.endStageReflowTransition()
     }
 
     public func windowWillExitFullScreen(_: Notification) {
-        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+        stageViewController.beginStageReflowTransition()
     }
 
     public func windowDidExitFullScreen(_: Notification) {
-        stageViewController.endStageReflowTransition(settleMs: 120)
+        stageViewController.endStageReflowTransition()
     }
 
     public func windowShouldZoom(_: NSWindow, toFrame _: NSRect) -> Bool {
-        stageViewController.beginInteractiveStageReflow(debounceMs: 220, settleMs: 100)
+        stageViewController.beginInteractiveStageReflow(debounceMs: 220)
         return true
     }
 

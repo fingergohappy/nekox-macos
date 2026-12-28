@@ -354,6 +354,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var didStart = false
     private var didTerminate = false
     private var isVisibleNow = false
+    /// For a pane that the user has just asked for, until its shell reads.
+    private var typeAhead: TypeAhead?
+    /// Axon has not told yet which pane this is. The connection is made meanwhile.
+    private(set) var isAwaitingPane = false
+    private var paneWaiter: CheckedContinuation<Void, Never>?
 
     public init(
         id: UUID = UUID(),
@@ -424,11 +429,32 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func start() throws {
         guard !didStart, !didTerminate else { return }
         didStart = true
+        // First of all: the stage shows the pane as soon as it hears of it, and a surface made without this has to be made again.
+        configureInMemorySession()
         setLoading(true)
         setConnectionState(.reconnecting)
-        configureInMemorySession()
 
         restartConnectionLoop(isReconnect: false)
+    }
+
+    /// Before `start`: `paneIsThere` tells later which pane it is. What the user types until then goes to its shell.
+    func awaitPane() {
+        isAwaitingPane = true
+        typeAhead = TypeAhead { [weak self] data in
+            MainActor.assumeIsolated { self?.transmit(data) }
+        }
+    }
+
+    func paneIsThere(_ item: AgentItem) {
+        guard isAwaitingPane else { return }
+        isAwaitingPane = false
+        updateMetadata(from: item)
+        resumePaneWaiter()
+    }
+
+    private func resumePaneWaiter() {
+        paneWaiter?.resume()
+        paneWaiter = nil
     }
 
     public func switchTarget(to item: AgentItem) async {
@@ -554,7 +580,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func sync(_ number: Int, until end: ContinuousClock.Instant) async {
         try? await Task.sleep(for: .milliseconds(16))
         var sent: (columns: Int, rows: Int)?
-        await Repaint.wait(until: end, unless: { self.didTerminate || self.lastSync != number }) {
+        await Repaint.wait(until: end, in: self.terminalView, unless: { self.didTerminate || self.lastSync != number }) {
             // A new pane has its connection to make first.
             guard !self.isLoading, self.leaseMachine.canSendInteractive else { return false }
             if sent == nil { self.terminalView.fitToSize() }
@@ -698,6 +724,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     public func sendInput(_ data: Data) {
         guard !didTerminate, !data.isEmpty else { return }
+        if let typeAhead, !Self.isFromNobody(data), typeAhead.hold(data) { return }
+        transmit(data)
+    }
+
+    private func transmit(_ data: Data) {
         // Never queue or replay input without an active server-granted lease.
         guard leaseMachine.canSendInteractive, let sender = outboundSender else { return }
         if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty, !Self.isFromNobody(data) {
@@ -769,6 +800,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
+        resumePaneWaiter()
         endCopyMode()
         discardHeldOutput()
         switchEpoch &+= 1
@@ -867,6 +899,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func restartConnectionLoop(isReconnect: Bool = false) {
         guard !didTerminate else { return }
         connectionEpoch &+= 1
+        resumePaneWaiter()
         let epoch = connectionEpoch
         discardHeldOutput()
         connectTask?.cancel()
@@ -916,6 +949,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 outboundSender = sender
                 transport = conn
                 nextStreamID = 0
+                if isAwaitingPane {
+                    await withCheckedContinuation { paneWaiter = $0 }
+                    guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
+                        sender.stopAndDiscard()
+                        conn.close()
+                        return
+                    }
+                }
                 // Only force observer+pause on reconnect while hidden so background reconnects never steal leases,
                 // while initial open (before Stage mounts and calls setVisible(true)) subscribes cleanly as owner.
                 let subscribeOK = await sendSubscribe(
@@ -1279,6 +1320,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
+    /// Somebody at another device has given the pane another size than it has room for here.
+    var isTakenOver: Bool { serverViewportSize.map { $0 != lastViewportSize } ?? false }
+
     /// Reclaims the canvas viewport size from another active client (e.g. tmux) on user interaction.
     ///
     /// Not while the mouse is down: the snapshot that follows would replace the text the user is selecting.
@@ -1327,6 +1371,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             switch state.state {
             case .connected:
                 setConnectionState(.connected)
+                if leaseMachine.canSendInteractive { typeAhead?.programRuns() }
                 syncViewportToServerIfNeeded()
                 return (.continue, true)
             case .reconnecting:
@@ -1363,11 +1408,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             // A snapshot repaints everything, so it replaces whatever is still held.
             heldOutput = HeldOutput(snapshot: rawBytes)
             flushHeldOutputSoon()
+            typeAhead?.saw(rawBytes)
             // While output is held, `flushHeldOutput` ends the loading state.
             if heldOutput == nil { setLoading(false) }
             return (.continue, true)
         case let .output(bytes):
             receiveInOrder(bytes)
+            typeAhead?.saw(bytes)
             if isLoading, heldOutput == nil {
                 setLoading(false)
             }
