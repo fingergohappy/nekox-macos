@@ -196,8 +196,10 @@ final class PickModelTests: XCTestCase {
         let field = try XCTUnwrap(window.firstResponder as? NSTextView)
         field.insertText("quick", replacementRange: field.selectedRange())
         try await wait("one") { model.isSettled && model.count == 1 }
+        field.endUndoStep()
         field.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
         try await wait("all") { model.isSettled && model.count == 2 }
+        field.endUndoStep()
         for (action, typed, count) in [("undo:", "quick", 1), ("redo:", "", 2), ("undo:", "quick", 1)] {
             field.tryToPerform(Selector((action)), with: nil)
             XCTAssertEqual(field.string, typed)
@@ -219,5 +221,12 @@ final class PickModelTests: XCTestCase {
             layer.render(in: context)
         }
         return stride(from: 3, to: points.count, by: 4).filter { points[$0] > 60 }.count
+    }
+}
+
+extension NSTextView {
+    /// The app's event loop does this after every key. It does not while a test runs in the app.
+    func endUndoStep() {
+        while let undoManager, undoManager.groupingLevel > 0 { undoManager.endUndoGrouping() }
     }
 }
