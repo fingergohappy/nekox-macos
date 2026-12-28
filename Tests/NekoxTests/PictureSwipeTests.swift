@@ -9,7 +9,7 @@ final class PictureSwipeTests: XCTestCase {
         case none = 0, began = 1, changed = 2, ended = 4, cancelled = 8, mayBegin = 128
     }
 
-    private var time: TimeInterval = 1000
+    private var time = ProcessInfo.processInfo.systemUptime
 
     private func event(
         _ x: CGFloat, _ y: CGFloat = 0, _ phase: Phase = .none, isMomentum: Bool = false, isPrecise: Bool = true, after: TimeInterval = 0.01,
@@ -29,8 +29,10 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertEqual(result.phase.isEmpty, phase == .none)
         XCTAssertEqual(result.momentumPhase.isEmpty, !isMomentum)
         XCTAssertEqual(result.hasPreciseScrollingDeltas, isPrecise)
-        XCTAssertEqual(result.scrollingDeltaX, x)
-        XCTAssertEqual(result.scrollingDeltaY, y)
+        // The system turns it sideways with Shift.
+        let isTurned = flags.contains(.maskShift)
+        XCTAssertEqual(result.scrollingDeltaX, isTurned ? y : x)
+        XCTAssertEqual(result.scrollingDeltaY, isTurned ? x : y)
         return result
     }
 
@@ -178,9 +180,17 @@ final class PictureSwipeTests: XCTestCase {
 
     // MARK: In full size
 
-    private func open(_ model: PaneImagesModel) async throws -> (window: NSWindow, zoom: () throws -> ImageZoomView) {
-        let window = NSWindow(contentRect: NSRect(x: -30000, y: 0, width: 848, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+    /// A scroll view moves with the screen, and not at all in a window that is on none. Nobody sees or hits this one.
+    private func makeWindow(width: CGFloat) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: width, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        return window
+    }
+
+    private func open(_ model: PaneImagesModel) async throws -> (window: NSWindow, zoom: () throws -> ImageZoomView) {
+        let window = makeWindow(width: 848)
         window.contentView = NSHostingView(rootView: ImageViewerOverlay(model: model, onCopy: {}, onSave: {}, onDismiss: {}))
         window.orderFrontRegardless()
         try await wait { (model.viewer as? ImageZoomView)?.documentView?.frame.width ?? 0 > 1 }
@@ -239,7 +249,7 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertEqual(model.selectedID, "0", "a wheel goes down in it")
         try fingers(-60).forEach(view.scrollWheel)
         XCTAssertEqual(model.selectedID, "1", "a new one brings the next picture")
-        XCTAssertFalse(try zoom() === view)
+        try await wait { model.viewer !== view }
         try await wait { abs(view.magnification - view.startMagnification) < 0.001 }
     }
 
@@ -302,7 +312,7 @@ final class PictureSwipeTests: XCTestCase {
             model.move(by: 1)
             load()
         }
-        try await wait { area("5") > 39_000_000 }
+        try await wait { area("5") > 39_000_000 && area("4") > 0 }
         XCTAssertEqual(Set(loader.pictures.keys), ["4", "5"])
         loader.stop()
         XCTAssertTrue(loader.pictures.isEmpty)
@@ -317,8 +327,7 @@ final class PictureSwipeTests: XCTestCase {
         swipe.reducesMotion = { false }
         let host = PaneImagesPanelHost(rootView: PaneImagesPanel(model: model, palette: ThemePresets.crispDark, swipe: swipe) {})
         host.safeAreaRegions = []
-        let window = NSWindow(contentRect: NSRect(x: -30000, y: 0, width: 800, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = makeWindow(width: 800)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)
         host.translatesAutoresizingMaskIntoConstraints = false
