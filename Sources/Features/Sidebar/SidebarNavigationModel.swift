@@ -102,6 +102,7 @@ public final class SidebarNavigationModel {
             settleTask?.cancel()
             settleTask = nil
             hasRested = false
+            onSelect?(selectedItem?.key)
             guard let id = selectedRowID else { return }
             settleTask = Task { [weak self] in
                 try? await Task.sleep(for: Self.settleDelay)
@@ -119,6 +120,8 @@ public final class SidebarNavigationModel {
             }
         }
     }
+    /// Gets the agent of the selected row.
+    @ObservationIgnored var onSelect: ((String?) -> Void)?
     /// Draws the highlight between two rows.
     @ObservationIgnored weak var selectionDrop: SelectionDropView?
     /// Where every row belongs in the list, as it was last drawn. A header that stays at the top is somewhere else.
@@ -853,10 +856,16 @@ public final class SidebarNavigationModel {
     /// Selects an item by key (auto-expanding any collapsed host/session and the agents it works for if needed).
     @discardableResult
     public func selectItem(key: String, appState: AppState, persist: Bool = false) -> AgentItem? {
-        guard let found = appState.projection.allItems.first(where: { $0.key == key }) else {
+        let projection = appState.projection
+        guard let found = projection.allItems.first(where: { $0.key == key }) else {
             return nil
         }
-        sync(with: appState.projection)
+        // A finished worker has no row, so it is the agent it worked for that gets the cursor.
+        if projection.finishedWorkerKeys.contains(key) {
+            if let parent = projection.parentKeys[key] { selectItem(key: parent, appState: appState, persist: persist) }
+            return found
+        }
+        sync(with: projection)
         // Its row is in the session of the top agent it works for.
         var home = found
         if row(forKey: key) == nil, appState.expandParents(of: key, persist: persist) {

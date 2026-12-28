@@ -761,33 +761,33 @@ public struct AgentRowView: View {
                     .help(L10n.s("已开启持久化：重启后自动恢复此 Agent 对话", "Persisted: auto-restores this agent session after reboot"))
                 }
 
-                if let summary = childSummary, summary.totalCount > 0 {
+                if let summary = childSummary, projected.childCount > 0 {
+                    let count = projected.childCount
                     let hidesWaiting = !isExpanded && summary.hasWaiting
-                    let hint = hidesWaiting
-                        ? L10n.s(
-                            "\(summary.totalCount) 个子 Agent，\(summary.waitingCount) 个待处理，点击展开 (z)",
-                            "\(summary.totalCount) child agents, \(summary.waitingCount) waiting, click to show (z)"
-                        )
-                        : L10n.s(
-                            "\(summary.totalCount) 个子 Agent，点击展开或收起 (z)",
-                            "\(summary.totalCount) child agents, click to show or hide (z)"
-                        )
+                    let label = L10n.s("派出 \(count) 个", "\(count) dispatched")
+                        + (hidesWaiting ? L10n.s("，\(summary.waitingCount) 个待处理", ", \(summary.waitingCount) waiting") : "")
                     Button {
                         onToggleChildren?()
                     } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            .foregroundStyle(
-                                hidesWaiting ? palette.stateDanger.swiftUIColor : palette.textSecondary.swiftUIColor.opacity(0.75)
-                            )
-                            .frame(width: 16, height: 16)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 0) {
+                            Text("\(count)")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                                .foregroundStyle(
+                                    hidesWaiting ? palette.stateDanger.swiftUIColor : palette.textSecondary.swiftUIColor.opacity(0.75)
+                                )
+                                .frame(width: 16, height: 16)
+                        }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
-                    .help(hint)
-                    .accessibilityLabel(hint)
+                    .help(label + L10n.s("，点击展开或收起 (z)", ", click to show or hide (z)"))
+                    .accessibilityLabel(label)
                     .accessibilityValue(isExpanded ? L10n.s("已展开", "Shown") : L10n.s("已收起", "Folded"))
                 }
 

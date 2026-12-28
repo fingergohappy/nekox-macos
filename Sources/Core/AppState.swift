@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -15,6 +16,8 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
     public let listedUnder: String?
     /// What that agent dispatched, and whether it is done.
     public let record: ChildRecord?
+    /// How many rows are below this one while its children are shown.
+    public fileprivate(set) var childCount = 0
 
     public var isHidden: Bool {
         hiddenReason != nil
@@ -192,6 +195,8 @@ public struct SidebarProjection: Sendable, Equatable {
     public let childSummaries: [String: ChildAgentSummary]
     /// Which agent each agent works for.
     public let parentKeys: [String: String]
+    /// Finished workers. `allItems` has them, but there is no row for them.
+    public let finishedWorkerKeys: Set<String>
 
     public var attentionCount: Int {
         unreadItems.count
@@ -211,7 +216,8 @@ public struct SidebarProjection: Sendable, Equatable {
         hasWaitingUnread: Bool,
         hiddenItemCount: Int,
         childSummaries: [String: ChildAgentSummary] = [:],
-        parentKeys: [String: String] = [:]
+        parentKeys: [String: String] = [:],
+        finishedWorkerKeys: Set<String> = []
     ) {
         self.allItems = allItems
         self.filteredItems = filteredItems
@@ -227,6 +233,7 @@ public struct SidebarProjection: Sendable, Equatable {
         self.hiddenItemCount = hiddenItemCount
         self.childSummaries = childSummaries
         self.parentKeys = parentKeys
+        self.finishedWorkerKeys = finishedWorkerKeys
     }
 }
 
@@ -265,6 +272,18 @@ public final class AppState {
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var axonWorkers: [AxonWorker] = []
     private var knowsWorkers = false
+    /// The agent whose row has the cursor.
+    @ObservationIgnored
+    var cursorKey: String? {
+        didSet { if cursorKey != oldValue { releaseFinishedWorkers() } }
+    }
+    /// Workers that finished under the cursor. Their rows stay until it is somewhere else.
+    private var heldWorkerKeys: Set<String> = []
+    @ObservationIgnored
+    private var releaseTask: Task<Void, Never>?
+    /// The rows below move up then. That must not happen between the two clicks on one of them.
+    @ObservationIgnored
+    var releaseDelay: Duration = .seconds(NSEvent.doubleClickInterval)
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
 
     public var activeKey: String = ""
@@ -463,9 +482,26 @@ public final class AppState {
     public func applyAxonWorkers(_ workers: [AxonWorker]) {
         guard workers != axonWorkers || !knowsWorkers else { return }
         knowsWorkers = true
+        var held = heldWorkerKeys
+        if let cursorKey, axonWorkers.contains(where: { $0.workerKey == cursorKey && !$0.isFinished }) { held.insert(cursorKey) }
+        held.formIntersection(workers.filter(\.isFinished).map(\.workerKey))
+        if held != heldWorkerKeys { heldWorkerKeys = held }
         axonWorkers = workers
         updateChildHistory()
         onDispatchesUpdated?(dispatchEdges)
+    }
+
+    private func releaseFinishedWorkers() {
+        guard heldWorkerKeys.contains(where: { $0 != cursorKey }) else { return }
+        releaseTask?.cancel()
+        releaseTask = Task { [weak self, releaseDelay] in
+            try? await Task.sleep(for: releaseDelay)
+            guard !Task.isCancelled, let self else { return }
+            let held = heldWorkerKeys.filter { $0 == self.cursorKey }
+            guard held != heldWorkerKeys else { return }
+            heldWorkerKeys = held
+            onDispatchesUpdated?(dispatchEdges)
+        }
     }
 
     /// `items` and the agents without a window that work for one of them. They are not in `snapshots`:
@@ -559,17 +595,17 @@ public final class AppState {
         })
     }
 
-    /// Children to list below each parent in `listed` that isn't folded. A child has one place only,
+    /// The children of each parent in `listed`, and theirs, folded or not. A child has one place only,
     /// also when parents form a cycle.
     static func nestedChildren(
-        of listed: [AgentItem], candidates: [AgentItem], parents: [String: String], folded: Set<String>
+        of listed: [AgentItem], candidates: [AgentItem], parents: [String: String]
     ) -> [String: [AgentItem]] {
         let byParent = Dictionary(grouping: candidates.filter { parents[$0.key] != nil }, by: { parents[$0.key] ?? "" })
         let listedKeys = Set(listed.map(\.key))
         var placed = Set<String>()
         var result: [String: [AgentItem]] = [:]
         func place(_ key: String) {
-            guard placed.insert(key).inserted, !folded.contains(key) else { return }
+            guard placed.insert(key).inserted else { return }
             for child in byParent[key] ?? [] where !placed.contains(child.key) {
                 result[key, default: []].append(child)
                 place(child.key)
@@ -577,8 +613,7 @@ public final class AppState {
         }
         // Items that may end up below a listed parent wait until that parent had its turn.
         let waits: (AgentItem) -> Bool = { item in
-            guard let parent = parents[item.key] else { return false }
-            return !folded.contains(parent) && listedKeys.contains(parent)
+            parents[item.key].map(listedKeys.contains) ?? false
         }
         for item in listed where !waits(item) { place(item.key) }
         for item in listed where waits(item) { place(item.key) }
@@ -666,6 +701,7 @@ public final class AppState {
             }
         }
         axonWorkers = []
+        heldWorkerKeys = []
         knowsWorkers = false
         guard let endpoint = AxonEndpoint.fromConfig(config) else {
             axonClient = nil
@@ -1043,7 +1079,10 @@ public final class AppState {
             uniquingKeysWith: { first, _ in first }
         )
 
-        let parentKeys = Self.openers(of: allItems)
+        var parentKeys = Self.openers(of: allItems)
+        // The graph and the search still have them.
+        let finishedWorkerKeys = isSearching ? [] : Set(axonWorkers.filter(\.isFinished).map(\.workerKey)).subtracting(heldWorkerKeys)
+        for (key, parent) in parentKeys where finishedWorkerKeys.contains(parent) { parentKeys[key] = parentKeys[parent] }
         let isAttentionFilter = [.waiting, .unread, .attention].contains(filter)
         // These lists show every match, so there is nothing to fold in them.
         let canFold = !isSearching && !showChildAgents && !peekHidden && !isAttentionFilter
@@ -1054,6 +1093,7 @@ public final class AppState {
         var hiddenItemCount = 0
 
         for item in allItems {
+            if finishedWorkerKeys.contains(item.key) { continue }
             if filter != .shells && !showBareShells && !item.provider.isAgent {
                 continue
             }
@@ -1182,16 +1222,21 @@ public final class AppState {
         }
 
         // From here on, a child listed under its parent no longer has a row of its own.
-        let nested: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
+        let children: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
             of: decorated.map(\.item).filter {
                 !foldedKeys.contains($0.key) || pinnedKeys.contains($0.key)
             },
             candidates: listedItems,
-            parents: parentKeys,
-            folded: foldedParents
+            parents: parentKeys
         )
+        let nested = children.filter { !foldedParents.contains($0.key) }
         let nestedKeys = Set(nested.values.joined().map(\.key))
         decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
+        func childCount(of key: String, leavingOut skipped: Set<String>) -> Int {
+            (children[key] ?? []).filter { !skipped.contains($0.key) }.reduce(0) {
+                $0 + 1 + (foldedParents.contains($1.key) ? 0 : childCount(of: $1.key, leavingOut: skipped))
+            }
+        }
         func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
             let opened = (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in
                 let reason = hiddenState(of: child).reason
@@ -1205,6 +1250,8 @@ public final class AppState {
                     record: childHistory.records[child.key]
                 ), leavingOut: skipped)
             }
+            var parent = parent
+            parent.childCount = childCount(of: parent.item.key, leavingOut: skipped)
             return [parent] + opened
         }
         // A pinned child already has its own row in that section, with its own children below it.
@@ -1250,7 +1297,8 @@ public final class AppState {
                 hasWaitingUnread: hasWaitingUnread,
                 hiddenItemCount: hiddenItemCount,
                 childSummaries: childSummaries,
-                parentKeys: parentKeys
+                parentKeys: parentKeys,
+                finishedWorkerKeys: finishedWorkerKeys
             )
         }
 
@@ -1394,7 +1442,8 @@ public final class AppState {
             hasWaitingUnread: hasWaitingUnread,
             hiddenItemCount: hiddenItemCount,
             childSummaries: childSummaries,
-            parentKeys: parentKeys
+            parentKeys: parentKeys,
+            finishedWorkerKeys: finishedWorkerKeys
         )
     }
 
