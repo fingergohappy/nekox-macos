@@ -70,6 +70,9 @@ struct PickLineScanner {
     private(set) var urls: [Range<Int>] = []
     private(set) var paths: [Range<Int>] = []
     private(set) var words: [Range<Int>] = []
+    /// Paths that go on where a token ends: with Chinese or with spaces. Those that have been cut off are none, nor are their parts.
+    private var whole: [(range: Range<Int>, isCut: Bool)] = []
+    private var nextWhole = 0
 
     init(bytes: UnsafeBufferPointer<UInt8>) { self.bytes = bytes }
 
@@ -157,6 +160,7 @@ struct PickLineScanner {
     }
 
     mutating func scan(_ line: Range<Int>) {
+        if line.contains(where: { bytes[$0] >= 0x80 || Self.isAny(bytes[$0], of: "\"'`\\") }) { findWhole(in: line) }
         var index = line.lowerBound
         var isCutBefore = false
         while index < line.upperBound {
@@ -176,6 +180,7 @@ struct PickLineScanner {
             if kind == .chinese { words.append(range) } else { read(Token(range: range, isCutBefore: isCutBefore, isCutAfter: next == .ellipsis)) }
             isCutBefore = false
         }
+        addWhole()
     }
 
     private mutating func read(_ token: Token) {
@@ -295,6 +300,8 @@ struct PickLineScanner {
             while index < range.upperBound {
                 if Self.isPathByte(bytes[index]) { index += 1 } else if let next = endOfBracket(at: index, in: start ..< range.upperBound) { index = next } else { break }
             }
+            while nextWhole < whole.count, whole[nextWhole].range.upperBound <= start { nextWhole += 1 }
+            if nextWhole < whole.count, whole[nextWhole].range.lowerBound < index { continue }
             if token.isCutBefore && start == range.lowerBound || token.isCutAfter && index == range.upperBound { continue }
             if let path = path(start ..< index, in: range) { paths.append(path) }
         }
@@ -323,7 +330,7 @@ struct PickLineScanner {
         guard (start ..< end).contains(where: { Self.isWordy(bytes[$0]) }) || (start ..< end).allSatisfy({ bytes[$0] == slash || bytes[$0] == dot }) else { return nil }
         if firstSlash == start {
             // Neither the end of an element such as </div> nor a comment.
-            guard before != UInt8(ascii: "<"), bytes[start + 1] != slash, Self.isWordy(bytes[start + 1]) || Self.isAny(bytes[start + 1], of: "._@[(") else { return nil }
+            guard before != UInt8(ascii: "<"), kind(before: start) != .chinese || isRoot(at: start), bytes[start + 1] != slash, Self.isWordy(bytes[start + 1]) || Self.isAny(bytes[start + 1], of: "._@[(") else { return nil }
         } else if !isRelative(start ..< end, firstSlash: firstSlash, before: before) {
             return nil
         }
@@ -344,6 +351,244 @@ struct PickLineScanner {
         if before == UInt8(ascii: ":"), first.allSatisfy({ Self.isDigit(bytes[$0]) }) { return false }
         if let ending = ending(of: first), Self.domains.contains(ending) { return false }
         return string(range) != "and/or"
+    }
+
+    // MARK: Paths with Chinese or spaces
+
+    private func kind(before index: Int) -> Kind {
+        guard index > 0 else { return .separator }
+        var start = index - 1
+        while start > 0, bytes[start] & 0xC0 == 0x80 { start -= 1 }
+        return character(at: start).kind
+    }
+
+    /// Whether a path from "/" begins here, and not one more folder. Only behind Chinese this has to be asked.
+    private func isRoot(at slash: Int) -> Bool {
+        var end = slash + 1
+        while end < bytes.count, end - slash < 14, Self.isLetter(bytes[end]) { end += 1 }
+        guard end == bytes.count || !Self.isDigit(bytes[end]) && !Self.isAny(bytes[end], of: "._-+@~%") else { return false }
+        return Self.roots.contains(String(decoding: UnsafeBufferPointer(rebasing: bytes[slash + 1 ..< end]), as: UTF8.self))
+    }
+
+    private static let roots: Set<String> = [
+        "Users", "Volumes", "Applications", "Library", "System", "private", "tmp", "home", "root", "usr", "etc", "var", "opt", "mnt", "srv", "nix", "dev", "proc", "bin", "sbin",
+    ]
+
+    /// "~/", "./" or "../".
+    private func beginsHere(at start: Int, to end: Int) -> Bool {
+        var index = start
+        if index < end, bytes[index] == UInt8(ascii: "~") { index += 1 } else { while index < end, index - start < 2, bytes[index] == UInt8(ascii: ".") { index += 1 } }
+        return index > start && index < end && bytes[index] == UInt8(ascii: "/")
+    }
+
+    private func isAbsolute(at start: Int, to end: Int) -> Bool {
+        start + 1 < end && bytes[start] == UInt8(ascii: "/") && (Self.isWordy(bytes[start + 1]) || Self.isAny(bytes[start + 1], of: "._@[("))
+            && (kind(before: start) != .chinese || isRoot(at: start))
+    }
+
+    private mutating func findWhole(in line: Range<Int>) {
+        let end = line.upperBound
+        var index = line.lowerBound
+        while index < end {
+            if let path = quoted(at: index, to: end) {
+                whole.append((path, false))
+                index = path.upperBound
+                continue
+            }
+            let (kind, length) = character(at: index)
+            let before = index > line.lowerBound ? bytes[index - 1] : 0x20, kindBefore = index > line.lowerBound ? self.kind(before: index) : .separator
+            // In the middle of a name.
+            if kind != .plain && kind != .chinese || kindBefore == .plain && Self.isPathByte(before) || Self.isAny(before, of: "<)]}*$") {
+                index += length
+                continue
+            }
+            var start = index
+            if kind == .chinese {
+                while start < end, case let next = character(at: start), next.kind == .chinese { start += next.length }
+                // Chinese in front of a path is the sentence that it stands in.
+                guard start < end, bytes[start] == UInt8(ascii: "/") || bytes[start] == UInt8(ascii: "."), !beginsHere(at: start, to: end), !isAbsolute(at: start, to: end) else {
+                    index = start
+                    if start < end, character(at: start).kind == .plain, Self.isPathByte(bytes[start]) { index = add(from: start, to: end) }
+                    continue
+                }
+                index = add(from: index, to: end)
+            } else if Self.isPathByte(bytes[index]) {
+                index = add(from: index, to: end)
+            } else {
+                index += length
+            }
+        }
+    }
+
+    /// Returns where to go on.
+    private mutating func add(from start: Int, to limit: Int) -> Int {
+        let isRooted = beginsHere(at: start, to: limit) || isAbsolute(at: start, to: limit)
+        // Such as a flag, or a folder behind Chinese.
+        if !isRooted, !Self.isWordy(bytes[start]), !Self.isAny(bytes[start], of: "_.") { return start + 1 }
+        var walk = walk(from: start, to: limit, isRooted: isRooted)
+        let next = max(walk.end, start + 1), isInSentence = kind(before: start) == .chinese
+        guard let firstWide = walk.firstWide, firstWide < walk.end else { return next }
+        let isCut = kind(before: start) == .ellipsis || walk.end < limit && character(at: walk.end).kind == .ellipsis
+        while Self.isAny(bytes[walk.end - 1], of: "@%+-.") { walk.end -= 1 }
+        let hasEnding = isFileName(walk.name ..< max(walk.name, walk.end))
+        if !isRooted {
+            guard walk.shorter == nil else { return next }
+            if firstWide == start {
+                // Such as "all .md files" in Chinese.
+                guard hasEnding, walk.name > start || walk.end == limit || character(at: walk.end).kind != .chinese else { return next }
+            } else {
+                guard let slash = (start ..< firstWide).first(where: { bytes[$0] == UInt8(ascii: "/") }), hasEnding || !isInSentence && !walk.isMixed else { return next }
+                guard isRelative(start ..< walk.end, firstSlash: slash, before: start > 0 ? bytes[start - 1] : 0) else { return next }
+            }
+        }
+        if let shorter = walk.shorter {
+            whole.append((start ..< shorter, isCut))
+            if isInSentence { return next }
+        }
+        var token = walk.end
+        while token < limit, token - walk.end < 24, character(at: token).kind == .plain { token += character(at: token).length }
+        whole.append((start ..< behindLine(at: walk.end, in: start ..< token), isCut))
+        return next
+    }
+
+    private struct Walk {
+        var end: Int
+        /// Where the last name begins.
+        var name: Int
+        var firstWide: Int?
+        /// Before the Chinese at the very end, which may belong to the path or not.
+        var shorter: Int?
+        /// A name begins with other letters and goes on with Chinese.
+        var isMixed = false
+    }
+
+    /// Goes on through Chinese, escaped spaces and names such as "报告（终稿）.pdf".
+    private func walk(from start: Int, to limit: Int, isRooted: Bool) -> Walk {
+        let slash = UInt8(ascii: "/")
+        var walk = Walk(end: start, name: start), index = start
+        /// The Chinese that ends here.
+        var run: Int?
+        func isMixed() -> Bool { run.map { $0 > walk.name && character(at: walk.name).kind == .plain } ?? false }
+        /// Without the Chinese that leads to another path, such as "to" and "and".
+        func endBeforeJoint() -> Int? {
+            guard let run, case let joint = joint(run ..< index), joint > 0 else { return nil }
+            return isMixed() ? run : max(index - joint, walk.name)
+        }
+        while index < limit {
+            let (kind, length) = character(at: index)
+            if kind == .chinese {
+                if run == nil {
+                    if index > walk.name, isFileName(walk.name ..< index) { break }
+                    run = index
+                }
+                walk.firstWide = walk.firstWide ?? index
+                index += length
+            } else if kind == .plain, Self.isPathByte(bytes[index]) {
+                if run != nil, index > start, beginsHere(at: index, to: limit) {
+                    walk.end = endBeforeJoint() ?? index
+                    return walk
+                }
+                if bytes[index] == slash {
+                    if isMixed() || run != nil && isRoot(at: index), let end = endBeforeJoint() {
+                        walk.end = end
+                        return walk
+                    }
+                    walk.isMixed = walk.isMixed || isMixed()
+                    walk.name = index + 1
+                }
+                run = nil
+                index += length
+            } else if let next = endOfBracket(at: index, in: start ..< limit) {
+                (run, index) = (nil, next)
+            } else if isRooted, let next = endOfEscape(at: index, to: limit) ?? endOfWideBracket(at: index, to: limit) {
+                walk.firstWide = walk.firstWide ?? index
+                (run, index) = (nil, next)
+            } else {
+                break
+            }
+        }
+        walk.end = index
+        if isMixed() { walk.shorter = run }
+        return walk
+    }
+
+    private static let joints: [[UInt8]] = ["和", "到", "与", "或", "及", "至", "从", "在", "是", "把", "改为", "变为", "名为", "成为"].map { Array($0.utf8) }
+
+    private func joint(_ range: Range<Int>) -> Int {
+        Self.joints.first { $0.count <= range.count && $0.elementsEqual(bytes[range.upperBound - $0.count ..< range.upperBound]) }?.count ?? 0
+    }
+
+    private func endOfEscape(at index: Int, to limit: Int) -> Int? {
+        bytes[index] == UInt8(ascii: "\\") && index + 1 < limit && Self.isAny(bytes[index + 1], of: " ()[]{}<>&'\"`!$*?;|#,=") ? index + 2 : nil
+    }
+
+    /// The bracket has to close within the name, and the name has to go on behind it.
+    private func endOfWideBracket(at index: Int, to limit: Int) -> Int? {
+        guard index + 3 < limit else { return nil }
+        let close: (UInt8, UInt8, UInt8)
+        switch (bytes[index], bytes[index + 1], bytes[index + 2]) {
+        case (0xEF, 0xBC, 0x88): close = (0xEF, 0xBC, 0x89)
+        case (0xE3, 0x80, 0x90): close = (0xE3, 0x80, 0x91)
+        case (0xE3, 0x80, 0x8A): close = (0xE3, 0x80, 0x8B)
+        case (0xE3, 0x80, 0x8C): close = (0xE3, 0x80, 0x8D)
+        default: return nil
+        }
+        var next = index + 3
+        while next + 3 < limit, next - index < 120, bytes[next] != UInt8(ascii: "/"), bytes[next] != 0x20 {
+            if (bytes[next], bytes[next + 1], bytes[next + 2]) == close {
+                next += 3
+                return bytes[next] == UInt8(ascii: "/") || bytes[next] == UInt8(ascii: ".") && next + 1 < limit && Self.isLetter(bytes[next + 1]) ? next : nil
+            }
+            next += character(at: next).length
+        }
+        return nil
+    }
+
+    /// Between quotes a path may have anything, but a command or a sentence is none.
+    private func quoted(at index: Int, to limit: Int) -> Range<Int>? {
+        let start: Int, close: [UInt8]
+        switch bytes[index] {
+        case UInt8(ascii: "\""), UInt8(ascii: "'"), UInt8(ascii: "`"): (start, close) = (index + 1, [bytes[index]])
+        case 0xE2 where index + 2 < limit && bytes[index + 1] == 0x80 && bytes[index + 2] == 0x9C: (start, close) = (index + 3, [0xE2, 0x80, 0x9D])
+        case 0xE3 where index + 2 < limit && bytes[index + 1] == 0x80 && bytes[index + 2] == 0x8C: (start, close) = (index + 3, [0xE3, 0x80, 0x8D])
+        default: return nil
+        }
+        guard beginsHere(at: start, to: limit) || isAbsolute(at: start, to: limit) else { return nil }
+        var end = start, name = start, isWide = false, firstEnd: Int?
+        while true {
+            guard end + close.count <= limit, end - start < 1024 else { return nil }
+            if close.elementsEqual(bytes[end ..< end + close.count]) { break }
+            switch bytes[end] {
+            case 0x20:
+                isWide = true
+                guard end + 1 < limit, bytes[end + 1] != UInt8(ascii: "/"), !beginsHere(at: end + 1, to: limit) else { return nil }
+                if bytes[end + 1] == UInt8(ascii: "-"), end + 2 < limit, bytes[end + 2] != 0x20 { return nil }
+                if firstEnd == nil {
+                    firstEnd = end
+                    if isFileName(name ..< end) || isProgram(start ..< name) { return nil }
+                }
+            case UInt8(ascii: "/"): name = end + 1
+            case UInt8(ascii: ":") where end + 1 < limit && bytes[end + 1] == UInt8(ascii: "/"): return nil
+            case UInt8(ascii: "\\"), UInt8(ascii: "\""), UInt8(ascii: "<"), UInt8(ascii: ">"), UInt8(ascii: "|"), UInt8(ascii: ";"), UInt8(ascii: "$"), UInt8(ascii: "*"): return nil
+            case 0x80...: isWide = true
+            default: break
+            }
+            end += 1
+        }
+        return isWide && bytes[end - 1] != 0x20 ? start ..< end : nil
+    }
+
+    /// Such as /usr/bin/.
+    private func isProgram(_ folder: Range<Int>) -> Bool { folder.count > 4 && "bin/".utf8.elementsEqual(bytes[folder.upperBound - 4 ..< folder.upperBound]) }
+
+    private mutating func addWhole() {
+        guard !whole.isEmpty else { return }
+        var next = 0
+        for (range, isCut) in whole where !isCut {
+            while next < urls.count, urls[next].upperBound <= range.lowerBound { next += 1 }
+            if next == urls.count || urls[next].lowerBound >= range.upperBound { paths.append(range) }
+        }
+        paths.sort { ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound) }
     }
 
     /// With the line, and the column, that a compiler puts behind it.

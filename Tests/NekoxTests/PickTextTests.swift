@@ -101,6 +101,53 @@ final class PickTextTests: XCTestCase {
         ])
     }
 
+    func testAPathWithChineseInIt() {
+        check(.path, [
+            ("/Users/me/文档/设计稿.png", ["/Users/me/文档/设计稿.png"]),
+            ("~/文档/a.md:12:3 ./设计/稿 ../图片/一.png", ["../图片/一.png", "./设计/稿", "~/文档/a.md:12:3"]),
+            ("已保存到/Users/me/文档/设计稿.png，请查看", ["/Users/me/文档/设计稿.png"]),
+            ("已保存到~/文档/设计稿.png。", ["~/文档/设计稿.png"]),
+            ("见（/Users/me/文档/第2版说明/a.txt）。", ["/Users/me/文档/第2版说明/a.txt"]),
+            ("/Users/me/文档/设计稿.png已保存", ["/Users/me/文档/设计稿.png"]),
+            ("把/tmp/甲.txt和/tmp/乙.txt合并", ["/tmp/乙.txt", "/tmp/甲.txt"]),
+            ("从/tmp/foo到/tmp/bar", ["/tmp/bar", "/tmp/foo"]),
+            ("从/Users/me/文档到/tmp/bar", ["/tmp/bar", "/Users/me/文档"]),
+            ("/Users/me/报告（终稿）.pdf", ["/Users/me/报告（终稿）.pdf"]),
+            ("src/文件/0.rs:7 docs/设计/", ["docs/设计/", "src/文件/0.rs:7"]),
+            ("modified: 文档/设计稿.md 图.png", ["图.png", "文档/设计稿.md"]),
+            ("--out=/Users/me/文档/a.txt", ["/Users/me/文档/a.txt"]),
+            ("│ /Users/me/文档/a.txt │", ["/Users/me/文档/a.txt"]),
+            // In a sentence what follows belongs to it. By itself nobody can tell, so there are both.
+            ("请打开/tmp/foo目录", ["/tmp/foo"]),
+            ("/data/v2备份", ["/data/v2备份", "/data/v2"]),
+            // Cut off by the program that shows it.
+            ("/Users/me/文档…", []),
+        ])
+    }
+
+    func testAPathWithSpacesInIt() {
+        check(.path, [
+            ("open \"/Users/me/My File.txt\"", ["/Users/me/My File.txt"]),
+            ("'~/My Docs/a b.md' `./My Dir/x`", ["./My Dir/x", "~/My Docs/a b.md"]),
+            ("File \"/Users/me/My App/main.py\", line 3", ["/Users/me/My App/main.py"]),
+            ("“/Users/me/我的 文件.txt” 「/Users/me/另 一个」", ["/Users/me/另 一个", "/Users/me/我的 文件.txt"]),
+            ("--out=\"/Users/me/报告，终稿 2.pdf\"", ["/Users/me/报告，终稿 2.pdf"]),
+            ("cat /Users/me/My\\ File\\ \\(1\\).txt /tmp/b.txt", ["/tmp/b.txt", "/Users/me/My\\ File\\ \\(1\\).txt"]),
+            // Not a path but a command, or a sentence.
+            ("\"/bin/ls -l /tmp\"", ["/tmp", "/bin/ls"]),
+            ("'/tmp/a.txt is missing'", ["/tmp/a.txt"]),
+            ("\"/tmp/a.txt\" and \"/tmp/b.txt\"", ["/tmp/b.txt", "/tmp/a.txt"]),
+            ("don't /tmp/a it's", ["/tmp/a"]),
+        ])
+    }
+
+    /// Worse than none: it looks right, and there is no such file.
+    func testNoPathStartsInTheMiddleOfAnother() {
+        for string in ["src/文件/0.rs:0", "/Users/me/文档/稿/b.txt", "文档/稿/b.txt", "v2说明/b.txt", "https://a.dev/文档/b.txt", "\"/Users/me/My Dir/b.txt\"", "/Users/me/My\\ Dir/b.txt", "前端/后端", "读/write"] {
+            for path in found(.path, string) where path.hasPrefix("/") { XCTAssertTrue(path.hasPrefix("/Users/me/") && path.hasSuffix("/b.txt"), "\(path) in \(string)") }
+        }
+    }
+
     func testWhatOnlyLooksLikeAPath() {
         for string in [
             "and/or", "1/2 24/7 2026/12/27", "10.5MB/s", "// a comment", "</div>", "console.log(x)", "v1.2.3 3.14", "e.g. this", "me@example.com",
@@ -166,6 +213,10 @@ final class PickTextTests: XCTestCase {
         XCTAssertEqual(found(.url, string), [address])
         // A step back for every step ahead would take minutes.
         XCTAssertLessThan(start.duration(to: .now), .seconds(20))
+        let odd = ["/a中", "中/", "'/a ", "/a（", "/a\\ ", "中a/中", "/中文字"].map { String(repeating: $0, count: 30000) }.joined(separator: " ")
+        let again = ContinuousClock.now
+        _ = items(odd)
+        XCTAssertLessThan(again.duration(to: .now), .seconds(20))
         let text = PickText(string)
         var parser = PickParser(text)
         let line = parser.next(1).last
