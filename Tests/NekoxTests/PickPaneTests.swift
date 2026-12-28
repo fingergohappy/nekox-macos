@@ -335,15 +335,13 @@ final class PickPaneTests: TerminalMouseTestCase {
         try press(kVK_ANSI_E, [.control, .option])
         try await Task.sleep(for: .milliseconds(300))
         let field = try XCTUnwrap(controller.panel.firstResponder as? NSTextView)
-        field.insertText("quick", replacementRange: NSRange(location: 0, length: 0))
-        field.endUndoStep()
+        try field.undoStep { field.insertText("quick", replacementRange: NSRange(location: 0, length: 0)) }
         try press(kVK_LeftArrow, .command)
         XCTAssertEqual(field.selectedRange(), NSRange(location: 0, length: 0))
         try press(kVK_RightArrow, .command)
         XCTAssertEqual(field.selectedRange(), NSRange(location: 5, length: 0))
-        try press(kVK_Delete, .command)
+        try field.undoStep { try press(kVK_Delete, .command) }
         XCTAssertEqual(field.string, "")
-        field.endUndoStep()
         try press(kVK_ANSI_Z, .command)
         XCTAssertEqual(field.string, "quick")
         XCTAssertEqual(controller.picker?.typed, "quick")

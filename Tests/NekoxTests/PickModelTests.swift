@@ -194,12 +194,10 @@ final class PickModelTests: XCTestCase {
         defer { window.orderOut(nil) }
         try await wait("field") { window.firstResponder is NSTextView }
         let field = try XCTUnwrap(window.firstResponder as? NSTextView)
-        field.insertText("quick", replacementRange: field.selectedRange())
+        try field.undoStep { field.insertText("quick", replacementRange: field.selectedRange()) }
         try await wait("one") { model.isSettled && model.count == 1 }
-        field.endUndoStep()
-        field.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
+        try field.undoStep { field.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:))) }
         try await wait("all") { model.isSettled && model.count == 2 }
-        field.endUndoStep()
         for (action, typed, count) in [("undo:", "quick", 1), ("redo:", "", 2), ("undo:", "quick", 1)] {
             field.tryToPerform(Selector((action)), with: nil)
             XCTAssertEqual(field.string, typed)
@@ -225,8 +223,12 @@ final class PickModelTests: XCTestCase {
 }
 
 extension NSTextView {
-    /// The app's event loop does this after every key. It does not while a test runs in the app.
-    func endUndoStep() {
-        while let undoManager, undoManager.groupingLevel > 0 { undoManager.endUndoGrouping() }
+    /// The app's event loop makes one step of every key. While a test runs in the app its steps stay open and become one.
+    func undoStep(_ change: () throws -> Void) throws {
+        let manager = try XCTUnwrap(undoManager)
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        defer { manager.endUndoGrouping() }
+        try change()
     }
 }
