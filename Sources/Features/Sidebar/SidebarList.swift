@@ -12,10 +12,9 @@ struct SidebarList: View {
 
     var body: some View {
         let palette = chromeState.palette
-        let children = SidebarChildren(summaries: projection.childSummaries, folded: foldedParents)
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 3) {
-                topSections(children: children)
+                topSections()
                 if !projection.statusGroups.isEmpty {
                     ForEach(Array(projection.statusGroups.enumerated()), id: \.element.id) { index, group in
                         SidebarSectionHeader(
@@ -30,14 +29,14 @@ struct SidebarList: View {
                         ForEach(group.items) { projected in
                             SidebarItemRow(
                                 rowID: "sitem:\(projected.id)", projected: projected,
-                                children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                                foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                             )
                         }
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(projection.hostGroups) { host in
-                            SidebarHostCard(host: host, children: children, navModel: navModel, chromeState: chromeState, actions: actions)
+                            SidebarHostCard(host: host, foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions)
                         }
                     }
                     .padding(.top, projection.pinnedItems.isEmpty ? 0 : 7)
@@ -66,7 +65,7 @@ struct SidebarList: View {
 
     /// What is pinned, or the list of a tab that has no tree.
     @ViewBuilder
-    private func topSections(children: SidebarChildren) -> some View {
+    private func topSections() -> some View {
         let palette = chromeState.palette
         if !projection.pinnedItems.isEmpty {
             SidebarSectionHeader(
@@ -83,7 +82,7 @@ struct SidebarList: View {
                 projection.pinnedItems,
                 idPrefix: "pin",
                 tint: palette.borderFocusSidebar.swiftUIColor,
-                children: children
+                foldedParents: foldedParents
             )
         }
 
@@ -121,13 +120,13 @@ struct SidebarList: View {
         _ items: [ProjectedItem],
         idPrefix: String,
         tint: Color,
-        children: SidebarChildren = SidebarChildren()
+        foldedParents: Set<String> = []
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, projected in
                 let rowID = "\(idPrefix):\(projected.id)"
                 SidebarItemRow(
-                    rowID: rowID, projected: projected, children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                    rowID: rowID, projected: projected, foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                 )
 
                 if idx + 1 < items.count {

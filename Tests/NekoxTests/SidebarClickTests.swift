@@ -423,6 +423,32 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(first, index - 3, "it scrolled no further than it had to")
     }
 
+    /// The rows are somewhere else once those above them are gone, but nobody drew them there yet.
+    func testAKeyRightAfterAChangeGoesByTheNewPlaces() throws {
+        var all = items(60, session: "a")
+        for index in all.indices { all[index].state = index < 30 ? .waiting : .idle }
+        let sidebar = makeSidebar(all)
+        sidebar.state.groupingMode = .byStatus
+        sidebar.nav.sync(with: sidebar.state.projection)
+        let list = try list(in: sidebar.host)
+        let drop = try drop(in: sidebar)
+        sidebar.nav.selectRow(id: "sitem:local:%a31")
+        pump(sidebar.host, 60)
+        for index in 5 ..< 30 { sidebar.state.hiddenStore.togglePane("local:%a\(index)") }
+        sidebar.nav.sync(with: sidebar.state.projection)
+        sidebar.nav.moveUp()
+        XCTAssertEqual(sidebar.nav.selectedRowID, "sitem:local:%a30")
+        XCTAssertNil(drop.motion, "it does not know where to")
+        pump(sidebar.host, 20)
+        XCTAssertTrue(sidebar.nav.selection(of: "sitem:local:%a30").isSelected)
+        let row = try XCTUnwrap(sidebar.nav.places["sitem:local:%a30"]), above = try XCTUnwrap(sidebar.nav.places["sitem:local:%a4"])
+        XCTAssertLessThan(row.minY, 400)
+        XCTAssertLessThanOrEqual(list.documentVisibleRect.minY, above.maxY + 12, "with its title")
+        XCTAssertGreaterThanOrEqual(list.documentVisibleRect.maxY, row.maxY)
+        sidebar.nav.moveDown()
+        XCTAssertNotNil(drop.motion, "now it does")
+    }
+
     /// The first row of a section brings the title above it, and the first one of the list everything.
     func testCursorKeysShowTheTitleOfASection() throws {
         var all = items(44, session: "a")

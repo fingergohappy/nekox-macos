@@ -207,6 +207,78 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(nav.rows.compactMap(\.projectedItem?.childCount), [1, 0, 3, 2, 1, 0])
     }
 
+    func testOneWithAGapAboveItKeepsWhatIsBelow() throws {
+        let state = makeState([
+            agent("ffl:p-1"), agent("ffl:p-2", parent: "ffl:p-1"), agent("ffl:p-3", parent: "ffl:p-2"),
+            agent("ffl:p-4", parent: "ffl:p-3"), agent("mini:p-5", parent: "ffl:p-4"),
+        ], workers: [])
+        state.hiddenStore.togglePane("ffl:p-2")
+        try state.togglePinned(key: "mini:p-5", persist: false)
+        let nav = SidebarNavigationModel()
+        XCTAssertEqual(list(nav, state), ["mini:p-5", "ffl:p-1", "ffl:p-3", ">ffl:p-4", ">>mini:p-5"])
+        XCTAssertEqual(nav.rows.compactMap(\.projectedItem?.childCount), [0, 0, 2, 1, 0])
+    }
+
+    func testWhoWaitsBelowARowAndHasNoOtherOne() throws {
+        var items = [
+            agent("mini:p-1"), agent("mini:p-2", parent: "mini:p-1"), agent("mini:p-3", parent: "mini:p-2"), agent("mini:p-4", parent: "mini:p-2"),
+        ]
+        items[2].state = .waiting
+        items[3].state = .waiting
+        let state = makeState(items, workers: [])
+        let nav = SidebarNavigationModel()
+        func numbers(_ id: String) -> [Int?] {
+            nav.sync(with: state.projection)
+            let row = nav.rows.first { $0.id == id }?.projectedItem
+            return [row?.childCount, row?.waitingBelow]
+        }
+        state.toggleChildren(of: "mini:p-2")
+        state.toggleChildren(of: "mini:p-1")
+        XCTAssertEqual(numbers("item:mini:p-1"), [1, 2], "one row, and two that wait further down")
+        // The pinned ones that wait have rows of their own up there.
+        for key in ["mini:p-1", "mini:p-3"] { try state.togglePinned(key: key, persist: false) }
+        XCTAssertEqual(numbers("pin:mini:p-1"), [1, 1])
+        XCTAssertEqual(numbers("item:mini:p-1"), [1, 2])
+        try state.togglePinned(key: "mini:p-4", persist: false)
+        XCTAssertEqual(numbers("pin:mini:p-1"), [1, 0])
+    }
+
+    func testAnAgentIsUnfoldedAgainOnceAllBelowItAreFinished() async throws {
+        let items = [agent("mini:p-1"), agent("mini:p-2", parent: "ffl:w-2")]
+        let state = makeState([], workers: [])
+        state.releaseDelay = .milliseconds(20)
+        func update(_ items: [AgentItem], _ first: String, _ second: String) {
+            let hosts = state.snapshots.map(\.host)
+            state.applyAxonWorkers([
+                AxonWorker(workerKey: "ffl:w-1", state: first, parentPaneKey: "mini:p-1"),
+                AxonWorker(workerKey: "ffl:w-2", state: second, parentPaneKey: "mini:p-1"),
+            ])
+            state.applyAxonUpdate(snapshots: hosts.map { host in
+                HostSnapshot(host: host, online: true, error: "", items: items.filter { $0.pane.hostID == host.id })
+            }, windows: [:])
+        }
+        update(items, "running", "running")
+        XCTAssertTrue(state.toggleChildren(of: "mini:p-1"))
+        update(items, "idle_cold", "running")
+        XCTAssertEqual(state.foldedParentKeys, ["mini:p-1"], "there is one more")
+        update(items, "idle_cold", "idle_cold")
+        XCTAssertEqual(state.foldedParentKeys, ["mini:p-1"], "what the finished one opened is still there")
+        update([items[0]], "idle_cold", "idle_cold")
+        XCTAssertEqual(state.foldedParentKeys, [])
+        update([items[0]], "running", "idle_cold")
+        XCTAssertEqual(list(SidebarNavigationModel(), state), ["mini:p-1", ">ffl:w-1"])
+
+        // One that stays for the cursor is still there. It goes when the cursor does.
+        state.cursorKey = "ffl:w-1"
+        update([items[0]], "idle_cold", "idle_cold")
+        XCTAssertTrue(state.toggleChildren(of: "mini:p-1"))
+        update([items[0]], "idle_cold", "idle_cold")
+        XCTAssertEqual(state.foldedParentKeys, ["mini:p-1"])
+        state.cursorKey = "mini:p-1"
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(state.foldedParentKeys, [])
+    }
+
     func testAFinishedOneHasNoRow() {
         let nav = SidebarNavigationModel()
         let state = makeState([agent("mini:p-1"), agent("mini:p-2")], workers: [])

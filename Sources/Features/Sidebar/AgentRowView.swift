@@ -533,7 +533,6 @@ public struct AgentRowView: View {
     public let isRaised: Bool
     /// How far it is indented in the tree. Nil in a list without hosts and sessions, where the row tells more.
     public let treeIndent: Int?
-    public let childSummary: ChildAgentSummary?
     public let isExpanded: Bool
     public let onToggleChildren: (() -> Void)?
     /// Gets how many clicks came in a row.
@@ -548,7 +547,6 @@ public struct AgentRowView: View {
         isSelected: Bool,
         isRaised: Bool,
         treeIndent: Int?,
-        childSummary: ChildAgentSummary? = nil,
         isExpanded: Bool = false,
         onToggleChildren: (() -> Void)? = nil,
         onClick: @escaping (Int) -> Void
@@ -558,7 +556,6 @@ public struct AgentRowView: View {
         self.isSelected = isSelected
         self.isRaised = isRaised
         self.treeIndent = treeIndent
-        self.childSummary = childSummary
         self.isExpanded = isExpanded
         self.onToggleChildren = onToggleChildren
         self.onClick = onClick
@@ -761,11 +758,12 @@ public struct AgentRowView: View {
                     .help(L10n.s("已开启持久化：重启后自动恢复此 Agent 对话", "Persisted: auto-restores this agent session after reboot"))
                 }
 
-                if let summary = childSummary, projected.childCount > 0 {
+                if projected.childCount > 0 {
                     let count = projected.childCount
-                    let hidesWaiting = !isExpanded && summary.hasWaiting
+                    let waiting = projected.waitingBelow
+                    let hidesWaiting = !isExpanded && waiting > 0
                     let label = L10n.s("派出 \(count) 个", "\(count) dispatched")
-                        + (hidesWaiting ? L10n.s("，\(summary.waitingCount) 个待处理", ", \(summary.waitingCount) waiting") : "")
+                        + (hidesWaiting ? L10n.s("，下面有 \(waiting) 个待处理", ", \(waiting) waiting below") : "")
                     Button {
                         onToggleChildren?()
                     } label: {
