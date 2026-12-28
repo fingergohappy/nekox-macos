@@ -419,6 +419,43 @@ final class SplitRaceTests: SplitTestCase {
         XCTAssertFalse(Door.asked.contains { $0.contains("new-") }, "\(Door.asked)")
     }
 
+    /// The sidebar ends one pane. The others of its tab stay, also when it is the one that the tab goes by.
+    func testEndingOnePaneFromTheSidebar() async throws {
+        let rig = try await start(), pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab)
+        tell(rig, whole)
+        let other = try XCTUnwrap(tab.tmuxPaneSlots["p-3"])
+        for (key, left) in [("p-1", ["p-2", "p-3"]), ("p-2", ["p-3"])] {
+            rig.stage.closeTabs(matchingItemKey: "host-p-1:\(key)")
+            XCTAssertEqual(tab.tmuxSplitTree?.paneIDs ?? [tab.item?.pane.paneID ?? ""], left)
+            XCTAssertEqual(pool.tabs.count, 1, key)
+        }
+        XCTAssertTrue(pool.activeSlot(for: tab) === other)
+        rig.stage.closeTabs(matchingItemKey: "host-p-1:p-3")
+        XCTAssertEqual(pool.tabs.count, 0)
+    }
+
+    /// Dragged far beyond the edge, it stays where the panes have room, and comes back with the mouse.
+    func testADividerLeavesRoomOnBothSides() async throws {
+        let rig = try await start()
+        rig.take(.split)
+        try await waitUntilFinished(rig)
+        func find(in view: NSView) -> NSView? { view.subviews.lazy.compactMap { $0.accessibilityRole() == .splitter && !$0.isHiddenOrHasHiddenAncestor ? $0 : find(in: $0) }.first }
+        let divider = try XCTUnwrap(find(in: rig.stage.view)), start = divider.convert(NSPoint(x: divider.bounds.midX, y: 100), to: nil)
+        func event(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: start.y), modifierFlags: [], timestamp: 0, windowNumber: divider.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        divider.mouseDown(with: try event(.leftMouseDown, start.x))
+        for x in [-3000, 5000] as [CGFloat] {
+            divider.mouseDragged(with: try event(.leftMouseDragged, x))
+            XCTAssertGreaterThan(rig.divider, 0.02, "\(x)")
+            XCTAssertLessThan(rig.divider, 0.98, "\(x)")
+            for name in ["p-1", "p-2"] { XCTAssertGreaterThan(rig.slot(name).nsView?.bounds.width ?? 0, 20, "\(name) at \(x)") }
+        }
+        divider.mouseDragged(with: try event(.leftMouseDragged, start.x))
+        XCTAssertEqual(rig.divider, 0.5, accuracy: 0.01)
+        divider.mouseUp(with: try event(.leftMouseUp, start.x))
+    }
+
     // MARK: - The picture from before
 
     func testCopyModeAndTheMouseAreNotBehindAPicture() async throws {
