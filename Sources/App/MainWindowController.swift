@@ -462,7 +462,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             try? await state?.axonClient?.focusPane(paneKey: paneKey)
         }
         pool.onUnsentInput = { [weak self] count in
-            self?.showNote(title: L10n.s("面板已经关了", "The pane is closed"), body: Self.unsentNote(count))
+            self?.showNote(title: L10n.s("没有送出去", "Not sent"), body: Self.unsentNote(count))
+        }
+        pool.onUnsentFiles = { [weak self] in
+            self?.showNote(title: L10n.s("没有送出去", "Not sent"), body: L10n.s("刚才放进新面板的文件没有传过去", "The files for the new pane were not sent"))
         }
 
         pool.onOpenDocument = { [weak self] path, paneKey in self?.openDocument(path, inPane: paneKey) }
@@ -1008,6 +1011,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 } catch {
                     let unsent = new.slot.unsentInput
                     new.slot.onUnsentInput = nil
+                    new.slot.onUnsentFiles = nil
                     tabPool.finish(new, paneID: nil)
                     showNote(
                         title: L10n.s("没能分屏", "Could not split the pane"),

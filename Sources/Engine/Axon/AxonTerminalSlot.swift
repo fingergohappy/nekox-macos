@@ -368,6 +368,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Axon has not told yet which pane this is. The connection is made meanwhile.
     private(set) var isAwaitingPane = false
     private var paneWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The pane that the stream is of. `target` can be further already.
+    private var streamPaneKey: String?
+    /// It shows another pane from now on.
+    var onSwitch: (() -> Void)?
+    /// Files for a pane that Axon had not told of yet did not get there.
+    var onUnsentFiles: (() -> Void)?
+    /// Nobody sees it any more, so nobody can be asked there.
+    private var isLeft = false
 
     public init(
         id: UUID = UUID(),
@@ -449,34 +457,84 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Before `start`: `paneIsThere` tells later which pane it is. What the user types until then goes to its shell.
     func awaitPane() {
         isAwaitingPane = true
-        let typeAhead = TypeAhead(ask: { [weak self] text, answer in
-            DispatchQueue.main.async { self.map { NekoxClipboardConfirmation.ask(aboutPaste: text, into: $0.terminalView, answer) } }
-        }, send: { [weak self] data, done in
+        takeUnsentInput(TypeAhead { $1(false) })
+    }
+
+    /// What the user has typed for the pane that is shown here.
+    func takeUnsentInput(_ typeAhead: TypeAhead) {
+        if let later = self.typeAhead { typeAhead.append(later) }
+        self.typeAhead = typeAhead
+        typeAhead.move(ask: { [weak self] text, answer in
+            DispatchQueue.main.async {
+                guard let self, !self.isLeft else { return answer(nil) }
+                NekoxClipboardConfirmation.ask(aboutPaste: text, into: self.terminalView, answer)
+            }
+        }, send: { [weak self, weak typeAhead] data, done in
             // In order also with what goes past it.
             if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.transmit(data, done) }
+                MainActor.assumeIsolated { Self.transmit(data, of: typeAhead, through: self, done) }
             } else {
-                DispatchQueue.main.async { self?.transmit(data, done) }
+                DispatchQueue.main.async { Self.transmit(data, of: typeAhead, through: self, done) }
             }
         })
-        self.typeAhead = typeAhead
-        interactiveTerminalView.holdsPaste = { typeAhead.hold(paste: $0) }
+        interactiveTerminalView.holdsPaste = { [weak typeAhead] in typeAhead?.hold(paste: $0) == true }
+        typeAhead.paneIsOpen(leaseMachine.canSendInteractive)
     }
+
+    /// It is for one pane. Whatever this terminal is connected to, no other pane gets it.
+    private static func transmit(_ data: Data, of typeAhead: TypeAhead?, through slot: AxonTerminalSlot?, _ done: @escaping @Sendable (_ isSent: Bool) -> Void) {
+        guard let slot, let typeAhead, slot.typeAhead === typeAhead, let paneKey = typeAhead.paneKey, paneKey == slot.streamPaneKey, paneKey == slot.target.key else { return done(false) }
+        slot.transmit(data, done)
+    }
+
+    /// For the terminal that shows the pane from now on.
+    func giveUnsentInput() -> TypeAhead? {
+        guard let typeAhead, typeAhead.isHolding, typeAhead.paneKey != nil else { return nil }
+        self.typeAhead = nil
+        interactiveTerminalView.holdsPaste = nil
+        return typeAhead
+    }
+
+    /// Axon makes a pane into which the user has typed already, and it can be this one. That comes first then.
+    func waitForUnsentInput() { takeUnsentInput(.waiting(for: target.key)) }
+    /// It is not this one.
+    func stopWaitingForUnsentInput() { typeAhead?.goOn() }
 
     /// How many characters the user has typed that the shell has not got yet.
     var unsentInput: Int { typeAhead?.unsent ?? 0 }
+    /// Something is here for this pane that it has not got yet, if only a key that is no character, or a file.
+    var isHoldingInput: Bool { typeAhead?.isHolding == true }
 
     /// Nobody sees it any more, but its pane lives on. What the user has typed there still has to arrive.
     func sendTheRest(within time: Duration) async {
-        let end = ContinuousClock.now + time
-        while unsentInput > 0, !didTerminate, leaseMachine.streamStatus != .exited, .now < end { try? await Task.sleep(for: .milliseconds(50)) }
+        isLeft = true
+        typeAhead?.askAgain()
+        var end = ContinuousClock.now + time, isGiven = false
+        let first = typeAhead
+        while isHoldingInput || first?.isSending == true, typeAhead?.isUnanswered != true, !didTerminate, leaseMachine.streamStatus != .exited, .now < end {
+            // Another terminal has the rest, and waits only for what is on its way here.
+            if typeAhead == nil, !isGiven {
+                isGiven = true
+                end = min(end, .now + .seconds(2))
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     func paneIsThere(_ item: AgentItem) {
         guard isAwaitingPane else { return }
         isAwaitingPane = false
-        updateMetadata(from: item)
+        adopt(item)
+        typeAhead?.paneKey = item.key
         resumePaneWaiters()
+    }
+
+    /// Another pane is shown here, or none. The user hears of what was not sent.
+    private func dropUnsentInput() {
+        let count = typeAhead?.giveUp() ?? 0
+        typeAhead = nil
+        interactiveTerminalView.holdsPaste = nil
+        if count > 0 { onUnsentInput?(count) }
     }
 
     /// Those who still have to wait see so and wait again.
@@ -488,8 +546,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     public func switchTarget(to item: AgentItem) async {
         guard !didTerminate else { return }
-        let sameKey = (target.key == item.key)
-        updateMetadata(from: item)
+        let sameKey = (target.key == item.key), wasAwaitingPane = isAwaitingPane
+        adopt(item)
+        if !sameKey {
+            dropUnsentInput()
+            isAwaitingPane = false
+            onSwitch?()
+        }
 
         if !didStart {
             try? start()
@@ -505,6 +568,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         switchEpoch &+= 1
         let myEpoch = switchEpoch
         if !sameKey { endCopyMode() }
+        // The connection still waits for the name of the pane.
+        if wasAwaitingPane { return restartConnectionLoop(isReconnect: false) }
 
         // Unsubscribe previous stream before allocating a fresh monotonic non-zero streamID.
         if let sender = outboundSender, leaseMachine.activeStreamID != 0 {
@@ -534,7 +599,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         restartConnectionLoop(isReconnect: false)
     }
 
+    /// The news of the pane that is shown here. Those of another one do not make it another one: that is up to `switchTarget`.
     public func updateMetadata(from item: AgentItem) {
+        if item.key == target.key { adopt(item) }
+    }
+
+    private func adopt(_ item: AgentItem) {
         let sameKey = (target.key == item.key)
         let wasAgent = target.provider.isAgent
         target = item
@@ -800,11 +870,25 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let endpoint = endpoint
         let uploader = uploader
         // Of the pane that is here now, also when Axon has not made it yet.
-        let target = isAwaitingPane ? nil : target.key
+        if isAwaitingPane, let typeAhead {
+            typeAhead.expectFiles()
+            Task {
+                while typeAhead.paneKey == nil, self.typeAhead === typeAhead, !didTerminate { await withCheckedContinuation { paneWaiters.append($0) } }
+                guard let paneKey = typeAhead.paneKey else { return onUnsentFiles?() ?? () }
+                do {
+                    let paths = try await uploader(endpoint, paneKey, files).map(AxonAttachmentFile.shellEscaped).joined(separator: " ")
+                    // Among what was typed, whichever terminal has that now.
+                    if !typeAhead.filesCame(paths) { onUnsentFiles?() }
+                } catch {
+                    _ = typeAhead.filesCame(nil)
+                    reportUploadError(error)
+                }
+            }
+            return true
+        }
+        let paneKey = target.key
         Task { @MainActor [weak self] in
-            while let self, isAwaitingPane, !didTerminate { await withCheckedContinuation { self.paneWaiters.append($0) } }
             guard let self, !didTerminate else { return }
-            let paneKey = target ?? self.target.key
             do {
                 let paths = try await uploader(endpoint, paneKey, files)
                 // The tab may show another pane by now.
@@ -839,7 +923,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
-        if unsentInput > 0 { onUnsentInput?(unsentInput) }
+        dropUnsentInput()
         resumePaneWaiters()
         endCopyMode()
         discardHeldOutput()
@@ -989,7 +1073,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 outboundSender = sender
                 transport = conn
                 nextStreamID = 0
+                var isLate = false
                 while isAwaitingPane {
+                    isLate = true
                     await withCheckedContinuation { paneWaiters.append($0) }
                     guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
                         sender.stopAndDiscard()
@@ -998,12 +1084,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     }
                 }
                 // Only force observer+pause on reconnect while hidden so background reconnects never steal leases,
+                // and a pane that the user has left before Axon named it does not either,
                 // while initial open (before Stage mounts and calls setVisible(true)) subscribes cleanly as owner.
                 let subscribeOK = await sendSubscribe(
                     for: target,
                     on: sender,
                     epoch: epoch,
-                    forceObserver: isReconnect && !isVisibleNow && unsentInput == 0
+                    forceObserver: (isReconnect || isLate) && !isVisibleNow && !isHoldingInput
                 )
                 guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
                     sender.stopAndDiscard()
@@ -1081,6 +1168,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         lastRequestedServerSize = size
         sizesOnTheirWay = [size]
         lastSizeSentAt = .now
+        streamPaneKey = item.key
         leaseMachine.beginSubscription(streamID: streamID)
         let sub = AxonSubscribePayload(
             paneKey: item.key,

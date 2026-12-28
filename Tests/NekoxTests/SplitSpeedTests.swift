@@ -11,13 +11,14 @@ class SplitTestCase: TerminalMouseTestCase {
         var command = "sleep 300"
         /// Gets the key of the pane that the files are for, and says where they are now.
         var upload: @Sendable (String) async throws -> [String] = { _ in [] }
+        let hosts = PretendAxon.Host()
         /// By the key of the pane.
         private(set) var panes: [String: PretendAxon.Pane] = [:]
 
         func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle { shells.shell(command, title: initialTitle) }
         func makeControlModePaneSlot(item _: AgentItem, deckID _: String) -> TmuxCCSlot? { nil }
         func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
-            let pane = PretendAxon.Pane(plan)
+            let pane = PretendAxon.Pane(plan, host: hosts)
             panes[item.key] = pane
             let upload = upload
             return AxonTerminalSlot(

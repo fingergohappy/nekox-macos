@@ -170,6 +170,194 @@ final class SplitRaceTests: SplitTestCase {
         }
     }
 
+    /// Whatever becomes of its terminal meanwhile: what the user types into a new pane gets there, all of it, once and in its order.
+    /// No other pane gets any of it.
+    func testWhatIsTypedGoesToItsPaneAndNowhereElse() async throws {
+        struct Way {
+            let name: String
+            var isPreview = false
+            /// Gives the terminal in which the user goes on.
+            let take: @MainActor (Rig, NewAxonPane) async throws -> AxonTerminalSlot?
+        }
+        func close(_ rig: Rig) throws { rig.main.tabPool.closeTab(id: try XCTUnwrap(rig.main.tabPool.activeTabID)) }
+        func shown(_ rig: Rig) throws -> AxonTerminalSlot { try XCTUnwrap(rig.main.tabPool.activeTab.flatMap { rig.main.tabPool.activeSlot(for: $0) } as? AxonTerminalSlot) }
+        func endFirst(_ rig: Rig) throws { try XCTUnwrap(rig.main.tabPool.activeTab?.tmuxPaneSlots["p-1"] as? AxonTerminalSlot).onExit?(0) }
+        let ways: [Way] = [
+            Way(name: "nothing") { $1.slot },
+            Way(name: "the first pane ends") { rig, new in try endFirst(rig); return new.slot },
+            Way(name: "preview, the first pane ends", isPreview: true) { rig, new in try endFirst(rig); return new.slot },
+            Way(name: "preview, the first pane ends, and another is looked at", isPreview: true) { rig, _ in
+                try endFirst(rig)
+                rig.stage.previewTmuxItem(self.item("p-5", rig))
+                return nil
+            },
+            Way(name: "preview, another is looked at", isPreview: true) { rig, _ in rig.stage.previewTmuxItem(self.item("p-5", rig)); return nil },
+            Way(name: "preview, another is looked at and then this one", isPreview: true) { rig, _ in
+                try endFirst(rig)
+                rig.stage.previewTmuxItem(self.item("p-5", rig))
+                try await self.sleep(120)
+                rig.stage.previewTmuxItem(self.item("p-9", rig))
+                try await self.sleep(20)
+                return try shown(rig)
+            },
+            Way(name: "preview, one of another host is looked at, and this one is kept", isPreview: true) { rig, _ in
+                try endFirst(rig)
+                rig.stage.previewTmuxItem(rig.item("p-2"))
+                rig.stage.commitTmuxItem(self.item("p-9", rig))
+                return try shown(rig)
+            },
+            Way(name: "preview, kept", isPreview: true) { rig, new in rig.stage.commitTmuxItem(rig.item("p-1")); return new.slot },
+            Way(name: "preview, another pane is pulled in", isPreview: true) { rig, new in
+                rig.main.tabPool.dockPane(item: rig.item("p-2"), position: .right, in: try XCTUnwrap(rig.main.tabPool.activeTabID))
+                return new.slot
+            },
+            Way(name: "another pane is pulled in") { rig, new in
+                rig.main.tabPool.dockPane(item: rig.item("p-2"), position: .right, in: try XCTUnwrap(rig.main.tabPool.activeTabID))
+                return new.slot
+            },
+            Way(name: "the connection is lost") { rig, new in self.pane(new.slot, rig).disconnect(); return new.slot },
+            Way(name: "the tab is closed") { rig, _ in try close(rig); return nil },
+            Way(name: "the tab is closed, and the pane is looked at") { rig, _ in
+                try close(rig)
+                rig.stage.previewTmuxItem(self.item("p-9", rig))
+                return try shown(rig)
+            },
+            Way(name: "the tab is closed, and the pane is opened") { rig, _ in
+                try close(rig)
+                rig.stage.commitTmuxItem(self.item("p-9", rig))
+                return try shown(rig)
+            },
+            Way(name: "another tab is opened") { rig, _ in rig.stage.commitTmuxItem(rig.item("p-2")); return nil },
+            Way(name: "the pane is opened in the sidebar") { rig, _ in rig.stage.commitTmuxItem(self.item("p-9", rig)); return try shown(rig) },
+            Way(name: "the host is connected anew") { rig, new in
+                rig.main.tabPool.rebindHost(hostID: "host-p-1")
+                return nil
+            },
+            Way(name: "preview, the first pane ends, and the host is connected anew", isPreview: true) { rig, _ in
+                try endFirst(rig)
+                rig.main.tabPool.rebindHost(hostID: "host-p-1")
+                return nil
+            },
+        ]
+        for way in ways {
+            for isThere in [true, false] {
+                let note = "\(way.name), \(isThere ? "after" : "before") Axon has told which pane it is"
+                let rig = try await start(), pool = rig.main.tabPool, host = rig.factory.hosts
+                var lost: [Int] = []
+                pool.onUnsentInput = { lost.append($0) }
+                if way.isPreview {
+                    try close(rig)
+                    rig.stage.previewTmuxItem(rig.item("p-1"))
+                    try await waitUntilFinished(rig)
+                }
+                let new = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+                type("rm -r x\r", new.slot)
+                if isThere {
+                    pool.finish(new, paneID: "p-9")
+                    try await wait("\(note): it is connected") { new.slot.leaseMachine.canSendInteractive }
+                }
+                let next = try await way.take(rig, new)
+                if let next { type("ls\r", next) }
+                if !isThere {
+                    try await sleep(60)
+                    pool.finish(new, paneID: "p-9")
+                }
+                let whole = "rm -r x\r" + (next == nil ? "" : "ls\r"), key = "host-p-1:p-9"
+                try await sleep(150)
+                for _ in 0 ..< 40 where host.typed[key]?.count ?? 0 < whole.count {
+                    host.write(reads, in: key)
+                    try await sleep(100)
+                }
+                try await sleep(150)
+                XCTAssertEqual(host.typed, [key: whole], note)
+                XCTAssertEqual(host.refused, [:], note)
+                if way.name.hasSuffix("looked at"), next == nil { XCTAssertEqual(try shown(rig).target.key, "host-p-1:p-5", "\(note): it stays on the screen") }
+                XCTAssertEqual(lost, [], note)
+                rig.end()
+            }
+        }
+    }
+
+    /// A pane that is opened while Axon still makes another one could be that one. It is not, or there is none after all.
+    func testAnotherPaneWhileOneIsMadeInAClosedTab() async throws {
+        for isMade in [true, false] {
+            let rig = try await start(), pool = rig.main.tabPool, hosts = rig.factory.hosts
+            var lost: [Int] = []
+            pool.onUnsentInput = { lost.append($0) }
+            let new = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+            type("rm\r", new.slot)
+            pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+            rig.stage.commitTmuxItem(item("p-5", rig))
+            let other = try XCTUnwrap(pool.activeTab?.tmuxSlot as? AxonTerminalSlot)
+            type("ls", other)
+            try await wait("it is connected") { other.leaseMachine.canSendInteractive }
+            pool.finish(new, paneID: isMade ? "p-9" : nil)
+            try await sleep(60)
+            XCTAssertEqual(hosts.typed["host-p-1:p-5"], "ls", "at once")
+            type("\r", other)
+            for _ in 0 ..< 40 where isMade && hosts.typed["host-p-1:p-9"] == nil {
+                hosts.write(reads, in: "host-p-1:p-9")
+                try await sleep(100)
+            }
+            try await wait("the end of the line") { hosts.typed["host-p-1:p-5"] == "ls\r" }
+            XCTAssertEqual(hosts.typed, isMade ? ["host-p-1:p-5": "ls\r", "host-p-1:p-9": "rm\r"] : ["host-p-1:p-5": "ls\r"])
+            XCTAssertEqual(lost, isMade ? [] : [2])
+        }
+    }
+
+    /// A terminal that has to show another pane itself does not take along what was typed.
+    func testATerminalThatIsSwitchedKeepsNothing() async throws {
+        for isThere in [true, false] {
+            let rig = try await start(), pool = rig.main.tabPool, host = rig.factory.hosts
+            var lost: [Int] = []
+            pool.onUnsentInput = { lost.append($0) }
+            let new = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+            type("rm -r x\r", new.slot)
+            if isThere {
+                pool.finish(new, paneID: "p-9")
+                try await wait("it is connected") { new.slot.leaseMachine.canSendInteractive }
+            } else {
+                try await sleep(60)
+            }
+            await new.slot.switchTarget(to: item("p-5", rig))
+            try await wait("the other pane") { new.slot.leaseMachine.canSendInteractive }
+            pool.finish(new, paneID: "p-9")
+            host.write(reads, in: "host-p-1:p-5")
+            try await sleep(500)
+            XCTAssertEqual(host.typed, [:])
+            XCTAssertEqual(lost, [7], "the user hears of it")
+            XCTAssertEqual(new.slot.target.key, "host-p-1:p-5")
+            type("w", new.slot)
+            try await wait("what is typed now") { host.typed == ["host-p-1:p-5": "w"] }
+        }
+    }
+
+    /// News of one pane are not taken for those of another, to which the terminal would connect the next time.
+    func testNewsOfAnotherPane() async throws {
+        let rig = try await start(), slot = try XCTUnwrap(rig.main.tabPool.activeTab?.tmuxSlot as? AxonTerminalSlot)
+        slot.updateMetadata(from: item("p-5", rig))
+        XCTAssertEqual(slot.target.key, "host-p-1:p-1")
+    }
+
+    /// Nobody is there to say whether it may run, so nobody waits for that.
+    func testAPasteToAskAboutInATabThatIsClosed() async throws {
+        let asked = answerPastes(true)
+        let rig = try await start(), pool = rig.main.tabPool, slot = try newPane(rig), pane = pane(slot, rig)
+        var lost: [Int] = []
+        pool.onUnsentInput = { lost.append($0) }
+        try await wait("it is connected") { !slot.isLoading }
+        type("x", slot)
+        paste("echo a\necho b\n", into: slot)
+        type("y", slot)
+        pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+        pane.write("$ ")
+        try await wait("the user hears of it") { !lost.isEmpty }
+        XCTAssertEqual(lost, [15])
+        XCTAssertEqual(pane.typed, "x")
+        XCTAssertEqual(asked(), [])
+        XCTAssertFalse(slot.isRunning)
+    }
+
     // MARK: - Pastes and files
 
     private func paste(_ text: String, into slot: AxonTerminalSlot) {
@@ -252,7 +440,85 @@ final class SplitRaceTests: SplitTestCase {
         try await wait("the path") { pane.typed.contains("/there/picture.png") }
     }
 
+    /// The picture is for the new pane, whatever its tab shows by now.
+    func testAPictureForAPaneWhoseTabShowsAnother() async throws {
+        let rig = try await start(), pool = rig.main.tabPool
+        final class Keys: @unchecked Sendable { let lock = NSLock(); var all: [String] = [] }
+        let keys = Keys()
+        rig.factory.upload = { key in
+            keys.lock.withLock { keys.all.append(key) }
+            return ["/there/picture.png"]
+        }
+        pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+        rig.stage.previewTmuxItem(rig.item("p-1"))
+        try await waitUntilFinished(rig)
+        let new = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+        let file = FileManager.default.temporaryDirectory.appending(path: "nx-\(UUID().uuidString).png")
+        try Data([1, 2, 3]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([file as NSURL])
+        XCTAssertTrue(new.slot.uploadFiles(from: pasteboard, isDrop: false))
+        try XCTUnwrap(pool.activeTab?.tmuxPaneSlots["p-1"] as? AxonTerminalSlot).onExit?(0)
+        rig.stage.previewTmuxItem(item("p-5", rig))
+        try await sleep(100)
+        pool.finish(new, paneID: "p-9")
+        try await wait("it is sent") { !keys.lock.withLock { keys.all }.isEmpty }
+        XCTAssertEqual(keys.lock.withLock { keys.all }, ["host-p-1:p-9"])
+        for _ in 0 ..< 40 where rig.factory.hosts.typed.isEmpty {
+            rig.factory.hosts.write(reads, in: "host-p-1:p-9")
+            try await sleep(100)
+        }
+        XCTAssertEqual(Array(rig.factory.hosts.typed.keys), ["host-p-1:p-9"])
+        XCTAssertEqual(pool.focusedItemKey, "host-p-1:p-5", "it stays on the screen")
+        XCTAssertEqual((pool.activeTab.flatMap { pool.activeSlot(for: $0) } as? AxonTerminalSlot)?.target.key, "host-p-1:p-5")
+    }
+
     // MARK: - The tab becomes another one
+
+    /// The user has chosen another pane of the split than the first. The tab goes by that one, and keeps all of them.
+    func testAPreviewWhoseOtherPaneWasChosen() async throws {
+        enum Next: CaseIterable { case keep, keepUnseen, pullIn, close }
+        for next in Next.allCases {
+            let rig = try await start(), pool = rig.main.tabPool, note = "\(next)"
+            pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+            rig.stage.previewTmuxItem(rig.item("p-1"))
+            tell(rig, whole)
+            try await waitUntilFinished(rig)
+            let before = try XCTUnwrap(pool.activeTab).tmuxPaneSlots
+            XCTAssertEqual(before.count, 3, note)
+            let chosen = item("p-2", rig)
+            if next != .keepUnseen {
+                rig.stage.previewTmuxItem(chosen)
+                XCTAssertEqual(pool.activeTab?.itemKey, chosen.key, note)
+            }
+            switch next {
+            case .keep, .keepUnseen:
+                rig.stage.commitTmuxItem(chosen)
+                let tab = try XCTUnwrap(pool.activeTab)
+                XCTAssertEqual(tab.kind, .committedTmux, note)
+                XCTAssertEqual(tab.itemKey, chosen.key, note)
+                XCTAssertEqual(tab.tmuxSplitTree?.focusedPaneID, "p-2", note)
+                XCTAssertTrue(tab.tmuxSlot === before["p-2"], note)
+                XCTAssertEqual(tab.tmuxPaneSlots.mapValues(\.id), before.mapValues(\.id), "\(note): the same terminals")
+            case .pullIn:
+                pool.dockPane(item: rig.item("p-7"), position: .right, in: try XCTUnwrap(pool.activeTabID))
+                let tab = try XCTUnwrap(pool.activeTab)
+                XCTAssertEqual(tab.dockedSlots.count, 4, note)
+                XCTAssertTrue(Set(before.values.map(\.id)).isSubset(of: tab.dockedSlots.keys), "\(note): the same terminals")
+            case .close:
+                let tab = try XCTUnwrap(pool.activeTab)
+                XCTAssertTrue(pool.takeOut("p-2", of: tab))
+                tell(rig, ["host-p-1": [rig.item("p-1"), item("p-3", rig)]])
+                XCTAssertEqual(pool.activeTab?.paneCount, 2, note)
+                XCTAssertEqual(tab.itemKey, tab.tmuxSplitTree.map { "host-p-1:\($0.focusedPaneID)" }, note)
+            }
+            for (id, slot) in before where next != .close { XCTAssertTrue((slot as? AxonTerminalSlot)?.isRunning == true, "\(note): \(id)") }
+            rig.end()
+        }
+    }
 
     func testAPreviewThatIsKeptWhileItsSplitIsMade() async throws {
         let rig = try await start(), pool = rig.main.tabPool
@@ -417,6 +683,29 @@ final class SplitRaceTests: SplitTestCase {
         try await sleep(200)
         XCTAssertEqual(Door.asked.filter { $0.contains("/split") }, ["POST /v1/panes/host-p-1:p-1/split", "POST /v1/panes/host-p-1:p-8/split", "DELETE /v1/panes/host-p-1:p-8/split"])
         XCTAssertFalse(Door.asked.contains { $0.contains("new-") }, "\(Door.asked)")
+    }
+
+    /// The host does not close the zoomed pane. It is there again, and what is seen, typed into and closed next is one pane.
+    func testAZoomedPaneThatTheHostDoesNotClose() async throws {
+        let rig = try await startWithDoor { _ in (0.05, 500, "{\"error\":\"no\"}") }, pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab)
+        for (at, panes) in [("p-2", whole), ("p-1", beside(.leaf(paneId: "p-1"), .leaf(paneId: "p-2")))] {
+            tell(rig, panes)
+            pool.focusTmuxPane(paneID: at, in: tab.id)
+            rig.main.toggleActiveSplitZoom()
+            XCTAssertEqual(pool.activeSurfaceSlots().count, 1)
+            rig.main.closeActiveSplitPane()
+            try await sleep(400)
+            tell(rig, panes)
+            XCTAssertEqual(tab.tmuxSplitTree?.root.contains(at), true, "\(at) is back")
+            let slot = try XCTUnwrap(pool.activeSlot(for: tab) as? AxonTerminalSlot)
+            XCTAssertEqual(tab.split.wholeTree?.focusedPaneID, slot.target.pane.paneID)
+            XCTAssertTrue(pool.activeSurfaceSlots().contains { $0.id == slot.id })
+            XCTAssertTrue(tab.tmuxPaneSlots.values.contains { $0.target.key == tab.itemKey })
+            try await wait("it takes keys") { slot.leaseMachine.canSendInteractive }
+            let before = rig.factory.hosts.typed[slot.target.key] ?? ""
+            type("w", slot)
+            try await wait("the key") { rig.factory.hosts.typed[slot.target.key] == before + "w" }
+        }
     }
 
     /// The sidebar ends one pane. The others of its tab stay, also when it is the one that the tab goes by.

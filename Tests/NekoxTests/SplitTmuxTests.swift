@@ -287,6 +287,68 @@ final class SplitTmuxTests: SplitTestCase {
         try await settles(rig, "closed", panes: 1)
     }
 
+    /// What is on the screen, what gets the keys, and what would be closed are the same pane, and tmux has it too.
+    /// The pane can be narrower than the word (-J).
+    private func agrees(_ rig: Rig, _ tmux: String, _ note: String, line: UInt = #line) async throws {
+        let pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab)
+        let slot = try XCTUnwrap(pool.activeSlot(for: tab) as? TmuxCCSlot), pane = slot.target.pane.paneID
+        XCTAssertEqual(tab.split.wholeTree?.focusedPaneID ?? pane, pane, "\(note): the one to be closed", line: line)
+        XCTAssertEqual(tab.itemKey.map { key in pool.activeSurfaceSlots().contains { ($0 as? TmuxCCSlot)?.target.key == key } }, true, "\(note): the tab goes by one that is seen", line: line)
+        if try isZoomed(tmux) {
+            XCTAssertEqual(try run(tmux, "display-message", "-p", "-t", "work:main", "#{pane_id}").trimmingCharacters(in: .whitespacesAndNewlines), pane, "\(note): the zoomed one", line: line)
+        }
+        XCTAssertTrue(slot.nsView?.window != nil && slot.nsView?.isHiddenOrHasHiddenAncestor == false, "\(note): on the screen", line: line)
+        let word = "w\(UUID().uuidString.prefix(6))"
+        slot.sendInput(Data("\(word)\r".utf8))
+        try await wait("\(note): the keys") { (try? self.run(tmux, "capture-pane", "-p", "-J", "-t", pane).contains(word)) == true }
+    }
+
+    /// tmux does not close the zoomed pane, so it is there again, and all of Nekox knows it.
+    func testAZoomedPaneThatTmuxDoesNotClose() async throws {
+        for count in [2, 3] {
+            let (rig, tmux) = try await start("cat"), pool = rig.main.tabPool
+            for number in 2 ... count {
+                _ = try run(tmux, "split-window", "-h", "-t", "work:main", "cat")
+                try await settles(rig, "split", panes: number)
+            }
+            rig.main.toggleActiveSplitZoom()
+            try await settles(rig, "zoomed", panes: 1)
+            try await agrees(rig, tmux, "\(count), zoomed")
+            _ = try run(tmux, "set-option", "-s", "command-alias[100]", "kill-pane=display-message -t nosuch x")
+            rig.main.closeActiveSplitPane()
+            try await sleep(1500)
+            try await agrees(rig, tmux, "\(count), refused")
+            _ = try run(tmux, "set-option", "-su", "command-alias[100]")
+            let closed = try XCTUnwrap(pool.activeTab.flatMap { pool.activeSlot(for: $0) } as? TmuxCCSlot).target.pane.paneID
+            rig.main.closeActiveSplitPane()
+            try await settles(rig, "closed", panes: count - 1)
+            XCTAssertFalse(try run(tmux, "list-panes", "-t", "work:main", "-F", "#{pane_id}").split(separator: "\n").contains(Substring(closed)))
+            try await agrees(rig, tmux, "\(count), closed")
+        }
+    }
+
+    /// Somebody at another device zooms another pane of the window.
+    func testAnotherPaneIsZoomed() async throws {
+        let (rig, tmux) = try await start("cat")
+        _ = try run(tmux, "split-window", "-h", "-t", "work:main", "cat")
+        try await settles(rig, "split", panes: 2)
+        rig.main.toggleActiveSplitZoom()
+        try await settles(rig, "zoomed", panes: 1)
+        for round in 0 ..< 3 {
+            let before = try run(tmux, "display-message", "-p", "-t", "work:main", "#{pane_id}")
+            _ = try run(tmux, "select-pane", "-Z", "-t", "work:main.+")
+            XCTAssertNotEqual(try run(tmux, "display-message", "-p", "-t", "work:main", "#{pane_id}"), before)
+            XCTAssertTrue(try isZoomed(tmux))
+            try await settles(rig, "round \(round)", panes: 1)
+            try await agrees(rig, tmux, "round \(round)")
+        }
+        rig.main.toggleActiveSplitZoom()
+        try await settles(rig, "unzoomed", panes: 2)
+        try await agrees(rig, tmux, "unzoomed")
+    }
+
+    private func sleep(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+
     func testTmuxIsNotAskedAgainAndAgain() async throws {
         let (rig, _) = try await start("cat")
         let slot = try XCTUnwrap(rig.main.tabPool.activeSurfaceSlots().first as? TmuxCCSlot)

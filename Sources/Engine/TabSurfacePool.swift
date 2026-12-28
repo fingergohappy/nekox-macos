@@ -363,6 +363,8 @@ public final class TabSurfacePool {
     public var onFocusAxonPane: ((String) async -> Void)?
     /// A terminal ends, and so many characters were typed there that nobody has got.
     var onUnsentInput: ((Int) -> Void)?
+    /// The same for files.
+    var onUnsentFiles: (() -> Void)?
 
     @ObservationIgnored
     private let slotFactory: any TabSurfaceSlotFactory
@@ -384,6 +386,9 @@ public final class TabSurfacePool {
     /// Terminals that nobody sees any more, until what was typed there has arrived.
     @ObservationIgnored
     private var leaving: [UUID: AxonTerminalSlot] = [:]
+    /// Terminals that hold what is typed until it is known whether something comes before it.
+    @ObservationIgnored
+    private var waiting: [(hostID: String, slot: () -> AxonTerminalSlot?)] = []
     @ObservationIgnored
     private var isEnding = false
     @ObservationIgnored
@@ -497,8 +502,7 @@ public final class TabSurfacePool {
            existingPreview.item?.pane.hostID == item.pane.hostID,
            existingPreview.tmuxSplitTree?.root.contains(item.pane.paneID) ?? false
         {
-            existingPreview.item = item
-            existingPreview.title = Self.displayTitle(for: item)
+            goBy(item, in: existingPreview)
             existingPreview.lastAccessedTick = nextTick()
             focusTmuxPane(paneID: item.pane.paneID, in: existingPreview.id)
             activeTabID = existingPreview.id
@@ -509,6 +513,14 @@ public final class TabSurfacePool {
 
         if let existingPreview = tabs.first(where: { $0.kind == .preview }) {
             teardownPreviewSplits(in: existingPreview)
+        }
+        let pKey = Self.previewKey(for: item)
+        // One that does not know its pane yet is no use for later.
+        for (key, slot) in previewSlotsByHost where key != pKey && (slot as? AxonTerminalSlot)?.isAwaitingPane == true {
+            previewSwitchTasks.removeValue(forKey: key)?.cancel()
+            previewSlotsByHost[key] = nil
+            previewHostAccessTicks[key] = nil
+            leave(slot)
         }
 
         let previewTab: ManagedTab
@@ -527,7 +539,6 @@ public final class TabSurfacePool {
             tabs.append(previewTab)
         }
 
-        let pKey = Self.previewKey(for: item)
         previewHostAccessTicks[pKey] = nextTick()
         evictPreviewSlotsIfNeeded(keepingHostID: pKey)
         let wantsCC = slotFactory.prefersControlMode(for: item)
@@ -535,9 +546,11 @@ public final class TabSurfacePool {
             let transportMismatch =
                 (existingHostSlot.kind == .axonNative) != item.isAxonBacked
                 || (!item.isAxonBacked && ((existingHostSlot is TmuxCCSlot && !wantsCC) || (existingHostSlot is TmuxTerminalSlot && wantsCC)))
-            if transportMismatch {
+            // What is typed for the pane that it shows is still to be sent there.
+            let isBound = (existingHostSlot as? AxonTerminalSlot).map { $0.target.key != item.key && ($0.isAwaitingPane || $0.isHoldingInput) } == true
+            if transportMismatch || isBound {
                 previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
-                existingHostSlot.terminate()
+                leave(existingHostSlot)
                 previewSlotsByHost.removeValue(forKey: pKey)
                 let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(pKey)
                 let deckID = "p_\(sanitizedHost)_\(poolInstanceTag)"
@@ -583,6 +596,17 @@ public final class TabSurfacePool {
         syncVisibility()
         onChange?()
         return previewTab
+    }
+
+    /// The preview goes by this pane of its split from now on.
+    private func goBy(_ item: AgentItem, in preview: ManagedTab) {
+        preview.item = item
+        preview.title = Self.displayTitle(for: item)
+        let pKey = Self.previewKey(for: item)
+        guard let slot = preview.tmuxPaneSlots[item.pane.paneID], slot.target.key == item.key, previewSlotsByHost[pKey]?.id != slot.id else { return }
+        previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
+        previewSlotsByHost[pKey] = slot
+        if let slot = slot as? TmuxCCSlot { wireControlModeLayoutTracking(slot, in: preview) }
     }
 
     // MARK: - Committed tmux Tabs
@@ -653,6 +677,11 @@ public final class TabSurfacePool {
 
         // Zero-flash promotion: if the active preview tab and its warm slot are already showing
         // this exact item, transfer the live slot(s) directly into the committed tab without tearing down.
+        if let preview = tabs.first(where: {
+            $0.kind == .preview && $0.item?.pane.hostID == item.pane.hostID && $0.tmuxPaneSlots[item.pane.paneID]?.target.key == item.key
+        }) {
+            goBy(item, in: preview)
+        }
         let exactPreview = tabs.first(where: { $0.kind == .preview && $0.itemKey == item.key })
         let commitPreviewKey = Self.previewKey(for: item)
         if let exactPreview,
@@ -1484,7 +1513,7 @@ public final class TabSurfacePool {
             previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
             previewHostAccessTicks.removeValue(forKey: pKey)
             if let previewSlot = previewSlotsByHost.removeValue(forKey: pKey) {
-                previewSlot.terminate()
+                leave(previewSlot)
             }
         }
 
@@ -1605,7 +1634,7 @@ public final class TabSurfacePool {
             }
             previewSwitchTasks.removeValue(forKey: evictHostID)?.cancel()
             previewHostAccessTicks.removeValue(forKey: evictHostID)
-            evicted.terminate()
+            leave(evicted)
         }
     }
 
@@ -1825,6 +1854,8 @@ public final class TabSurfacePool {
         let tab = tabs.first { $0.newAxonPanes.contains { $0 === new } }
         guard let paneID else {
             new.slot.terminate()
+            leaving[new.slot.id] = nil
+            endWaiting(at: hostID)
             guard let tab else { return }
             tab.newAxonPanes.removeAll { $0 === new }
             closingPanes["\(hostID):\(old)"] = nil
@@ -1846,6 +1877,9 @@ public final class TabSurfacePool {
                 if tab.itemKey == oldKey { tab.item = item }
                 onChange?()
             }
+            // The user has gone from there meanwhile, and opened the pane again.
+            if leaving[new.slot.id] != nil || tab?.id != activeTabID, let other = slot(showing: item.key, besides: new.slot) { handOver(from: new.slot, to: other) }
+            endWaiting(at: hostID)
         }
         if let end = closingPanes.removeValue(forKey: "\(hostID):\(old)") { closingPanes["\(hostID):\(paneID)"] = end }
         new.paneID = paneID
@@ -1937,15 +1971,54 @@ public final class TabSurfacePool {
 
     /// Ends a terminal whose pane lives on. If the user has typed something there that its shell does not read yet, that arrives first.
     private func leave(_ slot: any SurfaceSlotHandle) {
-        guard !isEnding, let axon = slot as? AxonTerminalSlot, axon.unsentInput > 0 else { return slot.terminate() }
+        guard !isEnding, let axon = slot as? AxonTerminalSlot, axon.isHoldingInput else { return slot.terminate() }
         axon.setVisible(false)
         axon.onExit = nil
+        axon.onSwitch = nil
         leaving[axon.id] = axon
         Task { @MainActor [weak self] in
             await axon.sendTheRest(within: .seconds(30))
             self?.leaving[axon.id] = nil
             axon.terminate()
+            self?.endWaiting(at: axon.target.pane.hostID)
         }
+    }
+
+    /// What was typed for this pane in a terminal that nobody sees any more goes on in this one, before anything that is typed here.
+    private func takeUnsentInput(for slot: AxonTerminalSlot) {
+        guard !slot.isAwaitingPane else { return }
+        for old in Array(leaving.values) + previewSlotsByHost.values.compactMap({ $0 as? AxonTerminalSlot }) where old !== slot && !old.isAwaitingPane && old.target.key == slot.target.key {
+            handOver(from: old, to: slot)
+        }
+        if isPaneComing(at: slot.target.pane.hostID) {
+            slot.waitForUnsentInput()
+            waiting.append((slot.target.pane.hostID, { [weak slot] in slot }))
+        }
+    }
+
+    /// Axon still has to tell which pane it has made, and the user has typed something for it already.
+    private func isPaneComing(at hostID: String) -> Bool {
+        (Array(leaving.values) + tabs.flatMap { $0.newAxonPanes.map(\.slot) }).contains { $0.isAwaitingPane && $0.isHoldingInput && $0.target.pane.hostID == hostID }
+    }
+
+    private func endWaiting(at hostID: String) {
+        guard !isPaneComing(at: hostID) else { return }
+        for one in waiting where one.hostID == hostID { one.slot()?.stopWaitingForUnsentInput() }
+        waiting.removeAll { $0.hostID == hostID }
+    }
+
+    private func handOver(from old: AxonTerminalSlot, to new: AxonTerminalSlot) {
+        guard let input = old.giveUnsentInput() else { return }
+        new.takeUnsentInput(input)
+        // Otherwise it ends as soon as it is known whether that has arrived.
+        guard leaving[old.id] != nil, !input.isSending else { return }
+        leaving[old.id] = nil
+        old.terminate()
+    }
+
+    private func slot(showing key: String, besides old: AxonTerminalSlot) -> AxonTerminalSlot? {
+        let all = tabs.flatMap { tab in Array(tab.dockedSlots.values) + Array(tab.tmuxPaneSlots.values) + [tab.tmuxSlot].compactMap { $0 } } + Array(previewSlotsByHost.values)
+        return all.lazy.compactMap { $0 as? AxonTerminalSlot }.first { $0 !== old && !$0.isAwaitingPane && $0.target.key == key }
     }
 
     /// Where the focus went when the pane with this key closed.
@@ -2021,8 +2094,8 @@ public final class TabSurfacePool {
             let survivingPaneID = leaves.first
             let survivingSlot = survivingPaneID.flatMap { paneID -> TmuxCCSlot? in
                 if let slot = tab.tmuxPaneSlots[paneID] as? TmuxCCSlot { return slot }
-                // It was behind the zoomed one, which is closed.
-                guard let gone = primarySlot?.target.pane.paneID, closed.contains(gone) else { return nil }
+                // It was behind the zoomed one, which is closed. Or it is the zoomed one now, and another was before.
+                guard let shown = primarySlot?.target.pane.paneID, shown != paneID else { return nil }
                 return makePaneSlot(paneID, in: tab, count: 1)
             }
             if let survivingSlot, survivingSlot.id != primarySlot?.id {
@@ -2448,6 +2521,7 @@ public final class TabSurfacePool {
     }
 
     private func startSlotSafely(_ slot: any SurfaceSlotHandle) {
+        if let slot = slot as? AxonTerminalSlot { takeUnsentInput(for: slot) }
         do {
             try slot.start()
         } catch {
@@ -2507,6 +2581,8 @@ public final class TabSurfacePool {
         }
         if let slot = slot as? AxonTerminalSlot {
             slot.onUnsentInput = { [weak self] count in if let self, !isEnding { onUnsentInput?(count) } }
+            slot.onUnsentFiles = { [weak self] in if let self, !isEnding { onUnsentFiles?() } }
+            slot.onSwitch = { [weak self, weak slot] in if let self, let slot { takeUnsentInput(for: slot) } }
             slot.onOpenDocument = { [weak self, weak slot] path in
                 guard let self, let slot else { return }
                 self.onOpenDocument?(path, slot.target.key)
