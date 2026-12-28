@@ -336,6 +336,8 @@ final class PickPaneTests: TerminalMouseTestCase {
         try await Task.sleep(for: .milliseconds(300))
         let field = try XCTUnwrap(controller.panel.firstResponder as? NSTextView)
         field.insertText("quick", replacementRange: NSRange(location: 0, length: 0))
+        // What comes in one turn is undone in one step.
+        try await Task.sleep(for: .milliseconds(50))
         try press(kVK_LeftArrow, .command)
         XCTAssertEqual(field.selectedRange(), NSRange(location: 0, length: 0))
         try press(kVK_RightArrow, .command)
