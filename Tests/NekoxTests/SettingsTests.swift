@@ -63,4 +63,77 @@ final class SettingsTests: XCTestCase {
         }
         guard case .failed = model.axonTestStatus else { return XCTFail("Expected the reason") }
     }
+
+    // MARK: Hosts with tmux
+
+    private func host(_ id: String, controlMode: Bool? = nil) -> HostConfig {
+        HostConfig(id: id, label: id, ssh: id, controlMode: controlMode)
+    }
+
+    private func found(_ host: HostConfig, panes: Int, online: Bool = true) -> HostSnapshot {
+        let items = (0 ..< panes).map { index in
+            let pane = PaneInfo(hostID: host.id, hostLabel: host.id, paneID: "%\(index)", session: "work")
+            return AgentItem(key: "\(host.id):%\(index)", pane: pane, provider: .shell, state: .idle, displayName: "zsh")
+        }
+        return HostSnapshot(host: host, online: online, items: items)
+    }
+
+    func testNativeSplitsAreOfferedWhereThereIsTmux() {
+        let model = model()
+        let (with, without, off, on) = (host("with"), host("without"), host("off", controlMode: false), host("on", controlMode: true))
+        func offered() -> [String] { [with, without, off, on].filter { model.offersNativeSplits(for: $0) }.map(\.id) }
+        XCTAssertEqual(offered(), ["off"], "who switched it off has to be able to switch it on")
+
+        model.noteTmux(in: [found(with, panes: 2), found(without, panes: 0), found(off, panes: 0), found(on, panes: 0)])
+        XCTAssertEqual(offered(), ["with", "off"])
+
+        model.noteTmux(in: [found(with, panes: 0, online: false), found(without, panes: 1)])
+        XCTAssertEqual(offered(), ["with", "without", "off"], "a host that does not answer says nothing about its tmux")
+
+        model.noteTmux(in: [found(with, panes: 0), found(without, panes: 1)])
+        XCTAssertEqual(offered(), ["without", "off"])
+    }
+
+    /// The switches of the page from top to bottom, as places in the window.
+    private func switches(in window: NSWindow) -> [NSRect] {
+        func all(_ view: NSView) -> [NSView] { view is NSSwitch ? [view] : view.subviews.flatMap(all) }
+        return all(window.contentView!).map { $0.convert($0.bounds, to: nil) }.sorted { $0.midY > $1.midY }
+    }
+
+    private func settle(_ window: NSWindow) async {
+        for _ in 0 ..< 5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    func testTheSwitchComesAndGoesWhileTheSettingsAreOpen() async throws {
+        var config = NekoxConfig.defaults()
+        config.hosts = []
+        config.disableNotifications = true
+        config.muteMobilePushWhenDesktopActive = false
+        (config.axonSocketPath, config.axonURL) = ("", "")
+        let controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
+        defer { controller.shutdown() }
+        let (first, second) = (host("first"), host("second"))
+        controller.appState.config.hosts = [first, second]
+        controller.loadSettings(initialTab: .hosts)
+        let window = try XCTUnwrap(controller.windowsWithSecrets.first)
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        await settle(window)
+        let before = switches(in: window)
+        XCTAssertEqual(before.count, 1, "only that of QUIC")
+
+        controller.appState.applyTmuxSnapshotsForTesting([found(first, panes: 0), found(second, panes: 1)])
+        await settle(window)
+        let after = switches(in: window)
+        XCTAssertEqual(after.count, 2)
+        XCTAssertEqual(after.last, before.last, "the rows below stay where they are")
+
+        controller.appState.applyTmuxSnapshotsForTesting([found(first, panes: 0), found(second, panes: 0)])
+        await settle(window)
+        XCTAssertEqual(switches(in: window), before)
+    }
 }
