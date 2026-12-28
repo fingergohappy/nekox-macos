@@ -152,3 +152,10 @@ func waitUntil(_ what: String = "", seconds: Double = 3, file: StaticString = #f
         try? await Task.sleep(for: .milliseconds(5))
     }
 }
+
+/// The server has saved everything up to here. What is said before the controller knows would count as saved too.
+@MainActor
+func saved(_ controller: VoiceController, _ transport: FakeVoiceTransport) async {
+    transport.emit(.resumptionHandle("h1"), .outputTranscription("saved"))
+    await waitUntil("saved") { controller.spoken == "saved" }
+}

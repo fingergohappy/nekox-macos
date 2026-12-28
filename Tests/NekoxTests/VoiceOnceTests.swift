@@ -34,7 +34,7 @@ final class VoiceOnceTests: XCTestCase {
         )
         controller.start()
         await ready(1)
-        transport.emit(.resumptionHandle("h1"))
+        await saved(controller, transport)
         return controller
     }
 

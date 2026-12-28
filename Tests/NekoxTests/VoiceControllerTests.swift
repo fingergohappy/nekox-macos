@@ -161,7 +161,7 @@ final class VoiceControllerTests: XCTestCase {
     func testWhatWasNotSavedIsSaidAgain() async {
         let controller = makeController()
         await started(controller)
-        transports[0].emit(.resumptionHandle("h1"))
+        await saved(controller, transports[0])
         audio.uplink?(.audio(Data(count: 2)))
         audio.uplink?(.end)
         await waitUntil { transports[0].sent.count == 2 }
@@ -204,7 +204,7 @@ final class VoiceControllerTests: XCTestCase {
     func testAnAnnouncedEndWaitsForTheUserToFinish() async {
         let controller = makeController()
         await started(controller)
-        transports[0].emit(.resumptionHandle("h1"))
+        await saved(controller, transports[0])
         audio.uplink?(.audio(Data(count: 2)))
         await waitUntil { transports[0].sent.count == 1 }
         transports[0].emit(.reconnectRequested("30s"), .reconnectRequested("30s"))
@@ -419,7 +419,7 @@ final class VoiceControllerTests: XCTestCase {
     func testAModelThatStillThinksHasNotAnsweredYet() async {
         let controller = makeController()
         await started(controller)
-        transports[0].emit(.resumptionHandle("h1"))
+        await saved(controller, transports[0])
         controller.send(text: "look into it")
         await waitUntil { transports[0].sent.count == 1 }
         transports[0].emit(.audioChunk(Data(count: 4)), .reconnectRequested("30s"), .turnPaused)
