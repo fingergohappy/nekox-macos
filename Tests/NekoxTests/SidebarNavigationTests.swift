@@ -406,6 +406,37 @@ final class SidebarNavigationTests: XCTestCase {
         XCTAssertEqual(keys(5), done + ["linux:%2", "linux:%2"])
     }
 
+    func testTabStartsFromTheRowTheUserDidSomethingWith() throws {
+        let actions: [(String, (SidebarNavigationModel, AppState) -> SidebarNavigationCommand)] = [
+            ("]", { nav, _ in nav.moveToAgent(forward: true) }), ("t", { nav, _ in nav.handleOpenBackground() }),
+            ("l", { nav, _ in nav.handleCommitL() }), ("enter", { nav, state in nav.handleEnter(appState: state, persist: false) }),
+            ("right", { nav, state in nav.handleRightArrow(appState: state, persist: false) }), ("2", { nav, _ in nav.handleDirectSelect(index: 1) }),
+        ]
+        for (name, act) in actions {
+            let (state, nav) = try makeTabState(done: ["local:%2", "local:%3", "linux:%1"], waiting: ["linux:%2"])
+            nav.applyFilter(.todo, appState: state)
+            let done = nav.rows.compactMap(\.agentItem?.key).filter { $0 != "linux:%2" }
+            _ = tab(1, state, nav)
+            XCTAssertEqual(state.selectedKey, done[0], name)
+            XCTAssertEqual(nav.selectedRowID, "active:\(done[1])", "the cursor went on by itself")
+            _ = act(nav, state)
+            XCTAssertEqual(nav.selectedRowID, "active:\(done[1])", name)
+            _ = tab(1, state, nav)
+            XCTAssertEqual(state.selectedKey, "linux:%2", "\(name): who waits comes first again")
+        }
+    }
+
+    func testTabStartsAgainAtTheTopAfterTheLastOfAList() throws {
+        let (state, nav) = try makeTabState(done: ["local:%2", "local:%3", "linux:%1"])
+        nav.applyFilter(.todo, appState: state)
+        let keys = nav.rows.compactMap(\.agentItem?.key)
+        nav.selectRow(id: "active:\(keys[1])")
+        _ = tab(1, state, nav)
+        XCTAssertEqual(state.selectedKey, keys[2])
+        _ = tab(1, state, nav)
+        XCTAssertEqual(state.selectedKey, keys[0], "not the one above it, where the cursor went")
+    }
+
     func testTabGoesToAFoldedOneThatWaitsFirstAndInTheList() throws {
         for (filter, isCollapsed) in [(SidebarFilter.all, false), (.all, true), (.working, false), (.todo, false)] {
             let (state, nav) = try makeTabState(done: ["local:%1", "local:%4"], pinned: ["local:%2"])

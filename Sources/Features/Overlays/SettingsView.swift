@@ -173,6 +173,23 @@ public final class SettingsViewModel {
         self.pairingQuicPort = PairingURIHelper.extractQuicPort(from: config.axonQuicAddr).map(String.init) ?? ""
     }
 
+    /// Hosts where discovery last saw tmux panes.
+    private var tmuxHostIDs: Set<String> = []
+
+    /// A host that does not answer keeps what is known about it.
+    func noteTmux(in snapshots: [HostSnapshot]) {
+        var known = tmuxHostIDs
+        for snapshot in snapshots where snapshot.online {
+            if snapshot.items.isEmpty { known.remove(snapshot.host.id) } else { known.insert(snapshot.host.id) }
+        }
+        if known != tmuxHostIDs { tmuxHostIDs = known }
+    }
+
+    /// Also without tmux if it is off there, or nobody could switch it on again.
+    func offersNativeSplits(for host: HostConfig) -> Bool {
+        host.controlMode == false || tmuxHostIDs.contains(host.id)
+    }
+
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
         self.config = config
         self.activeSelection = activeSelection
@@ -1881,30 +1898,7 @@ public struct SettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    // In a form the label of a switch would take all the room before it.
-                    Text(verbatim: "tmux -C")
-                        .font(.system(size: 12))
-                        .foregroundStyle(chrome.textSecondary.swiftUIColor)
-                    Toggle(
-                        "tmux -C",
-                        isOn: Binding(
-                            get: { host.effectiveControlMode },
-                            set: { newValue in
-                                let hostID = host.id
-                                onUpdateConfig { cfg in
-                                    if let idx = cfg.hosts.firstIndex(where: { $0.id == hostID }) {
-                                        cfg.hosts[idx].controlMode = newValue
-                                    }
-                                }
-                                model.statusMessage = newValue
-                                    ? L10n.s("\(host.effectiveLabel)：tmux -C 已开启并重连", "\(host.effectiveLabel): tmux -C on, reconnected")
-                                    : L10n.s("\(host.effectiveLabel)：tmux -C 已关闭并重连", "\(host.effectiveLabel): tmux -C off, reconnected")
-                            }
-                        )
-                    )
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .fixedSize()
+                    if model.offersNativeSplits(for: host) { nativeSplitsSwitch(for: host) }
                 }
             }
 
@@ -1938,6 +1932,41 @@ public struct SettingsView: View {
             }
             axonStatusRow
         }
+    }
+
+    private func nativeSplitsSwitch(for host: HostConfig) -> some View {
+        let name = L10n.s("原生分屏", "Native Splits")
+        // In a form the label of a switch would take all the room before it.
+        return HStack(spacing: 8) {
+            Text(name)
+                .font(.system(size: 12))
+                .foregroundStyle(chrome.textSecondary.swiftUIColor)
+                .accessibilityHidden(true)
+            Toggle(
+                name,
+                isOn: Binding(
+                    get: { host.effectiveControlMode },
+                    set: { newValue in
+                        let hostID = host.id
+                        onUpdateConfig { cfg in
+                            if let idx = cfg.hosts.firstIndex(where: { $0.id == hostID }) {
+                                cfg.hosts[idx].controlMode = newValue
+                            }
+                        }
+                        model.statusMessage = newValue
+                            ? L10n.s("\(host.effectiveLabel)：原生分屏已开启并重连", "\(host.effectiveLabel): native splits on, reconnected")
+                            : L10n.s("\(host.effectiveLabel)：原生分屏已关闭并重连", "\(host.effectiveLabel): native splits off, reconnected")
+                    }
+                )
+            )
+            .toggleStyle(.switch)
+            .labelsHidden()
+        }
+        .fixedSize()
+        .help(L10n.s(
+            "用 tmux 的控制模式（tmux -C），把 tmux 窗口里的面板显示成 Nekox 的分屏",
+            "Shows the panes of a tmux window as splits of Nekox, through the control mode of tmux (tmux -C)"
+        ))
     }
 
     private var axonStatusRow: some View {

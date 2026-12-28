@@ -56,7 +56,7 @@ enum HostIconStyle {
 /// A host with its sessions.
 struct SidebarHostCard: View {
     let host: HostGroup
-    let children: SidebarChildren
+    let foldedParents: Set<String>
     let navModel: SidebarNavigationModel
     let chromeState: SidebarChromeState
     let actions: SidebarRowActions
@@ -93,7 +93,7 @@ struct SidebarHostCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(host.sessions.enumerated()), id: \.element.id) { index, session in
                         SidebarSessionGroup(
-                            session: session, children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                            session: session, foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                         )
                         .padding(.top, index == 0 ? 1 : 5)
                     }

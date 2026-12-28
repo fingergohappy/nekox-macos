@@ -423,6 +423,106 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(first, index - 3, "it scrolled no further than it had to")
     }
 
+    /// The rows are somewhere else once those above them are gone, but nobody drew them there yet.
+    func testAKeyRightAfterAChangeGoesByTheNewPlaces() throws {
+        var all = items(60, session: "a")
+        for index in all.indices { all[index].state = index < 30 ? .waiting : .idle }
+        let sidebar = makeSidebar(all)
+        sidebar.state.groupingMode = .byStatus
+        sidebar.nav.sync(with: sidebar.state.projection)
+        let list = try list(in: sidebar.host)
+        let drop = try drop(in: sidebar)
+        sidebar.nav.selectRow(id: "sitem:local:%a31")
+        pump(sidebar.host, 60)
+        for index in 5 ..< 30 { sidebar.state.hiddenStore.togglePane("local:%a\(index)") }
+        sidebar.nav.sync(with: sidebar.state.projection)
+        sidebar.nav.moveUp()
+        XCTAssertEqual(sidebar.nav.selectedRowID, "sitem:local:%a30")
+        XCTAssertNil(drop.motion, "it does not know where to")
+        pump(sidebar.host, 20)
+        XCTAssertTrue(sidebar.nav.selection(of: "sitem:local:%a30").isSelected)
+        let row = try XCTUnwrap(sidebar.nav.places["sitem:local:%a30"]), above = try XCTUnwrap(sidebar.nav.places["sitem:local:%a4"])
+        XCTAssertLessThan(row.minY, 400)
+        XCTAssertLessThanOrEqual(list.documentVisibleRect.minY, above.maxY + 12, "with its title")
+        XCTAssertGreaterThanOrEqual(list.documentVisibleRect.maxY, row.maxY)
+        sidebar.nav.moveDown()
+        XCTAssertNotNil(drop.motion, "now it does")
+    }
+
+    /// A list that is drawn only when the test says so: every row has 40 points.
+    private func undrawnList(_ count: Int) throws -> (nav: SidebarNavigationModel, list: NSScrollView, show: (Int) -> Void, draw: (Range<Int>) -> Void) {
+        final class Document: NSView { override var isFlipped: Bool { true } }
+        let all = items(count, session: "a")
+        let host = HostConfig(id: "local", label: "mini", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore(fileURL: nil))
+        state.groupingMode = .byStatus
+        let nav = SidebarNavigationModel()
+        let list = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        let document = Document(frame: NSRect(x: 0, y: 0, width: 300, height: 40 * count))
+        let drop = SelectionDropView(frame: document.bounds)
+        document.addSubview(drop)
+        list.documentView = document
+        nav.selectionDrop = drop
+        addTeardownBlock { @MainActor in withExtendedLifetime((list, state)) {} }
+        return (nav, list, { shown in
+            state.snapshots = [HostSnapshot(host: host, online: true, items: Array(all.prefix(shown)))]
+            nav.sync(with: state.projection)
+        }, { range in
+            for (index, row) in nav.rows.enumerated() where range.contains(index) {
+                nav.place(row.id, at: CGRect(x: 0, y: 40 * index, width: 300, height: 40))
+            }
+        })
+    }
+
+    private func run(for seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    func testTheListGoesToARowOnlyByItsNewPlace() throws {
+        let (nav, list, show, draw) = try undrawnList(30)
+        show(20)
+        draw(0 ..< 20)
+        let id = nav.rows[15].id
+        show(19)
+        nav.selectRow(id: id)
+        nav.show(id, scrolls: true)
+        run(for: 0.03)
+        if nav.placesAreOld { XCTAssertEqual(list.documentVisibleRect.minY, 0, "its place is the one from before") }
+        // Another row tells that they are new. This one stayed where it was, and nobody tells that.
+        draw(3 ..< 4)
+        run(for: 0.03)
+        XCTAssertGreaterThan(list.documentVisibleRect.minY, 400)
+
+        // Nor any other row.
+        let first = nav.rows[0].id
+        show(18)
+        nav.selectRow(id: first)
+        nav.show(first, scrolls: true)
+        run(for: 0.3)
+        XCTAssertEqual(list.documentVisibleRect.minY, 0)
+    }
+
+    func testAnEarlierChangeDoesNotMakeThePlacesNew() throws {
+        let (nav, _, show, draw) = try undrawnList(30)
+        // The machine can be too slow for it.
+        for attempt in 0 ..< 20 {
+            show(20)
+            draw(0 ..< 20)
+            XCTAssertFalse(nav.placesAreOld)
+            show(19)
+            let start = CACurrentMediaTime()
+            run(for: 0.07)
+            show(18)
+            let second = CACurrentMediaTime()
+            while CACurrentMediaTime() < start + 0.12 { run(for: 0.005) }
+            let areOld = nav.placesAreOld
+            guard second < start + 0.09, CACurrentMediaTime() < second + 0.09 else { continue }
+            XCTAssertTrue(areOld, "attempt \(attempt)")
+            run(for: 0.3)
+            XCTAssertFalse(nav.placesAreOld)
+            return
+        }
+        throw XCTSkip("Nothing came in time.")
+    }
+
     /// The first row of a section brings the title above it, and the first one of the list everything.
     func testCursorKeysShowTheTitleOfASection() throws {
         var all = items(44, session: "a")
