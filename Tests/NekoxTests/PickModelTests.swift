@@ -137,4 +137,60 @@ final class PickModelTests: XCTestCase {
         XCTAssertEqual(model.category, .path)
         XCTAssertEqual(model.selected, "src/39999.rs")
     }
+
+    // MARK: The list
+
+    /// The card gets higher only after the rows are there.
+    func testEveryRowOfAListThatGrows() async throws {
+        let model = model((0 ..< 4).map { "https://a.dev/\($0)\n" }.joined() + (0 ..< 8).map { "src/\($0).rs\n" }.joined())
+        defer { model.stop() }
+        let host = NSHostingView(rootView: PickView(model: model, palette: ThemePresets.crispDark, pane: { nil }, onAction: { _ in }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        // As in the app: with constraints, in a window that is there already. Else the table is laid out another way.
+        let content = NSView(), overlay = NSView()
+        content.wantsLayer = true
+        overlay.wantsLayer = true
+        window.contentView = content
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        host.safeAreaRegions = []
+        for (view, parent) in [(overlay, content), (host, overlay)] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            parent.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.topAnchor.constraint(equalTo: parent.topAnchor), view.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+                view.leadingAnchor.constraint(equalTo: parent.leadingAnchor), view.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+            ])
+        }
+        func table(in view: NSView) -> NSTableView? { (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first }
+        for (category, count) in [(PickCategory.url, 4), (.path, 8), (.all, 12), (.url, 4), (.line, 12)] {
+            model.show(category)
+            try await wait("list") { model.isComplete && model.count == count }
+            try await Task.sleep(for: .milliseconds(400))
+            let list = try XCTUnwrap(table(in: host))
+            XCTAssertEqual(list.numberOfRows, count)
+            XCTAssertEqual(list.frame.height, list.rect(ofRow: count - 1).maxY, accuracy: 17, "\(category): nothing below the last row")
+            for row in 0 ..< count {
+                let layer = try XCTUnwrap(list.view(atColumn: 0, row: row, makeIfNecessary: false)?.layer, "\(category) \(row)")
+                XCTAssertGreaterThan(ink(layer), 50, "\(category) \(row) is empty")
+            }
+        }
+    }
+
+    /// How many points of it are not clear.
+    private func ink(_ layer: CALayer) -> Int {
+        let width = Int(layer.bounds.width), height = Int(layer.bounds.height)
+        var points = [UInt8](repeating: 0, count: width * height * 4)
+        points.withUnsafeMutableBytes {
+            guard let context = CGContext(
+                data: $0.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return }
+            layer.render(in: context)
+        }
+        return stride(from: 3, to: points.count, by: 4).filter { points[$0] > 60 }.count
+    }
 }

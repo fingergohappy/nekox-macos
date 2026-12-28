@@ -25,6 +25,12 @@ struct PickList: NSViewRepresentable {
     private final class Table: NSTableView {
         override func prepareContent(in _: NSRect) { super.prepareContent(in: visibleRect) }
 
+        /// Only the rows decide how high it is. AppKit sets this again itself, and a card that grows would make the table higher than its rows.
+        override var autoresizingMask: NSView.AutoresizingMask {
+            get { .width }
+            set {}
+        }
+
         var onClick: ((Int) -> Void)?
         private var pressed = -1
 

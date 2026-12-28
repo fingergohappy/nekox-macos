@@ -300,9 +300,11 @@ final class PickPaneTests: TerminalMouseTestCase {
         controller.panel.takesKeyboard = false
         controller.place = { (NSRect(x: -30000, y: 0, width: 1000, height: 800), NSRect(x: -30000, y: 60, width: 1000, height: 715)) }
         func press(_ code: Int, _ flags: NSEvent.ModifierFlags = []) throws {
+            // The text field knows these by their character.
+            let character = [kVK_LeftArrow: "\u{F702}", kVK_RightArrow: "\u{F703}", kVK_Delete: "\u{7F}"][code] ?? ""
             let event = try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
-                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code)
+                characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: UInt16(code)
             ))
             if !controller.panel.performKeyEquivalent(with: event) { controller.panel.sendEvent(event) }
         }
@@ -347,7 +349,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertTrue(controller.isShown, "only the overlay closes")
 
         // Without ⌘, ⌥ or ⌃ a key never is an equivalent.
-        controller.shortcuts = ShortcutRegistry(configMap: ["pickText": "f5"])
+        controller.shortcuts = ShortcutRegistry(configMap: ["pick_text": "f5"])
         let function = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .function, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
             characters: "\u{F708}", charactersIgnoringModifiers: "\u{F708}", isARepeat: false, keyCode: UInt16(kVK_F5)
