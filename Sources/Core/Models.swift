@@ -674,6 +674,8 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var pinned: Bool
     public var persisted: Bool
     public var parentPaneKey: String?
+    /// The last turn of a headless agent ended without a result, and it has nothing new to do yet.
+    public var hasFailed = false
 
     public var canPersist: Bool {
         isAxonBacked && provider.isAgent && !isWorker

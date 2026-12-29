@@ -604,6 +604,21 @@ final class SidebarClickTests: XCTestCase {
         return (value(app, "AXWindows") as? [AXUIElement] ?? []).filter { value($0, "AXTitle") as? String == window.title }.flatMap { all($0, 0) }
     }
 
+    func testAFailedAgentSaysSo() throws {
+        try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
+        let language = L10n.shared.language
+        defer { L10n.shared.language = language }
+        L10n.shared.language = .zhHans
+        let sidebar = makeSidebar(items(1, session: "a"))
+        sidebar.window.title = "a failed agent of the test"
+        for state in ["failed", "running", "failed"] {
+            sidebar.state.applyAxonWorkers([AxonWorker(workerKey: "local:w-1", state: state, parentPaneKey: "local:%a0")])
+            sidebar.nav.sync(with: sidebar.state.projection)
+            pump(sidebar.host)
+            XCTAssertEqual(labels(in: sidebar.window).contains("失败"), state == "failed", state)
+        }
+    }
+
     func testTheNumbersAboveAndBelowTheListAgree() throws {
         try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
         let language = L10n.shared.language

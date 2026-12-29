@@ -569,9 +569,9 @@ public struct AgentRowView: View {
         return L10n.s("\(minutes / 60) 小时前", "\(minutes / 60)h ago")
     }
 
-    /// When the child finished. Nil while it works.
-    private var finishedAt: Date? {
-        [.running, .waiting].contains(projected.item.state) ? nil : projected.record?.finishedAt
+    /// When the child finished. Nil while it works, and if it failed: Axon counts its task as over then, too.
+    var finishedAt: Date? {
+        projected.item.hasFailed || [.running, .waiting].contains(projected.item.state) ? nil : projected.record?.finishedAt
     }
 
     private func finishedLabel(_ date: Date) -> some View {
@@ -797,7 +797,14 @@ public struct AgentRowView: View {
                         .fixedSize()
                 }
 
-                if item.state != .idle || item.unreadDone {
+                if item.hasFailed {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
+                        .frame(width: 12, height: 12)
+                        .fixedSize()
+                        .accessibilityLabel(L10n.s("失败", "Failed"))
+                } else if item.state != .idle || item.unreadDone {
                     let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
                     AgentStatusGlyph(state: glyphState, palette: palette, size: 12)
                         .fixedSize()

@@ -99,6 +99,42 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(state.projection.allItems.count, 3)
     }
 
+    func testOnlyOneWithoutAResultHasFailed() throws {
+        let states = ["starting", "running", "idle_cold", "waiting_lead", "failed", "stopped", "promoted"]
+        XCTAssertEqual(states.filter { AxonWorker(workerKey: "ffl:w-1", state: $0).toAgentItem().hasFailed }, ["failed"])
+        // What Axon keeps of the error says nothing by itself.
+        XCTAssertFalse(AxonWorker(workerKey: "ffl:w-1", state: "stopped", lastError: "interrupted").toAgentItem().hasFailed)
+        // The next task is there already.
+        XCTAssertFalse(AxonWorker(workerKey: "ffl:w-1", state: "failed", queued: 1).toAgentItem().hasFailed)
+    }
+
+    /// The mark goes when the agent works again. It has no tick beside it, although Axon counts the task as over.
+    func testTheMarkOfAFailedOne() throws {
+        let state = makeState([agent("mini:p-1")], workers: [])
+        state.applyAxonDispatches([AxonDispatchEdge(
+            dispatchId: "d", senderPaneKey: "mini:p-1", targetPaneKey: "ffl:w-1", headline: "review", status: "delivered", watchClosed: true,
+            createdAt: Date().formatted(.iso8601), updatedAt: Date().formatted(.iso8601)
+        )])
+        for (name, hasMark) in [("running", false), ("failed", true), ("running", false), ("failed", true), ("waiting_lead", false)] {
+            state.applyAxonWorkers([AxonWorker(workerKey: "ffl:w-1", state: name, parentPaneKey: "mini:p-1")])
+            let row = try XCTUnwrap(state.projection.visibleItems.first { $0.item.key == "ffl:w-1" })
+            XCTAssertEqual(row.item.hasFailed, hasMark, name)
+            let view = AgentRowView(projected: row, palette: ThemePresets.crispLight, isSelected: false, isRaised: false, treeIndent: 1) { _ in }
+            if name != "running" { XCTAssertNotNil(row.record?.finishedAt, name) }
+            XCTAssertEqual(view.finishedAt != nil, name == "waiting_lead", name)
+        }
+    }
+
+    /// 3 to 1 is what a sign needs to be seen, also in the row of the cursor.
+    func testTheMarkCanBeSeenInEveryTheme() {
+        for theme in ThemePresets.allPresets {
+            let color = theme.readable(theme.stateWaiting)
+            for (name, row) in [("sidebar", theme.bgSidebar), ("cursor", theme.bgSelected)] {
+                XCTAssertGreaterThanOrEqual(color.contrastRatio(against: row), 3, "\(theme.name), \(name)")
+            }
+        }
+    }
+
     func testIsNoWorkOrNewsOfTheUser() {
         var busy = agent("mini:p-1")
         busy.state = .running
