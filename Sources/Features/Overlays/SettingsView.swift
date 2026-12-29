@@ -107,6 +107,8 @@ public final class SettingsViewModel {
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
     public var siligodURL: String
     public var siligodToken: String
+    /// Only somebody who has the former hub in the config sees it. It stays until Nekox starts again, also when the URL is taken out.
+    private(set) var showsHub: Bool
     public var axonSocketPath: String
     public var axonURL: String
     public var axonToken: String
@@ -153,6 +155,7 @@ public final class SettingsViewModel {
         self.filteredCommunityThemes = communityThemes
         self.siligodURL = config.siligodURL
         self.siligodToken = config.siligodToken
+        self.showsHub = Self.hasHub(config)
         self.axonSocketPath = config.axonSocketPath
         self.axonURL = config.axonURL
         self.axonToken = config.axonToken
@@ -194,6 +197,15 @@ public final class SettingsViewModel {
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
         self.config = config
         self.activeSelection = activeSelection
+        if !showsHub, Self.hasHub(config) {
+            siligodURL = config.siligodURL
+            siligodToken = config.siligodToken
+            showsHub = true
+        }
+    }
+
+    private static func hasHub(_ config: NekoxConfig) -> Bool {
+        !config.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var axonDraftEndpoint: AxonEndpoint? {
@@ -2146,23 +2158,25 @@ public struct SettingsView: View {
             }
         }
 
-        Section("Nekox Hub") {
-            fieldRow(L10n.s("地址", "URL"), text: $model.siligodURL, prompt: "http://127.0.0.1:8787")
-            fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.siligodToken, prompt: L10n.s("可选", "Optional"), isSecure: true)
-            HStack {
-                Spacer()
-                Button(L10n.s("保存", "Save")) {
-                    let url = model.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let token = model.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                    onUpdateConfig { cfg in
-                        cfg.siligodURL = url
-                        cfg.siligodToken = token
+        if model.showsHub {
+            Section("Nekox Hub") {
+                fieldRow(L10n.s("地址", "URL"), text: $model.siligodURL, prompt: "http://127.0.0.1:8787")
+                fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.siligodToken, prompt: L10n.s("可选", "Optional"), isSecure: true)
+                HStack {
+                    Spacer()
+                    Button(L10n.s("保存", "Save")) {
+                        let url = model.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let token = model.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onUpdateConfig { cfg in
+                            cfg.siligodURL = url
+                            cfg.siligodToken = token
+                        }
+                        model.statusMessage = url.isEmpty
+                            ? L10n.s("已关闭 Nekox 同步", "Nekox sync turned off")
+                            : L10n.s("已保存，重启后生效", "Saved, applies after a restart")
                     }
-                    model.statusMessage = url.isEmpty
-                        ? L10n.s("已关闭 Nekox 同步", "Nekox sync turned off")
-                        : L10n.s("已保存，重启后生效", "Saved, applies after a restart")
+                    .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
                 }
-                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
             }
         }
     }
