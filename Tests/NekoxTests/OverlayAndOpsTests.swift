@@ -1723,10 +1723,6 @@ final class OverlayAndOpsTests: XCTestCase {
         func event(_ key: String, _ title: String) -> NotificationEvent {
             NotificationEvent(itemKey: key, title: title, body: "b", reason: .unreadDone, paneID: key)
         }
-        XCTAssertFalse(NotificationManager.shouldPostToSystem(events: [event("a", "A")], isAppActive: true))
-        XCTAssertTrue(NotificationManager.shouldPostToSystem(events: [event("a", "A")], isAppActive: false))
-        XCTAssertFalse(NotificationManager.shouldPostToSystem(events: [], isAppActive: false))
-
         let wc = makeOfflineWindowController()
         defer { wc.shutdown() }
         let stage = wc.stageViewController

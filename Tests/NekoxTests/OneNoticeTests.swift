@@ -1,0 +1,310 @@
+import AppKit
+@testable import Nekox
+import UserNotifications
+import XCTest
+
+/// The user hears of a message once, in the app or from the system.
+@MainActor
+final class OneNoticeTests: XCTestCase {
+    /// Shows what it gets when the test says so, like the system, which needs a moment.
+    private final class System: SystemNotices {
+        var isAllowed = true, takes = true
+        var onAdd: () -> Void = {}
+        private(set) var waiting: [NotificationEvent] = [], shown: [String] = [], withdrawn: Set<String> = []
+        func isUsable() async -> Bool {
+            await Task.yield()
+            return isAllowed
+        }
+
+        func add(_ event: NotificationEvent) async -> Bool {
+            await Task.yield()
+            onAdd()
+            if takes { waiting.append(event) }
+            return takes
+        }
+
+        func withdraw(itemKeys: Set<String>) {
+            withdrawn.formUnion(itemKeys)
+            waiting.removeAll { itemKeys.contains($0.itemKey) }
+        }
+
+        /// It only asks an app that is the active one.
+        func showNext(_ router: NoticeRouter, isAppActive: Bool) {
+            guard !waiting.isEmpty else { return }
+            let event = waiting.removeFirst()
+            if !isAppActive || router.mayPresent(event) { shown.append(event.title) }
+        }
+    }
+
+    private struct Window {
+        var isAppActive = true, isVisible = true, isMiniaturized = false, isUncovered = true
+        @MainActor var isSeen: Bool {
+            MainWindowController.canUserSee(isAppActive: isAppActive, isVisible: isVisible, isMiniaturized: isMiniaturized, isUncovered: isUncovered)
+        }
+    }
+
+    private static let ways: [(String, Window)] = [
+        ("another space", Window(isUncovered: false)),
+        ("another space with another app", Window(isAppActive: false, isUncovered: false)),
+        ("in the Dock", Window(isMiniaturized: true, isUncovered: false)),
+        ("covered by the window of another app", Window(isAppActive: false, isUncovered: false)),
+        ("in view on one display, another app in use on the other", Window(isAppActive: false)),
+        ("closed", Window(isVisible: false, isUncovered: false)),
+    ]
+
+    private var system = System(), window = Window(), inApp: [String] = [], queued: [NotificationEvent] = [], inView: Set<String> = [], isMuted = false
+    private var router: NoticeRouter!
+
+    override func setUp() async throws {
+        system = System()
+        window = Window()
+        (inApp, queued, inView, isMuted) = ([], [], [], false)
+        router = NoticeRouter(system: system)
+        router.canSee = { [unowned self] in window.isSeen }
+        router.keysInView = { [unowned self] in window.isSeen ? inView : [] }
+        router.isMuted = { [unowned self] in isMuted }
+        router.showInApp = { [unowned self] in inApp += $0.map(\.title) }
+        router.takeQueued = { [unowned self] in
+            defer { queued = [] }
+            return queued
+        }
+        router.dropQueued = { [unowned self] keys in queued.removeAll { keys.contains($0.itemKey) } }
+    }
+
+    private func event(_ key: String, _ title: String? = nil) -> NotificationEvent {
+        NotificationEvent(itemKey: key, title: title ?? key, body: "b", reason: .unreadDone, paneID: key)
+    }
+
+    private func settle() async { for _ in 0 ..< 60 { await Task.yield() } }
+
+    private func showAll() { while !system.waiting.isEmpty { system.showNext(router, isAppActive: window.isAppActive) } }
+
+    private func comeBack() async {
+        window = Window()
+        router.cameBack()
+        await settle()
+    }
+
+    func testInViewOnlyTheAppTells() async {
+        router.notify([event("a"), event("b")])
+        await settle()
+        XCTAssertEqual(inApp, ["a", "b"])
+        XCTAssertTrue(system.waiting.isEmpty)
+    }
+
+    func testOutOfViewOnlyTheSystemTells() async throws {
+        for (way, away) in Self.ways {
+            try await setUp()
+            window = away
+            router.notify([event("a"), event("b")])
+            await settle()
+            showAll()
+            XCTAssertEqual(system.shown, ["a", "b"], way)
+            await comeBack()
+            XCTAssertEqual(inApp, [], "\(way): nothing is made up for")
+        }
+    }
+
+    func testWithoutTheSystemItWaitsForTheUser() async throws {
+        for (way, away) in Self.ways {
+            for isAllowed in [false, true] {
+                try await setUp()
+                system.isAllowed = isAllowed
+                system.takes = false
+                window = away
+                router.notify([event("a", "a1"), event("b")])
+                await settle()
+                router.notify([event("a", "a2")])
+                await settle()
+                XCTAssertEqual(inApp, [], way)
+                await comeBack()
+                XCTAssertEqual(inApp, ["b", "a2"], way)
+                await comeBack()
+                XCTAssertEqual(inApp.count, 2, "\(way): once")
+            }
+        }
+    }
+
+    func testBackBeforeTheBanner() async {
+        window.isAppActive = false
+        router.notify([event("a"), event("b")])
+        await settle()
+        system.showNext(router, isAppActive: false)
+        await comeBack()
+        showAll()
+        XCTAssertEqual(system.shown, ["a"], "this one was out already")
+        XCTAssertEqual(inApp, ["b"])
+    }
+
+    /// The user comes back while the system is asked, or as it takes the notice.
+    func testBackWhileItIsSent() async throws {
+        window.isAppActive = false
+        router.notify([event("a")])
+        await comeBack()
+        showAll()
+        XCTAssertEqual(inApp, ["a"])
+        try await setUp()
+        system.onAdd = { [unowned self] in window = Window() }
+        window.isAppActive = false
+        router.notify([event("a")])
+        await settle()
+        router.cameBack()
+        showAll()
+        XCTAssertEqual(inApp, ["a"])
+        XCTAssertEqual(system.shown, [])
+    }
+
+    /// Nekox is the active app but on another space, so the system asks, and shows it.
+    func testTheActiveAppOutOfView() async {
+        window.isUncovered = false
+        router.notify([event("a")])
+        await settle()
+        showAll()
+        XCTAssertEqual(system.shown, ["a"])
+        XCTAssertEqual(inApp, [])
+    }
+
+    func testAnOlderOneDoesNotReplaceANewerOne() async {
+        queued = [event("a", "old"), event("b")]
+        window.isAppActive = false
+        router.notify([event("a", "new")])
+        await settle()
+        XCTAssertEqual(system.waiting.map(\.title), ["b", "new"])
+        XCTAssertTrue(queued.isEmpty)
+    }
+
+    func testOpenedTakesItBack() async {
+        window.isAppActive = false
+        router.notify([event("a"), event("b")])
+        await settle()
+        window = Window()
+        inView = ["a"]
+        queued = [event("a")]
+        router.cameBack()
+        XCTAssertEqual(system.withdrawn, ["a"])
+        XCTAssertTrue(queued.isEmpty)
+        showAll()
+        XCTAssertEqual(inApp, ["b"], "the user looks at a")
+    }
+
+    /// Neither place tells of the pane that the user sees on the way back.
+    func testBackInThePaneItself() async {
+        for isAllowed in [true, false] {
+            system.isAllowed = isAllowed
+            window.isAppActive = false
+            router.notify([event("a")])
+            await settle()
+            inView = ["a"]
+            await comeBack()
+            showAll()
+            XCTAssertEqual(inApp + system.shown, [])
+        }
+    }
+
+    func testMuted() async {
+        window.isAppActive = false
+        system.isAllowed = false
+        router.notify([event("a")])
+        await settle()
+        isMuted = true
+        router.send([event("b")])
+        await comeBack()
+        XCTAssertFalse(router.mayPresent(event("c")))
+        isMuted = false
+        await comeBack()
+        XCTAssertEqual(inApp + system.shown, [])
+    }
+
+    /// To and fro at any moment: each message is told once.
+    func testToAndFro() async throws {
+        for seed in 1 ... 300 {
+            try await setUp()
+            var random = UInt64(seed) &* 0x9E37_79B9_7F4A_7C15
+            func pick(_ count: Int) -> Int {
+                random ^= random << 13
+                random ^= random >> 7
+                random ^= random << 17
+                return Int(random % UInt64(count))
+            }
+            var toasts: [String] = []
+            router.showInApp = { [unowned self] in queued += $0 }
+            /// As the window does it, one after another.
+            func nextToast() {
+                guard !queued.isEmpty else { return }
+                if window.isSeen { toasts.append(queued.removeFirst().title) } else { router.send(router.takeQueued()) }
+            }
+            var sent: [String] = []
+            for step in 0 ..< 40 {
+                switch pick(6) {
+                case 0, 1:
+                    window = window.isSeen ? Self.ways[pick(Self.ways.count)].1 : Window()
+                    router.cameBack()
+                case 2:
+                    sent.append("e\(step)")
+                    router.notify([event("e\(step)")])
+                case 3: system.showNext(router, isAppActive: window.isAppActive)
+                case 4: nextToast()
+                default: system.isAllowed = pick(3) > 0
+                }
+                for _ in 0 ..< pick(4) { await Task.yield() }
+            }
+            await comeBack()
+            showAll()
+            while !queued.isEmpty { nextToast() }
+            XCTAssertEqual((toasts + system.shown).sorted(), sent.sorted(), "seed \(seed)")
+        }
+    }
+
+    func testWhatTheSystemGets() {
+        let events = [
+            NotificationEvent(itemKey: "h:p1", title: "t", body: "b", reason: .waiting, paneID: "p1"),
+            NotificationEvent(itemKey: "h:p1", title: "t", body: "b", reason: .unreadDone, paneID: "p1", markdown: "**b**"),
+        ]
+        for event in events { XCTAssertEqual(NotificationManager.event(from: NotificationManager.request(for: event)), event) }
+        XCTAssertNil(NotificationManager.event(from: NotificationManager.request(for: events[0], identifier: "nekox.test.1")))
+        for (isAllowed, hasBanners, hasCenter, expected) in [(true, true, true, true), (true, true, false, true), (true, false, true, true), (true, false, false, false), (false, true, true, false)] {
+            XCTAssertEqual(NotificationManager.isUsable(isAllowed: isAllowed, hasBanners: hasBanners, hasCenter: hasCenter), expected)
+        }
+    }
+
+    /// The whole window, in a process without notifications of the system.
+    func testTheWindowTellsWhenTheUserIsBack() async throws {
+        var config = NekoxConfig.defaults()
+        config.hosts = []
+        config.muteMobilePushWhenDesktopActive = false
+        config.axonSocketPath = ""
+        config.axonURL = ""
+        let ways: [(String, (MainWindowController) -> Void)] = [
+            ("active", { _ in NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp) }),
+            ("uncovered", { $0.windowDidChangeOcclusionState(Notification(name: NSWindow.didChangeOcclusionStateNotification)) }),
+            ("out of the Dock", { $0.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification)) }),
+        ]
+        for (way, happen) in ways {
+            let controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil)), stage = controller.stageViewController
+            defer { controller.shutdown() }
+            _ = stage.view
+            controller.appState.notificationsMuted = false
+            var isSeen = false
+            controller.notices.canSee = { isSeen }
+            controller.notices.notify([event("h:a"), event("h:b")])
+            await settle()
+            XCTAssertNil(stage.toastTitleForTesting, way)
+            isSeen = true
+            happen(controller)
+            XCTAssertEqual(stage.toastTitleForTesting, "h:a", way)
+            stage.showNotificationToast(event("", "note"))
+            stage.dismissToastForTesting()
+            XCTAssertEqual(stage.toastTitleForTesting, "h:a", way)
+            // `h:b` was never shown.
+            isSeen = false
+            stage.dismissToastForTesting()
+            await settle()
+            XCTAssertNil(stage.toastTitleForTesting, way)
+            isSeen = true
+            happen(controller)
+            XCTAssertEqual(stage.toastTitleForTesting, "h:b", way)
+            stage.dismissToastForTesting()
+            XCTAssertNil(stage.toastTitleForTesting, way)
+        }
+    }
+}

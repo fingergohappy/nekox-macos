@@ -775,6 +775,8 @@ public final class StageViewController: NSViewController {
     private let reconnectingPill = ReconnectingPillView()
     private let notificationToast = NotificationToastView()
     private var queuedToasts: [NotificationEvent] = []
+    /// An alert that a short note has covered. The user has seen it, so it is never sent to the system.
+    private var coveredToast: NotificationEvent?
     /// Asked before each queued toast. When it says no, `onQueuedToastsUnseen` gets the ones still waiting.
     var canUserSeeToasts: () -> Bool = { true }
     var onQueuedToastsUnseen: (([NotificationEvent]) -> Void)?
@@ -1164,19 +1166,29 @@ public final class StageViewController: NSViewController {
         for event in events {
             queuedToasts.removeAll { $0.itemKey == event.itemKey }
             queuedToasts.append(event)
+            if coveredToast?.itemKey == event.itemKey { coveredToast = nil }
         }
         showNextQueuedToastIfIdle()
     }
 
+    /// Those that were never shown.
+    func takeQueuedToasts() -> [NotificationEvent] {
+        defer { queuedToasts = [] }
+        return queuedToasts
+    }
+
+    func dropQueuedToasts(of keys: Set<String>) { queuedToasts.removeAll { keys.contains($0.itemKey) } }
+
     private func showNextQueuedToastIfIdle() {
-        guard notificationToast.isHidden, !queuedToasts.isEmpty else { return }
+        guard notificationToast.isHidden, coveredToast != nil || !queuedToasts.isEmpty else { return }
         guard canUserSeeToasts() else {
-            let unseen = queuedToasts
-            queuedToasts = []
-            onQueuedToastsUnseen?(unseen)
+            coveredToast = nil
+            let unseen = takeQueuedToasts()
+            if !unseen.isEmpty { onQueuedToastsUnseen?(unseen) }
             return
         }
-        let event = queuedToasts.removeFirst()
+        let event = coveredToast ?? queuedToasts.removeFirst()
+        coveredToast = nil
         showNotificationToast(event, durationMs: queuedToasts.isEmpty ? 5500 : 3000)
     }
 
@@ -1192,7 +1204,7 @@ public final class StageViewController: NSViewController {
         guard isViewLoaded else { return }
         // A short note must not swallow an alert. Show the alert again afterwards.
         if event.itemKey.isEmpty, let covered = notificationToast.visibleEvent, !covered.itemKey.isEmpty {
-            queuedToasts.insert(covered, at: 0)
+            coveredToast = covered
         }
         notificationToast.onDismissed = { [weak self] in
             self?.showNextQueuedToastIfIdle()

@@ -62,6 +62,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let focusRouter: FocusRouter
     public let siligoClient: SiliGoClient
     public let notificationManager = NotificationManager()
+    private(set) lazy var notices = NoticeRouter(system: notificationManager)
+    private var noticeActivation: NSObjectProtocol?
     public let desktopPresenceReporter = DesktopPresenceReporter()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
     public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
@@ -426,16 +428,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.openNewTab()
         }
 
-        stage.canUserSeeToasts = { [weak self] in
-            self?.canUserSeeMainWindow ?? false
+        notices.canSee = { [weak self] in self?.canUserSeeMainWindow ?? false }
+        notices.keysInView = { [weak self] in
+            guard let self else { return [] }
+            return itemKeysInView(canSeeWindow: notices.canSee())
         }
-        stage.onQueuedToastsUnseen = { [weak self] events in
-            guard let self, !self.appState.notificationsMuted else { return }
-            Task { @MainActor in
-                for event in events {
-                    _ = await self.notificationManager.postSystemNotification(for: event)
-                }
-            }
+        notices.isMuted = { [weak self] in self?.appState.notificationsMuted ?? true }
+        notices.showInApp = { [weak stage] in stage?.queueNotificationToasts($0) }
+        notices.takeQueued = { [weak stage] in stage?.takeQueuedToasts() ?? [] }
+        notices.dropQueued = { [weak stage] in stage?.dropQueuedToasts(of: $0) }
+        notificationManager.mayPresent = { [weak self] in self?.notices.mayPresent($0) ?? true }
+        stage.canUserSeeToasts = { [weak self] in self?.notices.canSee() ?? false }
+        stage.onQueuedToastsUnseen = { [weak self] in self?.notices.send($0) }
+        noticeActivation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.notices.cameBack() }
         }
 
         stage.paneImages = appState.paneImages
@@ -489,21 +495,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.syncActiveOverlayData()
             self.settingsViewModel?.noteTmux(in: self.appState.tmuxSnapshots)
             // The user sees all of the window they work in, not only the pane with the focus.
-            let visibleKeys = self.itemKeysInView(canSeeWindow: self.canUserSeeMainWindow)
+            let canSeeWindow = self.notices.canSee()
+            let visibleKeys = self.itemKeysInView(canSeeWindow: canSeeWindow)
             let events = self.notificationManager.processSnapshots(
                 snapshots,
                 hiddenStore: self.appState.hiddenStore,
                 isMuted: self.appState.notificationsMuted,
                 visibleKeys: visibleKeys,
-                isAppActive: self.canUserSeeMainWindow,
+                isAppActive: canSeeWindow,
                 hideChildUnread: !self.appState.showChildAgents
             )
-            if self.canUserSeeMainWindow {
-                // No system notifications are sent in this case, so every event needs its own toast.
-                self.stageViewController.queueNotificationToasts(events)
-            } else if let latestEvent = events.last {
-                self.stageViewController.showNotificationToast(latestEvent)
-            }
+            self.notices.notify(events)
             if closedDeadTabs || axonLayoutChanged {
                 self.stageViewController.refreshUI()
             }
@@ -1769,6 +1771,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stageViewController.beginStageReflowTransition()
     }
 
+    public func windowDidChangeOcclusionState(_: Notification) { notices.cameBack() }
+    public func windowDidDeminiaturize(_: Notification) { notices.cameBack() }
+
     public func windowDidEndLiveResize(_: Notification) {
         stageViewController.endStageReflowTransition()
     }
@@ -1819,6 +1824,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         siligoSyncTask = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
+        noticeActivation.map(NotificationCenter.default.removeObserver)
+        noticeActivation = nil
         settingsWindowController?.close()
         settingsWindowController = nil
         settingsViewModel = nil
@@ -4342,6 +4349,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func noteOpened(_ key: String?) {
+        notices.opened(notices.keysInView())
         if let key, key != steppedKey { steppedKey = nil }
         guard appState.noteOpened(key, inPassing: key == steppedKey), appState.groupingMode == .byStatus else { return }
         sidebarNav.sync(with: appState.projection)
