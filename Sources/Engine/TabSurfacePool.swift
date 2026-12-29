@@ -363,7 +363,9 @@ public final class TabSurfacePool {
     public var onFocusAxonPane: ((String) async -> Void)?
     /// A terminal ends, and so many characters were typed there that nobody has got.
     var onUnsentInput: ((Int) -> Void)?
-    /// The same for files.
+    /// So many characters may not have arrived: the connection broke while they were sent.
+    var onDoubtfulInput: ((Int) -> Void)?
+    /// Files for a pane did not get there.
     var onUnsentFiles: (() -> Void)?
 
     @ObservationIgnored
@@ -1974,7 +1976,7 @@ public final class TabSurfacePool {
 
     /// Ends a terminal whose pane lives on. If the user has typed something there that its shell does not read yet, that arrives first.
     private func leave(_ slot: any SurfaceSlotHandle) {
-        guard !isEnding, let axon = slot as? AxonTerminalSlot, axon.isHoldingInput else { return slot.terminate() }
+        guard !isEnding, let axon = slot as? AxonTerminalSlot, axon.isHoldingInput || axon.isSendingInput else { return slot.terminate() }
         axon.setVisible(false)
         axon.onExit = nil
         axon.onSwitch = nil
@@ -2012,7 +2014,7 @@ public final class TabSurfacePool {
         guard let input = old.giveUnsentInput() else { return }
         new.takeUnsentInput(input)
         // Otherwise it ends as soon as it is known whether that has arrived.
-        guard leaving[old.id] != nil, !input.isSending else { return }
+        guard leaving[old.id] != nil, !old.isSendingInput else { return }
         leaving[old.id] = nil
         old.terminate()
     }
@@ -2584,6 +2586,7 @@ public final class TabSurfacePool {
         }
         if let slot = slot as? AxonTerminalSlot {
             slot.onUnsentInput = { [weak self] count in if let self, !isEnding { onUnsentInput?(count) } }
+            slot.onDoubtfulInput = { [weak self] count in if let self, !isEnding { onDoubtfulInput?(count) } }
             slot.onUnsentFiles = { [weak self] in if let self, !isEnding { onUnsentFiles?() } }
             slot.onSwitch = { [weak self, weak slot] in if let self, let slot { takeUnsentInput(for: slot) } }
             slot.onOpenDocument = { [weak self, weak slot] path in

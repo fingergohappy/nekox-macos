@@ -235,9 +235,9 @@ final class SplitInstantTests: SplitTestCase {
         private let lock = NSLock()
         private var data = Data()
         func add(_ more: Data) { lock.withLock { data.append(more) } }
-        @Sendable func take(_ more: Data, _ done: (Bool) -> Void) {
+        @Sendable func take(_ more: Data, _ done: (Delivery) -> Void) {
             add(more)
-            done(true)
+            done(.sent)
         }
         var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
     }

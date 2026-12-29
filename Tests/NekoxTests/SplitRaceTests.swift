@@ -378,6 +378,105 @@ final class SplitRaceTests: SplitTestCase {
         }
     }
 
+    /// The connection breaks while keys are on their way, and nobody knows whether they have arrived. They are not sent again, as a
+    /// command could run twice, and what was typed after them goes too, as its end could run alone. What the user types from then on arrives.
+    func testKeysThatMayHaveArrivedAreNotSentAgain() async throws {
+        enum Way: CaseIterable { case stays, opened, openedTwice, previewed, pulledIn }
+        for hasArrived in [true, false] {
+            for way in Way.allCases {
+                let note = "\(hasArrived ? "arrived" : "lost"), \(way)"
+                let (rig, slot, notes) = try await startSending(hasArrived ? .brokenAfterKeys : .brokenBeforeKeys, note)
+                let next = try open(way == .stays ? 0 : way == .openedTwice ? 2 : 1, isPreview: way == .previewed, isPulledIn: way == .pulledIn, after: slot, rig)
+                type("a2\r", next)
+                XCTAssertEqual(notes.doubts, [], "\(note): not known yet")
+                try await wait("\(note): the user hears of it") { !notes.doubts.isEmpty }
+                type("a3\r", next)
+                let whole = (hasArrived ? "a1\r" : "") + "a3\r"
+                for _ in 0 ..< 30 where rig.factory.hosts.typed["host-p-1:p-8"]?.hasSuffix("a3\r") != true { try await sleep(100) }
+                try await sleep(600)
+                XCTAssertEqual(rig.factory.hosts.typed, ["host-p-1:p-8": whole], note)
+                XCTAssertEqual(notes.doubts, [4], "\(note): once, with all that is gone")
+                XCTAssertEqual(notes.lost, [], note)
+                rig.end()
+            }
+        }
+    }
+
+    /// A terminal that nobody sees any more stays until it is known whether its last keys have arrived. That can take longer than two seconds.
+    func testTheOldTerminalWaitsForWhatIsOnItsWay() async throws {
+        for isKnown in [true, false] {
+            let note = isKnown ? "slow" : "never"
+            let (rig, slot, notes) = try await startSending(isKnown ? .slowKeys : .stuckKeys, note)
+            let next = try open(1, after: slot, rig)
+            type("a2\r", next)
+            try await sleep(3000)
+            XCTAssertTrue(slot.isRunning, note)
+            XCTAssertEqual(rig.factory.hosts.typed, ["host-p-1:p-8": "a1\r"], note)
+            for _ in 0 ..< 100 where slot.isRunning { try await sleep(100) }
+            XCTAssertFalse(slot.isRunning, note)
+            try await sleep(400)
+            type("a3\r", next)
+            try await sleep(600)
+            XCTAssertEqual(rig.factory.hosts.typed, ["host-p-1:p-8": isKnown ? "a1\ra2\ra3\r" : "a1\ra3\r"], note)
+            XCTAssertEqual(notes.doubts, isKnown ? [] : [4], note)
+            XCTAssertEqual(notes.lost, [], note)
+            rig.end()
+        }
+    }
+
+    func testAnOldTerminalWithNothingOnItsWayEndsAtOnce() async throws {
+        let rig = try await start(), pool = rig.main.tabPool, one = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+        type("a1\r", one.slot)
+        pool.finish(one, paneID: "p-8")
+        try await wait("it is connected") { one.slot.leaseMachine.canSendInteractive }
+        _ = try open(1, after: one.slot, rig)
+        XCTAssertFalse(one.slot.isRunning)
+    }
+
+    /// The pane is gone while keys are on their way. That they were not sent is more than anybody knows.
+    func testAPaneThatEndsWhileKeysAreOnTheirWay() async throws {
+        let (rig, slot, notes) = try await startSending(.lateKeys, "")
+        pane(slot, rig).exit()
+        try await wait("the user hears of it") { !notes.doubts.isEmpty }
+        try await sleep(600)
+        XCTAssertEqual(notes.doubts, [2])
+        XCTAssertEqual(notes.lost, [])
+    }
+
+    private final class Notes { var lost: [Int] = [], doubts: [Int] = [] }
+
+    /// A new pane p-8 with "a1" and a Return on their way to it.
+    private func startSending(_ fate: PretendAxon.Fate, _ note: String) async throws -> (Rig, AxonTerminalSlot, Notes) {
+        let rig = try await start(), pool = rig.main.tabPool, notes = Notes()
+        pool.onUnsentInput = { notes.lost.append($0) }
+        pool.onDoubtfulInput = { notes.doubts.append($0) }
+        let one = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+        type("a1\r", one.slot)
+        pool.finish(one, paneID: "p-8")
+        try await wait("\(note): it is connected") { one.slot.leaseMachine.canSendInteractive }
+        let pane = pane(one.slot, rig)
+        pane.nextFate = fate
+        rig.factory.hosts.write(reads, in: "host-p-1:p-8")
+        try await wait("\(note): on its way") { pane.nextFate == nil }
+        return (rig, one.slot, notes)
+    }
+
+    /// The terminal that shows p-8 after its tab was closed and opened so many times, or after the pane was pulled into another tab.
+    private func open(_ times: Int, isPreview: Bool = false, isPulledIn: Bool = false, after slot: AxonTerminalSlot, _ rig: Rig) throws -> AxonTerminalSlot {
+        let pool = rig.main.tabPool
+        if isPulledIn {
+            rig.stage.commitTmuxItem(rig.item("p-2"))
+            return try XCTUnwrap(pool.dockPane(item: item("p-8", rig), position: .right, in: try XCTUnwrap(pool.activeTabID)) as? AxonTerminalSlot)
+        }
+        var next = slot
+        for _ in 0 ..< times {
+            pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+            if isPreview { rig.stage.previewTmuxItem(item("p-8", rig)) } else { rig.stage.commitTmuxItem(item("p-8", rig)) }
+            next = try XCTUnwrap(pool.activeTab.flatMap { pool.activeSlot(for: $0) } as? AxonTerminalSlot)
+        }
+        return next
+    }
+
     /// The pane is gone before its shell has read anything. The tab stays a preview, and its only terminal hears of the end from Axon.
     func testAPaneOfAPreviewThatEndsBeforeItReads() async throws {
         for isLast in [true, false] {

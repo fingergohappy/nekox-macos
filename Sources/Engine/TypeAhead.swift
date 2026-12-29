@@ -1,18 +1,28 @@
 import Foundation
 import os
 
+/// What became of something that was to go to a host.
+enum Delivery: Sendable {
+    case sent
+    /// Certainly not. It can be sent again.
+    case notSent
+    /// The connection broke while it was written. Sent again, a command could run twice.
+    case unknown
+}
+
 /// What the user types into a new terminal before its shell reads it.
 ///
 /// Sent at once, it would be on the screen twice: once from the system, above the prompt, and once from the shell. So it waits for
 /// the shell to say that it edits a line (it asks for bracketed paste then: zsh, fish, bash 5.1). For any other program it waits
 /// until that stops in the middle of a line, as after a prompt, and not for long.
 ///
-/// Nothing is lost on the way: as long as the pane does not take keys, everything stays here, and in its order.
+/// Nothing is lost on the way: as long as the pane does not take keys, everything stays here, and in its order. Only when nobody knows
+/// whether some of it has arrived, that is not sent again, and the rest goes with it: the end of a command must not run without its start.
 ///
 /// It belongs to a pane and not to a terminal. When another terminal shows the pane, it goes there; when its terminal shows another
 /// pane, it does not come along.
 final class TypeAhead: @unchecked Sendable {
-    typealias Send = @Sendable (Data, _ done: @escaping @Sendable (_ isSent: Bool) -> Void) -> Void
+    typealias Send = @Sendable (Data, _ done: @escaping @Sendable (Delivery) -> Void) -> Void
     /// Whether the shell may get a paste whose lines it would run at once. Nil if nobody can be asked now: see `askAgain`.
     typealias Ask = @Sendable (String, _ answer: @escaping @Sendable (Bool?) -> Void) -> Void
 
@@ -47,7 +57,7 @@ final class TypeAhead: @unchecked Sendable {
     }
 
     private enum Outcome {
-        case sent, notSent
+        case delivery(Delivery)
         /// What the user says of a paste. Nil if nobody could be asked.
         case allowed(Bool?)
     }
@@ -61,6 +71,8 @@ final class TypeAhead: @unchecked Sendable {
     private let queue: DispatchQueue
     private var send: Send
     private var ask: Ask
+    /// So many characters may not have arrived. None if it was only a key such as Return.
+    private var doubt: @Sendable (Int) -> Void = { _ in }
     private var _paneKey: String?
     private var held: [Item] = []
     /// The pane takes keys.
@@ -79,6 +91,8 @@ final class TypeAhead: @unchecked Sendable {
     private var _isSending = false
     private var _isUnanswered = false
     private var isOver = false
+    /// The connection breaks, but the terminal may not have heard of it yet. What is typed until it is back has to stay here.
+    private var isBreaking = false
     /// Files that are being sent to the host of the pane. Their paths come later.
     private var files = 0
     /// The end of the last output, in which a word can have begun.
@@ -101,9 +115,10 @@ final class TypeAhead: @unchecked Sendable {
     }
 
     /// Another terminal shows the pane now.
-    func move(ask: @escaping Ask, send: @escaping Send) {
+    func move(ask: @escaping Ask, doubt: @escaping @Sendable (Int) -> Void, send: @escaping Send) {
         lock.withLock {
             self.ask = ask
+            self.doubt = doubt
             self.send = send
             _isUnanswered = false
             // The last of it can have been sent just now. This terminal still has to connect.
@@ -113,7 +128,7 @@ final class TypeAhead: @unchecked Sendable {
 
     /// For a pane that is there already. All stays here until `goOn`, or until one that does not wait takes it.
     static func waiting(for paneKey: String) -> TypeAhead {
-        let new = TypeAhead { $1(false) }
+        let new = TypeAhead { $1(.notSent) }
         new._paneKey = paneKey
         new.isWaiting = true
         return new
@@ -171,16 +186,16 @@ final class TypeAhead: @unchecked Sendable {
         advance()
     }
 
-    /// Nobody can send it any more. What is lost with it.
-    func giveUp() -> (characters: Int, files: Int) {
-        let characters = unsent
-        return lock.withLock {
+    /// Nobody can send it any more. What is lost with it. `isDoubtful`: some of it is on its way and may still arrive.
+    func giveUp() -> (characters: Int, files: Int, isDoubtful: Bool) {
+        lock.withLock {
             defer {
                 held = []
                 files = 0
                 finish()
             }
-            return (characters, files)
+            // Of what is away, only such a paste is not sent, but asked about.
+            return (Self.characters(of: held), files, _isSending || held.contains { $0.isAway && !isRunningLines($0) })
         }
     }
 
@@ -238,6 +253,7 @@ final class TypeAhead: @unchecked Sendable {
         lock.withLock {
             guard !isOver, self.isOpen != isOpen else { return }
             self.isOpen = isOpen
+            if isOpen { isBreaking = false }
             timer?.cancel()
             timer = nil
             end = nil
@@ -273,20 +289,18 @@ final class TypeAhead: @unchecked Sendable {
 
     /// Something is still here, also if it is only a key that is no character.
     var isHolding: Bool { lock.withLock { !held.isEmpty || files > 0 } }
-    /// Some of it is on its way, and nobody knows yet whether it arrives.
-    var isSending: Bool { lock.withLock { _isSending } }
     /// It goes no further before the user has said whether a paste may run, and nobody could be asked.
     var isUnanswered: Bool { lock.withLock { _isUnanswered } }
 
     /// How many characters are still here.
-    var unsent: Int {
-        lock.withLock {
-            held.reduce(0) { sum, item in
-                switch item.content {
-                // An arrow key is no text.
-                case let .keys(data): sum + (data.first == 0x1B ? 0 : String(decoding: data, as: UTF8.self).unicodeScalars.count { $0.value >= 0x20 && $0.value != 0x7F })
-                case let .paste(text, _): sum + text.count
-                }
+    var unsent: Int { lock.withLock { Self.characters(of: held) } }
+
+    private static func characters(of items: [Item]) -> Int {
+        items.reduce(0) { sum, item in
+            switch item.content {
+            // An arrow key is no text.
+            case let .keys(data): sum + (data.first == 0x1B ? 0 : String(decoding: data, as: UTF8.self).unicodeScalars.count { $0.value >= 0x20 && $0.value != 0x7F })
+            case let .paste(text, _): sum + text.count
             }
         }
     }
@@ -324,35 +338,43 @@ final class TypeAhead: @unchecked Sendable {
         // The answers hold this one, as it can have a successor by then that has to know.
         switch step {
         case nil: break
-        case let .send(data, numbers): send(data) { self.settle(numbers, $0 ? .sent : .notSent) }
+        case let .send(data, numbers): send(data) { self.settle(numbers, .delivery($0)) }
         case let .ask(text, number): ask(text) { self.settle([number], .allowed($0)) }
         }
     }
 
     /// It is known now what became of these.
     private func settle(_ numbers: Set<Int>, _ outcome: Outcome) {
-        let successor: TypeAhead? = lock.withLock {
+        let (successor, tell): (TypeAhead?, (() -> Void)?) = lock.withLock {
             if underWay == numbers {
                 underWay = []
                 _isSending = false
             }
-            if let successor { return successor }
+            if let successor { return (successor, nil) }
             for index in held.indices where numbers.contains(held[index].number) { held[index].isAway = false }
             switch outcome {
-            case .sent, .allowed(false): held.removeAll { numbers.contains($0.number) }
-            case .notSent: break
+            case .delivery(.sent), .allowed(false): held.removeAll { numbers.contains($0.number) }
+            case .delivery(.notSent): break
+            // Nothing is there if it was given up meanwhile. The user has heard of it then.
+            case .delivery(.unknown) where held.contains { numbers.contains($0.number) }:
+                let count = Self.characters(of: held)
+                held = []
+                isBreaking = true
+                return (nil, { [doubt] in doubt(count) })
+            case .delivery(.unknown): break
             case .allowed(true):
                 for index in held.indices where numbers.contains(held[index].number) {
                     if case let .paste(text, _) = held[index].content { held[index].content = .paste(text, isAllowed: true) }
                 }
             case .allowed(nil): _isUnanswered = true
             }
-            return nil
+            return (nil, nil)
         }
+        tell?()
         if let successor { return successor.settle(numbers, outcome) }
         switch outcome {
-        case .sent, .allowed(.some): advance()
-        case .notSent: queue.asyncAfter(deadline: .now() + Self.again) { [weak self] in self?.advance() }
+        case .delivery(.sent), .delivery(.unknown), .allowed(.some): advance()
+        case .delivery(.notSent): queue.asyncAfter(deadline: .now() + Self.again) { [weak self] in self?.advance() }
         case .allowed(nil): break
         }
     }
@@ -375,7 +397,7 @@ final class TypeAhead: @unchecked Sendable {
             underWay.insert(item.number)
         }
         if underWay.isEmpty {
-            if isReading, held.isEmpty, files == 0 { finish() }
+            if isReading, held.isEmpty, files == 0, !isBreaking { finish() }
             return nil
         }
         _isSending = true

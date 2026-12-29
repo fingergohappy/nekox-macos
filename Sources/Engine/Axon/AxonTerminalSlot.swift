@@ -9,7 +9,7 @@ import os
 private final class AxonOutboundSender: @unchecked Sendable {
     private struct Entry {
         let frame: AxonTermFrame
-        let completion: (@Sendable (Bool) -> Void)?
+        let completion: (@Sendable (Delivery) -> Void)?
     }
 
     private let transport: any AxonTermTransport
@@ -31,8 +31,8 @@ private final class AxonOutboundSender: @unchecked Sendable {
         stopAndDiscard()
     }
 
-    /// `completion` hears whether it was sent.
-    func enqueue(_ frame: AxonTermFrame, completion: (@Sendable (Bool) -> Void)? = nil) {
+    /// `completion` hears what became of it.
+    func enqueue(_ frame: AxonTermFrame, completion: (@Sendable (Delivery) -> Void)? = nil) {
         let entry = Entry(frame: frame, completion: completion)
         let (isAccepted, pendingWaiter): (Bool, CheckedContinuation<Entry?, Never>?) = lock.withLock {
             guard !stopped else { return (false, nil) }
@@ -44,20 +44,20 @@ private final class AxonOutboundSender: @unchecked Sendable {
             return (true, w)
         }
         pendingWaiter?.resume(returning: entry)
-        if !isAccepted { completion?(false) }
+        if !isAccepted { completion?(.notSent) }
     }
 
     func sendAndWait(_ frame: AxonTermFrame) async -> Bool {
         await withCheckedContinuation { cont in
-            enqueue(frame) { cont.resume(returning: $0) }
+            enqueue(frame) { cont.resume(returning: $0 == .sent) }
         }
     }
 
     func discardPending(forStreamID streamID: UInt32) {
-        let dropped: [@Sendable (Bool) -> Void] = lock.withLock {
+        let dropped: [@Sendable (Delivery) -> Void] = lock.withLock {
             guard head < queue.count else { return [] }
             var kept: [Entry] = []
-            var removed: [@Sendable (Bool) -> Void] = []
+            var removed: [@Sendable (Delivery) -> Void] = []
             kept.reserveCapacity(queue.count - head)
             for idx in head ..< queue.count {
                 let entry = queue[idx]
@@ -74,18 +74,18 @@ private final class AxonOutboundSender: @unchecked Sendable {
             return removed
         }
         for c in dropped {
-            c(false)
+            c(.notSent)
         }
     }
 
     func stopAndDiscard() {
         let (pendingWaiter, dropped, toCancel): (
             CheckedContinuation<Entry?, Never>?,
-            [@Sendable (Bool) -> Void],
+            [@Sendable (Delivery) -> Void],
             Task<Void, Never>?
         ) = lock.withLock {
             stopped = true
-            var removed: [@Sendable (Bool) -> Void] = []
+            var removed: [@Sendable (Delivery) -> Void] = []
             if head < queue.count {
                 for idx in head ..< queue.count {
                     if let c = queue[idx].completion {
@@ -103,7 +103,7 @@ private final class AxonOutboundSender: @unchecked Sendable {
         }
         pendingWaiter?.resume(returning: nil)
         for c in dropped {
-            c(false)
+            c(.notSent)
         }
         toCancel?.cancel()
     }
@@ -165,17 +165,17 @@ private final class AxonOutboundSender: @unchecked Sendable {
             guard let entry = await dequeue() else { return }
             let isStopped = lock.withLock { stopped }
             if isStopped {
-                entry.completion?(false)
+                entry.completion?(.notSent)
                 return
             }
-            let ok: Bool
+            let delivery: Delivery
             do {
                 try await transport.send(entry.frame)
-                ok = true
+                delivery = .sent
             } catch {
-                ok = false
+                delivery = error is AxonFrameNotSent ? .notSent : .unknown
             }
-            entry.completion?(ok)
+            entry.completion?(delivery)
         }
     }
 }
@@ -365,6 +365,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var typeAhead: TypeAhead?
     /// It ends, and so many characters were typed that it has not got.
     var onUnsentInput: ((Int) -> Void)?
+    /// So many characters may not have arrived: the connection broke while they were sent. They are not sent again.
+    var onDoubtfulInput: ((Int) -> Void)?
+    /// How much of `typeAhead`, or of the one before it, this connection sends just now.
+    private let inputUnderWay = OSAllocatedUnfairLock(initialState: 0)
     /// Axon has not told yet which pane this is. The connection is made meanwhile.
     private(set) var isAwaitingPane = false
     private var paneWaiters: [CheckedContinuation<Void, Never>] = []
@@ -457,7 +461,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Before `start`: `paneIsThere` tells later which pane it is. What the user types until then goes to its shell.
     func awaitPane() {
         isAwaitingPane = true
-        takeUnsentInput(TypeAhead { $1(false) })
+        takeUnsentInput(TypeAhead { $1(.notSent) })
     }
 
     /// What the user has typed for the pane that is shown here.
@@ -473,6 +477,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 guard let self, !self.isLeft else { return answer(nil) }
                 NekoxClipboardConfirmation.ask(aboutPaste: text, into: self.terminalView, answer)
             }
+        }, doubt: { [weak self] count in
+            DispatchQueue.main.async { self?.onDoubtfulInput?(count) }
         }, send: { [weak self, weak typeAhead] data, done in
             // In order also with what goes past it.
             if Thread.isMainThread {
@@ -486,9 +492,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     /// It is for one pane. Whatever this terminal is connected to, no other pane gets it.
-    private static func transmit(_ data: Data, of typeAhead: TypeAhead?, through slot: AxonTerminalSlot?, _ done: @escaping @Sendable (_ isSent: Bool) -> Void) {
-        guard let slot, let typeAhead, slot.typeAhead === typeAhead, let paneKey = typeAhead.paneKey, paneKey == slot.streamPaneKey, paneKey == slot.target.key else { return done(false) }
-        slot.transmit(data, done)
+    private static func transmit(_ data: Data, of typeAhead: TypeAhead?, through slot: AxonTerminalSlot?, _ done: @escaping @Sendable (Delivery) -> Void) {
+        guard let slot, let typeAhead, slot.typeAhead === typeAhead, let paneKey = typeAhead.paneKey, paneKey == slot.streamPaneKey, paneKey == slot.target.key else { return done(.notSent) }
+        let underWay = slot.inputUnderWay
+        underWay.withLock { $0 += 1 }
+        slot.transmit(data) { delivery in
+            done(delivery)
+            underWay.withLock { $0 -= 1 }
+        }
     }
 
     /// For the terminal that shows the pane from now on.
@@ -511,19 +522,20 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     var unsentInput: Int { typeAhead?.unsent ?? 0 }
     /// Something is here for this pane that it has not got yet, if only a key that is no character, or a file.
     var isHoldingInput: Bool { typeAhead?.isHolding == true }
+    /// Some of it is on its way here, also if another terminal has the rest. If this one ends now, nobody hears whether it arrives.
+    var isSendingInput: Bool { inputUnderWay.withLock { $0 > 0 } }
 
     /// Nobody sees it any more, but its pane lives on. What the user has typed there still has to arrive.
     func sendTheRest(within time: Duration) async {
         isLeft = true
         typeAhead?.askAgain()
-        var end = ContinuousClock.now + time, isGiven = false
-        let first = typeAhead
-        while isHoldingInput || first?.isSending == true, typeAhead?.isUnanswered != true, !didTerminate, leaseMachine.streamStatus != .exited, .now < end {
-            // Another terminal has the rest, and waits only for what is on its way here.
-            if typeAhead == nil, !isGiven {
-                isGiven = true
-                end = min(end, .now + .seconds(2))
-            }
+        let end = ContinuousClock.now + time
+        while isHoldingInput, typeAhead?.isUnanswered != true, !didTerminate, leaseMachine.streamStatus != .exited, .now < end {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        // Another terminal can have the rest by now. What is on its way here is in doubt as soon as this connection ends.
+        let last = ContinuousClock.now + .seconds(10)
+        while isSendingInput, !didTerminate, leaseMachine.streamStatus != .exited, .now < last {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -538,10 +550,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     /// Another pane is shown here, or none. The user hears of what was not sent.
     private func dropUnsentInput() {
-        let lost = typeAhead?.giveUp() ?? (characters: 0, files: 0)
+        let lost = typeAhead?.giveUp() ?? (characters: 0, files: 0, isDoubtful: false)
         typeAhead = nil
         interactiveTerminalView.holdsPaste = nil
-        if lost.characters > 0 { onUnsentInput?(lost.characters) }
+        if lost.isDoubtful { onDoubtfulInput?(lost.characters) } else if lost.characters > 0 { onUnsentInput?(lost.characters) }
         if lost.files > 0 { onUnsentFiles?() }
     }
 
@@ -734,8 +746,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         lastRequestedServerSize = size
         let streamID = leaseMachine.activeStreamID
-        sender.enqueue(AxonTermFrame(streamID: streamID, payload: .resize(cols: UInt16(size.columns), rows: UInt16(size.rows)))) { [weak self, weak sender] isSent in
-            guard !isSent else { return }
+        sender.enqueue(AxonTermFrame(streamID: streamID, payload: .resize(cols: UInt16(size.columns), rows: UInt16(size.rows)))) { [weak self, weak sender] delivery in
+            guard delivery != .sent else { return }
             Task { @MainActor [weak self] in
                 // Not when it was the connection before this one.
                 guard let self, let sender, sender === outboundSender else { return }
@@ -838,10 +850,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         transmit(data)
     }
 
-    private func transmit(_ data: Data, _ done: (@Sendable (_ isSent: Bool) -> Void)? = nil) {
+    private func transmit(_ data: Data, _ done: (@Sendable (Delivery) -> Void)? = nil) {
         // Never queue or replay input without an active server-granted lease.
         guard leaseMachine.canSendInteractive, let sender = outboundSender else {
-            done?(false)
+            done?(.notSent)
             return
         }
         if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty, !Self.isFromNobody(data) {
@@ -949,7 +961,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         previousSender?.stopAndDiscard()
 
         let active = transport
-        let streamID = leaseMachine.activeStreamID
+        // It would wait for what is on its way and does not get through, and so would the end of the connection.
+        let streamID = isSendingInput ? 0 : leaseMachine.activeStreamID
         transport = nil
         memorySession = nil
         interactiveTerminalView.output = nil

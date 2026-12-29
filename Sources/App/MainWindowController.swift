@@ -466,6 +466,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         pool.onUnsentInput = { [weak self] count in
             self?.showNote(title: L10n.s("没有送出去", "Not sent"), body: Self.unsentNote(count))
         }
+        pool.onDoubtfulInput = { [weak self] count in
+            self?.showNote(title: L10n.s("可能没有送到", "May not have arrived"), body: Self.doubtfulNote(count))
+        }
         pool.onUnsentFiles = { [weak self] in
             self?.showNote(title: L10n.s("没有送出去", "Not sent"), body: L10n.s("刚才放进新面板的文件没有传过去", "The files for the new pane were not sent"))
         }
@@ -917,6 +920,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private static func unsentNote(_ count: Int) -> String {
         L10n.s("刚才在里面打的 \(count) 个字没有送出去", "\(count) characters that were typed there were not sent")
+    }
+
+    private static func doubtfulNote(_ count: Int) -> String {
+        count > 0
+            ? L10n.s("发送时连接断了。刚才打的 \(count) 个字不会再发，请看一下终端", "The connection broke. The last \(count) characters are not sent again. Please check the terminal")
+            : L10n.s("发送时连接断了。刚才的按键不会再发，请看一下终端", "The connection broke. The last key is not sent again. Please check the terminal")
     }
 
     private func showNote(title: String, body: String) {

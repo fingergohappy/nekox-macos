@@ -78,6 +78,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case unanswered
         /// The next keys arrive, or not, and that takes a while to be known.
         case lateKeys, lostKeys
+        /// The next keys arrive, or not, and the connection breaks before that is known.
+        case brokenAfterKeys, brokenBeforeKeys
+        /// The next keys arrive, but that is known only after some seconds, or not before the connection ends.
+        case slowKeys, stuckKeys
     }
 
     /// Shared by the test and the connections of one pane.
@@ -189,14 +193,23 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     func send(_ frame: AxonTermFrame) async throws {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
         if case .resize = frame.payload, pane.takeFate(.failed) != nil { throw AxonQuicError.streamClosed }
-        if case .input = frame.payload, let fate = pane.takeFate(.lateKeys, .lostKeys) {
-            if fate == .lateKeys { after(0) { [weak self] in self?.take(frame) } }
+        if case .input = frame.payload, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys) {
+            if fate != .lostKeys, fate != .brokenBeforeKeys { after(0) { [weak self] in self?.take(frame) } }
             // Also when the terminal has ended meanwhile.
-            await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { told.resume() } }
-            if fate == .lostKeys { throw AxonQuicError.streamClosed }
-            return
+            await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + (fate == .slowKeys ? 4 : 0.4)) { told.resume() } }
+            switch fate {
+            case .lostKeys: throw AxonFrameNotSent(reason: AxonQuicError.streamClosed)
+            case .brokenAfterKeys, .brokenBeforeKeys:
+                close()
+                throw AxonQuicError.streamClosed
+            case .stuckKeys:
+                while !lock.withLock({ isClosed }) { await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) { told.resume() } } }
+                throw AxonQuicError.streamClosed
+            default: return
+            }
         }
-        after(pane.plan.delay) { [weak self] in self?.take(frame) }
+        // What was sent arrives, also if the terminal ends right after it.
+        after(pane.plan.delay) { self.take(frame) }
     }
 
     fileprivate func sizeChanged() {

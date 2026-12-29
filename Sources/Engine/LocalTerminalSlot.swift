@@ -84,7 +84,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
             DispatchQueue.main.async { self.map { NekoxClipboardConfirmation.ask(aboutPaste: text, into: $0.terminalView, answer) } }
         }, send: { data, done in
             processBox.get()?.write(data)
-            done(true)
+            done(.sent)
         }) : nil
         self.typeAhead = typeAhead
         (terminalView as? LinkTerminalView)?.holdsPaste = { typeAhead?.hold(paste: $0) == true }
