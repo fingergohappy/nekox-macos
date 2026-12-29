@@ -76,10 +76,21 @@ public final class GlobalSearchModel {
     }
 
     public func setScope(_ newScope: AxonSearchScope) {
+        setScope(newScope, immediate: true)
+    }
+
+    /// Goes round. Waits a little before it searches, as the key is often pressed a few times in a row.
+    func moveScope(by offset: Int) {
+        let all = AxonSearchScope.allCases
+        guard let index = all.firstIndex(of: scope) else { return }
+        setScope(all[((index + offset) % all.count + all.count) % all.count], immediate: false)
+    }
+
+    private func setScope(_ newScope: AxonSearchScope, immediate: Bool) {
         guard newScope != scope else { return }
         scope = newScope
         noticeMessage = nil
-        scheduleSearch(immediate: true)
+        scheduleSearch(immediate: immediate)
     }
 
     public func setHost(_ hostID: String?) {
@@ -384,6 +395,7 @@ public struct GlobalSearchOverlayView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(palette.bgElevated.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.72))
             )
+            OverlayKeycap("Tab", palette: palette)
 
             Spacer(minLength: 8)
 
