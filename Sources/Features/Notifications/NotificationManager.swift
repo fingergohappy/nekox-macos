@@ -161,18 +161,15 @@ public struct NotificationEvaluator: Sendable {
 
 private final class NotificationDelegateProxy: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let onSelectItemKey: @Sendable (String, @escaping @Sendable () -> Void) -> Void
-    /// Answers whether the system shows it.
-    private let mayPresent: @Sendable (NotificationEvent, @escaping @Sendable (Bool) -> Void) -> Void
-    private let isMutedProvider: @Sendable () -> Bool
+    /// Answers whether the system shows it. A test has no event.
+    private let mayPresent: @Sendable (NotificationEvent?, @escaping @Sendable (Bool) -> Void) -> Void
 
     init(
         onSelectItemKey: @escaping @Sendable (String, @escaping @Sendable () -> Void) -> Void,
-        mayPresent: @escaping @Sendable (NotificationEvent, @escaping @Sendable (Bool) -> Void) -> Void,
-        isMutedProvider: @escaping @Sendable () -> Bool
+        mayPresent: @escaping @Sendable (NotificationEvent?, @escaping @Sendable (Bool) -> Void) -> Void
     ) {
         self.onSelectItemKey = onSelectItemKey
         self.mayPresent = mayPresent
-        self.isMutedProvider = isMutedProvider
     }
 
     func userNotificationCenter(
@@ -180,15 +177,12 @@ private final class NotificationDelegateProxy: NSObject, UNUserNotificationCente
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        if isMutedProvider() { return completionHandler([]) }
-        // A test shows what the system does.
-        guard let event = NotificationManager.event(from: notification.request) else { return completionHandler([.banner, .sound]) }
         final class CompletionBox: @unchecked Sendable {
             let handler: (UNNotificationPresentationOptions) -> Void
             init(_ handler: @escaping (UNNotificationPresentationOptions) -> Void) { self.handler = handler }
         }
         let box = CompletionBox(completionHandler)
-        mayPresent(event) { box.handler($0 ? [.banner, .sound] : []) }
+        mayPresent(NotificationManager.event(from: notification.request)) { box.handler(NotificationManager.presentation(isShown: $0)) }
     }
 
     func userNotificationCenter(
@@ -230,15 +224,13 @@ public enum NotificationAuthorizationSummary: String, Sendable, Equatable {
 public final class NotificationManager {
     public var onSelectItemKey: (@MainActor (String) -> Void)?
     /// Asked just before the system shows one while Nekox is the active app.
-    var mayPresent: @MainActor (NotificationEvent) -> Bool = { _ in true }
+    var mayPresent: @MainActor (NotificationEvent?) -> Bool = { _ in true }
 
     private var evaluator = NotificationEvaluator()
     private var didPrime = false
     private var primedOnlineHostIDs: Set<String> = []
     private var didStart = false
     private var delegateProxy: NotificationDelegateProxy?
-    private let mutedLock = NSLock()
-    private nonisolated(unsafe) var currentMuted = false
 
     public init() {}
 
@@ -274,11 +266,8 @@ public final class NotificationManager {
         return bundleURL.pathExtension == "app"
     }
 
-    public func setMuted(_ muted: Bool) {
-        mutedLock.withLock {
-            currentMuted = muted
-        }
-    }
+    /// With `.list` it is in Notification Center too. For a user without banners that is the only place.
+    nonisolated static func presentation(isShown: Bool) -> UNNotificationPresentationOptions { isShown ? [.banner, .list, .sound] : [] }
 
     public func start() {
         guard !didStart else { return }
@@ -298,10 +287,6 @@ public final class NotificationManager {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { answer(self?.mayPresent(event) ?? true) }
                 }
-            },
-            isMutedProvider: { [weak self] in
-                guard let self else { return true }
-                return self.mutedLock.withLock { self.currentMuted }
             }
         )
         self.delegateProxy = proxy
@@ -409,8 +394,6 @@ public final class NotificationManager {
         isAppActive: Bool,
         hideChildUnread: Bool = true
     ) -> [NotificationEvent] {
-        setMuted(isMuted)
-
         var allItems: [AgentItem] = []
         var onlineItemsByHost: [(hostID: String, items: [AgentItem])] = []
         var preservedKeys = Set<String>()

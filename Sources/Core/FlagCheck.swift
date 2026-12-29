@@ -11,11 +11,12 @@ enum FlagCheck {
     /// time. So nobody has to outlive the question to end it, and no process is ended by a number that may be another one's by then.
     /// The program cannot read there what the user types.
     /// Some shells would write into the pane that it was killed.
-    /// macOS has no `setsid`, but Perl. Without both nobody could end it, and it is not asked.
+    /// macOS has no `setsid`, but Perl, whose own answer is -1 when it fails, and that counts as true. Without a session nobody could
+    /// end the program, and it is not asked.
     static func script(program: String, flag: String) -> String {
         let ask = #"(sleep \#(limit); kill -KILL "-$$") >/dev/null & "#
             + #""$0" --help 2>/dev/null | head -c 1000000 | LC_ALL=C tr -cs "A-Za-z0-9_-" "\n" | { grep -q -x -F -e "$1" && echo 1; kill -KILL "-$$"; }"#
-        return #"own() { if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; elif command -v perl >/dev/null 2>&1; then exec perl -MPOSIX -e 'POSIX::setsid() or exit 1; exec @ARGV' "$@"; fi; }; "#
+        return #"own() { if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; elif command -v perl >/dev/null 2>&1; then exec perl -MPOSIX -e 'POSIX::setsid() > 0 or exit 1; exec @ARGV' "$@"; fi; }; "#
             + "{ known=$(own /bin/sh -c '\(ask)' \(ShellRunner.shellQuote(program)) \(ShellRunner.shellQuote(flag)) </dev/null); } 2>/dev/null"
     }
 }

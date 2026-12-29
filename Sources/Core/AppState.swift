@@ -332,7 +332,7 @@ public final class AppState {
     private var activation: (any NSObjectProtocol)?
     /// Whether the user can be looking at Nekox.
     @ObservationIgnored
-    var isInUse: () -> Bool = { NSApp?.isActive == true && CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
+    var isInUse: () -> Bool = { NSApp?.isActive == true && ScreenWatch.shared.isOn }
     @ObservationIgnored
     private var dismissedWaitingSignatures: [String: String] = [:]
 

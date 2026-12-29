@@ -63,7 +63,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let siligoClient: SiliGoClient
     public let notificationManager = NotificationManager()
     private(set) lazy var notices = NoticeRouter(system: notificationManager)
-    private var noticeActivation: NSObjectProtocol?
+    private var sightObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var screenObserver: UUID?
+    /// The user sees the window. A test has none in view.
+    lazy var canSeeWindow: () -> Bool = { [weak self] in self?.canUserSeeMainWindow ?? false }
+    /// Another window of Nekox is where the toasts are.
+    lazy var isToastAreaCovered: () -> Bool = { [weak self] in
+        guard let self, let window, let area = stageViewController.toastArea else { return false }
+        return window.isCovered(in: area, by: [
+            settingsWindowController?.window, loadedDocuments?.window, loadedQuickTerminal?.shade, loadedQuickTerminal?.panel,
+        ])
+    }
     public let desktopPresenceReporter = DesktopPresenceReporter()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
     public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
@@ -428,21 +438,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.openNewTab()
         }
 
-        notices.canSee = { [weak self] in self?.canUserSeeMainWindow ?? false }
+        notices.canSee = { [weak self] in
+            guard let self else { return false }
+            return canSeeWindow() && !isToastAreaCovered()
+        }
         notices.keysInView = { [weak self] in
             guard let self else { return [] }
-            return itemKeysInView(canSeeWindow: notices.canSee())
+            return itemKeysInView(canSeeWindow: canSeeWindow())
         }
         notices.isMuted = { [weak self] in self?.appState.notificationsMuted ?? true }
         notices.showInApp = { [weak stage] in stage?.queueNotificationToasts($0) }
-        notices.takeQueued = { [weak stage] in stage?.takeQueuedToasts() ?? [] }
-        notices.dropQueued = { [weak stage] in stage?.dropQueuedToasts(of: $0) }
+        notices.takeQueued = { [weak stage] in stage?.takeUnseenToasts() ?? [] }
+        notices.dropQueued = { [weak stage] in stage?.dropToasts(of: $0) }
         notificationManager.mayPresent = { [weak self] in self?.notices.mayPresent($0) ?? true }
         stage.canUserSeeToasts = { [weak self] in self?.notices.canSee() ?? false }
-        stage.onQueuedToastsUnseen = { [weak self] in self?.notices.send($0) }
-        noticeActivation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.notices.cameBack() }
-        }
+        stage.onToastsUnseen = { [weak self] in self?.notices.send($0) }
+        observeSight()
 
         stage.paneImages = appState.paneImages
         stage.paneDocuments = appState.paneDocuments
@@ -464,6 +475,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.window?.makeFirstResponder(self.window?.contentView)
             }
             self.refreshAllChrome()
+            if self.canSeeWindow() { self.notices.opened([item.key]) }
         }
 
         pool.onFocusAxonPane = { [weak state] paneKey in
@@ -496,7 +508,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.syncActiveOverlayData()
             self.settingsViewModel?.noteTmux(in: self.appState.tmuxSnapshots)
             // The user sees all of the window they work in, not only the pane with the focus.
-            let canSeeWindow = self.notices.canSee()
+            let canSeeWindow = self.canSeeWindow()
             let visibleKeys = self.itemKeysInView(canSeeWindow: canSeeWindow)
             let events = self.notificationManager.processSnapshots(
                 snapshots,
@@ -525,7 +537,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.pendingNotificationItemKey = nil
                 self.activateItemFromNotification(key: pendingKey)
             }
-            if self.focusZone == .terminal && self.canUserSeeMainWindow {
+            if self.focusZone == .terminal && canSeeWindow {
                 self.markActiveTabReadIfNeeded()
             }
             self.syncSiliGoIfNeeded()
@@ -810,17 +822,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// The app can be active while this window is minimized, closed, covered or on another Space.
     private var canUserSeeMainWindow: Bool {
-        guard let window else { return false }
-        return Self.canUserSee(
-            isAppActive: NSApp.isActive,
-            isVisible: window.isVisible,
-            isMiniaturized: window.isMiniaturized,
-            isUncovered: window.occlusionState.contains(.visible)
-        )
+        Self.canUserSee(isAppActive: NSApp.isActive, isScreenOn: ScreenWatch.shared.isOn, window: WindowSight(window))
     }
 
-    static func canUserSee(isAppActive: Bool, isVisible: Bool, isMiniaturized: Bool, isUncovered: Bool) -> Bool {
-        isAppActive && isVisible && !isMiniaturized && isUncovered
+    static func canUserSee(isAppActive: Bool, isScreenOn: Bool, window: WindowSight) -> Bool {
+        isAppActive && isScreenOn && window.isSeen
+    }
+
+    /// All that can bring the window into the user's view, or out of it.
+    private func observeSight() {
+        func on(_ center: NotificationCenter, _ names: [Notification.Name], _ handler: @escaping @MainActor (MainWindowController) -> Void) {
+            for name in names {
+                let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { _ = self.map(handler) }
+                }
+                sightObservers.append((center, observer))
+            }
+        }
+        on(.default, [
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+            // Those of the other windows too: they can cover the toasts.
+            NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+            NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+        ]) { $0.notices.sightChanged() }
+        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
+        // There are many of these.
+        on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification]) { if $0.notices.isKeeping { $0.notices.sightChanged() } }
+        screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
     }
 
     /// Makes the quick terminal available in every app.
@@ -1772,9 +1800,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stageViewController.beginStageReflowTransition()
     }
 
-    public func windowDidChangeOcclusionState(_: Notification) { notices.cameBack() }
-    public func windowDidDeminiaturize(_: Notification) { notices.cameBack() }
-
     public func windowDidEndLiveResize(_: Notification) {
         stageViewController.endStageReflowTransition()
     }
@@ -1825,8 +1850,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         siligoSyncTask = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
-        noticeActivation.map(NotificationCenter.default.removeObserver)
-        noticeActivation = nil
+        for (center, observer) in sightObservers { center.removeObserver(observer) }
+        sightObservers = []
+        screenObserver.map(ScreenWatch.shared.stop)
         settingsWindowController?.close()
         settingsWindowController = nil
         settingsViewModel = nil
@@ -2525,7 +2551,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         if appState.notificationsMuted != current.disableNotifications {
             appState.notificationsMuted = current.disableNotifications
-            notificationManager.setMuted(appState.notificationsMuted)
         }
         desktopPresenceReporter.configure(
             enabled: current.muteMobilePushWhenDesktopActive,
@@ -3003,11 +3028,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// There is no terminal behind a worker, so its steps open over the one on screen.
-    private func openWorkerSteps(_ item: AgentItem) {
+    func openWorkerSteps(_ item: AgentItem) {
         guard let client = appState.axonClient else { return }
         appState.cancelPendingPreview()
         appState.selectedKey = item.key
         let key = item.key
+        notices.opened([key])
         presentOverlay(.workerSteps(WorkerStepsModel(item: item) {
             try await client.peekPane(paneKey: key, lines: WorkerStepsModel.limit)
         }))
@@ -3696,10 +3722,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func markItemReadFromSidebar(_ item: AgentItem) {
+    func markItemReadFromSidebar(_ item: AgentItem) {
         guard item.needsAttention || item.unreadDone else { return }
         if focusZone == .sidebar { handleSidebarCommand(sidebarNav.moveOffReadItem(key: item.key)) }
         appState.endPause(of: item.key)
+        notices.opened([item.key])
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.appState.markRead(key: item.key)
@@ -4037,7 +4064,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             openKillConfirmForSelection()
         case .sidebarToggleMute:
             appState.toggleNotificationsMuted()
-            notificationManager.setMuted(appState.notificationsMuted)
             refreshSidebar()
         case .sidebarToggleHelp:
             if case .help = activeOverlay {
@@ -4544,7 +4570,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             onToggleMute: { [weak self] in
                 guard let self else { return }
                 self.appState.toggleNotificationsMuted()
-                self.notificationManager.setMuted(self.appState.notificationsMuted)
                 self.refreshSidebar()
             },
             onOpenHelp: { [weak self] in
