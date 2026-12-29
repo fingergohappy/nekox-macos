@@ -95,6 +95,12 @@ class LinkTerminalView: TerminalView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.type == .keyDown, window?.firstResponder === self, Self.isCommandAlone(event),
            event.charactersIgnoringModifiers?.lowercased() == "v", takesPaste(from: .general) { return true }
+        // Undo and Redo in the menu would keep these from the program, also while there is nothing to undo.
+        if event.type == .keyDown, window?.firstResponder === self, event.charactersIgnoringModifiers?.lowercased() == "z",
+           [.command, [.command, .shift]].contains(event.modifierFlags.intersection([.command, .shift, .option, .control])) {
+            keyDown(with: event)
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 

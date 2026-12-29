@@ -247,6 +247,22 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(texts(model), ["line", "second", "second line", "world", "wonderful", "hello", "hello wonderful world"])
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(window.firstResponder is NSTextView, "the user types at once")
+        // The Edit menu, as far as the field.
+        let old = NSApp.windowsMenu
+        defer { NSApp.windowsMenu = old }
+        let edit = try XCTUnwrap(NekoxAppDelegate().makeMainMenu().items.compactMap(\.submenu).first { $0.items.contains { $0.action == #selector(NSText.copy(_:)) } })
+        let (undo, redo) = (edit.items[0], edit.items[1])
+        XCTAssertEqual([undo.keyEquivalent, redo.keyEquivalent], ["z", "z"])
+        XCTAssertEqual([undo.keyEquivalentModifierMask, redo.keyEquivalentModifierMask], [.command, [.command, .shift]])
+        let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+        try field.undoStep { field.insertText("wor", replacementRange: field.selectedRange()) }
+        try field.undoStep { field.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:))) }
+        for (item, typed) in [(undo, "wor"), (undo, ""), (redo, "wor"), (undo, "")] {
+            field.tryToPerform(try XCTUnwrap(item.action), with: item)
+            XCTAssertEqual(model.typed, typed)
+        }
+        try await wait("all") { model.isSettled && model.count == 7 }
+
         main.handleFocusAction(.overlayMoveDown)
         main.handleFocusAction(.overlayConfirm)
         XCTAssertEqual(copied, "second")
