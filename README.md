@@ -173,7 +173,7 @@ make install
 
 ## Configuration
 
-Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**. Tokens left empty come from `AXON_TOKEN` and `SILIGOD_TOKEN`:
+Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**. A token left empty comes from `AXON_TOKEN`:
 
 ```toml
 poll_interval_ms = 1500

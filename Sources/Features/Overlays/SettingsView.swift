@@ -1925,7 +1925,7 @@ public struct SettingsView: View {
             fieldRow(L10n.s("QUIC 地址", "QUIC Address"), text: $model.axonQuicAddr, prompt: "100.64.0.10:7421")
             Toggle(L10n.s("优先使用 QUIC", "Prefer QUIC"), isOn: $model.axonPreferQuic)
             HStack(spacing: 8) {
-                fieldRow(L10n.s("配对链接", "Pairing Link"), text: $model.importPairingURIInput, prompt: "siligo://pair…", isSecure: true)
+                fieldRow(L10n.s("配对链接", "Pairing Link"), text: $model.importPairingURIInput, prompt: "nekox://pair…", isSecure: true)
                 Button(L10n.s("导入", "Import"), action: importPairingLink)
                     .buttonStyle(.bordered)
                     .disabled(model.importPairingURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -2024,8 +2024,8 @@ public struct SettingsView: View {
     private func importPairingLink() {
         guard let imported = model.applyImportedPairingURI(model.importPairingURIInput) else {
             model.errorMessage = L10n.s(
-                "配对链接格式无效，需为 siligo://pair?url=…&token=…",
-                "Invalid pairing URI; expected siligo://pair?url=…&token=…"
+                "配对链接格式无效，需为 nekox://pair?url=…&token=…",
+                "Invalid pairing URI; expected nekox://pair?url=…&token=…"
             )
             model.statusMessage = nil
             return
@@ -2103,14 +2103,14 @@ public struct SettingsView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(uri.absoluteString, forType: .string)
                         model.errorMessage = nil
-                        model.statusMessage = L10n.s("已复制 siligo://pair 配对链接", "Copied siligo://pair link")
+                        model.statusMessage = L10n.s("已复制 nekox://pair 配对链接", "Copied nekox://pair link")
                     }
                     .buttonStyle(.bordered)
                 }
             }
         }
 
-        Section("SiliGo Hub") {
+        Section("Nekox Hub") {
             fieldRow(L10n.s("地址", "URL"), text: $model.siligodURL, prompt: "http://127.0.0.1:8787")
             fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.siligodToken, prompt: L10n.s("可选", "Optional"), isSecure: true)
             HStack {
@@ -2123,7 +2123,7 @@ public struct SettingsView: View {
                         cfg.siligodToken = token
                     }
                     model.statusMessage = url.isEmpty
-                        ? L10n.s("已关闭 SiliGo 同步", "SiliGo sync turned off")
+                        ? L10n.s("已关闭 Nekox 同步", "Nekox sync turned off")
                         : L10n.s("已保存，重启后生效", "Saved, applies after a restart")
                 }
                 .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
