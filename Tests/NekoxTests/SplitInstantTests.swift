@@ -292,8 +292,8 @@ final class SplitInstantTests: SplitTestCase {
         for way in Way.allCases {
             let old = Line(), new = Line(), first = TypeAhead(send: old.take)
             first.paneIsOpen(true)
-            first.saw(Data("\u{1B}[?2004h".utf8))
             XCTAssertTrue(hold("a", first))
+            first.saw(Data("\u{1B}[?2004h".utf8))
             XCTAssertEqual(old.sent, ["a"])
             var ahead = first
             if way == .movedBefore { old.tell(0, .unknown) }
@@ -321,8 +321,8 @@ final class SplitInstantTests: SplitTestCase {
         for breaks in [true, false] {
             let line = Line(), ahead = TypeAhead(send: line.take)
             ahead.paneIsOpen(true)
-            ahead.saw(Data("\u{1B}[?2004h".utf8))
             XCTAssertTrue(hold("a", ahead))
+            ahead.saw(Data("\u{1B}[?2004h".utf8))
             line.tell(0, .unknown)
             XCTAssertTrue(hold("b", ahead))
             XCTAssertEqual(line.sent, ["a"])
@@ -346,8 +346,8 @@ final class SplitInstantTests: SplitTestCase {
     func testAFailureThatIsKnownLate() {
         let line = Line(), ahead = TypeAhead(send: line.take)
         ahead.paneIsOpen(true)
-        ahead.saw(Data("\u{1B}[?2004h".utf8))
         XCTAssertTrue(hold("a", ahead))
+        ahead.saw(Data("\u{1B}[?2004h".utf8))
         ahead.paneIsOpen(false)
         ahead.paneIsOpen(true)
         line.tell(0, .unknown)
