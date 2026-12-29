@@ -777,9 +777,13 @@ public final class StageViewController: NSViewController {
     private var queuedToasts: [NotificationEvent] = []
     /// An alert that a short note has covered. The user has seen it, so it is never sent to the system.
     private var coveredToast: NotificationEvent?
-    /// Asked before each queued toast. When it says no, `onQueuedToastsUnseen` gets the ones still waiting.
+    /// On screen, or under a note, but not yet for long enough to be read.
+    private var unreadToast: NotificationEvent?
+    private var toastReading: Task<Void, Never>?
+    var toastReadingTime = Duration.milliseconds(1500)
+    /// Asked before each queued toast. When it says no, `onToastsUnseen` gets those that the user has not seen.
     var canUserSeeToasts: () -> Bool = { true }
-    var onQueuedToastsUnseen: (([NotificationEvent]) -> Void)?
+    var onToastsUnseen: (([NotificationEvent]) -> Void)?
     private let hoverLinkPill = HoverLinkPillView()
     private var imagesPanelHost: PaneImagesPanelHost?
     var paneDocuments: PaneDocumentsModel? {
@@ -1171,30 +1175,73 @@ public final class StageViewController: NSViewController {
         showNextQueuedToastIfIdle()
     }
 
-    /// Those that were never shown.
-    func takeQueuedToasts() -> [NotificationEvent] {
-        defer { queuedToasts = [] }
-        return queuedToasts
+    /// Those that the user had no time to read, or never saw. They are the task of somebody else now.
+    func takeUnseenToasts() -> [NotificationEvent] {
+        let unseen = [unreadToast].compactMap(\.self) + queuedToasts, unread = unreadToast
+        queuedToasts = []
+        endToastReading()
+        if let unread {
+            if coveredToast == unread { coveredToast = nil }
+            if notificationToast.visibleEvent == unread { notificationToast.dismiss(animated: false) }
+        }
+        return unseen
     }
 
-    func dropQueuedToasts(of keys: Set<String>) { queuedToasts.removeAll { keys.contains($0.itemKey) } }
+    /// The user has seen what they are about.
+    func dropToasts(of keys: Set<String>) {
+        queuedToasts.removeAll { keys.contains($0.itemKey) }
+        if let coveredToast, keys.contains(coveredToast.itemKey) { self.coveredToast = nil }
+        if let unreadToast, keys.contains(unreadToast.itemKey) { endToastReading() }
+    }
+
+    private func endToastReading() {
+        toastReading?.cancel()
+        toastReading = nil
+        unreadToast = nil
+    }
+
+    private func startToastReading() {
+        toastReading?.cancel()
+        toastReading = Task { [weak self, toastReadingTime] in
+            guard (try? await Task.sleep(for: toastReadingTime)) != nil, let self else { return }
+            // The system can be late to say that the window is out of view.
+            if canUserSeeToasts() { endToastReading() } else { onToastsUnseen?(takeUnseenToasts()) }
+        }
+    }
 
     private func showNextQueuedToastIfIdle() {
         guard notificationToast.isHidden, coveredToast != nil || !queuedToasts.isEmpty else { return }
         guard canUserSeeToasts() else {
+            let unseen = takeUnseenToasts()
             coveredToast = nil
-            let unseen = takeQueuedToasts()
-            if !unseen.isEmpty { onQueuedToastsUnseen?(unseen) }
+            if !unseen.isEmpty { onToastsUnseen?(unseen) }
             return
         }
-        let event = coveredToast ?? queuedToasts.removeFirst()
-        coveredToast = nil
+        // One from under a note can have been read already.
+        let event: NotificationEvent
+        if let coveredToast {
+            event = coveredToast
+            self.coveredToast = nil
+        } else {
+            event = queuedToasts.removeFirst()
+            unreadToast = event
+        }
         showNotificationToast(event, durationMs: queuedToasts.isEmpty ? 5500 : 3000)
+        if unreadToast != nil { startToastReading() }
+    }
+
+    /// Where the toasts are on the screen, at their largest.
+    var toastArea: NSRect? {
+        guard isViewLoaded, let window = view.window else { return nil }
+        let host = window.convertToScreen(stageHost.convert(stageHost.bounds, to: nil))
+        return NSRect(x: host.maxX - 12 - 330, y: host.maxY - 12 - 64, width: 330, height: 64)
     }
 
     var toastTitleForTesting: String? {
         notificationToast.isHidden ? nil : notificationToast.titleForTesting
     }
+
+    var toastFrameForTesting: NSRect? { view.window?.convertToScreen(notificationToast.convert(notificationToast.bounds, to: nil)) }
 
     func dismissToastForTesting() {
         notificationToast.dismiss(animated: false)
@@ -1205,9 +1252,12 @@ public final class StageViewController: NSViewController {
         // A short note must not swallow an alert. Show the alert again afterwards.
         if event.itemKey.isEmpty, let covered = notificationToast.visibleEvent, !covered.itemKey.isEmpty {
             coveredToast = covered
+            toastReading?.cancel()
         }
         notificationToast.onDismissed = { [weak self] in
-            self?.showNextQueuedToastIfIdle()
+            guard let self else { return }
+            if coveredToast == nil { endToastReading() }
+            showNextQueuedToastIfIdle()
         }
         notificationToast.onClick = { [weak self] itemKey in
             self?.onNotificationToastClicked?(itemKey)
