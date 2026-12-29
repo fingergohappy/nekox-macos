@@ -349,6 +349,21 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertNil(controller.picker)
         XCTAssertTrue(controller.isShown, "only the overlay closes")
 
+        // The same while the keyboard is not in the field.
+        for key in [kVK_ANSI_U, kVK_ANSI_D, kVK_ANSI_W] {
+            if controller.picker == nil { try press(kVK_ANSI_E, [.control, .option]) }
+            try await Task.sleep(for: .milliseconds(300))
+            controller.panel.makeFirstResponder(nil)
+            XCTAssertFalse(controller.panel.firstResponder is NSTextView)
+            let command = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(key)
+            ))
+            XCTAssertTrue(controller.handleKeyEquivalent(command))
+            XCTAssertEqual(controller.picker == nil, key == kVK_ANSI_W)
+            XCTAssertTrue(controller.isShown, "only the overlay closes")
+        }
+
         // Without ⌘, ⌥ or ⌃ a key never is an equivalent.
         controller.shortcuts = ShortcutRegistry(configMap: ["pick_text": "f5"])
         let function = try XCTUnwrap(NSEvent.keyEvent(

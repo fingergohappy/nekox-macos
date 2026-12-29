@@ -329,11 +329,15 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
             performInPicker(action)
             return true
         }
-        guard let pressed, let editor = panel.firstResponder as? NSTextView else { return false }
+        // Those are for the overlay also while the keyboard is not in its field.
+        guard let pressed else { return false }
         if [shortcuts.binding(for: .pageUp), shortcuts.binding(for: .pageDown)].contains(pressed) { return true }
-        guard pressed.command else { return false }
+        if pressed.command, Int(event.keyCode) == kVK_ANSI_W {
+            performInPicker(.overlayDismiss)
+            return true
+        }
+        guard pressed.command, let editor = panel.firstResponder as? NSTextView else { return false }
         switch Int(event.keyCode) {
-        case kVK_ANSI_W: performInPicker(.overlayDismiss)
         case kVK_ANSI_Z: editor.tryToPerform(Selector((event.modifierFlags.contains(.shift) ? "redo:" : "undo:")), with: nil)
         case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_Delete, kVK_ForwardDelete: editor.keyDown(with: event)
         default: return false
