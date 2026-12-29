@@ -17,6 +17,11 @@ public struct PairingPayload: Equatable, Sendable {
 }
 
 public enum PairingURIHelper {
+    /// The links Nekox makes.
+    private static let ownScheme = "nekox"
+    /// The links Nekox reads. Axon and older versions still make `siligo` ones.
+    private static let knownSchemes: Set<String> = [ownScheme, "siligo"]
+
     private static let qrContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public static func buildURI(from payload: PairingPayload) -> URL? {
@@ -48,7 +53,7 @@ public enum PairingURIHelper {
         }
 
         var components = URLComponents()
-        components.scheme = "siligo"
+        components.scheme = ownScheme
         components.host = "pair"
         components.queryItems = queryItems
         return components.url
@@ -63,7 +68,7 @@ public enum PairingURIHelper {
     }
 
     public static func parse(_ uri: URL) -> PairingPayload? {
-        guard uri.scheme?.lowercased() == "siligo",
+        guard let scheme = uri.scheme?.lowercased(), knownSchemes.contains(scheme),
               uri.host?.lowercased() == "pair",
               let components = URLComponents(url: uri, resolvingAgainstBaseURL: false),
               let items = components.queryItems else {
@@ -134,17 +139,22 @@ public enum PairingURIHelper {
         for rawLine in output.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
-            if line.lowercased().hasPrefix("siligo://pair"), let parsed = parse(line) {
+            if looksLikePairing(line), let parsed = parse(line) {
                 return parsed
             }
             for token in line.split(whereSeparator: \.isWhitespace) {
                 let candidate = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"'<>"))
-                if candidate.lowercased().hasPrefix("siligo://pair"), let parsed = parse(candidate) {
+                if looksLikePairing(candidate), let parsed = parse(candidate) {
                     return parsed
                 }
             }
         }
         return nil
+    }
+
+    private static func looksLikePairing(_ text: String) -> Bool {
+        let text = text.lowercased()
+        return knownSchemes.contains { text.hasPrefix("\($0)://pair") }
     }
 
     public static func discoverLocalAxonPairing() async -> PairingPayload? {
