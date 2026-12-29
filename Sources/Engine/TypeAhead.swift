@@ -66,6 +66,8 @@ final class TypeAhead: @unchecked Sendable {
     /// Ctrl-C, Ctrl-D, Ctrl-Z and Ctrl-\.
     private static let stops: Set<UInt8> = [0x03, 0x04, 0x1A, 0x1C]
     private static let quiet: DispatchTimeInterval = .milliseconds(700), limit: DispatchTimeInterval = .seconds(3), again: DispatchTimeInterval = .milliseconds(300)
+    /// So long after the failure a connection that breaks has broken.
+    private static let breakLimit: DispatchTimeInterval = .seconds(2)
 
     private let lock = NSLock()
     private let queue: DispatchQueue
@@ -93,6 +95,8 @@ final class TypeAhead: @unchecked Sendable {
     private var isOver = false
     /// The connection breaks, but the terminal may not have heard of it yet. What is typed until it is back has to stay here.
     private var isBreaking = false
+    /// Counts the connections, of whichever terminal: what fails on an earlier one says nothing of this one.
+    private var connection = 0
     /// Files that are being sent to the host of the pane. Their paths come later.
     private var files = 0
     /// The end of the last output, in which a word can have begun.
@@ -121,6 +125,7 @@ final class TypeAhead: @unchecked Sendable {
             self.doubt = doubt
             self.send = send
             _isUnanswered = false
+            nextConnection()
             // The last of it can have been sent just now. This terminal still has to connect.
             isOver = false
         }
@@ -253,7 +258,7 @@ final class TypeAhead: @unchecked Sendable {
         lock.withLock {
             guard !isOver, self.isOpen != isOpen else { return }
             self.isOpen = isOpen
-            if isOpen { isBreaking = false }
+            nextConnection()
             timer?.cancel()
             timer = nil
             end = nil
@@ -334,17 +339,22 @@ final class TypeAhead: @unchecked Sendable {
 
     /// Sends what can go. The next part goes when this one is sent, so nothing overtakes it.
     private func advance() {
-        let (step, send, ask) = lock.withLock { (nextStep(), send, ask) }
+        let (step, send, ask, connection) = lock.withLock { (nextStep(), send, ask, connection) }
         // The answers hold this one, as it can have a successor by then that has to know.
         switch step {
         case nil: break
-        case let .send(data, numbers): send(data) { self.settle(numbers, .delivery($0)) }
+        case let .send(data, numbers): send(data) { self.settle(numbers, .delivery($0), of: connection) }
         case let .ask(text, number): ask(text) { self.settle([number], .allowed($0)) }
         }
     }
 
-    /// It is known now what became of these.
-    private func settle(_ numbers: Set<Int>, _ outcome: Outcome) {
+    private func nextConnection() {
+        connection += 1
+        isBreaking = false
+    }
+
+    /// It is known now what became of these. `connection`: the one that they were sent on, if that was here.
+    private func settle(_ numbers: Set<Int>, _ outcome: Outcome, of connection: Int? = nil) {
         let (successor, tell): (TypeAhead?, (() -> Void)?) = lock.withLock {
             if underWay == numbers {
                 underWay = []
@@ -359,7 +369,15 @@ final class TypeAhead: @unchecked Sendable {
             case .delivery(.unknown) where held.contains { numbers.contains($0.number) }:
                 let count = Self.characters(of: held)
                 held = []
-                isBreaking = true
+                if isOpen, connection == self.connection {
+                    isBreaking = true
+                    // It has not broken after all.
+                    queue.asyncAfter(deadline: .now() + Self.breakLimit) { [weak self] in
+                        guard let self else { return }
+                        lock.withLock { if self.connection == connection { self.isBreaking = false } }
+                        advance()
+                    }
+                }
                 return (nil, { [doubt] in doubt(count) })
             case .delivery(.unknown): break
             case .allowed(true):
@@ -380,7 +398,7 @@ final class TypeAhead: @unchecked Sendable {
     }
 
     private func nextStep() -> Step? {
-        guard isOpen, !isBusy, !isWaiting, !isOver else { return nil }
+        guard isOpen, !isBreaking, !isBusy, !isWaiting, !isOver else { return nil }
         var data = Data()
         for item in held {
             guard isReading || item.isDue, !item.isAway else { break }
@@ -397,7 +415,7 @@ final class TypeAhead: @unchecked Sendable {
             underWay.insert(item.number)
         }
         if underWay.isEmpty {
-            if isReading, held.isEmpty, files == 0, !isBreaking { finish() }
+            if isReading, held.isEmpty, files == 0 { finish() }
             return nil
         }
         _isSending = true

@@ -178,6 +178,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private var inbox: [AxonTermFrame] = []
     private var waiter: CheckedContinuation<AxonTermFrame, Error>?
     private var isClosed = false
+    /// Some keys do not get through, and nothing that is sent after them does.
+    private var isStuck = false
 
     init(_ pane: Pane) {
         self.pane = pane
@@ -192,9 +194,11 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
 
     func send(_ frame: AxonTermFrame) async throws {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
+        if lock.withLock({ isStuck }) { try await waitUntilClosed() }
         if case .resize = frame.payload, pane.takeFate(.failed) != nil { throw AxonQuicError.streamClosed }
         if case .input = frame.payload, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys) {
             if fate != .lostKeys, fate != .brokenBeforeKeys { after(0) { [weak self] in self?.take(frame) } }
+            if fate == .stuckKeys { lock.withLock { isStuck = true } }
             // Also when the terminal has ended meanwhile.
             await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + (fate == .slowKeys ? 4 : 0.4)) { told.resume() } }
             switch fate {
@@ -202,14 +206,17 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             case .brokenAfterKeys, .brokenBeforeKeys:
                 close()
                 throw AxonQuicError.streamClosed
-            case .stuckKeys:
-                while !lock.withLock({ isClosed }) { await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) { told.resume() } } }
-                throw AxonQuicError.streamClosed
+            case .stuckKeys: try await waitUntilClosed()
             default: return
             }
         }
         // What was sent arrives, also if the terminal ends right after it.
         after(pane.plan.delay) { self.take(frame) }
+    }
+
+    private func waitUntilClosed() async throws {
+        while !lock.withLock({ isClosed }) { await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) { told.resume() } } }
+        throw AxonQuicError.streamClosed
     }
 
     fileprivate func sizeChanged() {

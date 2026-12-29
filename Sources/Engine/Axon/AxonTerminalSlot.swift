@@ -961,8 +961,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         previousSender?.stopAndDiscard()
 
         let active = transport
-        // It would wait for what is on its way and does not get through, and so would the end of the connection.
-        let streamID = isSendingInput ? 0 : leaseMachine.activeStreamID
+        let streamID = streamToLeave
         transport = nil
         memorySession = nil
         interactiveTerminalView.output = nil
@@ -1040,6 +1039,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         terminalView.fitToSize()
     }
 
+    /// None while keys are on their way: that they do not get through can be why this connection ends, and it would wait for them.
+    private var streamToLeave: UInt32 { isSendingInput ? 0 : leaseMachine.activeStreamID }
+
     private func restartConnectionLoop(isReconnect: Bool = false) {
         guard !didTerminate else { return }
         connectionEpoch &+= 1
@@ -1054,7 +1056,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         previousSender?.stopAndDiscard()
 
         let previous = transport
-        let oldStreamID = leaseMachine.activeStreamID
+        let oldStreamID = streamToLeave
         transport = nil
         serverViewportSize = nil
         forgetSentSizes()

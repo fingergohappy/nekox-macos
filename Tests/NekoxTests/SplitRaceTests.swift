@@ -424,6 +424,20 @@ final class SplitRaceTests: SplitTestCase {
         }
     }
 
+    /// The host has another address now, while keys do not get through at the old one. The old connection ends all the same.
+    func testAnotherAddressWhileKeysAreStuck() async throws {
+        let (rig, slot, notes) = try await startSending(.stuckKeys, "")
+        slot.updateEndpoint(.unixSocket(path: "/tmp/another-axon.sock"))
+        type("a2\r", slot)
+        try await wait("the user hears of it") { !notes.doubts.isEmpty }
+        type("a3\r", slot)
+        try await wait("what is typed then arrives") { rig.factory.hosts.typed["host-p-1:p-8"]?.hasSuffix("a3\r") == true }
+        XCTAssertEqual(rig.factory.hosts.typed, ["host-p-1:p-8": "a1\ra3\r"])
+        XCTAssertEqual(notes.doubts, [4])
+        XCTAssertEqual(notes.lost, [])
+        rig.end()
+    }
+
     func testAnOldTerminalWithNothingOnItsWayEndsAtOnce() async throws {
         let rig = try await start(), pool = rig.main.tabPool, one = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
         type("a1\r", one.slot)

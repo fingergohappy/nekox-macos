@@ -275,6 +275,90 @@ final class SplitInstantTests: SplitTestCase {
         XCTAssertEqual(busy.text, "b", "also while it writes without end")
     }
 
+    /// Keeps what it is asked to send until the test tells what became of it.
+    private final class Line: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [(text: String, done: @Sendable (Delivery) -> Void)] = []
+        @Sendable func take(_ data: Data, _ done: @escaping @Sendable (Delivery) -> Void) { lock.withLock { all.append((String(decoding: data, as: UTF8.self), done)) } }
+        var sent: [String] { lock.withLock { all.map(\.text) } }
+        func tell(_ number: Int, _ delivery: Delivery) { lock.withLock { all[number].done }(delivery) }
+    }
+
+    private func hold(_ text: String, _ ahead: TypeAhead) -> Bool { ahead.hold(Data(text.utf8)) }
+
+    /// The connection of the old terminal breaks. The new one has its own, which holds, so nothing has to wait for another one there.
+    func testAConnectionThatBreaksIsNotThatOfTheNextTerminal() {
+        enum Way: CaseIterable { case moved, movedBefore, taken }
+        for way in Way.allCases {
+            let old = Line(), new = Line(), first = TypeAhead(send: old.take)
+            first.paneIsOpen(true)
+            first.saw(Data("\u{1B}[?2004h".utf8))
+            XCTAssertTrue(hold("a", first))
+            XCTAssertEqual(old.sent, ["a"])
+            var ahead = first
+            if way == .movedBefore { old.tell(0, .unknown) }
+            if way == .taken {
+                ahead = TypeAhead(send: new.take)
+                ahead.paneIsOpen(true)
+                ahead.take(over: first)
+            } else {
+                first.move(ask: { $1(nil) }, doubt: { _ in }, send: new.take)
+                first.paneIsOpen(true)
+            }
+            if way != .movedBefore { old.tell(0, .unknown) }
+            // It either is over by now, or ends with this one.
+            if hold("b", ahead) {
+                XCTAssertEqual(new.sent, ["b"], "\(way)")
+                new.tell(0, .sent)
+            }
+            XCTAssertFalse(hold("c", ahead), "\(way): it is over")
+            XCTAssertFalse(ahead.hold(paste: "c"), "\(way): the terminal pastes by itself again")
+        }
+    }
+
+    /// What is typed after the failure and before the terminal hears that the connection is gone would fail as well.
+    func testNothingGoesToAConnectionThatBreaks() async throws {
+        for breaks in [true, false] {
+            let line = Line(), ahead = TypeAhead(send: line.take)
+            ahead.paneIsOpen(true)
+            ahead.saw(Data("\u{1B}[?2004h".utf8))
+            XCTAssertTrue(hold("a", ahead))
+            line.tell(0, .unknown)
+            XCTAssertTrue(hold("b", ahead))
+            XCTAssertEqual(line.sent, ["a"])
+            if breaks {
+                ahead.paneIsOpen(false)
+                XCTAssertTrue(hold("c", ahead))
+                XCTAssertEqual(line.sent, ["a"])
+                ahead.paneIsOpen(true)
+            } else {
+                XCTAssertTrue(hold("c", ahead))
+                // Nobody waits for ever for a connection that is there.
+                try await sleep(2300)
+            }
+            XCTAssertEqual(line.sent, ["a", "bc"], breaks ? "it is back" : "it has not broken")
+            line.tell(1, .sent)
+            XCTAssertFalse(hold("d", ahead))
+        }
+    }
+
+    /// The terminal is connected again before it is known what became of the keys.
+    func testAFailureThatIsKnownLate() {
+        let line = Line(), ahead = TypeAhead(send: line.take)
+        ahead.paneIsOpen(true)
+        ahead.saw(Data("\u{1B}[?2004h".utf8))
+        XCTAssertTrue(hold("a", ahead))
+        ahead.paneIsOpen(false)
+        ahead.paneIsOpen(true)
+        line.tell(0, .unknown)
+        XCTAssertEqual(line.sent, ["a"])
+        if hold("b", ahead) {
+            XCTAssertEqual(line.sent, ["a", "b"])
+            line.tell(1, .sent)
+        }
+        XCTAssertFalse(hold("c", ahead))
+    }
+
     /// A program asks the terminal what it is, and waits for the answer.
     func testAnswersOfTheTerminalDoNotWait() {
         let sent = Sent(), ahead = TypeAhead(send: sent.take)
