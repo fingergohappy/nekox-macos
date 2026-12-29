@@ -45,7 +45,7 @@ if [[ $publish ]]; then
 | Apple Silicon | \`Nekox-$tag-macos-arm64.dmg\` |
 | Intel | \`Nekox-$tag-macos-x86_64.dmg\` |
 
-The app is not notarized by Apple. If macOS refuses to open it, run:
+The app is not notarized by Apple, so macOS refuses to open it the first time. Then go to **System Settings → Privacy & Security** and click **Open Anyway**, or run:
 
 \`\`\`bash
 xattr -dr com.apple.quarantine /Applications/Nekox.app

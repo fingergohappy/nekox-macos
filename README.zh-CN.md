@@ -68,7 +68,7 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 
 打开 `.dmg`，将 **Nekox.app** 拖入 **Applications（应用程序）** 即可。
 
-> **首次启动说明（Ad-hoc 本地签名）：** 当前 Release 构建未进行 Apple 公证。若 macOS Gatekeeper 弹出拦截提示，可执行以下命令解除隔离标记：
+> **首次启动说明（Ad-hoc 本地签名）：** 当前 Release 构建未进行 Apple 公证。第一次打开时 macOS 会拦下来。关掉提示，到**系统设置 → 隐私与安全性**，点 Nekox 旁边的**仍要打开**。也可以改在终端里执行：
 >
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Nekox.app

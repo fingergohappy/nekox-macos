@@ -68,7 +68,7 @@ Download the matching build from [**GitHub Releases**](https://github.com/finger
 
 Open the `.dmg` and drag **Nekox.app** into **Applications**.
 
-> **First-Launch Note (Ad-hoc Signed):** Release builds are currently ad-hoc signed without Apple notarization. If macOS Gatekeeper warns when opening the app, clear the quarantine attribute:
+> **First-Launch Note (Ad-hoc Signed):** Release builds are currently ad-hoc signed without Apple notarization. macOS refuses to open the app the first time. Close that message, then go to **System Settings → Privacy & Security** and click **Open Anyway** next to Nekox. Or run this in a terminal instead:
 >
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Nekox.app
