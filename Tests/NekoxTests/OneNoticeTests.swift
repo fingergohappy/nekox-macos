@@ -1,5 +1,6 @@
 import AppKit
 @testable import Nekox
+import os
 import UserNotifications
 import XCTest
 
@@ -11,10 +12,16 @@ final class OneNoticeTests: XCTestCase {
         var isAllowed = true, takes = true
         var onAdd: () -> Void = {}
         private(set) var waiting: [NotificationEvent] = [], shown: [String] = [], withdrawn: Set<String> = []
-        var hangs = "", hung: [CheckedContinuation<Void, Never>] = []
-        private func hang() async { await withCheckedContinuation { hung.append($0) } }
+        var hangs = "", hung: [CheckedContinuation<Void, Never>] = [], questions = 0, withdrawals = 0
+        let given = OSAllocatedUnfairLock(initialState: 0)
+        /// The questions that nobody waits for any more.
+        var givenUp: Int { given.withLock { $0 } }
+        private func hang() async {
+            await withTaskCancellationHandler { await withCheckedContinuation { hung.append($0) } } onCancel: { [given] in given.withLock { $0 += 1 } }
+        }
 
         func isUsable() async -> Bool {
+            questions += 1
             await Task.yield()
             if hangs == "isUsable" { await hang() }
             return isAllowed
@@ -32,6 +39,7 @@ final class OneNoticeTests: XCTestCase {
         }
 
         func withdraw(itemKeys: Set<String>) {
+            withdrawals += 1
             withdrawn.formUnion(itemKeys)
             waiting.removeAll { itemKeys.contains($0.itemKey) }
         }
@@ -226,13 +234,95 @@ final class OneNoticeTests: XCTestCase {
             router.notify([event("\(hangs) a"), event("\(hangs) b")])
             for _ in 0 ..< 200 where !system.waiting.isEmpty || inApp.count < 2 {
                 try await Task.sleep(for: .milliseconds(5))
-                if router.isKeeping, system.hung.count >= 2 { await comeBack() }
+                if router.isKeeping, system.givenUp >= 2 { await comeBack() }
             }
             XCTAssertEqual(inApp.sorted(), ["\(hangs) a", "\(hangs) b"])
+            XCTAssertEqual(system.givenUp, system.hung.count, "the questions end too")
+            system.given.withLock { $0 = 0 }
             system.hung.forEach { $0.resume() }
             system.hung = []
             inApp = []
         }
+    }
+
+    /// The user is back, and need not wait for the end of the question.
+    func testBackWhileTheSystemDoesNotAnswer() async {
+        router.patience = .seconds(60)
+        system.hangs = "isUsable"
+        window.isAppActive = false
+        let events = (1 ... 5).map { event("e\($0)") }
+        router.notify(events)
+        await settle()
+        XCTAssertEqual(inApp, [])
+        await comeBack()
+        XCTAssertEqual(inApp, events.map(\.title))
+        system.hangs = ""
+        system.hung.forEach { $0.resume() }
+        system.hung = []
+        await settle()
+        XCTAssertEqual(inApp.count, 5)
+        XCTAssertEqual(system.waiting, [])
+        XCTAssertEqual(system.questions, 1)
+        // And it goes on.
+        window.isAppActive = false
+        router.notify([event("f")])
+        await settle()
+        XCTAssertEqual(system.waiting.map(\.title), ["f"])
+    }
+
+    /// Every one of them is a call to another process.
+    func testNoNeedlessQuestions() async {
+        window.isAppActive = false
+        router.notify([event("a")])
+        await settle()
+        XCTAssertEqual(system.questions, 1)
+        router.notify([])
+        await comeBack()
+        router.send([event("b")])
+        await settle()
+        XCTAssertEqual(inApp, ["b"])
+        XCTAssertEqual(system.questions, 1, "the app shows it")
+
+        // What is taken back once is gone, until there is another one.
+        inView = ["a"]
+        for _ in 0 ..< 50 { router.sightChanged() }
+        XCTAssertEqual(system.withdrawals, 1)
+        XCTAssertEqual(system.waiting, [])
+        window.isAppActive = false
+        router.notify([event("a", "a2")])
+        await settle()
+        XCTAssertEqual(system.waiting.map(\.title), ["a2"])
+        await comeBack()
+        XCTAssertEqual(system.withdrawals, 2)
+        XCTAssertEqual(system.waiting, [])
+    }
+
+    /// It can still come, so the next look takes it back again.
+    func testANoticeThatComesLate() async throws {
+        router.patience = .milliseconds(20)
+        system.hangs = "add"
+        window.isAppActive = false
+        router.notify([event("a")])
+        // It waits for its turn before that, too.
+        for _ in 0 ..< 200 where system.givenUp == 0 || !router.isKeeping { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(system.givenUp, 1)
+        inView = ["a"]
+        await comeBack()
+        await comeBack()
+        XCTAssertEqual(system.withdrawals, 2)
+        system.hung.forEach { $0.resume() }
+        system.hung = []
+    }
+
+    /// The calls of the system know nothing of the task that waits for them.
+    func testACallThatNeverAnswers() async {
+        let isAnswered = await NotificationManager.answer { $0(true) }
+        XCTAssertTrue(isAnswered)
+        let question = Task { await NotificationManager.answer { _ in } }
+        await settle()
+        question.cancel()
+        let answer = await question.value
+        XCTAssertFalse(answer)
     }
 
     func testAnOlderOneDoesNotReplaceANewerOne() async {

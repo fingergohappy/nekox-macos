@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The notifications of the system, as far as Nekox needs them.
 @MainActor
@@ -9,6 +10,39 @@ protocol SystemNotices: AnyObject {
     func add(_ event: NotificationEvent) async -> Bool
     /// Also from Notification Center.
     func withdraw(itemKeys: Set<String>)
+}
+
+/// The first answer counts, and nobody waits for the others.
+final class FirstAnswer: Sendable {
+    private struct State {
+        var asker: CheckedContinuation<Bool?, Never>?
+        var answer: Bool??
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// Nil for none.
+    func give(_ answer: Bool?) {
+        let asker = state.withLock { state in
+            guard state.answer == nil else { return nil as CheckedContinuation<Bool?, Never>? }
+            state.answer = .some(answer)
+            defer { state.asker = nil }
+            return state.asker
+        }
+        asker?.resume(returning: answer)
+    }
+
+    var value: Bool? {
+        get async {
+            await withCheckedContinuation { asker in
+                let answer = state.withLock { state in
+                    if state.answer == nil { state.asker = asker }
+                    return state.answer
+                }
+                if let answer { asker.resume(returning: answer) }
+            }
+        }
+    }
 }
 
 /// Tells the user of a message once: in the app while its window is in view, and by the system otherwise.
@@ -34,8 +68,13 @@ final class NoticeRouter {
     var patience = Duration.seconds(5)
     /// The system does not show these. They wait for the user.
     private var kept: [NotificationEvent] = []
+    /// The system has nothing of these any more, so there is no need to ask it again. Those from before the start are not among them.
+    private var withdrawn: Set<String> = []
+    /// It did not answer, so they can still come.
+    private var unanswered: Set<String> = []
 
-    var isKeeping: Bool { !kept.isEmpty }
+    /// Something is not told yet.
+    var isKeeping: Bool { !kept.isEmpty || !outbox.isEmpty }
 
     init(system: any SystemNotices) { self.system = system }
 
@@ -63,8 +102,9 @@ final class NoticeRouter {
 
     /// False if there is none.
     private func sendNext() async -> Bool {
-        let isUsable = await answer { [system] in await system.isUsable() }
-        // Opened meanwhile.
+        // The system is not asked for nothing, or for what the app can show.
+        let isUsable = outbox.isEmpty || canSee() || isMuted() ? false : await answer { [system] in await system.isUsable() } == true
+        // Opened or shown meanwhile.
         guard !outbox.isEmpty else {
             isSending = false
             return false
@@ -72,38 +112,33 @@ final class NoticeRouter {
         let event = outbox.removeFirst(), key = event.itemKey
         guard !isMuted() else { return true }
         openedMeanwhile = []
-        let isSent = !canSee() && isUsable ? await answer { [system] in await system.add(event) } : false
+        var isSent = false
+        if isUsable, !canSee() {
+            withdrawn.remove(key)
+            let answer = await answer { [system] in await system.add(event) }
+            isSent = answer == true
+            if answer == nil { unanswered.insert(key) } else { unanswered.remove(key) }
+        }
         if openedMeanwhile.contains(key) || keysInView().contains(key) {
-            system.withdraw(itemKeys: [key])
+            withdrawn.remove(key)
+            withdraw([key])
         } else if !isSent {
             keep(event)
         }
         return true
     }
 
-    /// False if none comes.
-    private func answer(_ ask: @escaping @MainActor () async -> Bool) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let reply = Reply(continuation)
-            let limit = Task { [patience] in
-                try? await Task.sleep(for: patience)
-                reply.give(false)
-            }
-            Task {
-                reply.give(await ask())
-                limit.cancel()
-            }
+    /// Nil if none comes. Then the question ends too.
+    private func answer(_ ask: @escaping @MainActor () async -> Bool) async -> Bool? {
+        let first = FirstAnswer()
+        let question = Task { first.give(await ask()) }
+        let limit = Task { [patience] in
+            guard (try? await Task.sleep(for: patience)) != nil else { return }
+            first.give(nil)
+            question.cancel()
         }
-    }
-
-    /// Only the first one counts.
-    @MainActor private final class Reply {
-        private var continuation: CheckedContinuation<Bool, Never>?
-        init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
-        func give(_ value: Bool) {
-            continuation?.resume(returning: value)
-            continuation = nil
-        }
+        defer { limit.cancel() }
+        return await first.value
     }
 
     /// The system is about to show it while Nekox is the active app. False if it must not: the app does it, or the user sees the pane.
@@ -123,10 +158,11 @@ final class NoticeRouter {
         if canSee() { showKept() } else { send(takeQueued()) }
     }
 
+    /// Also those that wait for the system, which can take long to answer.
     private func showKept() {
-        guard !kept.isEmpty else { return }
-        let events = kept
-        kept = []
+        guard isKeeping else { return }
+        let events = outbox.reduce(into: kept) { Self.put($1, in: &$0) }
+        (kept, outbox) = ([], [])
         show(events)
     }
 
@@ -137,7 +173,14 @@ final class NoticeRouter {
         outbox.removeAll { keys.contains($0.itemKey) }
         kept.removeAll { keys.contains($0.itemKey) }
         dropQueued(keys)
+        withdraw(keys)
+    }
+
+    private func withdraw(_ keys: Set<String>) {
+        let keys = keys.subtracting(withdrawn)
+        guard !keys.isEmpty else { return }
         system.withdraw(itemKeys: keys)
+        withdrawn.formUnion(keys.subtracting(unanswered))
     }
 
     private func keep(_ event: NotificationEvent) {

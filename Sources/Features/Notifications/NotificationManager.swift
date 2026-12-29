@@ -344,12 +344,7 @@ public final class NotificationManager {
             return false
         }
         let request = Self.request(for: event, identifier: identifier)
-        do {
-            try await UNUserNotificationCenter.current().add(request)
-            return true
-        } catch {
-            return false
-        }
+        return await Self.answer { answer in UNUserNotificationCenter.current().add(request) { @Sendable error in answer(error == nil) } }
     }
 
     public func sendTestNotification(
@@ -463,12 +458,22 @@ public final class NotificationManager {
 extension NotificationManager: SystemNotices {
     func isUsable() async -> Bool {
         guard Self.canUseSystemNotificationCenter() else { return false }
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        return Self.isUsable(
-            isAllowed: [.authorized, .provisional].contains(settings.authorizationStatus),
-            hasBanners: settings.alertSetting == .enabled && settings.alertStyle != .none,
-            hasCenter: settings.notificationCenterSetting == .enabled
-        )
+        return await Self.answer { answer in
+            UNUserNotificationCenter.current().getNotificationSettings { @Sendable settings in
+                answer(Self.isUsable(
+                    isAllowed: [.authorized, .provisional].contains(settings.authorizationStatus),
+                    hasBanners: settings.alertSetting == .enabled && settings.alertStyle != .none,
+                    hasCenter: settings.notificationCenterSetting == .enabled
+                ))
+            }
+        }
+    }
+
+    /// The calls of the system do not end with the task, and may never answer. False then.
+    static func answer(_ ask: (@escaping @Sendable (Bool) -> Void) -> Void) async -> Bool {
+        let first = FirstAnswer()
+        ask { first.give($0) }
+        return await withTaskCancellationHandler { await first.value ?? false } onCancel: { first.give(nil) }
     }
 
     /// Without banners they are still in Notification Center, unless the user has switched that off as well.

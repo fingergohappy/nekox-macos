@@ -30,15 +30,18 @@ extension WindowSight {
 final class ScreenWatch {
     static let shared = ScreenWatch()
 
-    private var wasLocked = false
-    private var wentToSleep = false
+    private var wentToSleep: ContinuousClock.Instant?
     private let readsLocked: () -> Bool
     private let readsAsleep: () -> Bool
     private var handlers: [UUID: () -> Void] = [:]
 
-    /// The system says it before its own answer changes, so both count.
-    var isLocked: Bool { wasLocked || readsLocked() }
-    var isAsleep: Bool { wentToSleep || readsAsleep() }
+    /// What it says when it locks or unlocks can have no counterpart, as with a screen saver. So only its answer counts, and that is
+    /// asked for again a moment later, when it has surely changed.
+    var isLocked: Bool { readsLocked() }
+    var recheckDelay = Duration.seconds(1)
+    /// The screens are still on when the Mac is about to sleep. Later its own answer is enough here too.
+    var isAsleep: Bool { readsAsleep() || wentToSleep.map { .now - $0 < timeToSleep } == true }
+    var timeToSleep = Duration.seconds(5)
     var isOn: Bool { !isLocked && !isAsleep }
 
     init(
@@ -54,15 +57,23 @@ final class ScreenWatch {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     change(self)
-                    self.handlers.values.forEach { $0() }
+                    self.tell()
                 }
             }
         }
-        on(distributed, .init("com.apple.screenIsLocked")) { $0.wasLocked = true }
-        on(distributed, .init("com.apple.screenIsUnlocked")) { $0.wasLocked = false }
-        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] { on(workspace, name) { $0.wentToSleep = true } }
-        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] { on(workspace, name) { $0.wentToSleep = false } }
+        for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+            on(distributed, .init(name)) { screens in
+                Task { [weak screens, delay = screens.recheckDelay] in
+                    try? await Task.sleep(for: delay)
+                    screens?.tell()
+                }
+            }
+        }
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] { on(workspace, name) { $0.wentToSleep = .now } }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] { on(workspace, name) { $0.wentToSleep = nil } }
     }
+
+    private func tell() { handlers.values.forEach { $0() } }
 
     /// Until `stop` gets what this returns.
     func observe(_ handler: @escaping () -> Void) -> UUID {
@@ -75,12 +86,11 @@ final class ScreenWatch {
 }
 
 extension NSWindow {
-    /// Whether one of these windows of the app is in front of that part of this one, on the screen.
-    func isCovered(in area: NSRect, by others: [NSWindow?]) -> Bool {
+    /// Where these windows of the app are, on the screen, as far as they are in front of this one.
+    func frames(inFront others: [NSWindow?]) -> [NSRect] {
+        let others = others.compactMap(\.self).filter(\.isVisible)
+        guard !others.isEmpty else { return [] }
         let above = (NSWindow.windowNumbers(options: []) ?? []).map(\.intValue).prefix { $0 != windowNumber }
-        return others.contains { other in
-            guard let other else { return false }
-            return above.contains(other.windowNumber) && other.isVisible && other.frame.intersects(area)
-        }
+        return others.filter { above.contains($0.windowNumber) }.map(\.frame)
     }
 }

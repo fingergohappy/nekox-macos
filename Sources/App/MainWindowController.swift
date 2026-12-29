@@ -65,14 +65,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private(set) lazy var notices = NoticeRouter(system: notificationManager)
     private var sightObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private var screenObserver: UUID?
+    private var sightCheck: Task<Void, Never>?
     /// The user sees the window. A test has none in view.
     lazy var canSeeWindow: () -> Bool = { [weak self] in self?.canUserSeeMainWindow ?? false }
-    /// Another window of Nekox is where the toasts are.
-    lazy var isToastAreaCovered: () -> Bool = { [weak self] in
-        guard let self, let window, let area = stageViewController.toastArea else { return false }
-        return window.isCovered(in: area, by: [
+    /// Where other windows of Nekox cover it.
+    lazy var coveredAreas: () -> [NSRect] = { [weak self] in
+        guard let self else { return [] }
+        return window?.frames(inFront: [
             settingsWindowController?.window, loadedDocuments?.window, loadedQuickTerminal?.shade, loadedQuickTerminal?.panel,
-        ])
+        ]) ?? []
     }
     public let desktopPresenceReporter = DesktopPresenceReporter()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
@@ -227,6 +228,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 window.isVisible && window.occlusionState.contains(.visible)
             )
         }
+        controller.onCoverChange = { [weak self] in self?.notices.sightChanged() }
         loadedQuickTerminal = controller
         return controller
     }
@@ -440,11 +442,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         notices.canSee = { [weak self] in
             guard let self else { return false }
-            return canSeeWindow() && !isToastAreaCovered()
+            return canSeeWindow() && !isCovered(stageViewController.toastArea)
         }
         notices.keysInView = { [weak self] in
             guard let self else { return [] }
-            return itemKeysInView(canSeeWindow: canSeeWindow())
+            return itemKeysInView()
         }
         notices.isMuted = { [weak self] in self?.appState.notificationsMuted ?? true }
         notices.showInApp = { [weak stage] in stage?.queueNotificationToasts($0) }
@@ -475,7 +477,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.window?.makeFirstResponder(self.window?.contentView)
             }
             self.refreshAllChrome()
-            if self.canSeeWindow() { self.notices.opened([item.key]) }
+            if self.looksAtPanes, !self.isCovered(self.stageViewController.stageArea) { self.notices.opened([item.key]) }
         }
 
         pool.onFocusAxonPane = { [weak state] paneKey in
@@ -506,15 +508,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.syncSidebarRows()
             self.syncActiveOverlayData()
             self.settingsViewModel?.noteTmux(in: self.appState.tmuxSnapshots)
-            // The user sees all of the window they work in, not only the pane with the focus.
-            let canSeeWindow = self.canSeeWindow()
-            let visibleKeys = self.itemKeysInView(canSeeWindow: canSeeWindow)
             let events = self.notificationManager.processSnapshots(
                 snapshots,
                 hiddenStore: self.appState.hiddenStore,
                 isMuted: self.appState.notificationsMuted,
-                visibleKeys: visibleKeys,
-                isAppActive: canSeeWindow,
+                // The user sees all of the window they work in, not only the pane with the focus.
+                visibleKeys: self.itemKeysInView(),
+                isAppActive: self.canSeeWindow(),
                 hideChildUnread: !self.appState.showChildAgents
             )
             self.notices.notify(events)
@@ -536,7 +536,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.pendingNotificationItemKey = nil
                 self.activateItemFromNotification(key: pendingKey)
             }
-            if self.focusZone == .terminal && canSeeWindow {
+            if self.focusZone == .terminal {
                 self.markActiveTabReadIfNeeded()
             }
             self.syncSiliGoIfNeeded()
@@ -782,6 +782,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return tab.itemKey
         }()
         guard let key = targetKey, !inFlightMarkReadKeys.contains(key) else { return }
+        // If not now, then with an update after the user is back.
+        guard looksAtPanes, !isCovered(stageViewController.area(ofPane: key)) else { return }
         guard let item = appState.snapshots.lazy.flatMap(\.items).first(where: { $0.key == key }),
               item.unreadDone || item.state == .done
         else { return }
@@ -844,10 +846,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
         ]) { $0.notices.sightChanged() }
+        // There can be one for every frame, and a window that closes is still there.
+        on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification]) { $0.checkSightSoon() }
         on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
-        // There are many of these.
-        on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification]) { if $0.notices.isKeeping { $0.notices.sightChanged() } }
         screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
+    }
+
+    /// Always after the last one of many changes.
+    private func checkSightSoon() {
+        guard sightCheck == nil, !didShutdown else { return }
+        sightCheck = Task { [weak self] in
+            guard (try? await Task.sleep(for: .milliseconds(200))) != nil, let self else { return }
+            sightCheck = nil
+            notices.sightChanged()
+        }
     }
 
     /// Makes the quick terminal available in every app.
@@ -1593,8 +1605,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func itemKeysInView(canSeeWindow: Bool) -> Set<String> {
-        focusZone == .terminal && canSeeWindow ? tabPool.visibleItemKeys : []
+    /// The panes that the user looks at. One that another window of Nekox covers is not among them, if only a corner of it: better one
+    /// notice too many than none.
+    func itemKeysInView() -> Set<String> {
+        guard focusZone == .terminal, looksAtPanes else { return [] }
+        let covered = coveredAreas()
+        return tabPool.visibleItemKeys.filter { key in
+            covered.isEmpty || !isCovered(stageViewController.area(ofPane: key), by: covered)
+        }
+    }
+
+    /// With the quick terminal open, the user looks at that one, on whichever screen it is.
+    private var looksAtPanes: Bool { canSeeWindow() && loadedQuickTerminal?.isInFront != true }
+
+    private func isCovered(_ area: NSRect?, by covered: [NSRect]? = nil) -> Bool {
+        guard let area else { return false }
+        return (covered ?? coveredAreas()).contains { $0.intersects(area) }
     }
 
     public enum CloseTabOrPaneBehavior: Equatable, Sendable {
@@ -1851,6 +1877,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appearanceObservation = nil
         for (center, observer) in sightObservers { center.removeObserver(observer) }
         sightObservers = []
+        sightCheck?.cancel()
         screenObserver.map(ScreenWatch.shared.stop)
         settingsWindowController?.close()
         settingsWindowController = nil

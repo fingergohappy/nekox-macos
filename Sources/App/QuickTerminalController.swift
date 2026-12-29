@@ -72,6 +72,10 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
     var currentHost: () -> QuickTerminalHost = { QuickTerminalHost(id: "", name: "") }
 
     private(set) var isShown = false
+    /// Also while it slides away.
+    var isInFront: Bool { shade.isVisible || panel.isVisible }
+    /// It covers other windows, or does not any more.
+    var onCoverChange: () -> Void = {}
     private var slots: [String: any SurfaceSlotHandle] = [:]
     /// The one it shows, or showed last.
     private(set) var host = QuickTerminalHost(id: "", name: "")
@@ -167,6 +171,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         slot?.setVisible(true)
         slot?.focus(in: panel)
         slide(to: 0, shadeAlpha: 1) {}
+        onCoverChange()
     }
 
     /// The window that had the keyboard gets it back, unless the user already went somewhere else.
@@ -180,6 +185,7 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
             self?.shade.orderOut(nil)
             self?.panel.orderOut(nil)
             self?.slot?.setVisible(false)
+            self?.onCoverChange()
         }
     }
 
