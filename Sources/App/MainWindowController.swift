@@ -2451,6 +2451,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         model?.errorMessage = nil
                         model?.statusMessage = L10n.s("已重新加载 config.toml", "Reloaded config.toml")
                         self.applyConfigChange(previous: previous, current: reloaded, model: model)
+                        model?.readAxon(from: reloaded)
                     } catch {
                         self.configLoadError = error.localizedDescription
                         model?.configLoadError = error.localizedDescription

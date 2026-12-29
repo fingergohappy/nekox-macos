@@ -33,7 +33,18 @@ final class LocalAxonTests: XCTestCase {
         let state = AppState(config: config, hiddenStore: HiddenStore(fileURL: nil))
         state.localAxon = looker
         state.testedSocket = socket
+        state.isInUse = { true }
         return state
+    }
+
+    /// One look every two seconds.
+    private func look(_ state: AppState, times: Int) async { for _ in 0 ..< times { await state.lookForAxon() } }
+
+    private func putService(_ program: String, label: String = "com.axon.daemon") throws {
+        let agents = "\(folder)/Library/LaunchAgents"
+        try FileManager.default.createDirectory(atPath: agents, withIntermediateDirectories: true)
+        let agent: [String: Any] = ["Label": label, "ProgramArguments": [program, "daemon"]]
+        try PropertyListSerialization.data(fromPropertyList: agent, format: .xml, options: 0).write(to: URL(filePath: "\(agents)/com.axon.daemon.plist"))
     }
 
     private func answer(_ items: [AgentItem] = []) -> [HostSnapshot] {
@@ -63,12 +74,32 @@ final class LocalAxonTests: XCTestCase {
     func testTheServiceKnowsWhereTheProgramIs() throws {
         let program = try putProgram(at: "elsewhere/axon")
         XCTAssertNil(looker.program())
-        try FileManager.default.createDirectory(atPath: "\(folder)/Library/LaunchAgents", withIntermediateDirectories: true)
-        let agent = try PropertyListSerialization.data(fromPropertyList: ["ProgramArguments": [program, "daemon"]], format: .xml, options: 0)
-        try agent.write(to: URL(filePath: "\(folder)/Library/LaunchAgents/com.axon.daemon.plist"))
+        try putService(program)
         XCTAssertEqual(looker.program(), program)
         try FileManager.default.removeItem(atPath: program)
         XCTAssertNil(looker.program(), "the service is left over, but the program is gone")
+    }
+
+    func testAServiceThatIsThereIsStartedAndNotInstalledAnew() throws {
+        try putProgram(at: ".local/bin/axon")
+        XCTAssertEqual(looker.notice(socket: socket)?.command(home: folder), "~/.local/bin/axon service install")
+        let program = try putProgram(at: "elsewhere/axon")
+        try putService(program)
+        XCTAssertEqual(looker.notice(socket: socket)?.command(home: folder), "~/elsewhere/axon service start", "install would lose its config")
+        try FileManager.default.removeItem(atPath: program)
+        XCTAssertEqual(looker.notice(socket: socket)?.command(home: folder), "~/.local/bin/axon service install")
+    }
+
+    func testAServiceWithAnOddPathIsNotShown() throws {
+        let program = try putProgram(at: ".local/bin/axon")
+        for odd in ["a\nb", "a\u{1B}b", "a\u{202E}b", "a\u{2028}b"] {
+            try putService(try putProgram(at: "\(odd)/axon"))
+            XCTAssertEqual(looker.notice(socket: socket), .notRunning(program: program), odd.debugDescription)
+        }
+        try putService("bin/axon")
+        XCTAssertEqual(looker.notice(socket: socket), .notRunning(program: program), "not absolute")
+        try putService(try putProgram(at: "elsewhere/axon"), label: "com.example.other")
+        XCTAssertEqual(looker.notice(socket: socket), .notRunning(program: program), "the service of somebody else")
     }
 
     func testAFolderOrAPlainFileIsNoProgram() throws {
@@ -89,7 +120,7 @@ final class LocalAxonTests: XCTestCase {
 
     func testAMacWithoutAxonIsToldAndHasNoDot() async {
         let state = state()
-        await state.lookForAxon()
+        await look(state, times: 2)
         XCTAssertNil(state.axonNotice, "whether there is tmux is not known yet")
         state.applyTmuxSnapshotsForTesting(answer())
         XCTAssertEqual(state.axonNotice, .notInstalled)
@@ -99,7 +130,7 @@ final class LocalAxonTests: XCTestCase {
     func testWhoWorksInTmuxIsLeftAlone() async {
         let state = state()
         state.applyTmuxSnapshotsForTesting(answer([tmuxItem]))
-        await state.lookForAxon()
+        await look(state, times: 5)
         XCTAssertNil(state.axonNotice)
         XCTAssertEqual(state.projection.hostGroups.map(\.isReady), [true])
     }
@@ -107,12 +138,11 @@ final class LocalAxonTests: XCTestCase {
     func testWhoHasOnlyOtherHostsIsLeftAlone() async throws {
         let state = state { $0.hosts.append(HostConfig(id: "linux", label: "linux", local: false, ssh: "linux", tmuxBin: "tmux")) }
         state.applyTmuxSnapshotsForTesting(answer())
-        await state.lookForAxon()
+        await look(state, times: 5)
         XCTAssertNil(state.axonNotice)
         // With the program on this Mac it is no longer somebody who has no use for it.
         try putProgram(at: ".local/bin/axon")
-        await state.lookForAxon()
-        await state.lookForAxon()
+        await look(state, times: 5)
         XCTAssertEqual(state.axonNotice?.command(home: folder), "~/.local/bin/axon service install")
     }
 
@@ -124,21 +154,68 @@ final class LocalAxonTests: XCTestCase {
         ] {
             let state = state(change)
             state.applyTmuxSnapshotsForTesting(answer())
-            await state.lookForAxon()
+            await look(state, times: 5)
             XCTAssertNil(state.axonNotice)
+            XCTAssertNil(state.axonPause, "nothing to look for")
         }
     }
 
     func testAnAxonThatIsOnlySlowIsNotReported() async throws {
-        try putProgram(at: ".local/bin/axon")
         let state = state()
         state.applyTmuxSnapshotsForTesting(answer())
         await state.lookForAxon()
+        XCTAssertNil(state.axonNotice, "its program may just be replaced")
+        try putProgram(at: ".local/bin/axon")
+        // It takes up to 5 s to restart.
+        await look(state, times: 4)
         XCTAssertNil(state.axonNotice)
         let server = try Server(socket)
         await state.lookForAxon()
-        XCTAssertNil(state.axonNotice)
         server.stop()
+        await look(state, times: 4)
+        XCTAssertNil(state.axonNotice, "it has answered, so this counts anew")
+        await state.lookForAxon()
+        XCTAssertNotNil(state.axonNotice)
+    }
+
+    func testALookThatEndsTooLateChangesNothing() async {
+        let state = state()
+        state.applyTmuxSnapshotsForTesting(answer())
+        await state.lookForAxon()
+        let last = Task { await state.lookForAxon() }
+        await Task.yield()
+        state.applyAxonUpdate(snapshots: answer(), windows: [:])
+        await last.value
+        XCTAssertNil(state.missingAxon)
+    }
+
+    func testItLooksOnlyWhileThatIsOfUse() async throws {
+        let state = state()
+        state.applyTmuxSnapshotsForTesting(answer([tmuxItem]))
+        XCTAssertEqual(state.axonPause, .seconds(2))
+        await look(state, times: 2)
+        XCTAssertEqual(state.axonPause, .seconds(60), "in tmux, and without Axon")
+        try putProgram(at: ".local/bin/axon")
+        await state.lookForAxon()
+        XCTAssertEqual(state.axonPause, .seconds(2))
+        state.applyAxonUpdate(snapshots: answer(), windows: [:])
+        XCTAssertNil(state.axonPause, "connected")
+        state.applyAxonUpdate(snapshots: [], windows: [:])
+        XCTAssertNotNil(state.axonPause, "gone again")
+    }
+
+    func testNobodyIsLookedForWhileNekoxIsNotInUse() async throws {
+        let state = state()
+        state.config.hosts[0].tmuxBin = "/nonexistent/tmux"
+        var isInUse = false
+        state.isInUse = { isInUse }
+        state.startPollingLoop()
+        defer { state.stopPollingLoop() }
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertNil(state.missingAxon)
+        isInUse = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await until("the notice") { state.missingAxon == .notInstalled }
     }
 
     // MARK: in the window
@@ -153,15 +230,16 @@ final class LocalAxonTests: XCTestCase {
         let main = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
         main.appState.localAxon = looker
         main.appState.testedSocket = socket
+        main.appState.isInUse = { true }
         addTeardownBlock { @MainActor in main.shutdown() }
         main.appState.startPollingLoop()
         try await until("the notice") { main.stageViewController.axonNotice == .notInstalled }
 
         let server = try Server(socket)
+        defer { server.stop() }
         try await until("Axon") { main.appState.axonSnapshots.map(\.host.id) == ["macbook"] }
         XCTAssertNil(main.stageViewController.axonNotice)
         XCTAssertEqual(main.appState.projection.hostGroups.map(\.isReady), [true])
-        server.stop()
     }
 
     private func until(_ what: String, _ isDone: () -> Bool) async throws {
@@ -186,6 +264,73 @@ final class LocalAxonTests: XCTestCase {
         try ConfigStore.update(in: file) { $0.axonSocketPath = "" }
         try ConfigStore.update(in: file) { $0.theme = "light" }
         XCTAssertFalse(try ConfigStore.load(from: file).isAxonConfigured)
+    }
+
+    // MARK: another address
+
+    private let link = "nekox://pair?url=https%3A%2F%2Faxon.example%3A7420&token=fake&name=hub"
+    private let remote = AxonEndpoint.remote(baseURL: URL(string: "https://axon.example:7420")!, token: "fake", deviceID: "", quicAddr: "", preferQuic: true)
+
+    /// What Nekox and the button for a test connect to, for somebody who starts with `content` in the file.
+    private func endpoints(_ content: String?, _ change: (SettingsViewModel) -> Void) async throws -> [AxonEndpoint?] {
+        let file = URL(filePath: "\(folder)/config.toml")
+        try? FileManager.default.removeItem(at: file)
+        if let content { try content.write(to: file, atomically: true, encoding: .utf8) }
+        let model = SettingsViewModel(config: try ConfigStore.load(from: file))
+        change(model)
+        var tested: AxonEndpoint?
+        await model.testAxon {
+            tested = $0
+            return ""
+        }
+        let saved = try ConfigStore.update(in: file) { model.writeAxon(to: &$0) }
+        model.sync(config: saved, activeSelection: .auto)
+        // Once more, as somebody does who comes back to the page.
+        let again = try ConfigStore.update(in: file) { model.writeAxon(to: &$0) }
+        return [tested, AxonEndpoint.fromConfig(saved), AxonEndpoint.fromConfig(again), AxonEndpoint.fromConfig(try ConfigStore.load(from: file))]
+    }
+
+    func testAPairingLinkGoesBeforeTheAxonOfThisMac() async throws {
+        for content in [nil, "theme = \"dark\"", "axon_socket_path = \"/tmp/nx-own.sock\""] {
+            let found = try await endpoints(content) { XCTAssertNotNil($0.applyImportedPairingURI(link)) }
+            XCTAssertEqual(found, [remote, remote, remote, remote], content ?? "no file")
+        }
+    }
+
+    func testAnAddressGoesBeforeASocketThatNobodyWrote() async throws {
+        let enter: (SettingsViewModel) -> Void = {
+            $0.axonURL = " https://axon.example:7420 "
+            $0.axonToken = "fake"
+        }
+        let implied = try await endpoints(nil, enter)
+        XCTAssertEqual(implied, [remote, remote, remote, remote])
+        // Also if it is the same path.
+        for path in ["/tmp/nx-own.sock", NekoxConfig.defaultAxonSocketPath] {
+            let own = AxonEndpoint.unixSocket(path: AxonEndpoint.expandTilde(path), token: "fake")
+            let found = try await endpoints("axon_socket_path = \"\(path)\"", enter)
+            XCTAssertEqual(found, [own, own, own, own])
+        }
+    }
+
+    func testTheFieldsFollowTheFile() throws {
+        // The file could not be read when Nekox started.
+        let model = SettingsViewModel(config: .defaults())
+        let file = URL(filePath: "\(folder)/config.toml")
+        try "axon_url = \"https://axon.example:7420\"\naxon_token = \"fake\"\naxon_quic_addr = \"axon.example:7421\"\naxon_prefer_quic = false"
+            .write(to: file, atomically: true, encoding: .utf8)
+        var config = try ConfigStore.load(from: file)
+        model.sync(config: config, activeSelection: .auto)
+        XCTAssertEqual([model.axonSocketPath, model.axonURL, model.axonToken, model.axonQuicAddr], ["", "https://axon.example:7420", "fake", "axon.example:7421"])
+        XCTAssertFalse(model.axonPreferQuic)
+        model.sync(config: try ConfigStore.parse(tomlString: ""), activeSelection: .auto)
+        XCTAssertEqual([model.axonSocketPath, model.axonURL], [NekoxConfig.defaultAxonSocketPath, ""])
+
+        // Something else has changed, while the user types.
+        config = model.config
+        config.theme = "dark"
+        model.axonURL = "https://half"
+        model.sync(config: config, activeSelection: .auto)
+        XCTAssertEqual(model.axonURL, "https://half")
     }
 }
 

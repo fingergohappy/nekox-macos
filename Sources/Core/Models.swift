@@ -186,7 +186,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var desktopIdleThresholdSec: Int
     public var siligodURL: String
     public var siligodToken: String
-    public var axonSocketPath: String
+    public var axonSocketPath: String { didSet { if axonSocketPath != oldValue { isAxonSocketImplied = false } } }
+    /// The socket is only the default that nobody wrote, so any other address goes before it.
+    public private(set) var isAxonSocketImplied = false
     public var axonURL: String
     public var axonToken: String
     public var axonDeviceID: String
@@ -202,6 +204,11 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var language: String
     /// Whether agents may look at this Mac and operate it.
     public var desktopControl = false
+
+    mutating func implyAxonSocket() {
+        axonSocketPath = Self.defaultAxonSocketPath
+        isAxonSocketImplied = true
+    }
 
     public var isAxonConfigured: Bool {
         !axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -398,6 +405,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         axonToken = axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
         axonDeviceID = axonDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
         axonQuicAddr = axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Otherwise the token for the other address would go to this Mac.
+        if isAxonSocketImplied, !axonURL.isEmpty { axonSocketPath = "" }
 
         if hosts.isEmpty {
             hosts = Self.defaults(hostname: hostname).hosts

@@ -3,8 +3,8 @@ import Foundation
 /// What is missing on this Mac before Axon answers.
 public enum AxonNotice: Equatable, Sendable {
     case notInstalled
-    /// With the path of the program that is there.
-    case notRunning(program: String)
+    /// With the path of the program that is there. `hasService` if there is a service that starts it.
+    case notRunning(program: String, hasService: Bool = false)
 
     static let installCommand = "curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh"
 
@@ -13,12 +13,14 @@ public enum AxonNotice: Equatable, Sendable {
         switch self {
         case .notInstalled:
             return Self.installCommand
-        case let .notRunning(program):
-            // With its path, because ~/.local/bin is not in the PATH of a new Mac. "install" also starts a service that is only stopped.
+        case let .notRunning(program, hasService):
+            // With its path, because ~/.local/bin is not in the PATH of a new Mac. "install" would write a service anew that is only
+            // stopped, and lose the config that it names.
+            let arguments = hasService ? "service start" : "service install"
             let isPlain = program.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "/._-+@".contains($0)) }
-            guard isPlain else { return "'\(program.replacingOccurrences(of: "'", with: "'\\''"))' service install" }
+            guard isPlain else { return "'\(program.replacingOccurrences(of: "'", with: "'\\''"))' \(arguments)" }
             let shown = program.hasPrefix(home + "/") ? "~" + program.dropFirst(home.count) : program
-            return "\(shown) service install"
+            return "\(shown) \(arguments)"
         }
     }
 
@@ -43,6 +45,7 @@ struct LocalAxon: Sendable {
             try AxonRawFD.connectUnix(path: socket).close()
             return nil
         } catch let AxonTransportError.connectFailed(code, _) where code == ENOENT || code == ECONNREFUSED {
+            if let program = serviceProgram() { return .notRunning(program: program, hasService: true) }
             return program().map { .notRunning(program: $0) } ?? .notInstalled
         } catch {
             return nil
@@ -52,19 +55,25 @@ struct LocalAxon: Sendable {
     func program() -> String? {
         // An app does not get the PATH of the shell.
         let folders = ["\(home)/.local/bin", "\(home)/.cargo/bin"] + searchPath.split(separator: ":").map(String.init) + systemFolders
-        return ([serviceProgram()].compactMap { $0 } + folders.map { "\($0)/axon" }).first {
-            var isFolder: ObjCBool = false
-            return FileManager.default.fileExists(atPath: $0, isDirectory: &isFolder) && !isFolder.boolValue
-                && FileManager.default.isExecutableFile(atPath: $0)
-        }
+        return serviceProgram() ?? folders.map { "\($0)/axon" }.first(where: canRun)
     }
 
-    /// The one that the service starts, wherever it is.
+    private func canRun(_ path: String) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && !isFolder.boolValue
+            && FileManager.default.isExecutableFile(atPath: path)
+    }
+
+    /// The one that the service starts, wherever it is. The user is asked to run it, so its path has to be what it looks like.
     private func serviceProgram() -> String? {
         let file = URL(filePath: "\(home)/Library/LaunchAgents/com.axon.daemon.plist")
         guard let data = try? Data(contentsOf: file),
               let agent = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let program = (agent["ProgramArguments"] as? [String])?.first, (program as NSString).lastPathComponent == "axon"
+              agent["Label"] as? String == "com.axon.daemon",
+              let program = (agent["ProgramArguments"] as? [String])?.first, (program as NSString).lastPathComponent == "axon",
+              program.hasPrefix("/"),
+              !program.unicodeScalars.contains(where: { [Unicode.GeneralCategory.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }),
+              canRun(program)
         else { return nil }
         return program
     }

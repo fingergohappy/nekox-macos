@@ -251,9 +251,11 @@ public final class AppState {
     @ObservationIgnored var onAxonNoticeChanged: (() -> Void)?
     @ObservationIgnored var localAxon = LocalAxon()
     @ObservationIgnored private var axonWatch: Task<Void, Never>?
-    @ObservationIgnored private var isAxonSilent = false
-    /// What the last look at this Mac found, whether the user needs Axon or not.
-    private(set) var missingAxon: AxonNotice?
+    @ObservationIgnored private var axonScreenWatch: UUID?
+    /// What the last looks at this Mac found, and how many of them in a row.
+    @ObservationIgnored private var axonLooks: (found: AxonNotice?, count: Int) = (nil, 0)
+    /// What is missing for certain, whether the user needs Axon or not.
+    private(set) var missingAxon: AxonNotice? { didSet { if missingAxon != oldValue { onAxonNoticeChanged?() } } }
     public let paneImages = PaneImagesModel()
     public let paneDocuments = PaneDocumentsModel()
     public private(set) var documentSource: DocumentSource?
@@ -461,8 +463,15 @@ public final class AppState {
                 return incoming.state == .waiting
             }
         }
+        let isGone = nextAxon.isEmpty && !axonSnapshots.isEmpty
         axonSnapshots = nextAxon
         axonWindowsByKey = windows
+        if !nextAxon.isEmpty {
+            missingAxon = nil
+            axonWatch?.cancel()
+        } else if isGone {
+            watchForAxon()
+        }
         // First, because the sidebar is rebuilt from both as soon as the snapshots change.
         updateChildHistory()
         rebuildMergedSnapshots()
@@ -724,10 +733,12 @@ public final class AppState {
     var axonNotice: AxonNotice? {
         guard axonSnapshots.isEmpty, watchedSocket != nil, let missingAxon else { return nil }
         guard missingAxon == .notInstalled else { return missingAxon }
-        // Who works in tmux, here or over SSH, can do without. The first answer about this Mac says whether they do.
-        let usesTmux = snapshots.contains { !$0.items.isEmpty } || config.hosts.contains { !$0.local }
-        return usesTmux || tmuxSnapshots.isEmpty ? nil : missingAxon
+        // The first answer about this Mac says whether they work in tmux here.
+        return worksWithoutAxon || tmuxSnapshots.isEmpty ? nil : missingAxon
     }
+
+    /// In tmux, here or over SSH.
+    private var worksWithoutAxon: Bool { snapshots.contains { !$0.items.isEmpty } || config.hosts.contains { !$0.local } }
 
     /// The socket of the Axon of this Mac. Any other address leads to one that is not here, and an empty one means that Axon is off.
     private var watchedSocket: String? {
@@ -741,28 +752,40 @@ public final class AppState {
     @ObservationIgnored var testedSocket: String?
 
     func lookForAxon() async {
-        let before = axonNotice
-        defer { if axonNotice != before { onAxonNoticeChanged?() } }
-        guard axonSnapshots.isEmpty, let socket = watchedSocket else {
-            missingAxon = nil
-            isAxonSilent = false
-            return
-        }
+        guard axonSnapshots.isEmpty, let socket = watchedSocket else { return }
         let local = localAxon
         let found = await Task.detached(priority: .utility) { local.notice(socket: socket) }.value
-        // After a login both start together, so one look says nothing yet about an Axon that is installed.
-        let isSettled = found == .notInstalled || isAxonSilent
-        isAxonSilent = found != nil
-        missingAxon = isSettled ? found : nil
+        // Meanwhile Axon can have answered, or the user can have changed the address.
+        guard !Task.isCancelled, axonSnapshots.isEmpty, watchedSocket == socket else { return }
+        axonLooks = (found, found == axonLooks.found ? axonLooks.count + 1 : 1)
+        // Axon takes some seconds to start or to restart. After 8 of them it is not on its way.
+        let isCertain = axonLooks.count >= (found == .notInstalled ? 2 : 5)
+        // What the user reads already stays while it is counted anew.
+        if isCertain || found != missingAxon { missingAxon = isCertain ? found : nil }
     }
 
+    /// Until the next look for Axon. Nil while there is nothing to look for.
+    var axonPause: Duration? {
+        guard axonSnapshots.isEmpty, watchedSocket != nil else { return nil }
+        guard isInUse() else { return .seconds(15) }
+        return switch axonLooks.found {
+        case nil: .seconds(axonLooks.count == 0 ? 2 : 5)
+        case .notInstalled where axonLooks.count > 1 && worksWithoutAxon: .seconds(60)
+        default: .seconds(2)
+        }
+    }
+
+    /// Starts to count anew: after a break Axon needs its time again.
     private func watchForAxon() {
         axonWatch?.cancel()
+        axonWatch = nil
+        axonLooks = (nil, 0)
+        guard pollLoopTask != nil, axonPause != nil else { return }
         axonWatch = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.lookForAxon()
-                guard let isSilent = self?.isAxonSilent else { return }
-                try? await Task.sleep(for: .seconds(isSilent ? 2 : 5))
+                if self?.isInUse() == true { await self?.lookForAxon() } else { self?.axonLooks = (nil, 0) }
+                guard let pause = self?.axonPause else { return }
+                try? await Task.sleep(for: pause)
             }
         }
     }
@@ -777,6 +800,8 @@ public final class AppState {
         axonWorkers = []
         heldWorkerKeys = []
         knowsWorkers = false
+        missingAxon = nil
+        defer { watchForAxon() }
         guard let endpoint = AxonEndpoint.fromConfig(config) else {
             axonClient = nil
             paneImages.connect(to: nil)
@@ -1620,9 +1645,12 @@ public final class AppState {
         activation = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshSoon() }
+            MainActor.assumeIsolated {
+                self?.refreshSoon()
+                self?.watchForAxon()
+            }
         }
-        watchForAxon()
+        axonScreenWatch = ScreenWatch.shared.observe { [weak self] in self?.watchForAxon() }
         pollLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
@@ -1635,6 +1663,7 @@ public final class AppState {
                 }
             }
         }
+        watchForAxon()
     }
 
     public func stopPollingLoop() {
@@ -1642,6 +1671,8 @@ public final class AppState {
         pollLoopTask = nil
         axonWatch?.cancel()
         axonWatch = nil
+        if let axonScreenWatch { ScreenWatch.shared.stop(axonScreenWatch) }
+        axonScreenWatch = nil
         if let activation { NotificationCenter.default.removeObserver(activation) }
         activation = nil
         for key in pausedKeys { endPause(of: key) }

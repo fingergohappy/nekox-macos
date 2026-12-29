@@ -199,6 +199,9 @@ public final class SettingsViewModel {
     }
 
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
+        // Not every time, or a change of something else would take away what the user is typing.
+        let saved = [self.config, config].map { [$0.axonSocketPath, $0.axonURL, $0.axonToken, $0.axonQuicAddr, "\($0.axonPreferQuic)"] }
+        if saved[0] != saved[1] { readAxon(from: config) }
         self.config = config
         self.activeSelection = activeSelection
         if !showsHub, Self.hasHub(config) {
@@ -212,13 +215,25 @@ public final class SettingsViewModel {
         !config.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    func readAxon(from config: NekoxConfig) {
+        axonSocketPath = config.axonSocketPath
+        axonURL = config.axonURL
+        axonToken = config.axonToken
+        axonQuicAddr = config.axonQuicAddr
+        axonPreferQuic = config.axonPreferQuic
+    }
+
+    func writeAxon(to config: inout NekoxConfig) {
+        config.axonSocketPath = axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.axonURL = axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.axonToken = axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.axonQuicAddr = axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.axonPreferQuic = axonPreferQuic
+    }
+
     private var axonDraftEndpoint: AxonEndpoint? {
         var draft = config
-        draft.axonSocketPath = axonSocketPath
-        draft.axonURL = axonURL
-        draft.axonToken = axonToken
-        draft.axonQuicAddr = axonQuicAddr
-        draft.axonPreferQuic = axonPreferQuic
+        writeAxon(to: &draft)
         draft.normalize()
         return AxonEndpoint.fromConfig(draft)
     }
@@ -255,6 +270,8 @@ public final class SettingsViewModel {
             return nil
         }
         let quicAddr = PairingURIHelper.buildQuicAddr(fromURL: imported.url, quicPort: imported.quicPort) ?? ""
+        // A socket goes before the address, and the link is for another host.
+        axonSocketPath = ""
         axonURL = imported.url
         axonToken = imported.token
         axonQuicAddr = quicAddr
@@ -2081,19 +2098,9 @@ public struct SettingsView: View {
     }
 
     private func saveAxon() {
-        let sock = model.axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let url = model.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = model.axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let quic = model.axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefer = model.axonPreferQuic
-        onUpdateConfig { cfg in
-            cfg.axonSocketPath = sock
-            cfg.axonURL = url
-            cfg.axonToken = token
-            cfg.axonQuicAddr = quic
-            cfg.axonPreferQuic = prefer
-        }
-        model.statusMessage = (sock.isEmpty && url.isEmpty)
+        let isOff = [model.axonSocketPath, model.axonURL].allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        onUpdateConfig { model.writeAxon(to: &$0) }
+        model.statusMessage = isOff
             ? L10n.s("已关闭 Axon", "Axon turned off")
             : L10n.s("已保存并重连", "Saved and reconnected")
     }
@@ -2107,12 +2114,7 @@ public struct SettingsView: View {
             model.statusMessage = nil
             return
         }
-        let quicAddr = model.axonQuicAddr
-        onUpdateConfig { cfg in
-            cfg.axonURL = imported.url
-            cfg.axonToken = imported.token
-            cfg.axonQuicAddr = quicAddr
-        }
+        onUpdateConfig { model.writeAxon(to: &$0) }
         model.errorMessage = nil
         model.statusMessage = L10n.s(
             "已导入「\(imported.name)」并保存到 Axon 配置",

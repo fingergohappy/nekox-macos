@@ -107,7 +107,7 @@ public struct ConfigStore: Sendable {
         if let axonSocketPath = try optionalString(table, key: "axon_socket_path") {
             config.axonSocketPath = axonSocketPath
         } else if try (optionalString(table, key: "axon_url") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            config.axonSocketPath = NekoxConfig.defaultAxonSocketPath
+            config.implyAxonSocket()
         }
         if let axonURL = try optionalString(table, key: "axon_url") {
             config.axonURL = axonURL
@@ -259,7 +259,7 @@ public struct ConfigStore: Sendable {
             lines.append("siligod_token = \(tomlQuote(normalized.siligodToken))")
         }
         // Empty with no other address, it says that the user turned Axon off. Without the line it would be on again.
-        if !normalized.axonSocketPath.isEmpty || normalized.axonURL.isEmpty {
+        if !normalized.isAxonSocketImplied, !normalized.axonSocketPath.isEmpty || normalized.axonURL.isEmpty {
             lines.append("axon_socket_path = \(tomlQuote(normalized.axonSocketPath))")
         }
         if !normalized.axonURL.isEmpty {
