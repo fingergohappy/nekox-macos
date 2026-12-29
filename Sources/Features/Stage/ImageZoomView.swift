@@ -118,6 +118,15 @@ final class ImageZoomView: NSScrollView, PictureViewer {
         updateSize()
     }
 
+    /// The view can live on for a while after it is gone from the screen. The picture does not: it can take 160 MB.
+    func clear() {
+        canvas.image = NSImage()
+        canvas.layer?.contents = nil
+        onScroll = nil
+        zooms = { _ in true }
+        onClickBeside = nil
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         let isNew = newSize != frame.size
         super.setFrameSize(newSize)

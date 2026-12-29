@@ -605,6 +605,7 @@ final class SidebarClickTests: XCTestCase {
     }
 
     func testTheNumbersAboveAndBelowTheListAgree() throws {
+        try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
         let language = L10n.shared.language
         defer { L10n.shared.language = language }
         L10n.shared.language = .zhHans
