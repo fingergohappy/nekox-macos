@@ -137,6 +137,8 @@ public struct HostGroup: Sendable, Equatable, Identifiable {
     public var id: String { host.id }
     public let host: HostConfig
     public let online: Bool
+    /// False on a Mac that still needs Axon. It is not offline, but there is nothing to show as fine either.
+    public let isReady: Bool
     public let seen: Bool
     public let error: String
     public let isCollapsed: Bool
@@ -246,6 +248,12 @@ public final class AppState {
     public var axonClient: AxonControlClient?
     /// Every time, also after a break.
     @ObservationIgnored var onAxonConnected: (() -> Void)?
+    @ObservationIgnored var onAxonNoticeChanged: (() -> Void)?
+    @ObservationIgnored var localAxon = LocalAxon()
+    @ObservationIgnored private var axonWatch: Task<Void, Never>?
+    @ObservationIgnored private var isAxonSilent = false
+    /// What the last look at this Mac found, whether the user needs Axon or not.
+    private(set) var missingAxon: AxonNotice?
     public let paneImages = PaneImagesModel()
     public let paneDocuments = PaneDocumentsModel()
     public private(set) var documentSource: DocumentSource?
@@ -710,6 +718,53 @@ public final class AppState {
             }
         }
         return summaries
+    }
+
+    /// What the user has to do before Axon works here, if they have a use for it.
+    var axonNotice: AxonNotice? {
+        guard axonSnapshots.isEmpty, watchedSocket != nil, let missingAxon else { return nil }
+        guard missingAxon == .notInstalled else { return missingAxon }
+        // Who works in tmux, here or over SSH, can do without. The first answer about this Mac says whether they do.
+        let usesTmux = snapshots.contains { !$0.items.isEmpty } || config.hosts.contains { !$0.local }
+        return usesTmux || tmuxSnapshots.isEmpty ? nil : missingAxon
+    }
+
+    /// The socket of the Axon of this Mac. Any other address leads to one that is not here, and an empty one means that Axon is off.
+    private var watchedSocket: String? {
+        guard case let .unixSocket(path, _) = AxonEndpoint.fromConfig(config),
+              path == AxonEndpoint.expandTilde(NekoxConfig.defaultAxonSocketPath) || path == testedSocket
+        else { return nil }
+        return path
+    }
+
+    /// Set by tests, which must not look for the Axon of the user.
+    @ObservationIgnored var testedSocket: String?
+
+    func lookForAxon() async {
+        let before = axonNotice
+        defer { if axonNotice != before { onAxonNoticeChanged?() } }
+        guard axonSnapshots.isEmpty, let socket = watchedSocket else {
+            missingAxon = nil
+            isAxonSilent = false
+            return
+        }
+        let local = localAxon
+        let found = await Task.detached(priority: .utility) { local.notice(socket: socket) }.value
+        // After a login both start together, so one look says nothing yet about an Axon that is installed.
+        let isSettled = found == .notInstalled || isAxonSilent
+        isAxonSilent = found != nil
+        missingAxon = isSettled ? found : nil
+    }
+
+    private func watchForAxon() {
+        axonWatch?.cancel()
+        axonWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.lookForAxon()
+                guard let isSilent = self?.isAxonSilent else { return }
+                try? await Task.sleep(for: .seconds(isSilent ? 2 : 5))
+            }
+        }
     }
 
     public func reconfigureAxon() {
@@ -1429,6 +1484,7 @@ public final class AppState {
             hostGroups.append(HostGroup(
                 host: host,
                 online: online,
+                isReady: !host.local || axonNotice == nil,
                 seen: seen,
                 error: snap?.error ?? "",
                 isCollapsed: hostCollapsed,
@@ -1566,6 +1622,7 @@ public final class AppState {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshSoon() }
         }
+        watchForAxon()
         pollLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
@@ -1583,6 +1640,8 @@ public final class AppState {
     public func stopPollingLoop() {
         pollLoopTask?.cancel()
         pollLoopTask = nil
+        axonWatch?.cancel()
+        axonWatch = nil
         if let activation { NotificationCenter.default.removeObserver(activation) }
         activation = nil
         for key in pausedKeys { endPause(of: key) }

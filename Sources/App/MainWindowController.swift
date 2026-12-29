@@ -484,6 +484,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         stageViewController.onItemOpened = { [weak self] key in self?.noteOpened(key) }
 
+        appState.onAxonNoticeChanged = { [weak self] in self?.refreshAllChrome() }
         appState.onSnapshotsUpdated = { [weak self] snapshots in
             guard let self else { return }
             // Not if the user has gone elsewhere since.
@@ -4441,6 +4442,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Chrome Refresh
 
     private func refreshAllChrome() {
+        stageViewController.axonNotice = appState.axonNotice
         let projection = appState.projection
         stageViewController.attentionCount = projection.attentionCount
         stageViewController.refreshTabBar()

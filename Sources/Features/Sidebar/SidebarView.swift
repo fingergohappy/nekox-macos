@@ -159,7 +159,7 @@ public struct SidebarView: View {
             $0.isChild(in: projection.parentKeys) && !appState.showChildAgents && $0.isWaitingForConfirmation
         }
         let axonCount = shownItems.count(where: \.isAxonBacked)
-        let showBackendStrip = appState.config.isAxonConfigured || axonCount > 0 || appState.backendFilter != .all
+        let showBackendStrip = (appState.config.isAxonConfigured && appState.missingAxon == nil) || axonCount > 0 || appState.backendFilter != .all
         let showDispatchGraphButton = showBackendStrip || !appState.dispatchEdges.isEmpty || !projection.childSummaries.isEmpty
 
         VStack(spacing: 0) {

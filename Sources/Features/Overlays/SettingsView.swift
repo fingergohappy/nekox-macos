@@ -1991,9 +1991,9 @@ public struct SettingsView: View {
 
         Section("Axon") {
             HStack(spacing: 8) {
-                fieldRow(L10n.s("本机 Socket", "Local Socket"), text: $model.axonSocketPath, prompt: "~/.local/state/axon/axon.sock")
+                fieldRow(L10n.s("本机 Socket", "Local Socket"), text: $model.axonSocketPath, prompt: NekoxConfig.defaultAxonSocketPath)
                 Button(L10n.s("默认", "Default")) {
-                    model.axonSocketPath = "~/.local/state/axon/axon.sock"
+                    model.axonSocketPath = NekoxConfig.defaultAxonSocketPath
                 }
                 .buttonStyle(.bordered)
             }

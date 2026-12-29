@@ -204,7 +204,7 @@ final class AxonIntegrationTests: XCTestCase {
     func testConfigStoreAxonFieldsRoundTripAndStayOptional() throws {
         var base = NekoxConfig.defaults(hostname: "mac")
         let baseTOML = ConfigStore.serialize(base, hostname: "mac")
-        XCTAssertFalse(baseTOML.contains("axon_socket_path"))
+        XCTAssertTrue(baseTOML.contains("axon_socket_path = \"\""), "without the line Axon would be on again")
         XCTAssertFalse(baseTOML.contains("axon_url"))
         let parsedBase = try ConfigStore.parse(tomlString: baseTOML, hostname: "mac")
         XCTAssertFalse(parsedBase.isAxonConfigured)

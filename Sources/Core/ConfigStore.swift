@@ -47,9 +47,7 @@ public struct ConfigStore: Sendable {
         let targetURL = url ?? defaultConfigPath(environment: environment)
         let fm = FileManager.default
         guard fm.fileExists(atPath: targetURL.path) else {
-            var defaults = NekoxConfig.defaults(hostname: hostname)
-            defaults.normalize(hostname: hostname)
-            return defaults
+            return try parse(tomlString: "", hostname: hostname)
         }
         let content = try String(contentsOf: targetURL, encoding: .utf8)
         return try parse(tomlString: content, hostname: hostname)
@@ -108,6 +106,8 @@ public struct ConfigStore: Sendable {
         }
         if let axonSocketPath = try optionalString(table, key: "axon_socket_path") {
             config.axonSocketPath = axonSocketPath
+        } else if try (optionalString(table, key: "axon_url") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            config.axonSocketPath = NekoxConfig.defaultAxonSocketPath
         }
         if let axonURL = try optionalString(table, key: "axon_url") {
             config.axonURL = axonURL
@@ -258,7 +258,8 @@ public struct ConfigStore: Sendable {
         if !normalized.siligodToken.isEmpty {
             lines.append("siligod_token = \(tomlQuote(normalized.siligodToken))")
         }
-        if !normalized.axonSocketPath.isEmpty {
+        // Empty with no other address, it says that the user turned Axon off. Without the line it would be on again.
+        if !normalized.axonSocketPath.isEmpty || normalized.axonURL.isEmpty {
             lines.append("axon_socket_path = \(tomlQuote(normalized.axonSocketPath))")
         }
         if !normalized.axonURL.isEmpty {
@@ -424,8 +425,7 @@ public struct ConfigStore: Sendable {
                 throw ConfigStoreError.blockedSaveDueToParseFailure(error.localizedDescription)
             }
         } else {
-            diskConfig = NekoxConfig.defaults(hostname: hostname)
-            diskConfig.normalize(hostname: hostname)
+            diskConfig = try parse(tomlString: "", hostname: hostname)
         }
         mutate(&diskConfig)
         diskConfig.normalize(hostname: hostname)

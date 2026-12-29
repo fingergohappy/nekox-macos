@@ -161,21 +161,23 @@ private struct SidebarHostRow: View {
                             .foregroundStyle(palette.isDark ? iconTint.opacity(0.95) : iconTint)
                     }
 
-                Circle()
-                    .fill(
-                        host.online
-                            ? palette.stateDone.swiftUIColor
-                            : palette.textMuted.swiftUIColor.opacity(0.50)
-                    )
-                    .frame(width: 6, height: 6)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                palette.bgSidebar.swiftUIColor,
-                                lineWidth: 1.0
-                            )
-                    )
-                    .offset(x: 1.5, y: 1.5)
+                if host.isReady {
+                    Circle()
+                        .fill(
+                            host.online
+                                ? palette.stateDone.swiftUIColor
+                                : palette.textMuted.swiftUIColor.opacity(0.50)
+                        )
+                        .frame(width: 6, height: 6)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    palette.bgSidebar.swiftUIColor,
+                                    lineWidth: 1.0
+                                )
+                        )
+                        .offset(x: 1.5, y: 1.5)
+                }
             }
             .frame(width: 23, height: 23)
 

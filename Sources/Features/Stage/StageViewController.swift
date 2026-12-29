@@ -662,27 +662,21 @@ private final class HoverLinkPillView: NSView {
 }
 
 private final class EmptyStagePlaceholderView: NSView {
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let hintLabel = NSTextField(labelWithString: "")
+    var axonNotice: AxonNotice? { didSet { if axonNotice != oldValue { render() } } }
+    private var palette: NekoxThemePalette?
+    private let host = NSHostingView(rootView: AnyView(EmptyView()))
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-
-        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-        hintLabel.font = .systemFont(ofSize: 12)
-        refreshCopy()
-
-        let stack = NSStackView(views: [titleLabel, hintLabel])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(stack)
+        host.sizingOptions = []
+        host.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host)
         NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            host.topAnchor.constraint(equalTo: topAnchor),
+            host.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -691,19 +685,15 @@ private final class EmptyStagePlaceholderView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func refreshCopy() {
-        titleLabel.stringValue = L10n.s("未打开任何终端", "No Open Terminal")
-        hintLabel.stringValue = L10n.s(
-            "⌘F 快速跳转  ·  ⌘T 新建终端",
-            "⌘F Quick Jump  ·  ⌘T New Terminal"
-        )
+    func applyPalette(_ palette: NekoxThemePalette) {
+        self.palette = palette
+        layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
+        render()
     }
 
-    func applyPalette(_ palette: NekoxThemePalette) {
-        refreshCopy()
-        layer?.backgroundColor = palette.bgTerminal.nsColor.cgColor
-        titleLabel.textColor = palette.textPrimary.nsColor
-        hintLabel.textColor = palette.textSecondary.nsColor
+    private func render() {
+        guard let palette else { return }
+        host.rootView = AnyView(EmptyStageView(axonNotice: axonNotice, palette: palette))
     }
 }
 
@@ -794,6 +784,11 @@ public final class StageViewController: NSViewController {
     }
     public var onEnlargeImage: (() -> Void)?
     private let emptyPlaceholder = EmptyStagePlaceholderView()
+    /// Shown in place of the hint about new terminals.
+    var axonNotice: AxonNotice? {
+        get { emptyPlaceholder.axonNotice }
+        set { emptyPlaceholder.axonNotice = newValue }
+    }
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?
     private var overlayAnimationGeneration: UInt64 = 0

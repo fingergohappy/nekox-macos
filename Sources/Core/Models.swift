@@ -170,6 +170,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public static let defaultTransport = "ssh"
     public static let transportMosh = "mosh"
     public static let defaultTheme = "auto"
+    /// Where Axon listens on this Mac. `ConfigStore` fills it in, and `defaults()` does not: tests start from that, and must
+    /// not reach the Axon of the user.
+    public static let defaultAxonSocketPath = "~/\(AxonEndpoint.defaultSocketRelativePath)"
     public static let defaultTerminalFocusGlowColor = TerminalGlowPreset.phosphorGreen.rawValue
 
     public var hosts: [HostConfig]
