@@ -386,9 +386,9 @@ public final class TabSurfacePool {
     /// Terminals that nobody sees any more, until what was typed there has arrived.
     @ObservationIgnored
     private var leaving: [UUID: AxonTerminalSlot] = [:]
-    /// Terminals that hold what is typed until it is known whether something comes before it.
+    /// Holds what is typed until it is known whether something comes before it, whichever terminal has it by then.
     @ObservationIgnored
-    private var waiting: [(hostID: String, slot: () -> AxonTerminalSlot?)] = []
+    private var waiting: [(hostID: String, input: TypeAhead)] = []
     @ObservationIgnored
     private var isEnding = false
     @ObservationIgnored
@@ -1584,6 +1584,7 @@ public final class TabSurfacePool {
         defer { isEnding = false }
         leaving.values.forEach { $0.terminate() }
         leaving.removeAll()
+        waiting.removeAll()
         for task in previewSwitchTasks.values {
             task.cancel()
         }
@@ -1877,8 +1878,10 @@ public final class TabSurfacePool {
                 if tab.itemKey == oldKey { tab.item = item }
                 onChange?()
             }
-            // The user has gone from there meanwhile, and opened the pane again.
-            if leaving[new.slot.id] != nil || tab?.id != activeTabID, let other = slot(showing: item.key, besides: new.slot) { handOver(from: new.slot, to: other) }
+            // The user has opened the pane somewhere else already.
+            for other in slots(showing: item.key) where other !== new.slot {
+                if leaving[new.slot.id] != nil || tab?.id != activeTabID { handOver(from: new.slot, to: other) } else { handOver(from: other, to: new.slot) }
+            }
             endWaiting(at: hostID)
         }
         if let end = closingPanes.removeValue(forKey: "\(hostID):\(old)") { closingPanes["\(hostID):\(paneID)"] = end }
@@ -1984,15 +1987,13 @@ public final class TabSurfacePool {
         }
     }
 
-    /// What was typed for this pane in a terminal that nobody sees any more goes on in this one, before anything that is typed here.
+    /// What was typed for this pane in another terminal goes on in this one, which gets the keys of the pane from now on.
     private func takeUnsentInput(for slot: AxonTerminalSlot) {
         guard !slot.isAwaitingPane else { return }
-        for old in Array(leaving.values) + previewSlotsByHost.values.compactMap({ $0 as? AxonTerminalSlot }) where old !== slot && !old.isAwaitingPane && old.target.key == slot.target.key {
-            handOver(from: old, to: slot)
-        }
-        if isPaneComing(at: slot.target.pane.hostID) {
-            slot.waitForUnsentInput()
-            waiting.append((slot.target.pane.hostID, { [weak slot] in slot }))
+        for old in slots(showing: slot.target.key) where old !== slot { handOver(from: old, to: slot) }
+        // What comes is another pane if this one has been made here before.
+        if !slot.isHoldingInput, isPaneComing(at: slot.target.pane.hostID) {
+            waiting.append((slot.target.pane.hostID, slot.waitForUnsentInput()))
         }
     }
 
@@ -2003,7 +2004,7 @@ public final class TabSurfacePool {
 
     private func endWaiting(at hostID: String) {
         guard !isPaneComing(at: hostID) else { return }
-        for one in waiting where one.hostID == hostID { one.slot()?.stopWaitingForUnsentInput() }
+        for one in waiting where one.hostID == hostID { one.input.goOn() }
         waiting.removeAll { $0.hostID == hostID }
     }
 
@@ -2016,9 +2017,11 @@ public final class TabSurfacePool {
         old.terminate()
     }
 
-    private func slot(showing key: String, besides old: AxonTerminalSlot) -> AxonTerminalSlot? {
-        let all = tabs.flatMap { tab in Array(tab.dockedSlots.values) + Array(tab.tmuxPaneSlots.values) + [tab.tmuxSlot].compactMap { $0 } } + Array(previewSlotsByHost.values)
-        return all.lazy.compactMap { $0 as? AxonTerminalSlot }.first { $0 !== old && !$0.isAwaitingPane && $0.target.key == key }
+    /// Also those that nobody sees any more.
+    private func slots(showing key: String) -> [AxonTerminalSlot] {
+        let all = tabs.flatMap { tab in Array(tab.dockedSlots.values) + Array(tab.tmuxPaneSlots.values) + [tab.tmuxSlot].compactMap { $0 } } + Array(previewSlotsByHost.values) + Array(leaving.values)
+        var seen: Set<UUID> = []
+        return all.compactMap { $0 as? AxonTerminalSlot }.filter { !$0.isAwaitingPane && $0.target.key == key && seen.insert($0.id).inserted }
     }
 
     /// Where the focus went when the pane with this key closed.

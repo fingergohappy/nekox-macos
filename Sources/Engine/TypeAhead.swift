@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// What the user types into a new terminal before its shell reads it.
 ///
@@ -15,14 +16,40 @@ final class TypeAhead: @unchecked Sendable {
     /// Whether the shell may get a paste whose lines it would run at once. Nil if nobody can be asked now: see `askAgain`.
     typealias Ask = @Sendable (String, _ answer: @escaping @Sendable (Bool?) -> Void) -> Void
 
-    private enum Item {
+    private enum Content {
         case keys(Data)
         case paste(String, isAllowed: Bool)
     }
 
+    private struct Item {
+        /// A later one has a higher number, wherever it was typed.
+        let number: Int
+        var content: Content
+        /// It goes also while the shell does not read, and so does all that is before it.
+        var isDue = false
+        /// Another terminal has sent it, or asks about it. Whether it still has to be sent is not known yet.
+        var isAway = false
+
+        private static let numbers = OSAllocatedUnfairLock(initialState: 0)
+        init(_ content: Content, isDue: Bool = false) {
+            number = Self.numbers.withLock { last in
+                last += 1
+                return last
+            }
+            self.content = content
+            self.isDue = isDue
+        }
+    }
+
     private enum Step {
-        case send(Data, count: Int)
-        case ask(String)
+        case send(Data, Set<Int>)
+        case ask(String, Int)
+    }
+
+    private enum Outcome {
+        case sent, notSent
+        /// What the user says of a paste. Nil if nobody could be asked.
+        case allowed(Bool?)
     }
 
     private static let editsLine = Data("\u{1B}[?2004h".utf8), asksForCursor = Data("\u{1B}[6n".utf8)
@@ -36,8 +63,6 @@ final class TypeAhead: @unchecked Sendable {
     private var ask: Ask
     private var _paneKey: String?
     private var held: [Item] = []
-    /// The first ones that go also while the shell does not read.
-    private var due = 0
     /// The pane takes keys.
     private var isOpen = false
     /// The shell reads by now, or has had its time.
@@ -46,7 +71,11 @@ final class TypeAhead: @unchecked Sendable {
     private var isWaiting = false
     private var knowsPastes = false
     /// Something is on its way, or somebody is asked.
-    private var isBusy = false
+    private var isBusy: Bool { !underWay.isEmpty }
+    /// The numbers of what is on its way, or asked about.
+    private var underWay: Set<Int> = []
+    /// Has all that was here. What becomes known here is for that one.
+    private var successor: TypeAhead?
     private var _isSending = false
     private var _isUnanswered = false
     private var isOver = false
@@ -77,16 +106,21 @@ final class TypeAhead: @unchecked Sendable {
             self.ask = ask
             self.send = send
             _isUnanswered = false
+            // The last of it can have been sent just now. This terminal still has to connect.
+            isOver = false
         }
     }
 
-    /// For a pane that is there already. All stays here until `goOn` or `append`.
+    /// For a pane that is there already. All stays here until `goOn`, or until one that does not wait takes it.
     static func waiting(for paneKey: String) -> TypeAhead {
         let new = TypeAhead { $1(false) }
         new._paneKey = paneKey
         new.isWaiting = true
         return new
     }
+
+    /// Something that was typed before can still come.
+    var isWaitingForMore: Bool { lock.withLock { isWaiting } }
 
     /// Nothing comes before it.
     func goOn() {
@@ -98,27 +132,56 @@ final class TypeAhead: @unchecked Sendable {
         advance()
     }
 
-    /// What was typed for the same pane after this, and what is known of its shell since.
-    func append(_ later: TypeAhead) {
-        let (items, isReading, knowsPastes) = later.lock.withLock {
-            defer { later.held = []; later.finish() }
-            return (later.held, later.isReading, later.knowsPastes)
+    /// Takes all that the other one has for the same pane, and what it knows of the shell. That one is over then.
+    ///
+    /// Nothing is there twice: what the other one has sent already stays its own until it is known whether that has arrived.
+    func take(over other: TypeAhead) {
+        guard other !== self else { return }
+        other.lock.withLock {
+            guard other.successor == nil else { return }
+            lock.withLock {
+                var theirs = other.held.map { item in
+                    var item = item
+                    if other.underWay.contains(item.number) { item.isAway = true }
+                    return item
+                }[...]
+                // As it was typed. What each of them has stays in its order, also a Control-C that went ahead of a paste.
+                var all: [Item] = []
+                for mine in held {
+                    while let next = theirs.first, next.number < mine.number { all.append(theirs.removeFirst()) }
+                    all.append(mine)
+                }
+                held = all + theirs
+                files += other.files
+                knowsPastes = knowsPastes || other.knowsPastes
+                isReading = isReading || other.isReading
+                isWaiting = isWaiting && other.isWaiting
+                if let last = held.lastIndex(where: \.isDue) {
+                    for index in 0 ..< last {
+                        if isRunningLines(held[index]) { break }
+                        held[index].isDue = true
+                    }
+                }
+            }
+            other.held = []
+            other.files = 0
+            other.successor = self
+            other.finish()
         }
-        lock.withLock {
-            held += items
-            self.isReading = self.isReading || isReading
-            self.knowsPastes = self.knowsPastes || knowsPastes
-        }
+        advance()
     }
 
-    /// Nobody can send it any more. How many characters are lost with it.
-    func giveUp() -> Int {
-        let count = unsent
-        lock.withLock {
-            held = []
-            finish()
+    /// Nobody can send it any more. What is lost with it.
+    func giveUp() -> (characters: Int, files: Int) {
+        let characters = unsent
+        return lock.withLock {
+            defer {
+                held = []
+                files = 0
+                finish()
+            }
+            return (characters, files)
         }
-        return count
     }
 
     /// False if the shell has all of it by now, and for what the terminal itself answers to a program.
@@ -127,11 +190,11 @@ final class TypeAhead: @unchecked Sendable {
             guard !isOver, !isAnswer(data) else { return false }
             if data.count == 1, Self.stops.contains(data[data.startIndex]) {
                 // It does not wait, and what was typed before goes first. A paste that could run would not be stopped by it.
-                due = held.firstIndex { isRunningLines($0) } ?? held.count
-                held.insert(.keys(data), at: due)
-                due += 1
+                let end = held.firstIndex { isRunningLines($0) } ?? held.count
+                for index in 0 ..< end { held[index].isDue = true }
+                held.insert(Item(.keys(data), isDue: true), at: end)
             } else {
-                held.append(.keys(data))
+                held.append(Item(.keys(data)))
             }
             return true
         }
@@ -143,26 +206,31 @@ final class TypeAhead: @unchecked Sendable {
     func hold(paste text: String) -> Bool {
         let isHeld = lock.withLock {
             guard !isOver, !text.isEmpty else { return false }
-            held.append(.paste(text, isAllowed: false))
+            held.append(Item(.paste(text, isAllowed: false)))
             return true
         }
         if isHeld { advance() }
         return isHeld
     }
 
-    /// Files are sent to the pane's host. As long as that takes, this does not end.
-    func expectFiles() { lock.withLock { files += 1 } }
-
-    /// They are there, or not. False if nobody can have the paths any more.
-    func filesCame(_ paths: String?) -> Bool {
-        let isTaken = lock.withLock {
-            files -= 1
-            guard !isOver else { return false }
-            if let paths, !paths.isEmpty { held.append(.paste(paths, isAllowed: false)) }
-            return true
+    /// Files are sent to the pane's host. As long as that takes, this does not end. False if it has ended before.
+    func expectFiles() -> Bool {
+        lock.withLock {
+            if !isOver { files += 1 }
+            return !isOver
         }
-        if isTaken { advance() }
-        return isTaken
+    }
+
+    /// They are there, or not. Nobody gets the paths if `giveUp` was before.
+    func filesCame(_ paths: String?) {
+        let successor = lock.withLock {
+            if !isOver {
+                files -= 1
+                if let paths, !paths.isEmpty { held.append(Item(.paste(paths, isAllowed: false))) }
+            }
+            return self.successor
+        }
+        if let successor { successor.filesCame(paths) } else { advance() }
     }
 
     /// Whether the pane takes keys: it is connected, and the user may type there.
@@ -214,7 +282,7 @@ final class TypeAhead: @unchecked Sendable {
     var unsent: Int {
         lock.withLock {
             held.reduce(0) { sum, item in
-                switch item {
+                switch item.content {
                 // An arrow key is no text.
                 case let .keys(data): sum + (data.first == 0x1B ? 0 : String(decoding: data, as: UTF8.self).unicodeScalars.count { $0.value >= 0x20 && $0.value != 0x7F })
                 case let .paste(text, _): sum + text.count
@@ -232,7 +300,7 @@ final class TypeAhead: @unchecked Sendable {
     }
 
     private func isRunningLines(_ item: Item) -> Bool {
-        guard !knowsPastes, case let .paste(text, isAllowed: false) = item else { return false }
+        guard !knowsPastes, case let .paste(text, isAllowed: false) = item.content else { return false }
         return text.contains { $0.isNewline }
     }
 
@@ -253,57 +321,65 @@ final class TypeAhead: @unchecked Sendable {
     /// Sends what can go. The next part goes when this one is sent, so nothing overtakes it.
     private func advance() {
         let (step, send, ask) = lock.withLock { (nextStep(), send, ask) }
+        // The answers hold this one, as it can have a successor by then that has to know.
         switch step {
         case nil: break
-        case let .send(data, count):
-            send(data) { [weak self] isSent in
-                guard let self else { return }
-                lock.withLock {
-                    self.isBusy = false
-                    self._isSending = false
-                    guard isSent, !self.isOver else { return }
-                    self.held.removeFirst(count)
-                    self.due = max(0, self.due - count)
-                }
-                if isSent { advance() } else { queue.asyncAfter(deadline: .now() + Self.again) { [weak self] in self?.advance() } }
+        case let .send(data, numbers): send(data) { self.settle(numbers, $0 ? .sent : .notSent) }
+        case let .ask(text, number): ask(text) { self.settle([number], .allowed($0)) }
+        }
+    }
+
+    /// It is known now what became of these.
+    private func settle(_ numbers: Set<Int>, _ outcome: Outcome) {
+        let successor: TypeAhead? = lock.withLock {
+            if underWay == numbers {
+                underWay = []
+                _isSending = false
             }
-        case let .ask(text):
-            ask(text) { [weak self] isAllowed in
-                guard let self else { return }
-                lock.withLock {
-                    self.isBusy = false
-                    self._isUnanswered = isAllowed == nil
-                    guard let isAllowed, let index = self.held.firstIndex(where: { if case .paste(text, isAllowed: false) = $0 { true } else { false } }) else { return }
-                    if isAllowed { self.held[index] = .paste(text, isAllowed: true) } else { self.held.remove(at: index) }
+            if let successor { return successor }
+            for index in held.indices where numbers.contains(held[index].number) { held[index].isAway = false }
+            switch outcome {
+            case .sent, .allowed(false): held.removeAll { numbers.contains($0.number) }
+            case .notSent: break
+            case .allowed(true):
+                for index in held.indices where numbers.contains(held[index].number) {
+                    if case let .paste(text, _) = held[index].content { held[index].content = .paste(text, isAllowed: true) }
                 }
-                if isAllowed != nil { advance() }
+            case .allowed(nil): _isUnanswered = true
             }
+            return nil
+        }
+        if let successor { return successor.settle(numbers, outcome) }
+        switch outcome {
+        case .sent, .allowed(.some): advance()
+        case .notSent: queue.asyncAfter(deadline: .now() + Self.again) { [weak self] in self?.advance() }
+        case .allowed(nil): break
         }
     }
 
     private func nextStep() -> Step? {
         guard isOpen, !isBusy, !isWaiting, !isOver else { return nil }
-        var data = Data(), count = 0
-        for item in held.prefix(isReading ? held.count : due) {
+        var data = Data()
+        for item in held {
+            guard isReading || item.isDue, !item.isAway else { break }
             if isRunningLines(item) {
-                if count > 0 { break }
-                guard case let .paste(text, _) = item else { break }
-                isBusy = true
-                return .ask(text)
+                if !underWay.isEmpty { break }
+                guard case let .paste(text, _) = item.content else { break }
+                underWay = [item.number]
+                return .ask(text, item.number)
             }
-            switch item {
+            switch item.content {
             case let .keys(keys): data.append(keys)
             case let .paste(text, _): data.append(Self.bytes(ofPaste: text, isMarked: knowsPastes))
             }
-            count += 1
+            underWay.insert(item.number)
         }
-        if count == 0 {
+        if underWay.isEmpty {
             if isReading, held.isEmpty, files == 0 { finish() }
             return nil
         }
-        isBusy = true
         _isSending = true
-        return .send(data, count: count)
+        return .send(data, underWay)
     }
 
     private func finish() {

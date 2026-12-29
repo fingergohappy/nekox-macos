@@ -240,8 +240,8 @@ final class SplitRaceTests: SplitTestCase {
             },
         ]
         for way in ways {
-            for isThere in [true, false] {
-                let note = "\(way.name), \(isThere ? "after" : "before") Axon has told which pane it is"
+            for (isThere, isOnItsWay) in [(true, false), (false, false), (true, true)] {
+                let note = "\(way.name), \(isThere ? "after" : "before") Axon has told which pane it is\(isOnItsWay ? ", and the keys are on their way" : "")"
                 let rig = try await start(), pool = rig.main.tabPool, host = rig.factory.hosts
                 var lost: [Int] = []
                 pool.onUnsentInput = { lost.append($0) }
@@ -256,6 +256,12 @@ final class SplitRaceTests: SplitTestCase {
                     pool.finish(new, paneID: "p-9")
                     try await wait("\(note): it is connected") { new.slot.leaseMachine.canSendInteractive }
                 }
+                if isOnItsWay {
+                    let pane = pane(new.slot, rig)
+                    pane.nextFate = .lateKeys
+                    host.write(reads, in: "host-p-1:p-9")
+                    try await wait("\(note): on their way") { pane.nextFate == nil }
+                }
                 let next = try await way.take(rig, new)
                 if let next { type("ls\r", next) }
                 if !isThere {
@@ -268,13 +274,127 @@ final class SplitRaceTests: SplitTestCase {
                     host.write(reads, in: key)
                     try await sleep(100)
                 }
-                try await sleep(150)
+                try await sleep(isOnItsWay ? 500 : 150)
                 XCTAssertEqual(host.typed, [key: whole], note)
                 XCTAssertEqual(host.refused, [:], note)
                 if way.name.hasSuffix("looked at"), next == nil { XCTAssertEqual(try shown(rig).target.key, "host-p-1:p-5", "\(note): it stays on the screen") }
                 XCTAssertEqual(lost, [], note)
                 rig.end()
             }
+        }
+    }
+
+    /// Everything that the user types arrives once, and in the order in which it was typed: also what is on its way when another terminal
+    /// gets the pane, also the path of a file, and also while Axon makes a second pane.
+    func testEveryKeyArrivesOnceAndInItsOrder() async throws {
+        enum First: CaseIterable { case held, late, lost, uploading }
+        enum Way: CaseIterable { case stays, opened, openedTwice, previewed, pulledIn }
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _isOpen = false
+            var isOpen: Bool { get { lock.withLock { _isOpen } } set { lock.withLock { _isOpen = newValue } } }
+        }
+        let file = FileManager.default.temporaryDirectory.appending(path: "nx-\(UUID().uuidString).png")
+        try Data([1, 2, 3]).write(to: file)
+        let pasteboard = NSPasteboard.withUniqueName()
+        pasteboard.clearContents()
+        pasteboard.writeObjects([file as NSURL])
+        defer {
+            pasteboard.releaseGlobally()
+            try? FileManager.default.removeItem(at: file)
+        }
+        for first in First.allCases {
+            for isNamed in first == .late || first == .lost ? [true] : [true, false] {
+                for hasSecond in [false, true] {
+                    for way in Way.allCases {
+                        let note = "\(first), \(isNamed ? "" : "not ")named, \(hasSecond ? "with a second one, " : "")\(way)"
+                        let rig = try await start(), pool = rig.main.tabPool, hosts = rig.factory.hosts, gate = Gate()
+                        var lost: [Int] = [], lostFiles = 0
+                        pool.onUnsentInput = { lost.append($0) }
+                        pool.onUnsentFiles = { lostFiles += 1 }
+                        rig.factory.upload = { _ in
+                            while !gate.isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+                            return ["/there/a.png"]
+                        }
+                        let one = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+                        type("a1\r", one.slot)
+                        if first == .uploading { XCTAssertTrue(one.slot.uploadFiles(from: pasteboard, isDrop: false), note) }
+                        let two = hasSecond ? try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal)) : nil
+                        if let two { type("b1\r", two.slot) }
+                        if isNamed {
+                            pool.finish(one, paneID: "p-8")
+                            try await wait("\(note): it is connected") { one.slot.leaseMachine.canSendInteractive }
+                        }
+                        if first == .late || first == .lost {
+                            let pane = pane(one.slot, rig)
+                            pane.nextFate = first == .late ? .lateKeys : .lostKeys
+                            hosts.write(reads, in: "host-p-1:p-8")
+                            try await wait("\(note): on its way") { pane.nextFate == nil }
+                        }
+                        let next: AxonTerminalSlot
+                        switch way {
+                        case .stays: next = one.slot
+                        case .opened, .previewed:
+                            pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+                            if way == .opened { rig.stage.commitTmuxItem(item("p-8", rig)) } else { rig.stage.previewTmuxItem(item("p-8", rig)) }
+                            next = try XCTUnwrap(pool.activeTab.flatMap { pool.activeSlot(for: $0) } as? AxonTerminalSlot)
+                        case .openedTwice:
+                            for number in 0 ..< 2 {
+                                pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+                                rig.stage.commitTmuxItem(item("p-8", rig))
+                                if number == 0 { type("again\r", try XCTUnwrap(pool.activeTab?.tmuxSlot as? AxonTerminalSlot)) }
+                            }
+                            next = try XCTUnwrap(pool.activeTab?.tmuxSlot as? AxonTerminalSlot)
+                        case .pulledIn:
+                            rig.stage.commitTmuxItem(rig.item("p-2"))
+                            next = try XCTUnwrap(pool.dockPane(item: item("p-8", rig), position: .right, in: try XCTUnwrap(pool.activeTabID)) as? AxonTerminalSlot)
+                        }
+                        type("a2\r", next)
+                        try await sleep(40)
+                        if !isNamed { pool.finish(one, paneID: "p-8") }
+                        try await sleep(40)
+                        gate.isOpen = true
+                        if let two { pool.finish(two, paneID: "p-9") }
+                        try await sleep(100)
+                        var whole = ["host-p-1:p-8": "a1\r" + (way == .openedTwice ? "again\r" : "") + "a2\r" + (first == .uploading ? "/there/a.png" : "")]
+                        if hasSecond { whole["host-p-1:p-9"] = "b1\r" }
+                        var typed: [String: String] {
+                            hosts.typed.mapValues { $0.replacingOccurrences(of: "\u{1B}[200~", with: "").replacingOccurrences(of: "\u{1B}[201~", with: "") }
+                        }
+                        for _ in 0 ..< 25 where typed.mapValues(\.count) != whole.mapValues(\.count) {
+                            whole.keys.forEach { hosts.write(reads, in: $0) }
+                            try await sleep(100)
+                        }
+                        // What comes twice comes late.
+                        try await sleep(first == .late ? 600 : 100)
+                        XCTAssertEqual(typed, whole, note)
+                        XCTAssertEqual(hosts.refused, [:], note)
+                        XCTAssertEqual(lost, [], note)
+                        XCTAssertEqual(lostFiles, 0, note)
+                        rig.end()
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pane is gone before its shell has read anything. The tab stays a preview, and its only terminal hears of the end from Axon.
+    func testAPaneOfAPreviewThatEndsBeforeItReads() async throws {
+        for isLast in [true, false] {
+            let rig = try await start(), pool = rig.main.tabPool
+            var lost: [Int] = []
+            pool.onUnsentInput = { lost.append($0) }
+            pool.closeTab(id: try XCTUnwrap(pool.activeTabID))
+            rig.stage.previewTmuxItem(rig.item("p-1"))
+            try await waitUntilFinished(rig)
+            let slot = try newPane(rig), pane = pane(slot, rig)
+            if isLast { try XCTUnwrap(pool.activeTab?.tmuxPaneSlots["p-1"] as? AxonTerminalSlot).onExit?(0) }
+            type("ls\r", slot)
+            try await wait("it is connected") { slot.leaseMachine.canSendInteractive }
+            pane.exit()
+            try await wait("the user hears of it") { !lost.isEmpty }
+            XCTAssertEqual(lost, [2], "once")
+            XCTAssertEqual(rig.factory.hosts.typed, [:])
         }
     }
 

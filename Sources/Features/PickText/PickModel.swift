@@ -63,6 +63,8 @@ final class PickModel {
         self.init(terminal: terminal)
         // Copy mode lies over the terminal, and the user would not see what has been inserted.
         showTerminal = { [weak slot = slot as? AxonTerminalSlot] in slot?.endCopyMode() }
+        // Nor does the picture that is there while a pane takes its new size.
+        terminal.onUse?()
     }
 
     /// Without it the tasks would go on reading for nobody.

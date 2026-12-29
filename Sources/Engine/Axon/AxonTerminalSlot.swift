@@ -462,7 +462,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     /// What the user has typed for the pane that is shown here.
     func takeUnsentInput(_ typeAhead: TypeAhead) {
-        if let later = self.typeAhead { typeAhead.append(later) }
+        if let own = self.typeAhead {
+            // One that only waits knows nothing of the shell.
+            if own.isHolding, !own.isWaitingForMore { return own.take(over: typeAhead) }
+            typeAhead.take(over: own)
+        }
         self.typeAhead = typeAhead
         typeAhead.move(ask: { [weak self] text, answer in
             DispatchQueue.main.async {
@@ -496,9 +500,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     /// Axon makes a pane into which the user has typed already, and it can be this one. That comes first then.
-    func waitForUnsentInput() { takeUnsentInput(.waiting(for: target.key)) }
-    /// It is not this one.
-    func stopWaitingForUnsentInput() { typeAhead?.goOn() }
+    /// `goOn` tells the result that it is not this one.
+    func waitForUnsentInput() -> TypeAhead {
+        let new = TypeAhead.waiting(for: target.key)
+        takeUnsentInput(new)
+        return new
+    }
 
     /// How many characters the user has typed that the shell has not got yet.
     var unsentInput: Int { typeAhead?.unsent ?? 0 }
@@ -531,10 +538,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     /// Another pane is shown here, or none. The user hears of what was not sent.
     private func dropUnsentInput() {
-        let count = typeAhead?.giveUp() ?? 0
+        let lost = typeAhead?.giveUp() ?? (characters: 0, files: 0)
         typeAhead = nil
         interactiveTerminalView.holdsPaste = nil
-        if count > 0 { onUnsentInput?(count) }
+        if lost.characters > 0 { onUnsentInput?(lost.characters) }
+        if lost.files > 0 { onUnsentFiles?() }
     }
 
     /// Those who still have to wait see so and wait again.
@@ -870,17 +878,16 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let endpoint = endpoint
         let uploader = uploader
         // Of the pane that is here now, also when Axon has not made it yet.
-        if isAwaitingPane, let typeAhead {
-            typeAhead.expectFiles()
+        if let typeAhead, typeAhead.expectFiles() {
             Task {
                 while typeAhead.paneKey == nil, self.typeAhead === typeAhead, !didTerminate { await withCheckedContinuation { paneWaiters.append($0) } }
-                guard let paneKey = typeAhead.paneKey else { return onUnsentFiles?() ?? () }
+                guard let paneKey = typeAhead.paneKey else { return }
                 do {
                     let paths = try await uploader(endpoint, paneKey, files).map(AxonAttachmentFile.shellEscaped).joined(separator: " ")
                     // Among what was typed, whichever terminal has that now.
-                    if !typeAhead.filesCame(paths) { onUnsentFiles?() }
+                    typeAhead.filesCame(paths)
                 } catch {
-                    _ = typeAhead.filesCame(nil)
+                    typeAhead.filesCame(nil)
                     reportUploadError(error)
                 }
             }
@@ -1516,9 +1523,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 serverViewportSize = nil
                 forgetSentSizes()
                 setLoading(false)
-                setConnectionState(.disconnected)
-                leaseMachine.markExited()
-                onExit?(0)
+                endWithPane()
                 return (.exited, false)
             }
         case let .hydrateSnapshot(_, _, cols, rows, rawBytes):
@@ -1561,9 +1566,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverViewportSize = nil
                 forgetSentSizes()
-                setConnectionState(.disconnected)
-                leaseMachine.markExited()
-                onExit?(0)
+                endWithPane()
                 return (.exited, false)
             default:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
@@ -1575,6 +1578,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         default:
             return (.continue, false)
         }
+    }
+
+    /// Not everyone who hears of the end also ends this terminal. What was typed has no pane any more in any case.
+    private func endWithPane() {
+        setConnectionState(.disconnected)
+        leaseMachine.markExited()
+        dropUnsentInput()
+        onExit?(0)
     }
 
     private func setLoading(_ loading: Bool) {

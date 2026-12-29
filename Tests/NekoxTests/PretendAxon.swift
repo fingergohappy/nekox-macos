@@ -76,6 +76,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case lost, failed, refused
         /// The program gets it, but its snapshot is lost.
         case unanswered
+        /// The next keys arrive, or not, and that takes a while to be known.
+        case lateKeys, lostKeys
     }
 
     /// Shared by the test and the connections of one pane.
@@ -138,6 +140,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         func write(_ text: String) { connection?.queue.async { [weak connection] in connection?.answer(.output(Data(text.utf8))) } }
 
         func disconnect() { connection?.close() }
+        /// The program ends.
+        func exit() {
+            connection?.queue.async { [weak connection] in connection?.answer(.streamState(AxonStreamState(state: .exited, paneKey: nil, leaseGranted: false, leaseGen: nil))) }
+        }
         /// Whoever is connected may type from now on.
         func grant() {
             plan.isReadOnly = false
@@ -183,6 +189,13 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     func send(_ frame: AxonTermFrame) async throws {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
         if case .resize = frame.payload, pane.takeFate(.failed) != nil { throw AxonQuicError.streamClosed }
+        if case .input = frame.payload, let fate = pane.takeFate(.lateKeys, .lostKeys) {
+            if fate == .lateKeys { after(0) { [weak self] in self?.take(frame) } }
+            // Also when the terminal has ended meanwhile.
+            await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { told.resume() } }
+            if fate == .lostKeys { throw AxonQuicError.streamClosed }
+            return
+        }
         after(pane.plan.delay) { [weak self] in self?.take(frame) }
     }
 

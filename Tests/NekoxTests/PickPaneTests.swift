@@ -212,12 +212,12 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(texts(model), [address, "second line", "hello wonderful world"])
         model.select(1)
         XCTAssertTrue(model.perform(.overlayPickInsert))
+        func count() throws -> Int { try XCTUnwrap(LinkTerminalView.of(slot)?.surface?.readScreenText()).components(separatedBy: "second line").count }
+        // What a new shell is given waits until it reads, and cat does not say that it does.
+        for _ in 0 ..< 50 where try count() < 3 { try await Task.sleep(for: .milliseconds(100)) }
         try await Task.sleep(for: .milliseconds(300))
-        let after = try await read(slot)
-        after.show(.line)
-        try await wait("lines") { after.isComplete }
         // cat would repeat it if it had got the Return.
-        XCTAssertEqual(try XCTUnwrap(LinkTerminalView.of(slot)?.surface?.readScreenText()).components(separatedBy: "second line").count, 3)
+        XCTAssertEqual(try count(), 3)
     }
 
     func testTheMainWindow() async throws {
