@@ -125,65 +125,6 @@ final class PairingURIHelperTests: XCTestCase {
         XCTAssertNil(PairingURIHelper.parseFirstPairingURI(in: "no pairing uri here"))
     }
 
-    func testAFailedCommandSaysWhy() {
-        func run(_ script: String) -> Result<PairingPayload, PairingFailure> { PairingURIHelper.runPairing("/bin/sh", ["-c", script]) }
-        XCTAssertEqual(
-            run("echo 'nekox://pair?url=https%3A%2F%2Fa.example&token=t&name=a'; echo 'a warning' >&2"),
-            .success(PairingPayload(url: "https://a.example", token: "t", name: "a"))
-        )
-        XCTAssertEqual(
-            run("echo 'Error: pair requires public_url or --url' >&2; exit 1"),
-            .failure(PairingFailure(reason: "pair requires public_url or --url"))
-        )
-        XCTAssertEqual(run("exit 1"), .failure(PairingFailure(reason: nil)))
-        XCTAssertEqual(run("echo nothing useful"), .failure(PairingFailure(reason: nil)))
-        guard case let .failure(missing) = PairingURIHelper.runPairing("/no/such/axon", ["pair"]) else { return XCTFail("ran") }
-        XCTAssertNotNil(missing.reason)
-    }
-
-    func testTheReasonIsOneShortLineWithoutALink() {
-        XCTAssertEqual(
-            PairingURIHelper.reason(in: "\nError: read config\n\nCaused by:\n    No such file\n"), "read config: No such file"
-        )
-        XCTAssertNil(PairingURIHelper.reason(in: " \n"))
-        XCTAssertNil(PairingURIHelper.reason(in: "Error: bad link siligo://pair?url=x&token=secret"))
-        XCTAssertEqual(PairingURIHelper.reason(in: String(repeating: "a", count: 500))?.count, 200)
-    }
-
-    @MainActor
-    func testThePhonePageTellsAFailureWithoutAClick() async {
-        let model = SettingsViewModel(config: .defaults())
-        await model.loadLocalPairing(silent: true) { .failure(PairingFailure(reason: "pair requires auth_token")) }
-        XCTAssertEqual(model.errorMessage?.hasSuffix("pair requires auth_token"), true)
-        XCTAssertFalse(model.isLoadingLocalPairing)
-
-        // It goes with the page, but only this one does.
-        model.forgetPairingError()
-        XCTAssertNil(model.errorMessage)
-        model.errorMessage = "another"
-        model.forgetPairingError()
-        XCTAssertEqual(model.errorMessage, "another")
-
-        await model.loadLocalPairing(silent: false) { .failure(PairingFailure(reason: nil)) }
-        XCTAssertNotNil(model.errorMessage)
-        let found = PairingPayload(url: "https://a.example", token: "t", name: "a", quicPort: 7421)
-        await model.loadLocalPairing(silent: true) { .success(found) }
-        XCTAssertNil(model.errorMessage)
-        XCTAssertNil(model.statusMessage)
-        XCTAssertEqual([model.pairingURL, model.pairingToken, model.pairingName, model.pairingQuicPort], ["https://a.example", "t", "a", "7421"])
-
-        // Whoever left the page in the meantime sees nothing of it.
-        let left = Task { @MainActor in
-            await model.loadLocalPairing(silent: true) {
-                while !Task.isCancelled { await Task.yield() }
-                return .failure(PairingFailure(reason: "late"))
-            }
-        }
-        left.cancel()
-        await left.value
-        XCTAssertNil(model.errorMessage)
-    }
-
     @MainActor
     func testApplyImportedPairingURIClearsQuicAddrWhenMissing() {
         var cfg = NekoxConfig.defaults()

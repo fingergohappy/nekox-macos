@@ -17,9 +17,12 @@ public struct PairingPayload: Equatable, Sendable {
 }
 
 /// Why `axon pair` gave no link.
-struct PairingFailure: Error, Equatable {
-    /// In the words of the command. Nil if it said nothing.
-    var reason: String?
+enum PairingFailure: Error, Equatable {
+    /// In the words of the command.
+    case said(String)
+    /// It said nothing, or something that nobody should see.
+    case silent
+    case timedOut
 }
 
 public enum PairingURIHelper {
@@ -164,59 +167,63 @@ public enum PairingURIHelper {
     }
 
     static func discoverLocalAxonPairing() async -> Result<PairingPayload, PairingFailure> {
-        await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let candidates = [
-                fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/axon").path,
-                "/opt/homebrew/bin/axon",
-                "/usr/local/bin/axon",
-            ]
-            let executablePath: String
-            let arguments: [String]
-            if let found = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) {
-                executablePath = found
-                arguments = ["pair"]
-            } else {
-                executablePath = "/usr/bin/env"
-                arguments = ["axon", "pair"]
-            }
-
-            return runPairing(executablePath, arguments)
-        }.value
+        let candidates = [
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/axon").path,
+            "/opt/homebrew/bin/axon",
+            "/usr/local/bin/axon",
+        ]
+        guard let found = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            return await runPairing("/usr/bin/env", ["axon", "pair"])
+        }
+        return await runPairing(found, ["pair"])
     }
 
-    nonisolated static func runPairing(_ executablePath: String, _ arguments: [String]) -> Result<PairingPayload, PairingFailure> {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executablePath)
-        process.arguments = arguments
-        let output = Pipe(), errors = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = errors
+    static func runPairing(_ path: String, _ arguments: [String], timeout: TimeInterval = 5) async -> Result<PairingPayload, PairingFailure> {
         do {
-            try process.run()
+            let output = try await CommandRun.run(path, arguments, timeout: timeout)
+            if output.status == 0, let payload = parseFirstPairingURI(in: output.text) { return .success(payload) }
+            return .failure(reason(in: output.errors).map(PairingFailure.said) ?? .silent)
+        } catch CommandRun.Failure.timedOut {
+            return .failure(.timedOut)
+        } catch let CommandRun.Failure.notStarted(text) {
+            return .failure(.said(text))
         } catch {
-            return .failure(PairingFailure(reason: error.localizedDescription))
+            return .failure(.silent)
         }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        let said = errors.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        if process.terminationStatus == 0, let payload = parseFirstPairingURI(in: String(decoding: data, as: UTF8.self)) {
-            return .success(payload)
-        }
-        return .failure(PairingFailure(reason: reason(in: String(decoding: said, as: UTF8.self))))
     }
 
-    /// One line out of what a command wrote as its error.
+    /// One line out of what a command wrote as its error. Nil if any of it looks like a link or a token.
     static func reason(in text: String) -> String? {
+        guard !mayHoldSecret(text) else { return nil }
         var lines = text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && $0 != "Caused by:" }
+            // The parser of the config quotes the line it does not like, whatever is in it.
+            .filter { !$0.isEmpty && $0 != "Caused by:" && $0.range(of: #"^\d*\s*\|"#, options: .regularExpression) == nil }
         if let first = lines.first, first.lowercased().hasPrefix("error: ") { lines[0] = String(first.dropFirst(7)) }
         let line = lines.joined(separator: ": ")
-        // A link has the token in it.
-        guard !line.isEmpty, !line.contains("://pair") else { return nil }
+        guard !line.isEmpty else { return nil }
         return line.count > 200 ? line.prefix(199) + "…" : line
+    }
+
+    /// The name of a field, as in "requires auth_token", is no secret, and neither is `auth_token = "<your token>"`.
+    private static func mayHoldSecret(_ text: String) -> Bool {
+        let name = #"(?:token|secret|passw(?:or)?d|api_?key)s?["'`]?"#
+        let value = #"(?!["'`]?<)\S"#
+        // Folded lines are put together again.
+        let joined = text.replacingOccurrences(of: #"[ \t]*\R\s*"#, with: "", options: .regularExpression)
+        let isLink = [#"(?:nekox|siligo)\s*:"#, #"://pair"#, #"://[^/\s]*@"#]
+        let isValue = [
+            name + #"\s*="# + #"\s*"# + value,
+            name + #"[ \t]*:[ \t]*"# + value,
+            #"bearer\s*[:=]?\s*(?!token|auth)"# + value,
+            // The next word has a number in it or is very long.
+            name + #"[:\s]\s*["'`]?(?=\S*\d|\S{16})[^\s<]"#,
+            // So does no word of a sentence. A path or a host has other characters in between.
+            #"(?<![\w+=%-])(?=[\w+=%-]*\d)(?=[\w+=%-]*[a-z])[\w+=%-]{20,}"#,
+        ]
+        return [text, joined].contains { text in
+            (isLink + isValue).contains { text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+        }
     }
 
     public static func generateQRCodeImage(for text: String, dimension: CGFloat = 220) -> NSImage? {

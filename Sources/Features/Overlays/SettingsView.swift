@@ -123,7 +123,7 @@ public final class SettingsViewModel {
     public var pairingName: String
     public var pairingQuicPort: String
     public var showPairingQRCode: Bool = false
-    public var isLoadingLocalPairing: Bool = false
+    public private(set) var isLoadingLocalPairing: Bool = false
     public var importPairingURIInput: String = ""
     public var newPresetName: String = ""
     public var newPresetCommand: String = ""
@@ -133,6 +133,10 @@ public final class SettingsViewModel {
     public var statusMessage: String?
     public var errorMessage: String?
     private var pairingError: String?
+    @ObservationIgnored private var pairingTask: Task<Void, Never>?
+    @ObservationIgnored private var isPairingAskedFor = false
+    /// Tests have another one.
+    @ObservationIgnored var findLocalPairing: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
     public weak var settingsWindow: NSWindow?
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
@@ -262,36 +266,60 @@ public final class SettingsViewModel {
         return imported
     }
 
-    /// Fills in what `axon pair` on this Mac says. Without `silent` it also tells that it did; a failure is always told.
-    func loadLocalPairing(
-        silent: Bool,
-        from discover: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
-    ) async {
+    /// Fills in what `axon pair` on this Mac says. With `silent` it does not tell that it did; a failure is always told.
+    /// Whoever asks while it runs waits for the same answer.
+    func loadLocalPairing(silent: Bool) {
+        if !silent { isPairingAskedFor = true }
+        guard !isLoadingLocalPairing else { return }
+        isPairingAskedFor = !silent
         isLoadingLocalPairing = true
-        let found = await discover()
+        let previous = pairingTask, find = findLocalPairing
+        pairingTask = Task { [weak self] in
+            // It has been stopped, but its program may need a moment to go.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let found = await find()
+            guard !Task.isCancelled else { return }
+            self?.showLocalPairing(found)
+        }
+    }
+
+    /// The page is gone: the program goes, too, and so does what it said.
+    func leavePhonePage() {
+        pairingTask?.cancel()
         isLoadingLocalPairing = false
-        // The page is gone, and its messages with it.
-        guard !Task.isCancelled else { return }
+        forgetPairingError()
+    }
+
+    func enterPhonePage() {
+        guard [pairingURL, pairingToken].contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return }
+        loadLocalPairing(silent: true)
+    }
+
+    private func showLocalPairing(_ found: Result<PairingPayload, PairingFailure>) {
+        isLoadingLocalPairing = false
         forgetPairingError()
         switch found {
         case let .success(payload):
             pairingURL = payload.url
             pairingToken = payload.token
             pairingName = payload.name
-            if let port = payload.quicPort { pairingQuicPort = String(port) }
-            guard !silent else { return }
+            pairingQuicPort = payload.quicPort.map(String.init) ?? ""
+            guard isPairingAskedFor else { return }
             errorMessage = nil
             statusMessage = L10n.s("已从本机 Axon 读取配对配置", "Loaded pairing config from local Axon")
         case let .failure(failure):
-            pairingError = failure.reason.map { L10n.s("未能读取配对信息：\($0)", "Could not read pairing info: \($0)") }
-                ?? L10n.s("未能读取配对信息，请手动填写地址与令牌", "Could not read pairing info; please fill URL and token manually")
+            pairingError = switch failure {
+            case let .said(reason): L10n.s("未能读取配对信息：\(reason)", "Could not read pairing info: \(reason)")
+            case .timedOut: L10n.s("未能读取配对信息：axon pair 没有响应", "Could not read pairing info: axon pair did not respond")
+            case .silent: L10n.s("未能读取配对信息，请手动填写地址与令牌", "Could not read pairing info; please fill URL and token manually")
+            }
             errorMessage = pairingError
             statusMessage = nil
         }
     }
 
-    /// It is about the phone page only, and may have come without a click.
-    func forgetPairingError() {
+    private func forgetPairingError() {
         if let pairingError, errorMessage == pairingError { errorMessage = nil }
         pairingError = nil
     }
@@ -546,17 +574,13 @@ public struct SettingsView: View {
             if model.selectedTab == .general {
                 model.notificationAuthStatus = await onFetchNotificationStatus()
             } else if model.selectedTab == .phone {
-                let urlEmpty = model.pairingURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                let tokenEmpty = model.pairingToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if urlEmpty || tokenEmpty {
-                    await model.loadLocalPairing(silent: true)
-                }
+                model.enterPhonePage()
             }
         }
-        .onChange(of: model.selectedTab) { _, _ in
+        .onChange(of: model.selectedTab) { old, _ in
             stopRecording()
             model.showPairingQRCode = false
-            model.forgetPairingError()
+            if old == .phone { model.leavePhonePage() }
         }
         .onChange(of: model.recordingAction) { _, newValue in
             if let action = newValue {
@@ -568,6 +592,11 @@ public struct SettingsView: View {
         .onDisappear {
             stopRecording()
             model.showPairingQRCode = false
+            model.leavePhonePage()
+        }
+        // The closed window keeps its views.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            if $0.object as? NSWindow === model.settingsWindow { model.leavePhonePage() }
         }
     }
 
@@ -2139,9 +2168,7 @@ public struct SettingsView: View {
                         ? L10n.s("读取中…", "Reading…")
                         : L10n.s("从本机 Axon 读取", "Load from Axon")
                 ) {
-                    Task { @MainActor in
-                        await model.loadLocalPairing(silent: false)
-                    }
+                    model.loadLocalPairing(silent: false)
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.isLoadingLocalPairing)
@@ -2291,6 +2318,7 @@ public struct SettingsView: View {
 @MainActor
 public final class SettingsWindowController: NSWindowController {
     private var hasPositionedOnce = false
+    private let model: SettingsViewModel
 
     public init(
         model: SettingsViewModel,
@@ -2338,6 +2366,7 @@ public final class SettingsWindowController: NSWindowController {
         hosting.safeAreaRegions = []
         window.contentView = hosting
         model.settingsWindow = window
+        self.model = model
 
         super.init(window: window)
     }
@@ -2349,6 +2378,7 @@ public final class SettingsWindowController: NSWindowController {
 
     public func present(relativeTo parentWindow: NSWindow?, appearance: NSAppearance?) {
         guard let window else { return }
+        if !window.isVisible, model.selectedTab == .phone { model.enterPhonePage() }
         window.title = L10n.s("Nekox 设置", "Nekox Settings")
         window.appearance = appearance
         if !hasPositionedOnce {
