@@ -563,7 +563,8 @@ public enum DiscoveryScripts: Sendable {
         sessionName: String,
         windowName: String,
         cwd: String = "~",
-        command: String = ""
+        command: String = "",
+        optionalFlag: String? = nil
     ) -> String {
         let trimmedSession = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalSession = trimmedSession.isEmpty ? "agents" : trimmedSession
@@ -581,7 +582,7 @@ public enum DiscoveryScripts: Sendable {
         else
           OUT="$("$TMUX_BIN" -u new-session -d -P -F "$FMT" -s "$SESS" -n "$WIN" -c "$CWD")"
         fi
-        \(sendStartCommandSnippet(command))printf '%s\\n' "$OUT"
+        \(sendStartCommandSnippet(command, optionalFlag: optionalFlag))printf '%s\\n' "$OUT"
         """
     }
 
@@ -694,14 +695,24 @@ public enum DiscoveryScripts: Sendable {
         return ShellRunner.shellQuote(effective)
     }
 
-    private static func sendStartCommandSnippet(_ command: String) -> String {
+    private static func sendStartCommandSnippet(_ command: String, optionalFlag: String? = nil) -> String {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        var line = ShellRunner.shellQuote(trimmed), choice = ""
+        if let optionalFlag {
+            // It is typed into the user's shell. An alias there can bring the same flag, which the program does not take twice.
+            choice = """
+            START=\(line)
+            if \(AgentPreset.knows(optionalFlag, trimmed)); then START=\(ShellRunner.shellQuote("env \(trimmed) \(optionalFlag)")); fi
+
+            """
+            line = "\"$START\""
+        }
         return """
-        NEW_PANE="${OUT%%\(paneFieldSep)*}"
+        \(choice)NEW_PANE="${OUT%%\(paneFieldSep)*}"
         if [ -n "$NEW_PANE" ]; then
           sleep 0.08
-          "$TMUX_BIN" -u send-keys -t "$NEW_PANE" -l \(ShellRunner.shellQuote(trimmed))
+          "$TMUX_BIN" -u send-keys -t "$NEW_PANE" -l \(line)
           "$TMUX_BIN" -u send-keys -t "$NEW_PANE" C-m
         fi
 

@@ -633,6 +633,7 @@ public actor DiscoveryEngine {
         windowName: String,
         cwd: String = "~",
         command: String = "",
+        optionalFlag: String? = nil,
         timeout: TimeInterval = 5.0
     ) async throws -> PaneInfo {
         let script = DiscoveryScripts.buildNewWindowScript(
@@ -640,7 +641,8 @@ public actor DiscoveryEngine {
             sessionName: sessionName,
             windowName: windowName,
             cwd: cwd,
-            command: command
+            command: command,
+            optionalFlag: optionalFlag
         )
         let result = try await runner.runScript(host: host, controlDir: controlDir, script: script, timeout: timeout)
         return try Self.parseSinglePaneOutput(host: host, stdout: result.stdout)

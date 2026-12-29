@@ -2284,7 +2284,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         sessionName: targetSession,
                         windowName: winName,
                         cwd: targetCwd,
-                        command: preset.command
+                        command: preset.command,
+                        optionalFlag: preset.optionalFlag
                     )
                     createdKey = "\(targetHost.id):\(createdPane.paneID)"
                 }

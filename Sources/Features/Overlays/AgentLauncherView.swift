@@ -77,10 +77,10 @@ public final class AgentLauncherModel {
 
         let builtIns: [AgentPreset] = [
             AgentPreset(id: "builtin-claude", name: "Claude", command: "claude"),
-            AgentPreset(id: "builtin-codex", name: "Codex", command: "codex"),
+            AgentPreset(id: "builtin-codex", name: "Codex", command: "codex", optionalFlag: "--no-daemon"),
             AgentPreset(id: "builtin-agy", name: "Agy", command: "agy"),
         ]
-        for builtin in builtIns where !userCommands.contains(builtin.command) {
+        for builtin in builtIns where userCommands.isDisjoint(with: [builtin.command, builtin.shownCommand]) {
             merged.append(builtin)
         }
         merged.append(AgentPreset(id: "builtin-shell", name: "Shell", command: ""))
@@ -349,7 +349,7 @@ public struct AgentLauncherView: View {
         let isEnabled = model.isEnabled(entry)
         let (name, command): (String, String) = switch entry {
         case let .template(template): (template.name, template.command)
-        case let .preset(preset): (preset.name, preset.command)
+        case let .preset(preset): (preset.name, preset.shownCommand)
         }
         return Button {
             model.select(index)

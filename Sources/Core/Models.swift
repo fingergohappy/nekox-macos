@@ -60,18 +60,30 @@ public struct AgentPreset: Sendable, Equatable, Hashable, Identifiable, Codable 
     public var name: String
     public var command: String
     public var cwd: String
+    /// Goes with the command where the program knows it. An old version would not start with it. Only presets of the app have one.
+    public private(set) var optionalFlag: String?
 
-    public init(id: String = UUID().uuidString, name: String, command: String, cwd: String = "") {
+    public init(id: String = UUID().uuidString, name: String, command: String, cwd: String = "", optionalFlag: String? = nil) {
         self.id = id
         self.name = name
         self.command = command
         self.cwd = cwd
+        self.optionalFlag = optionalFlag
     }
 
     /// Nil starts the default shell. An empty command string would run and exit at once.
     public var launchCommand: String? {
-        command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : command
+        guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let optionalFlag else { return command }
+        // `sh` of the host runs it there, so it asks the program that starts then.
+        return "if \(Self.knows(optionalFlag, command)); then exec \(command) \(optionalFlag); else exec \(command); fi"
     }
+
+    /// For the user to read.
+    public var shownCommand: String { optionalFlag.map { "\(command) \($0)" } ?? command }
+
+    /// A condition for `sh`: the help of the program names the flag.
+    static func knows(_ flag: String, _ command: String) -> String { "\(command) --help </dev/null 2>/dev/null | grep -q -e \(flag)" }
 }
 
 public enum TerminalGlowPreset: String, CaseIterable, Identifiable, Sendable, Codable {
