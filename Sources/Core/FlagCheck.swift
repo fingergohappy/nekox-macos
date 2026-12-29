@@ -7,15 +7,15 @@ enum FlagCheck {
 
     /// Sets `known` to 1, or to nothing.
     ///
-    /// The program runs in a session of its own. So all that it has started ends with it, and it cannot read what the user types.
+    /// The program runs in a session of its own, and that ends itself, with all that was started there: when the answer is known, or in
+    /// time. So nobody has to outlive the question to end it, and no process is ended by a number that may be another one's by then.
+    /// The program cannot read there what the user types.
+    /// Some shells would write into the pane that it was killed.
     /// macOS has no `setsid`, but Perl. Without both nobody could end it, and it is not asked.
-    /// What the substitution reads is held by the first job only, and the second one ends that in time.
     static func script(program: String, flag: String) -> String {
-        let ask = #""$0" --help 2>/dev/null | head -c 1000000 | LC_ALL=C tr -cs "A-Za-z0-9_-" "\n" | { grep -q -x -F -e "$1" && echo yes && kill -KILL "-$$"; }"#
-        let end = #"sleep \#(limit); kill -KILL "-$0" "$0""#
-        return #"own() { if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; elif command -v perl >/dev/null 2>&1; then exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; fi; }; "#
-            + "known=; for word in $(own /bin/sh -c '\(ask)' \(ShellRunner.shellQuote(program)) \(ShellRunner.shellQuote(flag)) </dev/null 2>/dev/null & echo $!; "
-            + "own /bin/sh -c '\(end)' $! </dev/null >/dev/null 2>&1 & echo $!); "
-            + #"do if [ "$word" = yes ]; then known=1; else kill -KILL "-$word" "$word" 2>/dev/null; fi; done"#
+        let ask = #"(sleep \#(limit); kill -KILL "-$$") >/dev/null & "#
+            + #""$0" --help 2>/dev/null | head -c 1000000 | LC_ALL=C tr -cs "A-Za-z0-9_-" "\n" | { grep -q -x -F -e "$1" && echo 1; kill -KILL "-$$"; }"#
+        return #"own() { if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; elif command -v perl >/dev/null 2>&1; then exec perl -MPOSIX -e 'POSIX::setsid() or exit 1; exec @ARGV' "$@"; fi; }; "#
+            + "{ known=$(own /bin/sh -c '\(ask)' \(ShellRunner.shellQuote(program)) \(ShellRunner.shellQuote(flag)) </dev/null); } 2>/dev/null"
     }
 }

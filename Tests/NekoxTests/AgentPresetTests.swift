@@ -19,9 +19,15 @@ final class AgentPresetTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
     }
 
+    /// macOS looks at a new program before it runs for the first time, which can take longer than the app waits for an answer.
+    private func installKnown(_ name: String, _ script: String) throws {
+        try install(name, script)
+        _ = try run(home.appending(path: ".local/bin/\(name)").path, ["--help"])
+    }
+
     /// As the real one: it takes the flag once if it knows it, and ends at any other.
     private func installCodex(isOld: Bool) throws {
-        try install("codex", """
+        try installKnown("codex", """
         if [ "$1" = --help ]; then echo "Usage: codex [OPTIONS]"; \(isOld ? "" : "echo '      --no-daemon'; ")echo '  -h, --help'; exit 0; fi
         case "$*" in ""\(isOld ? "" : "|--no-daemon")) echo "started: $*" ;; *) echo "error: unexpected argument" >&2; exit 2 ;; esac
         """)
@@ -81,7 +87,7 @@ final class AgentPresetTests: XCTestCase {
 
     /// Codex is the process of the pane, and no shell waits for it.
     @MainActor func testNoShellStaysBehind() throws {
-        try install("codex", #"if [ "$1" = --help ]; then echo "      --no-daemon"; else echo "$$"; fi"#)
+        try installKnown("codex", #"if [ "$1" = --help ]; then echo "      --no-daemon"; else echo "$$"; fi"#)
         let command = try XCTUnwrap(codex().first?.launchCommand)
         let lines = try run("/bin/sh", ["-c", "echo $$; \(command)"]).out.split(separator: "\n")
         XCTAssertEqual(lines.count, 2)
@@ -105,6 +111,25 @@ final class AgentPresetTests: XCTestCase {
         return try String(contentsOf: log, encoding: .utf8)
     }
 
+    /// These programs end in any case, also if what is tested does not end them.
+    private let itself = "(sleep 20; kill -KILL $$) >/dev/null 2>&1 &"
+
+    /// The pane is closed while the program is asked.
+    @MainActor func testNothingIsLeftOfAQuestionThatIsBrokenOff() async throws {
+        try install("codex", #"echo $$ >>"$HOME/pids"; \#(itself) sleep 20 & echo $! >>"$HOME/pids"; sleep 20"#)
+        let process = Process(), pids = home.appending(path: "pids")
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = try ["-c", XCTUnwrap(codex().first?.launchCommand)]
+        process.environment = ["HOME": home.path, "PATH": "\(home.path)/.local/bin:/usr/bin:/bin"]
+        try process.run()
+        try await Task.sleep(for: .seconds(1))
+        kill(process.processIdentifier, SIGKILL)
+        try await Task.sleep(for: .seconds(FlagCheck.limit))
+        let all = try String(contentsOf: pids, encoding: .utf8).split(separator: "\n").compactMap { Int32($0) }
+        XCTAssertEqual(all.count, 2)
+        for pid in all { XCTAssertNotEqual(kill(pid, 0), 0, "it still runs") }
+    }
+
     /// Whatever the program does when it is asked, it starts soon, and nothing of the question goes on.
     @MainActor func testAProgramThatDoesNotAnswer() throws {
         let preset = try XCTUnwrap(codex().first), command = try XCTUnwrap(preset.launchCommand), pids = home.appending(path: "pids")
@@ -122,7 +147,7 @@ final class AgentPresetTests: XCTestCase {
         ]
         for (way, body) in ways {
             try install("codex", """
-            if [ "$1" = --help ]; then echo $$ >>"$HOME/pids"; \(body); fi
+            if [ "$1" = --help ]; then echo $$ >>"$HOME/pids"; \(itself) \(body); fi
             echo "started: $*"
             """)
             for isTmux in [false, true] {
@@ -135,7 +160,8 @@ final class AgentPresetTests: XCTestCase {
                 }
                 XCTAssertLessThan(ContinuousClock.now - start, .seconds(FlagCheck.limit + 2), way)
                 usleep(200_000)
-                for pid in try String(contentsOf: pids, encoding: .utf8).split(separator: "\n").compactMap({ Int32($0) }) {
+                // None if it was ended before it had begun.
+                for pid in ((try? String(contentsOf: pids, encoding: .utf8)) ?? "").split(separator: "\n").compactMap({ Int32($0) }) {
                     XCTAssertNotEqual(kill(pid, 0), 0, "\(way): it still runs")
                 }
             }
@@ -154,7 +180,7 @@ final class AgentPresetTests: XCTestCase {
         let program = home.appending(path: ".local/bin/other/it's my codex").path
         let preset = AgentPreset(name: "Spaces", command: program, optionalFlag: "--no-daemon")
         for knows in [true, false] {
-            try install("other/it's my codex", "if [ \"$1\" = --help ]; then echo '  \(knows ? "--no-daemon" : "--help")'; else echo \"started: $*\"; fi")
+            try installKnown("other/it's my codex", "if [ \"$1\" = --help ]; then echo '  \(knows ? "--no-daemon" : "--help")'; else echo \"started: $*\"; fi")
             let expected = knows ? "started: --no-daemon" : "started:"
             XCTAssertEqual(try run("/bin/sh", ["-c", XCTUnwrap(preset.launchCommand)]).out, expected)
             XCTAssertEqual(try run("/bin/zsh", ["-f", "-c", typed(preset)]).out, expected)
