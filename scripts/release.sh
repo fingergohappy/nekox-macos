@@ -31,6 +31,10 @@ for arch in arm64 x86_64; do
   app=$work/dd-$arch/Build/Products/Release/Nekox.app
   lipo -archs "$app/Contents/MacOS/Nekox" | grep -qx "$arch"
   codesign --verify --deep --strict "$app"
+  if codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q get-task-allow; then
+    echo "$app lets a debugger attach" >&2
+    exit 1
+  fi
   file=Nekox-$tag-macos-$arch.dmg
   ./scripts/package_dmg.sh "$app" "$out/$file" Nekox
   files+=("$file")

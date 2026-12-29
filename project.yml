@@ -80,6 +80,8 @@ targets:
           ENABLE_TESTABILITY: YES
         Release:
           DEAD_CODE_STRIPPING: YES
+          # Without this, "xcodebuild build" adds get-task-allow, and any program of the user may read the memory of Nekox.
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
 
   NekoxTests:
     type: bundle.unit-test
