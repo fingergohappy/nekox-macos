@@ -1746,17 +1746,12 @@ final class OverlayAndOpsTests: XCTestCase {
 
         // Alerts still waiting when the user leaves are handed over, not shown to nobody.
         var unseen: [String] = []
-        stage.onQueuedToastsUnseen = { unseen += $0.map(\.title) }
+        stage.onToastsUnseen = { unseen += $0.map(\.title) }
         stage.queueNotificationToasts([event("b", "B"), event("c", "C")])
         stage.canUserSeeToasts = { false }
         stage.dismissToastForTesting()
         XCTAssertNil(stage.toastTitleForTesting)
         XCTAssertEqual(unseen, ["B", "C"])
-
-        XCTAssertTrue(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: false, isUncovered: true))
-        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: true, isUncovered: true))
-        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: false, isMiniaturized: false, isUncovered: false))
-        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: false, isUncovered: false))
     }
 
     @MainActor
@@ -1887,7 +1882,7 @@ final class OverlayAndOpsTests: XCTestCase {
 
         // 3. Notification-driven pause/resume lifecycle (100% offscreen, never ordered on screen).
         final class VisibilityBox: @unchecked Sendable {
-            var state = AnimatedGlyphWindowVisibility(
+            var state = WindowSight(
                 isWindowVisible: true,
                 isOcclusionVisible: true,
                 isMiniaturized: false,

@@ -3,14 +3,6 @@ import Foundation
 import QuartzCore
 import SwiftUI
 
-struct AnimatedGlyphWindowVisibility {
-    var isWindowVisible: Bool
-    var isOcclusionVisible: Bool
-    var isMiniaturized: Bool
-    var isOnActiveSpace: Bool
-    var isAppHidden: Bool
-}
-
 enum AnimatedGlyphVisibilityPolicy {
     static func shouldAnimate(
         hasWindow: Bool,
@@ -23,11 +15,10 @@ enum AnimatedGlyphVisibilityPolicy {
         reduceMotion: Bool
     ) -> Bool {
         hasWindow
-            && isWindowVisible
-            && isOcclusionVisible
-            && !isMiniaturized
-            && isOnActiveSpace
-            && !isAppHidden
+            && WindowSight(
+                isWindowVisible: isWindowVisible, isOcclusionVisible: isOcclusionVisible, isMiniaturized: isMiniaturized,
+                isOnActiveSpace: isOnActiveSpace, isAppHidden: isAppHidden
+            ).isSeen
             && !isViewHiddenOrHasHiddenAncestor
             && !reduceMotion
     }
@@ -51,7 +42,7 @@ class OcclusionAwareAnimatedGlyphView: NSView {
     }
 
     private(set) var isAnimating: Bool = false
-    var windowVisibilityOverride: (() -> AnimatedGlyphWindowVisibility)?
+    var windowVisibilityOverride: (() -> WindowSight)?
 
     nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var appObservers: [NSObjectProtocol] = []
@@ -132,13 +123,7 @@ class OcclusionAwareAnimatedGlyphView: NSView {
     }
 
     func syncAnimationState() {
-        let winVis = windowVisibilityOverride?() ?? AnimatedGlyphWindowVisibility(
-            isWindowVisible: window?.isVisible ?? false,
-            isOcclusionVisible: window?.occlusionState.contains(.visible) ?? false,
-            isMiniaturized: window?.isMiniaturized ?? false,
-            isOnActiveSpace: window?.isOnActiveSpace ?? false,
-            isAppHidden: NSApp?.isHidden ?? false
-        )
+        let winVis = windowVisibilityOverride?() ?? WindowSight(window)
         let shouldRun = AnimatedGlyphVisibilityPolicy.shouldAnimate(
             hasWindow: window != nil,
             isWindowVisible: winVis.isWindowVisible,

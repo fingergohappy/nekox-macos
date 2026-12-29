@@ -15,29 +15,35 @@ protocol SystemNotices: AnyObject {
 @MainActor
 final class NoticeRouter {
     private let system: any SystemNotices
-    /// The user sees the main window.
+    /// The user sees the main window, and what it shows there.
     var canSee: () -> Bool = { false }
     /// The panes that the user looks at.
     var keysInView: () -> Set<String> = { [] }
     var isMuted: () -> Bool = { false }
     var showInApp: ([NotificationEvent]) -> Void = { _ in }
-    /// Takes back what waits for its turn in the app and was never shown.
+    /// Takes back what the user has not seen in the app: it waits for its turn, or was there only for a moment.
     var takeQueued: () -> [NotificationEvent] = { [] }
     var dropQueued: (Set<String>) -> Void = { _ in }
 
     /// One after another, so that an older message never replaces a newer one of the same pane.
     private var outbox: [NotificationEvent] = []
     private var isSending = false
+    /// Since the last one was given to the system. It can still be on its way then, and cannot be taken back.
+    private var openedMeanwhile: Set<String> = []
+    /// A system that does not answer must not hold back all the others.
+    var patience = Duration.seconds(5)
     /// The system does not show these. They wait for the user.
     private var kept: [NotificationEvent] = []
+
+    var isKeeping: Bool { !kept.isEmpty }
 
     init(system: any SystemNotices) { self.system = system }
 
     func notify(_ events: [NotificationEvent]) {
         // Every update of the panes gets here, mostly with nothing.
-        guard !events.isEmpty else { return }
+        guard !events.isEmpty || isKeeping else { return }
         if canSee() {
-            cameBack()
+            showKept()
             showInApp(events)
         } else {
             send(takeQueued() + events)
@@ -50,35 +56,75 @@ final class NoticeRouter {
         for event in events { Self.put(event, in: &outbox) }
         guard !isSending, !outbox.isEmpty else { return }
         isSending = true
-        Task {
-            while !outbox.isEmpty {
-                let isUsable = await system.isUsable()
-                // Opened meanwhile.
-                guard !outbox.isEmpty else { break }
-                let event = outbox.removeFirst()
-                if isMuted() { continue }
-                if !canSee(), isUsable, await system.add(event) {
-                    if keysInView().contains(event.itemKey) { system.withdraw(itemKeys: [event.itemKey]) }
-                } else {
-                    keep(event)
-                }
-            }
+        Task { [weak self] in
+            while await self?.sendNext() == true {}
+        }
+    }
+
+    /// False if there is none.
+    private func sendNext() async -> Bool {
+        let isUsable = await answer { [system] in await system.isUsable() }
+        // Opened meanwhile.
+        guard !outbox.isEmpty else {
             isSending = false
+            return false
+        }
+        let event = outbox.removeFirst(), key = event.itemKey
+        guard !isMuted() else { return true }
+        openedMeanwhile = []
+        let isSent = !canSee() && isUsable ? await answer { [system] in await system.add(event) } : false
+        if openedMeanwhile.contains(key) || keysInView().contains(key) {
+            system.withdraw(itemKeys: [key])
+        } else if !isSent {
+            keep(event)
+        }
+        return true
+    }
+
+    /// False if none comes.
+    private func answer(_ ask: @escaping @MainActor () async -> Bool) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let reply = Reply(continuation)
+            let limit = Task { [patience] in
+                try? await Task.sleep(for: patience)
+                reply.give(false)
+            }
+            Task {
+                reply.give(await ask())
+                limit.cancel()
+            }
+        }
+    }
+
+    /// Only the first one counts.
+    @MainActor private final class Reply {
+        private var continuation: CheckedContinuation<Bool, Never>?
+        init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+        func give(_ value: Bool) {
+            continuation?.resume(returning: value)
+            continuation = nil
         }
     }
 
     /// The system is about to show it while Nekox is the active app. False if it must not: the app does it, or the user sees the pane.
-    func mayPresent(_ event: NotificationEvent) -> Bool {
+    /// Nil is a test, which shows what the system does.
+    func mayPresent(_ event: NotificationEvent?) -> Bool {
         if isMuted() { return false }
+        guard let event else { return true }
+        if openedMeanwhile.contains(event.itemKey) || keysInView().contains(event.itemKey) { return false }
         guard canSee() else { return true }
         show([event])
         return false
     }
 
-    /// The window can be in view again.
-    func cameBack() {
-        guard canSee() else { return }
+    /// The window can be in view again, or out of it.
+    func sightChanged() {
         opened(keysInView())
+        if canSee() { showKept() } else { send(takeQueued()) }
+    }
+
+    private func showKept() {
+        guard !kept.isEmpty else { return }
         let events = kept
         kept = []
         show(events)
@@ -87,6 +133,7 @@ final class NoticeRouter {
     /// The user looks at these, and needs no notice of them any more.
     func opened(_ keys: Set<String>) {
         guard !keys.isEmpty else { return }
+        openedMeanwhile.formUnion(keys)
         outbox.removeAll { keys.contains($0.itemKey) }
         kept.removeAll { keys.contains($0.itemKey) }
         dropQueued(keys)
