@@ -1173,10 +1173,14 @@ final class OverlayAndOpsTests: XCTestCase {
         tab.zoomedRemotePaneID = nil
 
         // Only what the user really looks at counts.
-        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: true), ["h1:p1", "h1:p2"])
-        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: false), [])
+        var isSeen = true
+        wc.canSeeWindow = { isSeen }
+        XCTAssertEqual(wc.itemKeysInView(), ["h1:p1", "h1:p2"])
+        isSeen = false
+        XCTAssertEqual(wc.itemKeysInView(), [])
+        isSeen = true
         wc.focusSidebar()
-        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: true), [])
+        XCTAssertEqual(wc.itemKeysInView(), [])
         wc.focusTerminal()
 
         // While the user moves through the sidebar, the selection is theirs.

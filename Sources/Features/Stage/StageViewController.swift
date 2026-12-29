@@ -1125,6 +1125,9 @@ public final class StageViewController: NSViewController {
         reconnectingDelayTask?.cancel()
         reconnectingDelayTask = nil
         cancelPendingReveal()
+        endToastReading()
+        (queuedToasts, coveredToast) = ([], nil)
+        notificationToast.dismiss(animated: false)
         transitionGeneration &+= 1
         fadingOutSplitView?.removeFromSuperview()
         fadingOutSplitView = nil
@@ -1225,12 +1228,22 @@ public final class StageViewController: NSViewController {
         if unreadToast != nil { startToastReading() }
     }
 
-    /// Where the toasts are on the screen, at their largest.
+    /// Where the panes are on the screen, all of them.
+    var stageArea: NSRect? { isViewLoaded ? areaOnScreen(of: stageHost) : nil }
+
+    /// Where the toasts are there, at their largest.
     var toastArea: NSRect? {
-        guard isViewLoaded, let window = view.window else { return nil }
-        let host = window.convertToScreen(stageHost.convert(stageHost.bounds, to: nil))
-        return NSRect(x: host.maxX - 12 - 330, y: host.maxY - 12 - 64, width: 330, height: 64)
+        stageArea.map { NSRect(x: $0.maxX - 12 - 330, y: $0.maxY - 12 - 64, width: 330, height: 64) }
     }
+
+    /// Where that pane is. While it has no place yet, it can be anywhere among them.
+    func area(ofPane key: String) -> NSRect? {
+        guard isViewLoaded else { return nil }
+        let slot = pool.activeSurfaceSlots().first { ($0 as? any TmuxSlotHandle)?.target.key == key }
+        return slot?.nsView.flatMap { $0.window === view.window && !$0.bounds.isEmpty ? areaOnScreen(of: $0) : nil } ?? stageArea
+    }
+
+    private func areaOnScreen(of view: NSView) -> NSRect? { view.window?.convertToScreen(view.convert(view.bounds, to: nil)) }
 
     var toastTitleForTesting: String? {
         notificationToast.isHidden ? nil : notificationToast.titleForTesting
