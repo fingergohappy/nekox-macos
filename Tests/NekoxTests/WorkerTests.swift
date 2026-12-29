@@ -111,6 +111,7 @@ final class WorkerTests: XCTestCase {
     /// The mark goes when the agent works again. It has no tick beside it, although Axon counts the task as over.
     func testTheMarkOfAFailedOne() throws {
         let state = makeState([agent("mini:p-1")], workers: [])
+        state.applyAxonUpdate(snapshots: state.snapshots, windows: [:])
         state.applyAxonDispatches([AxonDispatchEdge(
             dispatchId: "d", senderPaneKey: "mini:p-1", targetPaneKey: "ffl:w-1", headline: "review", status: "delivered", watchClosed: true,
             createdAt: Date().formatted(.iso8601), updatedAt: Date().formatted(.iso8601)
