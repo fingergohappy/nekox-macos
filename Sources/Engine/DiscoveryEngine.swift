@@ -644,6 +644,8 @@ public actor DiscoveryEngine {
             command: command,
             optionalFlag: optionalFlag
         )
+        // The program is asked first, and that takes none of the time that the window has.
+        let timeout = optionalFlag == nil ? timeout : timeout + TimeInterval(FlagCheck.limit + 1)
         let result = try await runner.runScript(host: host, controlDir: controlDir, script: script, timeout: timeout)
         return try Self.parseSinglePaneOutput(host: host, stdout: result.stdout)
     }

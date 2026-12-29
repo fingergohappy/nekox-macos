@@ -8,7 +8,7 @@ final class AgentPresetTests: XCTestCase {
 
     override func setUpWithError() throws {
         home = FileManager.default.temporaryDirectory.appending(path: "nx-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: home.appending(path: ".local/bin"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home.appending(path: ".local/bin/other"), withIntermediateDirectories: true)
     }
 
     override func tearDown() { try? FileManager.default.removeItem(at: home) }
@@ -88,9 +88,10 @@ final class AgentPresetTests: XCTestCase {
         XCTAssertEqual(lines.first, lines.last)
     }
 
-    /// In tmux the command is typed into the user's shell, which can have an alias that brings the flag already.
-    @MainActor func testWhatIsTypedInTmux() throws {
-        let preset = try XCTUnwrap(codex().first), log = home.appending(path: "typed")
+    /// What is typed into a new window of a tmux that only writes that down.
+    private func typed(_ preset: AgentPreset) throws -> String {
+        let log = home.appending(path: "typed")
+        try? FileManager.default.removeItem(at: log)
         try install("tmux", """
         case "$2" in
         has-session) exit 0 ;;
@@ -99,16 +100,74 @@ final class AgentPresetTests: XCTestCase {
         esac
         exit 0
         """)
-        func typed(_ preset: AgentPreset) throws -> String {
-            try? FileManager.default.removeItem(at: log)
-            let script = DiscoveryScripts.buildNewWindowScript(tmuxBin: "tmux", sessionName: "s", windowName: "w", command: preset.command, optionalFlag: preset.optionalFlag)
-            XCTAssertEqual(try run("/bin/sh", ["-c", script]).out, "%7<|NX|>rest")
-            return try String(contentsOf: log, encoding: .utf8)
+        let script = DiscoveryScripts.buildNewWindowScript(tmuxBin: "tmux", sessionName: "s", windowName: "w", command: preset.command, optionalFlag: preset.optionalFlag)
+        XCTAssertEqual(try run("/bin/sh", ["-c", script]).out, "%7<|NX|>rest")
+        return try String(contentsOf: log, encoding: .utf8)
+    }
+
+    /// Whatever the program does when it is asked, it starts soon, and nothing of the question goes on.
+    @MainActor func testAProgramThatDoesNotAnswer() throws {
+        let preset = try XCTUnwrap(codex().first), command = try XCTUnwrap(preset.launchCommand), pids = home.appending(path: "pids")
+        let help = "echo '      --no-daemon'; exit 0"
+        let ways = [
+            "does not end": "trap '' TERM HUP INT; sleep 20; sleep 20",
+            "is slow": "sleep 6; \(help)",
+            "writes lines without end": "exec yes 'some line'",
+            "writes one line without end": "exec tr '\\0' x </dev/zero",
+            "writes errors without end": "exec yes >&2",
+            "has a child that does not end": "sleep 20 & echo $! >>\"$HOME/pids\"; sleep 20",
+            "leaves a child": "sleep 20 & echo $! >>\"$HOME/pids\"; echo '  -h, --help'; exit 0",
+            "reads the terminal": "read x </dev/tty; exit 0",
+            "knows a longer flag": "echo '  --no-daemon-now'; exit 0",
+        ]
+        for (way, body) in ways {
+            try install("codex", """
+            if [ "$1" = --help ]; then echo $$ >>"$HOME/pids"; \(body); fi
+            echo "started: $*"
+            """)
+            for isTmux in [false, true] {
+                try? FileManager.default.removeItem(at: pids)
+                let start = ContinuousClock.now
+                if isTmux {
+                    XCTAssertEqual(try typed(preset), "codex", way)
+                } else {
+                    XCTAssertEqual(try run("/bin/sh", ["-c", command]).out, "started:", way)
+                }
+                XCTAssertLessThan(ContinuousClock.now - start, .seconds(FlagCheck.limit + 2), way)
+                usleep(200_000)
+                for pid in try String(contentsOf: pids, encoding: .utf8).split(separator: "\n").compactMap({ Int32($0) }) {
+                    XCTAssertNotEqual(kill(pid, 0), 0, "\(way): it still runs")
+                }
+            }
         }
+    }
+
+    /// The name can stand for another version in the user's shell. The one that was asked is the one that starts.
+    @MainActor func testTwoVersionsInTmux() throws {
+        try installCodex(isOld: false)
+        let line = try typed(XCTUnwrap(codex().first))
+        try install("other/codex", "echo old")
+        XCTAssertEqual(try run("/bin/zsh", ["-f", "-c", "PATH=\"$HOME/.local/bin/other:$PATH\"; eval \(ShellRunner.shellQuote(line))"]).out, "started: --no-daemon")
+    }
+
+    @MainActor func testAProgramWithASpaceInItsPath() throws {
+        let program = home.appending(path: ".local/bin/other/it's my codex").path
+        let preset = AgentPreset(name: "Spaces", command: program, optionalFlag: "--no-daemon")
+        for knows in [true, false] {
+            try install("other/it's my codex", "if [ \"$1\" = --help ]; then echo '  \(knows ? "--no-daemon" : "--help")'; else echo \"started: $*\"; fi")
+            let expected = knows ? "started: --no-daemon" : "started:"
+            XCTAssertEqual(try run("/bin/sh", ["-c", XCTUnwrap(preset.launchCommand)]).out, expected)
+            XCTAssertEqual(try run("/bin/zsh", ["-f", "-c", typed(preset)]).out, expected)
+        }
+    }
+
+    /// In tmux the command is typed into the user's shell, which can have an alias that brings the flag already.
+    @MainActor func testWhatIsTypedInTmux() throws {
+        let preset = try XCTUnwrap(codex().first)
         for isOld in [false, true] {
             try installCodex(isOld: isOld)
             let line = try typed(preset)
-            XCTAssertEqual(line, isOld ? "codex" : "env codex --no-daemon")
+            XCTAssertEqual(line, isOld ? "codex" : "\(home.path)/.local/bin/codex --no-daemon")
             XCTAssertEqual(try typed(AgentPreset(name: "Mine", command: "codex -m 'a b'")), "codex -m 'a b'")
             let alias = isOld ? "" : "alias codex='codex --no-daemon'\n"
             XCTAssertEqual(try run("/bin/zsh", ["-f", "-c", "\(alias)eval \(ShellRunner.shellQuote(line))"]).out, isOld ? "started:" : "started: --no-daemon")

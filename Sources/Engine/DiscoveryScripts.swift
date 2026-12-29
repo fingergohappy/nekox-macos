@@ -577,12 +577,12 @@ public enum DiscoveryScripts: Sendable {
         WIN=\(ShellRunner.shellQuote(finalWindow))
         CWD=\(shellCwdExpr(cwd))
         FMT=\(ShellRunner.shellQuote(basicPaneFormat()))
-        if "$TMUX_BIN" -u has-session -t "=$SESS" 2>/dev/null; then
+        \(optionalFlag.map { startWithFlagSnippet(command, flag: $0) } ?? "")if "$TMUX_BIN" -u has-session -t "=$SESS" 2>/dev/null; then
           OUT="$("$TMUX_BIN" -u new-window -d -P -F "$FMT" -t "$SESS:" -n "$WIN" -c "$CWD")"
         else
           OUT="$("$TMUX_BIN" -u new-session -d -P -F "$FMT" -s "$SESS" -n "$WIN" -c "$CWD")"
         fi
-        \(sendStartCommandSnippet(command, optionalFlag: optionalFlag))printf '%s\\n' "$OUT"
+        \(sendStartCommandSnippet(command, isChosen: optionalFlag != nil))printf '%s\\n' "$OUT"
         """
     }
 
@@ -695,21 +695,38 @@ public enum DiscoveryScripts: Sendable {
         return ShellRunner.shellQuote(effective)
     }
 
-    private static func sendStartCommandSnippet(_ command: String, optionalFlag: String? = nil) -> String {
+    /// Chooses what is typed, before there is a window: whatever the program does, no empty one is left behind.
+    ///
+    /// With the flag it is the very program that was asked, by its path. The user's shell can find another version by the name,
+    /// and an alias there can bring the same flag, which the program does not take twice.
+    private static func startWithFlagSnippet(_ command: String, flag: String) -> String {
+        let program = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !program.isEmpty else { return "" }
+        return """
+        START=\(ShellRunner.shellQuote(shellWord(program)))
+        FOUND="$(command -v \(ShellRunner.shellQuote(program)))"
+        case "$FOUND" in /*)
+          if [ "$(cd "$CWD" 2>/dev/null; \(FlagCheck.script(program: program, flag: flag)); echo "$known")" ]; then
+            case "$FOUND" in *[!A-Za-z0-9_./+-]*) FOUND="'$(printf '%s' "$FOUND" | sed "s/'/'\\\\\\\\''/g")'" ;; esac
+            START="$FOUND "\(ShellRunner.shellQuote(shellWord(flag)))
+          fi ;;
+        esac
+
+        """
+    }
+
+    /// Quoted only if it has to be, as the user sees it.
+    private static func shellWord(_ text: String) -> String {
+        text.range(of: "^[A-Za-z0-9_./+-]+$", options: .regularExpression) == nil ? ShellRunner.shellQuote(text) : text
+    }
+
+    /// `isChosen`: `startWithFlagSnippet` has chosen the line.
+    private static func sendStartCommandSnippet(_ command: String, isChosen: Bool = false) -> String {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        var line = ShellRunner.shellQuote(trimmed), choice = ""
-        if let optionalFlag {
-            // It is typed into the user's shell. An alias there can bring the same flag, which the program does not take twice.
-            choice = """
-            START=\(line)
-            if \(AgentPreset.knows(optionalFlag, trimmed)); then START=\(ShellRunner.shellQuote("env \(trimmed) \(optionalFlag)")); fi
-
-            """
-            line = "\"$START\""
-        }
+        let line = isChosen ? "\"$START\"" : ShellRunner.shellQuote(trimmed)
         return """
-        \(choice)NEW_PANE="${OUT%%\(paneFieldSep)*}"
+        NEW_PANE="${OUT%%\(paneFieldSep)*}"
         if [ -n "$NEW_PANE" ]; then
           sleep 0.08
           "$TMUX_BIN" -u send-keys -t "$NEW_PANE" -l \(line)

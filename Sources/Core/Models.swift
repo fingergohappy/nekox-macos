@@ -60,7 +60,8 @@ public struct AgentPreset: Sendable, Equatable, Hashable, Identifiable, Codable 
     public var name: String
     public var command: String
     public var cwd: String
-    /// Goes with the command where the program knows it. An old version would not start with it. Only presets of the app have one.
+    /// Goes with the command where the program knows it. An old version would not start with it. Only presets of the app have one,
+    /// and their command is the program alone.
     public private(set) var optionalFlag: String?
 
     public init(id: String = UUID().uuidString, name: String, command: String, cwd: String = "", optionalFlag: String? = nil) {
@@ -73,17 +74,16 @@ public struct AgentPreset: Sendable, Equatable, Hashable, Identifiable, Codable 
 
     /// Nil starts the default shell. An empty command string would run and exit at once.
     public var launchCommand: String? {
-        guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let program = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !program.isEmpty else { return nil }
         guard let optionalFlag else { return command }
         // `sh` of the host runs it there, so it asks the program that starts then.
-        return "if \(Self.knows(optionalFlag, command)); then exec \(command) \(optionalFlag); else exec \(command); fi"
+        let start = "exec \(ShellRunner.shellQuote(program))"
+        return "\(FlagCheck.script(program: program, flag: optionalFlag)); if [ \"$known\" ]; then \(start) \(ShellRunner.shellQuote(optionalFlag)); else \(start); fi"
     }
 
     /// For the user to read.
     public var shownCommand: String { optionalFlag.map { "\(command) \($0)" } ?? command }
-
-    /// A condition for `sh`: the help of the program names the flag.
-    static func knows(_ flag: String, _ command: String) -> String { "\(command) --help </dev/null 2>/dev/null | grep -q -e \(flag)" }
 }
 
 public enum TerminalGlowPreset: String, CaseIterable, Identifiable, Sendable, Codable {
