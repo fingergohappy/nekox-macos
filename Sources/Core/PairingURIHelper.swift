@@ -16,6 +16,12 @@ public struct PairingPayload: Equatable, Sendable {
     }
 }
 
+/// Why `axon pair` gave no link.
+struct PairingFailure: Error, Equatable {
+    /// In the words of the command. Nil if it said nothing.
+    var reason: String?
+}
+
 public enum PairingURIHelper {
     /// The links Nekox makes.
     private static let ownScheme = "nekox"
@@ -157,7 +163,7 @@ public enum PairingURIHelper {
         return knownSchemes.contains { text.hasPrefix("\($0)://pair") }
     }
 
-    public static func discoverLocalAxonPairing() async -> PairingPayload? {
+    static func discoverLocalAxonPairing() async -> Result<PairingPayload, PairingFailure> {
         await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             let candidates = [
@@ -175,27 +181,42 @@ public enum PairingURIHelper {
                 arguments = ["axon", "pair"]
             }
 
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executablePath)
-            process.arguments = arguments
-            let stdoutPipe = Pipe()
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = stdoutPipe
-            process.standardError = FileHandle.nullDevice
-
-            do {
-                try process.run()
-            } catch {
-                return nil
-            }
-            let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0,
-                  let output = String(data: data, encoding: .utf8) else {
-                return nil
-            }
-            return parseFirstPairingURI(in: output)
+            return runPairing(executablePath, arguments)
         }.value
+    }
+
+    nonisolated static func runPairing(_ executablePath: String, _ arguments: [String]) -> Result<PairingPayload, PairingFailure> {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
+        let output = Pipe(), errors = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        do {
+            try process.run()
+        } catch {
+            return .failure(PairingFailure(reason: error.localizedDescription))
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let said = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if process.terminationStatus == 0, let payload = parseFirstPairingURI(in: String(decoding: data, as: UTF8.self)) {
+            return .success(payload)
+        }
+        return .failure(PairingFailure(reason: reason(in: String(decoding: said, as: UTF8.self))))
+    }
+
+    /// One line out of what a command wrote as its error.
+    static func reason(in text: String) -> String? {
+        var lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "Caused by:" }
+        if let first = lines.first, first.lowercased().hasPrefix("error: ") { lines[0] = String(first.dropFirst(7)) }
+        let line = lines.joined(separator: ": ")
+        // A link has the token in it.
+        guard !line.isEmpty, !line.contains("://pair") else { return nil }
+        return line.count > 200 ? line.prefix(199) + "…" : line
     }
 
     public static func generateQRCodeImage(for text: String, dimension: CGFloat = 220) -> NSImage? {

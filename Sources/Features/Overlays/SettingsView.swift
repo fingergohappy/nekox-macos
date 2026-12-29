@@ -130,6 +130,7 @@ public final class SettingsViewModel {
     public var configLoadError: String?
     public var statusMessage: String?
     public var errorMessage: String?
+    private var pairingError: String?
     public weak var settingsWindow: NSWindow?
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
@@ -247,6 +248,40 @@ public final class SettingsViewModel {
         pairingQuicPort = imported.quicPort.map(String.init) ?? ""
         importPairingURIInput = ""
         return imported
+    }
+
+    /// Fills in what `axon pair` on this Mac says. Without `silent` it also tells that it did; a failure is always told.
+    func loadLocalPairing(
+        silent: Bool,
+        from discover: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
+    ) async {
+        isLoadingLocalPairing = true
+        let found = await discover()
+        isLoadingLocalPairing = false
+        // The page is gone, and its messages with it.
+        guard !Task.isCancelled else { return }
+        forgetPairingError()
+        switch found {
+        case let .success(payload):
+            pairingURL = payload.url
+            pairingToken = payload.token
+            pairingName = payload.name
+            if let port = payload.quicPort { pairingQuicPort = String(port) }
+            guard !silent else { return }
+            errorMessage = nil
+            statusMessage = L10n.s("已从本机 Axon 读取配对配置", "Loaded pairing config from local Axon")
+        case let .failure(failure):
+            pairingError = failure.reason.map { L10n.s("未能读取配对信息：\($0)", "Could not read pairing info: \($0)") }
+                ?? L10n.s("未能读取配对信息，请手动填写地址与令牌", "Could not read pairing info; please fill URL and token manually")
+            errorMessage = pairingError
+            statusMessage = nil
+        }
+    }
+
+    /// It is about the phone page only, and may have come without a click.
+    func forgetPairingError() {
+        if let pairingError, errorMessage == pairingError { errorMessage = nil }
+        pairingError = nil
     }
 
     public var activePreviewPalette: NekoxThemePalette {
@@ -502,13 +537,14 @@ public struct SettingsView: View {
                 let urlEmpty = model.pairingURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let tokenEmpty = model.pairingToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if urlEmpty || tokenEmpty {
-                    await loadLocalAxonPairing(silent: true)
+                    await model.loadLocalPairing(silent: true)
                 }
             }
         }
         .onChange(of: model.selectedTab) { _, _ in
             stopRecording()
             model.showPairingQRCode = false
+            model.forgetPairingError()
         }
         .onChange(of: model.recordingAction) { _, newValue in
             if let action = newValue {
@@ -2092,7 +2128,7 @@ public struct SettingsView: View {
                         : L10n.s("从本机 Axon 读取", "Load from Axon")
                 ) {
                     Task { @MainActor in
-                        await loadLocalAxonPairing(silent: false)
+                        await model.loadLocalPairing(silent: false)
                     }
                 }
                 .buttonStyle(.bordered)
@@ -2160,35 +2196,6 @@ public struct SettingsView: View {
     }
 
     // MARK: - Helpers
-
-    private func loadLocalAxonPairing(silent: Bool) async {
-        model.isLoadingLocalPairing = true
-        let payload = await PairingURIHelper.discoverLocalAxonPairing()
-        model.isLoadingLocalPairing = false
-        guard let payload else {
-            if !silent {
-                model.errorMessage = L10n.s(
-                    "未能从本机 axon pair 读取配对信息，请手动填写地址与令牌",
-                    "Could not read pairing info from local `axon pair`; please fill URL and token manually"
-                )
-                model.statusMessage = nil
-            }
-            return
-        }
-        model.pairingURL = payload.url
-        model.pairingToken = payload.token
-        model.pairingName = payload.name
-        if let port = payload.quicPort {
-            model.pairingQuicPort = String(port)
-        }
-        if !silent {
-            model.errorMessage = nil
-            model.statusMessage = L10n.s(
-                "已从本机 Axon 读取配对配置",
-                "Loaded pairing config from local Axon"
-            )
-        }
-    }
 
     // MARK: - Presets Tab
 
