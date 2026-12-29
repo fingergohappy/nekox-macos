@@ -130,6 +130,27 @@ final class AgentPresetTests: XCTestCase {
         for pid in all { XCTAssertNotEqual(kill(pid, 0), 0, "it still runs") }
     }
 
+    /// Without a session of its own, the end of the question would be the end of others, so the program is not asked.
+    @MainActor func testNoSessionNoQuestion() throws {
+        let command = try XCTUnwrap(codex().first?.launchCommand), asked = home.appending(path: "asked")
+        try installKnown("codex", #"if [ "$1" = --help ]; then : >"$HOME/asked"; echo "      --no-daemon"; else echo "started: $*"; fi"#)
+        let failures = [
+            // The leader of a group gets no session. This is the real answer.
+            "it leads a group": "setpgrp(0, 0);",
+            "no answer": "BEGIN { no warnings; *POSIX::setsid = sub { undef } }",
+            "zero": "BEGIN { no warnings; *POSIX::setsid = sub { 0 } }",
+        ]
+        for (way, start) in failures {
+            try install("perl", #"shift; shift; code=$1; shift; exec /usr/bin/perl -MPOSIX -e '\#(start)'" $code" "$@""#)
+            try FileManager.default.removeItem(at: asked)
+            XCTAssertEqual(try run("/bin/sh", ["-c", command]).out, "started:", way)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: asked.path), way)
+            FileManager.default.createFile(atPath: asked.path, contents: nil)
+        }
+        try FileManager.default.removeItem(at: home.appending(path: ".local/bin/perl"))
+        XCTAssertEqual(try run("/bin/sh", ["-c", command]).out, "started: --no-daemon")
+    }
+
     /// Whatever the program does when it is asked, it starts soon, and nothing of the question goes on.
     @MainActor func testAProgramThatDoesNotAnswer() throws {
         let preset = try XCTUnwrap(codex().first), command = try XCTUnwrap(preset.launchCommand), pids = home.appending(path: "pids")
