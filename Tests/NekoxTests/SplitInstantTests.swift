@@ -359,6 +359,36 @@ final class SplitInstantTests: SplitTestCase {
         XCTAssertFalse(hold("c", ahead))
     }
 
+    /// What became of the keys is told on another thread, and the terminal connects again before the next ones go. They go to the new
+    /// connection then, and count for that one.
+    func testAFailureOnTheConnectionAfterTheNext() async throws {
+        let line = Line()
+        let ahead = TypeAhead { data, done in
+            if Thread.isMainThread { line.take(data, done) } else { DispatchQueue.main.async { line.take(data, done) } }
+        }
+        ahead.paneIsOpen(true)
+        XCTAssertTrue(hold("a", ahead))
+        ahead.saw(Data("\u{1B}[?2004h".utf8))
+        XCTAssertTrue(hold("b", ahead))
+        XCTAssertEqual(line.sent, ["a"])
+        let isTold = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            line.tell(0, .sent)
+            isTold.signal()
+        }
+        waitFor(isTold)
+        ahead.paneIsOpen(false)
+        ahead.paneIsOpen(true)
+        try await sleep(100)
+        XCTAssertEqual(line.sent, ["a", "b"])
+        line.tell(1, .unknown)
+        XCTAssertTrue(hold("c", ahead), "this connection breaks")
+        XCTAssertEqual(line.sent, ["a", "b"])
+    }
+
+    /// The main thread does nothing else meanwhile.
+    private func waitFor(_ semaphore: DispatchSemaphore) { semaphore.wait() }
+
     /// A program asks the terminal what it is, and waits for the answer.
     func testAnswersOfTheTerminalDoNotWait() {
         let sent = Sent(), ahead = TypeAhead(send: sent.take)

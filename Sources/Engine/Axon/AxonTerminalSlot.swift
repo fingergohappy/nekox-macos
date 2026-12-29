@@ -480,12 +480,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }, doubt: { [weak self] count in
             DispatchQueue.main.async { self?.onDoubtfulInput?(count) }
         }, send: { [weak self, weak typeAhead] data, done in
-            // In order also with what goes past it.
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { Self.transmit(data, of: typeAhead, through: self, done) }
-            } else {
-                DispatchQueue.main.async { Self.transmit(data, of: typeAhead, through: self, done) }
-            }
+            // At once, and so in order also with what goes past it.
+            MainActor.assumeIsolated { Self.transmit(data, of: typeAhead, through: self, done) }
         })
         interactiveTerminalView.holdsPaste = { [weak typeAhead] in typeAhead?.hold(paste: $0) == true }
         typeAhead.paneIsOpen(leaseMachine.canSendInteractive)

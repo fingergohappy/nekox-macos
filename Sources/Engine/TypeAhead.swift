@@ -338,7 +338,10 @@ final class TypeAhead: @unchecked Sendable {
     }
 
     /// Sends what can go. The next part goes when this one is sent, so nothing overtakes it.
+    ///
+    /// The terminal connects on the main thread, and there this sends as well. So it goes to the connection that is counted here.
     private func advance() {
+        if !Thread.isMainThread { return DispatchQueue.main.async { self.advance() } }
         let (step, send, ask, connection) = lock.withLock { (nextStep(), send, ask, connection) }
         // The answers hold this one, as it can have a successor by then that has to know.
         switch step {
