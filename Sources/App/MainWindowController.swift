@@ -4222,6 +4222,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .globalSearch(model) = activeOverlay {
                 model.preview.scroller.moveHalfPage(action == .overlayPreviewDown ? 1 : -1)
             }
+        case .overlayNextScope, .overlayPreviousScope:
+            if case let .globalSearch(model) = activeOverlay {
+                model.moveScope(by: action == .overlayNextScope ? 1 : -1)
+            }
         case .overlayMoveLeft:
             if case let .themePicker(model) = activeOverlay {
                 model.moveLeft()

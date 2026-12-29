@@ -26,6 +26,30 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(pages.map(\.localizedTitle), ["Hosts", "Phone"])
     }
 
+    func testOnlyWhoHasTheFormerHubSeesIt() {
+        var config = NekoxConfig.defaults()
+        let model = SettingsViewModel(config: config)
+        XCTAssertFalse(model.showsHub)
+        config.siligodURL = "  "
+        config.siligodToken = "fake"
+        model.sync(config: config, activeSelection: .auto)
+        XCTAssertFalse(model.showsHub)
+        XCTAssertFalse(SettingsViewModel(config: config).showsHub)
+
+        // Written into the file while Nekox runs: the fields have it, so that saving them does not take it out.
+        config.siligodURL = "http://hub.example:8787"
+        model.sync(config: config, activeSelection: .auto)
+        XCTAssertTrue(model.showsHub)
+        XCTAssertEqual([model.siligodURL, model.siligodToken], ["http://hub.example:8787", "fake"])
+        XCTAssertTrue(SettingsViewModel(config: config).showsHub)
+
+        // It does not go away under the hands of whoever empties the field and saves.
+        model.siligodURL = ""
+        config.siligodURL = ""
+        model.sync(config: config, activeSelection: .auto)
+        XCTAssertTrue(model.showsHub)
+    }
+
     func testAxonIsConnectedOnlyAfterATestOfTheSameEndpoint() async {
         let model = model()
         XCTAssertEqual(model.axonTestStatus, .untested)

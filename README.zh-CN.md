@@ -173,7 +173,7 @@ make install
 
 ## 配置文件
 
-可直接编辑 `~/.config/nekox/config.toml` 或在应用内按 **`⌘,`** 打开设置。没填的令牌取自环境变量 `AXON_TOKEN` 和 `SILIGOD_TOKEN`：
+可直接编辑 `~/.config/nekox/config.toml` 或在应用内按 **`⌘,`** 打开设置。没填的令牌取自环境变量 `AXON_TOKEN`：
 
 ```toml
 poll_interval_ms = 1500

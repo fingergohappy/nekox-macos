@@ -107,6 +107,8 @@ public final class SettingsViewModel {
     public private(set) var filteredCommunityThemes: [GhosttyThemeDefinition]
     public var siligodURL: String
     public var siligodToken: String
+    /// Only somebody who has the former hub in the config sees it. It stays until Nekox starts again, also when the URL is taken out.
+    private(set) var showsHub: Bool
     public var axonSocketPath: String
     public var axonURL: String
     public var axonToken: String
@@ -121,7 +123,7 @@ public final class SettingsViewModel {
     public var pairingName: String
     public var pairingQuicPort: String
     public var showPairingQRCode: Bool = false
-    public var isLoadingLocalPairing: Bool = false
+    public private(set) var isLoadingLocalPairing: Bool = false
     public var importPairingURIInput: String = ""
     public var newPresetName: String = ""
     public var newPresetCommand: String = ""
@@ -130,6 +132,11 @@ public final class SettingsViewModel {
     public var configLoadError: String?
     public var statusMessage: String?
     public var errorMessage: String?
+    private var pairingError: String?
+    @ObservationIgnored private var pairingTask: Task<Void, Never>?
+    @ObservationIgnored private var isPairingAskedFor = false
+    /// Tests have another one.
+    @ObservationIgnored var findLocalPairing: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
     public weak var settingsWindow: NSWindow?
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
@@ -152,6 +159,7 @@ public final class SettingsViewModel {
         self.filteredCommunityThemes = communityThemes
         self.siligodURL = config.siligodURL
         self.siligodToken = config.siligodToken
+        self.showsHub = Self.hasHub(config)
         self.axonSocketPath = config.axonSocketPath
         self.axonURL = config.axonURL
         self.axonToken = config.axonToken
@@ -193,6 +201,15 @@ public final class SettingsViewModel {
     public func sync(config: NekoxConfig, activeSelection: ThemeSelection) {
         self.config = config
         self.activeSelection = activeSelection
+        if !showsHub, Self.hasHub(config) {
+            siligodURL = config.siligodURL
+            siligodToken = config.siligodToken
+            showsHub = true
+        }
+    }
+
+    private static func hasHub(_ config: NekoxConfig) -> Bool {
+        !config.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var axonDraftEndpoint: AxonEndpoint? {
@@ -247,6 +264,64 @@ public final class SettingsViewModel {
         pairingQuicPort = imported.quicPort.map(String.init) ?? ""
         importPairingURIInput = ""
         return imported
+    }
+
+    /// Fills in what `axon pair` on this Mac says. With `silent` it does not tell that it did; a failure is always told.
+    /// Whoever asks while it runs waits for the same answer.
+    func loadLocalPairing(silent: Bool) {
+        if !silent { isPairingAskedFor = true }
+        guard !isLoadingLocalPairing else { return }
+        isPairingAskedFor = !silent
+        isLoadingLocalPairing = true
+        let previous = pairingTask, find = findLocalPairing
+        pairingTask = Task { [weak self] in
+            // It has been stopped, but its program may need a moment to go.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let found = await find()
+            guard !Task.isCancelled else { return }
+            self?.showLocalPairing(found)
+        }
+    }
+
+    /// The page is gone: the program goes, too, and so does what it said.
+    func leavePhonePage() {
+        pairingTask?.cancel()
+        isLoadingLocalPairing = false
+        forgetPairingError()
+    }
+
+    func enterPhonePage() {
+        guard [pairingURL, pairingToken].contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return }
+        loadLocalPairing(silent: true)
+    }
+
+    private func showLocalPairing(_ found: Result<PairingPayload, PairingFailure>) {
+        isLoadingLocalPairing = false
+        forgetPairingError()
+        switch found {
+        case let .success(payload):
+            pairingURL = payload.url
+            pairingToken = payload.token
+            pairingName = payload.name
+            pairingQuicPort = payload.quicPort.map(String.init) ?? ""
+            guard isPairingAskedFor else { return }
+            errorMessage = nil
+            statusMessage = L10n.s("已从本机 Axon 读取配对配置", "Loaded pairing config from local Axon")
+        case let .failure(failure):
+            pairingError = switch failure {
+            case let .said(reason): L10n.s("未能读取配对信息：\(reason)", "Could not read pairing info: \(reason)")
+            case .timedOut: L10n.s("未能读取配对信息：axon pair 没有响应", "Could not read pairing info: axon pair did not respond")
+            case .silent: L10n.s("未能读取配对信息，请手动填写地址与令牌", "Could not read pairing info; please fill URL and token manually")
+            }
+            errorMessage = pairingError
+            statusMessage = nil
+        }
+    }
+
+    private func forgetPairingError() {
+        if let pairingError, errorMessage == pairingError { errorMessage = nil }
+        pairingError = nil
     }
 
     public var activePreviewPalette: NekoxThemePalette {
@@ -499,16 +574,13 @@ public struct SettingsView: View {
             if model.selectedTab == .general {
                 model.notificationAuthStatus = await onFetchNotificationStatus()
             } else if model.selectedTab == .phone {
-                let urlEmpty = model.pairingURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                let tokenEmpty = model.pairingToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if urlEmpty || tokenEmpty {
-                    await loadLocalAxonPairing(silent: true)
-                }
+                model.enterPhonePage()
             }
         }
-        .onChange(of: model.selectedTab) { _, _ in
+        .onChange(of: model.selectedTab) { old, _ in
             stopRecording()
             model.showPairingQRCode = false
+            if old == .phone { model.leavePhonePage() }
         }
         .onChange(of: model.recordingAction) { _, newValue in
             if let action = newValue {
@@ -520,6 +592,11 @@ public struct SettingsView: View {
         .onDisappear {
             stopRecording()
             model.showPairingQRCode = false
+            model.leavePhonePage()
+        }
+        // The closed window keeps its views.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            if $0.object as? NSWindow === model.settingsWindow { model.leavePhonePage() }
         }
     }
 
@@ -1925,7 +2002,7 @@ public struct SettingsView: View {
             fieldRow(L10n.s("QUIC 地址", "QUIC Address"), text: $model.axonQuicAddr, prompt: "100.64.0.10:7421")
             Toggle(L10n.s("优先使用 QUIC", "Prefer QUIC"), isOn: $model.axonPreferQuic)
             HStack(spacing: 8) {
-                fieldRow(L10n.s("配对链接", "Pairing Link"), text: $model.importPairingURIInput, prompt: "siligo://pair…", isSecure: true)
+                fieldRow(L10n.s("配对链接", "Pairing Link"), text: $model.importPairingURIInput, prompt: "nekox://pair…", isSecure: true)
                 Button(L10n.s("导入", "Import"), action: importPairingLink)
                     .buttonStyle(.bordered)
                     .disabled(model.importPairingURIInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -2024,8 +2101,8 @@ public struct SettingsView: View {
     private func importPairingLink() {
         guard let imported = model.applyImportedPairingURI(model.importPairingURIInput) else {
             model.errorMessage = L10n.s(
-                "配对链接格式无效，需为 siligo://pair?url=…&token=…",
-                "Invalid pairing URI; expected siligo://pair?url=…&token=…"
+                "配对链接格式无效，需为 nekox://pair?url=…&token=…",
+                "Invalid pairing URI; expected nekox://pair?url=…&token=…"
             )
             model.statusMessage = nil
             return
@@ -2091,9 +2168,7 @@ public struct SettingsView: View {
                         ? L10n.s("读取中…", "Reading…")
                         : L10n.s("从本机 Axon 读取", "Load from Axon")
                 ) {
-                    Task { @MainActor in
-                        await loadLocalAxonPairing(silent: false)
-                    }
+                    model.loadLocalPairing(silent: false)
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.isLoadingLocalPairing)
@@ -2103,30 +2178,32 @@ public struct SettingsView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(uri.absoluteString, forType: .string)
                         model.errorMessage = nil
-                        model.statusMessage = L10n.s("已复制 siligo://pair 配对链接", "Copied siligo://pair link")
+                        model.statusMessage = L10n.s("已复制 nekox://pair 配对链接", "Copied nekox://pair link")
                     }
                     .buttonStyle(.bordered)
                 }
             }
         }
 
-        Section("SiliGo Hub") {
-            fieldRow(L10n.s("地址", "URL"), text: $model.siligodURL, prompt: "http://127.0.0.1:8787")
-            fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.siligodToken, prompt: L10n.s("可选", "Optional"), isSecure: true)
-            HStack {
-                Spacer()
-                Button(L10n.s("保存", "Save")) {
-                    let url = model.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let token = model.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                    onUpdateConfig { cfg in
-                        cfg.siligodURL = url
-                        cfg.siligodToken = token
+        if model.showsHub {
+            Section("Nekox Hub") {
+                fieldRow(L10n.s("地址", "URL"), text: $model.siligodURL, prompt: "http://127.0.0.1:8787")
+                fieldRow(L10n.s("访问令牌", "Access Token"), text: $model.siligodToken, prompt: L10n.s("可选", "Optional"), isSecure: true)
+                HStack {
+                    Spacer()
+                    Button(L10n.s("保存", "Save")) {
+                        let url = model.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let token = model.siligodToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onUpdateConfig { cfg in
+                            cfg.siligodURL = url
+                            cfg.siligodToken = token
+                        }
+                        model.statusMessage = url.isEmpty
+                            ? L10n.s("已关闭 Nekox 同步", "Nekox sync turned off")
+                            : L10n.s("已保存，重启后生效", "Saved, applies after a restart")
                     }
-                    model.statusMessage = url.isEmpty
-                        ? L10n.s("已关闭 SiliGo 同步", "SiliGo sync turned off")
-                        : L10n.s("已保存，重启后生效", "Saved, applies after a restart")
+                    .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
                 }
-                .buttonStyle(SettingsAccentButtonStyle(palette: chrome))
             }
         }
     }
@@ -2160,35 +2237,6 @@ public struct SettingsView: View {
     }
 
     // MARK: - Helpers
-
-    private func loadLocalAxonPairing(silent: Bool) async {
-        model.isLoadingLocalPairing = true
-        let payload = await PairingURIHelper.discoverLocalAxonPairing()
-        model.isLoadingLocalPairing = false
-        guard let payload else {
-            if !silent {
-                model.errorMessage = L10n.s(
-                    "未能从本机 axon pair 读取配对信息，请手动填写地址与令牌",
-                    "Could not read pairing info from local `axon pair`; please fill URL and token manually"
-                )
-                model.statusMessage = nil
-            }
-            return
-        }
-        model.pairingURL = payload.url
-        model.pairingToken = payload.token
-        model.pairingName = payload.name
-        if let port = payload.quicPort {
-            model.pairingQuicPort = String(port)
-        }
-        if !silent {
-            model.errorMessage = nil
-            model.statusMessage = L10n.s(
-                "已从本机 Axon 读取配对配置",
-                "Loaded pairing config from local Axon"
-            )
-        }
-    }
 
     // MARK: - Presets Tab
 
@@ -2270,6 +2318,7 @@ public struct SettingsView: View {
 @MainActor
 public final class SettingsWindowController: NSWindowController {
     private var hasPositionedOnce = false
+    private let model: SettingsViewModel
 
     public init(
         model: SettingsViewModel,
@@ -2317,6 +2366,7 @@ public final class SettingsWindowController: NSWindowController {
         hosting.safeAreaRegions = []
         window.contentView = hosting
         model.settingsWindow = window
+        self.model = model
 
         super.init(window: window)
     }
@@ -2328,6 +2378,7 @@ public final class SettingsWindowController: NSWindowController {
 
     public func present(relativeTo parentWindow: NSWindow?, appearance: NSAppearance?) {
         guard let window else { return }
+        if !window.isVisible, model.selectedTab == .phone { model.enterPhonePage() }
         window.title = L10n.s("Nekox 设置", "Nekox Settings")
         window.appearance = appearance
         if !hasPositionedOnce {

@@ -151,6 +151,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlayMoveDown
     case overlayPreviewDown
     case overlayPreviewUp
+    case overlayNextScope
+    case overlayPreviousScope
     case overlayMoveLeft
     case overlayMoveRight
     case overlayThemeSearch
@@ -484,6 +486,8 @@ public final class FocusRouter {
                     return .overlayMoveDown
                 case kVK_Tab where kind == .search:
                     return .overlaySearchNextAttention
+                case kVK_Tab where kind == .globalSearch:
+                    return .overlayNextScope
                 case kVK_Tab where kind == .pickText:
                     return .overlayPickInsert
                 case kVK_Tab where kind == .pullPane:
@@ -517,6 +521,7 @@ public final class FocusRouter {
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
             if kind == .pickText, mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
+            if kind == .globalSearch, mods == [.shift], keyCode == kVK_Tab { return .overlayPreviousScope }
             if kind == .globalSearch && mods == [.control] {
                 if keyCode == kVK_ANSI_D { return .overlayPreviewDown }
                 if keyCode == kVK_ANSI_U { return .overlayPreviewUp }

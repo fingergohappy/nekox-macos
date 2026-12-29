@@ -16,7 +16,21 @@ public struct PairingPayload: Equatable, Sendable {
     }
 }
 
+/// Why `axon pair` gave no link.
+enum PairingFailure: Error, Equatable {
+    /// In the words of the command.
+    case said(String)
+    /// It said nothing, or something that nobody should see.
+    case silent
+    case timedOut
+}
+
 public enum PairingURIHelper {
+    /// The links Nekox makes.
+    private static let ownScheme = "nekox"
+    /// The links Nekox reads. Axon and older versions still make `siligo` ones.
+    private static let knownSchemes: Set<String> = [ownScheme, "siligo"]
+
     private static let qrContext = CIContext(options: [.useSoftwareRenderer: false])
 
     public static func buildURI(from payload: PairingPayload) -> URL? {
@@ -48,7 +62,7 @@ public enum PairingURIHelper {
         }
 
         var components = URLComponents()
-        components.scheme = "siligo"
+        components.scheme = ownScheme
         components.host = "pair"
         components.queryItems = queryItems
         return components.url
@@ -63,7 +77,7 @@ public enum PairingURIHelper {
     }
 
     public static func parse(_ uri: URL) -> PairingPayload? {
-        guard uri.scheme?.lowercased() == "siligo",
+        guard let scheme = uri.scheme?.lowercased(), knownSchemes.contains(scheme),
               uri.host?.lowercased() == "pair",
               let components = URLComponents(url: uri, resolvingAgainstBaseURL: false),
               let items = components.queryItems else {
@@ -134,12 +148,12 @@ public enum PairingURIHelper {
         for rawLine in output.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
-            if line.lowercased().hasPrefix("siligo://pair"), let parsed = parse(line) {
+            if looksLikePairing(line), let parsed = parse(line) {
                 return parsed
             }
             for token in line.split(whereSeparator: \.isWhitespace) {
                 let candidate = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"'<>"))
-                if candidate.lowercased().hasPrefix("siligo://pair"), let parsed = parse(candidate) {
+                if looksLikePairing(candidate), let parsed = parse(candidate) {
                     return parsed
                 }
             }
@@ -147,45 +161,69 @@ public enum PairingURIHelper {
         return nil
     }
 
-    public static func discoverLocalAxonPairing() async -> PairingPayload? {
-        await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let candidates = [
-                fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/axon").path,
-                "/opt/homebrew/bin/axon",
-                "/usr/local/bin/axon",
-            ]
-            let executablePath: String
-            let arguments: [String]
-            if let found = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) {
-                executablePath = found
-                arguments = ["pair"]
-            } else {
-                executablePath = "/usr/bin/env"
-                arguments = ["axon", "pair"]
-            }
+    private static func looksLikePairing(_ text: String) -> Bool {
+        let text = text.lowercased()
+        return knownSchemes.contains { text.hasPrefix("\($0)://pair") }
+    }
 
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executablePath)
-            process.arguments = arguments
-            let stdoutPipe = Pipe()
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = stdoutPipe
-            process.standardError = FileHandle.nullDevice
+    static func discoverLocalAxonPairing() async -> Result<PairingPayload, PairingFailure> {
+        let candidates = [
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/axon").path,
+            "/opt/homebrew/bin/axon",
+            "/usr/local/bin/axon",
+        ]
+        guard let found = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            return await runPairing("/usr/bin/env", ["axon", "pair"])
+        }
+        return await runPairing(found, ["pair"])
+    }
 
-            do {
-                try process.run()
-            } catch {
-                return nil
-            }
-            let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0,
-                  let output = String(data: data, encoding: .utf8) else {
-                return nil
-            }
-            return parseFirstPairingURI(in: output)
-        }.value
+    static func runPairing(_ path: String, _ arguments: [String], timeout: TimeInterval = 5) async -> Result<PairingPayload, PairingFailure> {
+        do {
+            let output = try await CommandRun.run(path, arguments, timeout: timeout)
+            if output.status == 0, let payload = parseFirstPairingURI(in: output.text) { return .success(payload) }
+            return .failure(reason(in: output.errors).map(PairingFailure.said) ?? .silent)
+        } catch CommandRun.Failure.timedOut {
+            return .failure(.timedOut)
+        } catch let CommandRun.Failure.notStarted(text) {
+            return .failure(.said(text))
+        } catch {
+            return .failure(.silent)
+        }
+    }
+
+    /// One line out of what a command wrote as its error. Nil if any of it looks like a link or a token.
+    static func reason(in text: String) -> String? {
+        guard !mayHoldSecret(text) else { return nil }
+        var lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            // The parser of the config quotes the line it does not like, whatever is in it.
+            .filter { !$0.isEmpty && $0 != "Caused by:" && $0.range(of: #"^\d*\s*\|"#, options: .regularExpression) == nil }
+        if let first = lines.first, first.lowercased().hasPrefix("error: ") { lines[0] = String(first.dropFirst(7)) }
+        let line = lines.joined(separator: ": ")
+        guard !line.isEmpty else { return nil }
+        return line.count > 200 ? line.prefix(199) + "…" : line
+    }
+
+    /// The name of a field, as in "requires auth_token", is no secret, and neither is `auth_token = "<your token>"`.
+    private static func mayHoldSecret(_ text: String) -> Bool {
+        let name = #"(?:token|secret|passw(?:or)?d|api_?key)s?["'`]?"#
+        let value = #"(?!["'`]?<)\S"#
+        // Folded lines are put together again.
+        let joined = text.replacingOccurrences(of: #"[ \t]*\R\s*"#, with: "", options: .regularExpression)
+        let isLink = [#"(?:nekox|siligo)\s*:"#, #"://pair"#, #"://[^/\s]*@"#]
+        let isValue = [
+            name + #"\s*="# + #"\s*"# + value,
+            name + #"[ \t]*:[ \t]*"# + value,
+            #"bearer\s*[:=]?\s*(?!token|auth)"# + value,
+            // The next word has a number in it or is very long.
+            name + #"[:\s]\s*["'`]?(?=\S*\d|\S{16})[^\s<]"#,
+            // So does no word of a sentence. A path or a host has other characters in between.
+            #"(?<![\w+=%-])(?=[\w+=%-]*\d)(?=[\w+=%-]*[a-z])[\w+=%-]{20,}"#,
+        ]
+        return [text, joined].contains { text in
+            (isLink + isValue).contains { text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+        }
     }
 
     public static func generateQRCodeImage(for text: String, dimension: CGFloat = 220) -> NSImage? {
