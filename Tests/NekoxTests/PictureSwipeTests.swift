@@ -409,6 +409,41 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertTrue(loader.pictures.isEmpty)
     }
 
+    /// AppKit can keep the view for a while. It does not keep the picture.
+    func testAViewThatIsDoneWithLetsItsPictureGo() throws {
+        weak var picture: NSImage?
+        let view = autoreleasepool {
+            let image = NSImage(data: try! png(1600, 1000))!
+            picture = image
+            return ImageZoomView(image)
+        }
+        XCTAssertNotNil(picture)
+        autoreleasepool { ZoomableImage.dismantleNSView(view, coordinator: ()) }
+        XCTAssertNil(picture)
+        XCTAssertNil(view.onScroll)
+    }
+
+    func testClosingLetsThePicturesGo() async throws {
+        final class Weak { weak var it: AnyObject?; init(_ it: AnyObject?) { self.it = it } }
+        let data = try png(1600, 1000)
+        let model = try await makeModel(3) { _ in data }
+        let window = makeWindow(width: 848), stage = NSView(frame: NSRect(x: 0, y: 0, width: 848, height: 600))
+        window.contentView = stage
+        defer { window.close() }
+        autoreleasepool {
+            let card = NSHostingView(rootView: ImageViewerOverlay(model: model, onCopy: {}, onSave: {}, onDismiss: {}))
+            card.frame = stage.bounds
+            stage.addSubview(card)
+        }
+        window.orderFrontRegardless()
+        try await wait { zoomViews(in: stage).count == 2 && zoomViews(in: stage).allSatisfy { $0.documentView?.frame.width ?? 0 > 1 } }
+        let pictures = autoreleasepool { zoomViews(in: stage).map { Weak(Mirror(reflecting: $0.documentView!).descendant("image") as? NSImage) } }
+        XCTAssertEqual(pictures.filter { $0.it != nil }.count, 2)
+        // As the stage takes a card away.
+        autoreleasepool { stage.subviews.forEach { $0.removeFromSuperview() } }
+        try await wait { pictures.allSatisfy { $0.it == nil } }
+    }
+
     // MARK: The panel
 
     func testThePanelSwipesAndItsThumbnailsRoll() async throws {

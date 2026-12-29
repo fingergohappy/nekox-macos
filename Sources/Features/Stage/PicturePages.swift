@@ -252,4 +252,6 @@ struct ZoomableImage: NSViewRepresentable {
             view.zoom(0)
         }
     }
+
+    static func dismantleNSView(_ view: ImageZoomView, coordinator _: ()) { view.clear() }
 }
