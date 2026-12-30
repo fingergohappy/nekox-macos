@@ -692,7 +692,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             guard !bytes.isEmpty else { return }
             bridge.submitInput(bytes)
         }
-        let session = InMemoryTerminalSession(
+        let output = TerminalOutput(
             write: { data in
                 let cleaned = bridge.filterInput(data, onDeferredFlush: deliverInput)
                 deliverInput(cleaned)
@@ -718,8 +718,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 }
             }
         )
+        let session = output.session
         self.memorySession = session
-        (terminalView as? LinkTerminalView)?.output = TerminalOutput(session)
+        (terminalView as? LinkTerminalView)?.output = output
         terminalView.configuration = TerminalSurfaceOptions(
             backend: .inMemory(session),
             workingDirectory: nil,
@@ -787,7 +788,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 initialViewport: initialViewport,
                 onOutput: { [weak output, bridge] data in
                     guard bridge.isCurrentEpoch(bridgeEpoch) else { return }
-                    output?.receive(data)
+                    output?.receive(data, of: item.key)
                 },
                 onPauseChange: { [weak self, bridge] paused in
                     guard bridge.isCurrentEpoch(bridgeEpoch) else { return }

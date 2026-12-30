@@ -38,7 +38,7 @@ final class SplitTmuxTests: SplitTestCase {
     private var said: () -> [String] = { [] }
 
     /// `prepare` runs before the app knows of the window.
-    private func start(_ command: String, _ prepare: (_ tmux: String) throws -> Void = { _ in }) async throws -> (Rig, tmux: String) {
+    private func start(_ command: String, hasTheme: Bool = false, _ prepare: (_ tmux: String) throws -> Void = { _ in }) async throws -> (Rig, tmux: String) {
         let installed = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin/tmux").path
         guard let binary = ShellRunner.findExecutable(named: "tmux") ?? (FileManager.default.isExecutableFile(atPath: installed) ? installed : nil) else { throw XCTSkip("no tmux") }
         let folder = URL(filePath: "/tmp/nx-split-\(UUID().uuidString.prefix(8))")
@@ -59,7 +59,7 @@ final class SplitTmuxTests: SplitTestCase {
             pane: PaneInfo(hostID: "local", hostLabel: "split", local: true, tmuxBin: tmux, paneID: ids[0], session: "work", windowIndex: 0, windowName: "main", paneIndex: 0, cwd: "/tmp", windowID: ids[1]),
             provider: .shell, state: .idle, displayName: "main"
         )
-        let rig = try Rig(factory: factory, item: item)
+        let rig = try Rig(factory: factory, item: item, hasTheme: hasTheme)
         addTeardownBlock { @MainActor in
             rig.end()
             await factory.manager.shutdown()
@@ -117,48 +117,135 @@ final class SplitTmuxTests: SplitTestCase {
         try await wait("inserted") { ((try? self.run(tmux, "capture-pane", "-p", "-t", "work")) ?? "").contains("\nsrc/main.rs:3") }
     }
 
-    /// One terminal shows both, one after the other. Only the first has asked to be told of light and dark.
-    func testTheNextPaneIsNotToldOfColoursThatItDidNotAskFor() async throws {
-        let (rig, tmux) = try await start("cat")
-        let folder = URL(filePath: tmux).deletingLastPathComponent()
-        func file(_ name: String) -> String { (try? String(contentsOf: folder.appending(path: name), encoding: .utf8)) ?? "" }
+    // MARK: Light and dark
+
+    /// Windows whose programs write down what they get. One terminal shows them all, one after the other.
+    @MainActor
+    private struct Notes {
+        let rig: Rig, tmux: String, run: (String, [String]) throws -> String
+        var folder: String { URL(filePath: tmux).deletingLastPathComponent().path }
+
         func open(_ name: String) throws -> AgentItem {
-            let ids = try run(tmux, "new-window", "-d", "-t", "work", "-n", name, "-P", "-F", "#{pane_id} #{window_id}",
-                              "stty raw -echo; exec cat > \(folder.path)/\(name)").split(whereSeparator: \.isWhitespace).map(String.init)
+            let ids = try run(tmux, ["new-window", "-d", "-t", "work", "-n", name, "-P", "-F", "#{pane_id} #{window_id}",
+                                     "stty raw -echo; exec cat > \(folder)/\(name)"]).split(whereSeparator: \.isWhitespace).map(String.init)
             return AgentItem(
                 key: "local:\(ids[0])",
                 pane: PaneInfo(hostID: "local", hostLabel: "split", local: true, tmuxBin: tmux, paneID: ids[0], session: "work", windowIndex: 1, windowName: name, paneIndex: 0, fgCommand: "cat", cwd: "/tmp", windowID: ids[1]),
                 provider: .shell, state: .idle, displayName: name
             )
         }
-        let first = try open("first"), second = try open("second"), controller = rig.factory.shells.controller
-        func show(_ item: AgentItem) async throws -> TmuxCCSlot {
-            rig.stage.previewTmuxItem(item)
-            let slot = try XCTUnwrap(rig.main.tabPool.previewSlotsByHost["local"] as? TmuxCCSlot)
-            try await wait("\(item.displayName) is there") { slot.target.key == item.key && !slot.isLoading }
-            try await Task.sleep(for: .milliseconds(500))
-            return slot
-        }
-        func turn(_ isDark: Bool) { controller.setColorScheme(isDark ? .dark : .light) }
-        turn(false)
-        let slot = try await show(first)
-        // As if the program had written it.
-        let tty = try run(tmux, "display-message", "-p", "-t", first.pane.paneID, "#{pane_tty}").trimmingCharacters(in: .whitespacesAndNewlines)
-        _ = try run("/bin/sh", "-c", "printf '\\033[?2031h' > \(tty)")
-        try await Task.sleep(for: .milliseconds(500))
-        turn(true)
-        try await wait("the first is told") { file("first").contains("\u{1B}[?997;") }
-        let same = try await show(second)
-        XCTAssertTrue(same === slot)
-        turn(false)
-        try await Task.sleep(for: .milliseconds(700))
-        XCTAssertEqual(file("second"), "")
 
-        _ = try await show(first)
-        let before = file("first").count
-        turn(true)
-        try await wait("the first is told again") { file("first").count > before }
-        XCTAssertEqual(file("second"), "")
+        func got(_ item: AgentItem) -> String { (try? String(contentsOfFile: "\(folder)/\(item.displayName)", encoding: .utf8)) ?? "" }
+
+        /// As if the program had written it.
+        func write(_ text: String, in item: AgentItem) throws {
+            let tty = try run(tmux, ["display-message", "-p", "-t", item.pane.paneID, "#{pane_tty}"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try run("/bin/sh", ["-c", "printf '\(text)' > \(tty)"])
+        }
+
+        func turn(_ isDark: Bool) { rig.factory.shells.controller.setColorScheme(isDark ? .dark : .light) }
+    }
+
+    private func notes(hasTheme: Bool = false) async throws -> Notes {
+        let (rig, tmux) = try await start("cat", hasTheme: hasTheme)
+        return Notes(rig: rig, tmux: tmux) { path, arguments in
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = arguments
+            process.standardOutput = pipe
+            process.environment = ShellRunner.envWithoutTMUX(ProcessInfo.processInfo.environment)
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    @discardableResult
+    private func show(_ item: AgentItem, in notes: Notes) async throws -> TmuxCCSlot {
+        notes.rig.stage.previewTmuxItem(item)
+        let slot = try XCTUnwrap(notes.rig.main.tabPool.previewSlotsByHost["local"] as? TmuxCCSlot)
+        try await wait("\(item.displayName) is there") { slot.target.key == item.key && !slot.isLoading }
+        try await Task.sleep(for: .milliseconds(500))
+        return slot
+    }
+
+    func testTheNextPaneIsNotToldOfColoursThatItDidNotAskFor() async throws {
+        let notes = try await notes(), first = try notes.open("first"), second = try notes.open("second")
+        notes.turn(false)
+        let slot = try await show(first, in: notes)
+        try notes.write("\\033[?2031h", in: first)
+        try await Task.sleep(for: .milliseconds(500))
+        notes.turn(true)
+        try await wait("the first is told") { notes.got(first).contains("\u{1B}[?997;") }
+        let same = try await show(second, in: notes)
+        XCTAssertTrue(same === slot)
+        notes.turn(false)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(notes.got(second), "")
+
+        try await show(first, in: notes)
+        let before = notes.got(first).count
+        notes.turn(true)
+        try await wait("the first is told again") { notes.got(first).count > before }
+        XCTAssertEqual(notes.got(second), "")
+    }
+
+    /// The program of the first pane asks while the terminal is leaving, and what it writes comes in pieces.
+    func testAPaneThatStillWritesDoesNotAskForTheNext() async throws {
+        let notes = try await notes(), first = try notes.open("first"), second = try notes.open("second")
+        for _ in 0 ..< 3 {
+            notes.turn(false)
+            let slot = try await show(first, in: notes)
+            // Output that was on its way already when the terminal began to leave.
+            let output = try XCTUnwrap((slot.terminalView as? LinkTerminalView)?.output)
+            output.leavePane()
+            output.receive(Data("\u{1B}[?20".utf8))
+            output.receive(Data("31h".utf8))
+            try await show(second, in: notes)
+            notes.turn(true)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(notes.got(second), "")
+    }
+
+    /// The terminal still has megabytes of the first one to read, and all colours change meanwhile.
+    func testAChangeForAllOnTheWayToTheNextPane() async throws {
+        let notes = try await notes(), first = try notes.open("first"), second = try notes.open("second")
+        // In small pieces, so that the change gets its turn between them.
+        let slot = try await show(first, in: notes), some = Data(String(repeating: "x\r\n", count: 100).utf8)
+        try notes.write("\\033[?2031h", in: first)
+        try await Task.sleep(for: .milliseconds(500))
+        let output = try XCTUnwrap((slot.terminalView as? LinkTerminalView)?.output)
+        for _ in 0 ..< 60000 { output.receive(some) }
+        notes.rig.stage.previewTmuxItem(second)
+        for step in 0 ..< 100 {
+            notes.turn(step.isMultiple(of: 2))
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await wait("all is read") { output.session.pendingOutputByteCount == 0 }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(slot.target.key, second.key)
+        XCTAssertEqual(notes.got(second), "")
+    }
+
+    /// The first pane is dark, all others are light.
+    func testAPaneThatIsThereAgainHearsNothingWrong() async throws {
+        let notes = try await notes(hasTheme: true), main = notes.rig.main, first = try notes.open("first"), second = try notes.open("second")
+        main.applyThemeSelection(.preset("github-light"), isPreview: false)
+        try await show(first, in: notes)
+        try notes.write("\\033[?2031h", in: first)
+        try await Task.sleep(for: .milliseconds(500))
+        main.themeRegistry.tabThemes.set(.preset("github-dark"), for: try XCTUnwrap(main.tabPool.activeTab), among: main.tabPool.tabs)
+        main.applyThemeSelection(.preset("github-light"), isPreview: false)
+        try await wait("dark") { notes.got(first).hasSuffix("\u{1B}[?997;1n") }
+        for _ in 0 ..< 3 {
+            try await show(second, in: notes)
+            let before = notes.got(first).count
+            try await show(first, in: notes)
+            XCTAssertFalse(notes.got(first).dropFirst(before).contains("997;2n"))
+        }
+        XCTAssertEqual(notes.got(second), "")
     }
 
     func testQuiet() async throws { try check(await reveals("cat")) }

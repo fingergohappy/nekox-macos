@@ -271,7 +271,7 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
             workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path
         )
 
-        let memorySession = InMemoryTerminalSession(
+        let output = TerminalOutput(
             write: { data in
                 box.get()?.write(data)
             },
@@ -287,7 +287,7 @@ public final class TmuxTerminalSlot: NSObject, TerminalBackendProtocol, TmuxSlot
             }
         )
 
-        let output = TerminalOutput(memorySession)
+        let memorySession = output.session
         (terminalView as? LinkTerminalView)?.output = output
 
         let process = PTYProcess(

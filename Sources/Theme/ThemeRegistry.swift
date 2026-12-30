@@ -397,6 +397,7 @@ public final class ThemeRegistry {
         // The last terminal with its own theme can have left the controller on the wrong side. That would show for a moment.
         if hadTabThemes, !tabThemes.isInUse { controller.setColorScheme(effectiveColorScheme) }
         hadTabThemes = tabThemes.isInUse
+        TerminalColors.setIsDark(hadTabThemes ? activePalette.isDark : nil, for: controller)
         controller.setTheme(terminalTheme)
         controller.setColorScheme(effectiveColorScheme)
     }

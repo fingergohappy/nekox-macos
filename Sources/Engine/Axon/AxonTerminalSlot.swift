@@ -992,7 +992,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     private func configureInMemorySession() {
         guard memorySession == nil else { return }
-        let session = InMemoryTerminalSession(
+        let output = TerminalOutput(
             write: { [weak self] data in
                 if Thread.isMainThread {
                     MainActor.assumeIsolated {
@@ -1029,8 +1029,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
             }
         )
+        let session = output.session
         self.memorySession = session
-        interactiveTerminalView.output = TerminalOutput(session)
+        interactiveTerminalView.output = output
         terminalView.configuration = TerminalSurfaceOptions(
             backend: .inMemory(session),
             workingDirectory: nil,

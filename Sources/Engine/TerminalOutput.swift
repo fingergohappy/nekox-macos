@@ -6,23 +6,50 @@ import GhosttyTerminal
 /// Ghostty draws a hollow box in a terminal without the focus, and no setting takes it away. It draws nothing only if
 /// the program hides the cursor (DECTCEM). So the terminal is told that, and what the program wants is kept for later.
 final class TerminalOutput: @unchecked Sendable {
-    private let session: InMemoryTerminalSession
+    let session: InMemoryTerminalSession
+    private let input: Input
     private let lock = NSLock()
     private var cursor = CursorFilter()
+
     private var _pane: AgentItem?
-    private var hasLeft = false, isNewPaneUnread = false
-    /// By pane: the program that has asked to be told of light and dark. The hosts do not tell of it when a terminal comes back.
-    private var readers: [String: String] = [:]
+    /// Goes up with each pane.
+    private var visit = 0
+    private var hasLeft = false
+    /// Whoever wants to be told of light and dark in this pane.
+    private var reader: Reader?
+    /// The reader asked before the terminal went to another pane, and can have ended since. The hosts do not tell what it has asked for.
+    private var isReaderOfBefore = false
+    /// How often the program has asked which one it is, without an answer yet.
+    private var questions = 0
+    private var isTelling = false, isNewsOwed = false
+    /// Of the panes that were here before, by their keys. The last one comes last.
+    private var readers: [(key: String, reader: Reader)] = []
 
     private var _lastReceived: ContinuousClock.Instant?
 
-    init(_ session: InMemoryTerminalSession) { self.session = session }
+    /// Whether the terminal is dark. The view knows it.
+    @MainActor var isDark: (() -> Bool?)?
 
-    func receive(_ data: Data) {
+    /// `write` gets what the terminal has for the program, and `resize` its size.
+    init(write: @escaping @Sendable (Data) -> Void, resize: @escaping @Sendable (InMemoryTerminalViewport) -> Void) {
+        let input = Input(write)
+        self.input = input
+        session = InMemoryTerminalSession(write: { input.send($0) }, resize: resize)
+        input.output = self
+    }
+
+    /// `pane` is the one that wrote it, if the terminal goes from one to another. What comes from one before is late.
+    func receive(_ data: Data, of pane: String? = nil) {
         // The order has to stay, so the terminal gets it before the lock is free.
         lock.withLock {
+            if let pane, let _pane, _pane.key != pane { return }
             session.receive(cursor.filter(data))
             _lastReceived = .now
+            questions += cursor.takeQuestions()
+            guard let wantsScheme = cursor.takeSchemeNews() else { return }
+            isReaderOfBefore = false
+            reader = wantsScheme ? reader ?? Reader() : nil
+            reader?.see(_pane)
         }
     }
 
@@ -37,57 +64,167 @@ final class TerminalOutput: @unchecked Sendable {
         }
     }
 
-    // MARK: The pane
-
-    /// The one that wrote what is here. The terminal of a preview goes from one to another, and that takes a moment.
-    var pane: String? { lock.withLock { _pane?.key } }
-
-    /// The first pane, or news of the one that is here.
-    func follow(_ item: AgentItem) {
-        lock.withLock { if _pane == nil || !hasLeft && _pane?.key == item.key { _pane = item } }
-    }
-
-    /// Nothing is said to the program any more that the terminal has to say of light and dark, and the next one has not asked for it.
-    func leavePane() {
-        lock.withLock {
-            guard !hasLeft, let pane = _pane else { return }
-            hasLeft = true
-            readers[pane.key] = cursor.wantsScheme && !TerminalPaging.isShell(pane.pane.fgCommand) ? pane.pane.fgCommand : nil
-            session.receive(cursor.filter(CursorFilter.noScheme))
-        }
-    }
-
-    /// `reset` clears what the program of the pane before has set. One that asked for light and dark, and still runs, is told again.
-    func begin(_ item: AgentItem, reset: Data) {
-        leavePane()
-        lock.withLock {
-            session.receive(cursor.filter(reset))
-            if let reader = readers[item.key], reader == item.pane.fgCommand { session.receive(cursor.filter(CursorFilter.scheme)) }
-            _pane = item
-            hasLeft = false
-            isNewPaneUnread = true
-        }
-    }
-
-    /// The terminal reads on another thread. Before it gets other colours it has to know that the pane is another one.
-    func waitForNewPane() {
-        let isUnread = lock.withLock {
-            defer { isNewPaneUnread = false }
-            return isNewPaneUnread
-        }
-        if isUnread { session.waitForPendingOutput() }
-    }
-
     /// A new terminal starts with a cursor. What it was told before can be lost, because only the last megabyte waits for it.
     func terminalIsNew() {
         lock.withLock {
             if let bytes = cursor.tellAgain() { session.receive(bytes) }
         }
     }
+
+    // MARK: The pane
+
+    /// The one that wrote what is here. The terminal of a preview goes from one to another, and that takes a moment.
+    var pane: String? { lock.withLock { _pane?.key } }
+
+    /// The first pane, or news of the one that is here.
+    @MainActor
+    func follow(_ item: AgentItem) {
+        let isNewsForReader = lock.withLock {
+            guard _pane == nil || !hasLeft && _pane?.key == item.key else { return false }
+            _pane = item
+            guard isReaderOfBefore else {
+                reader?.see(item)
+                return false
+            }
+            if reader?.place(in: item) == .ended { reader = nil }
+            guard isNewsOwed, isReaderThere else { return false }
+            isNewsOwed = false
+            return true
+        }
+        if isNewsForReader, let isDark = isDark?() { input.write(Self.news(isDark)) }
+    }
+
+    /// Nothing that the terminal says of light and dark is for this pane any more.
+    func leavePane() { lock.withLock { hasLeft = _pane != nil } }
+
+    /// `reset` clears what the program of the pane before has set.
+    func begin(_ item: AgentItem, reset: Data) {
+        lock.withLock {
+            if let _pane, let reader, reader.isKnown {
+                readers.append((_pane.key, reader))
+                // Nobody says which panes are closed.
+                if readers.count > 100 { readers.removeFirst() }
+            }
+            _pane = item
+            visit += 1
+            (hasLeft, isTelling, isNewsOwed, questions) = (false, false, false, 0)
+            isReaderOfBefore = true
+            reader = readers.last { $0.key == item.key }?.reader
+            readers.removeAll { $0.key == item.key }
+            if reader?.place(in: item) == .ended { reader = nil }
+            session.receive(cursor.filter(CursorFilter.noScheme + reset + (reader == nil ? Data() : CursorFilter.scheme)))
+            _ = cursor.takeSchemeNews()
+        }
+    }
+
+    // MARK: Light and dark
+
+    /// A program that wants to be told of light and dark. The host only tells which one is in front, and that a moment later.
+    struct Reader {
+        enum Place { case front, behind, ended }
+        /// Longer than the host takes to tell.
+        static let delay = Duration.seconds(10)
+
+        private var programs: Set<String> = []
+        private var agent: AgentProvider?
+        private let start = ContinuousClock.now
+
+        mutating func see(_ item: AgentItem?) {
+            guard let item else { return }
+            if item.provider.isAgent { agent = item.provider }
+            if !Self.isPrompt(item) { programs.insert(item.pane.fgCommand) }
+        }
+
+        private var isNameless: Bool { programs.isEmpty && agent == nil }
+        private var isNew: Bool { .now - start < Self.delay }
+        /// Whether it can be found again.
+        var isKnown: Bool { !isNameless || isNew }
+
+        func place(in item: AgentItem) -> Place {
+            if item.provider == agent || programs.contains(item.pane.fgCommand) { return .front }
+            if item.pane.fgCommand.isEmpty { return .behind }
+            if Self.isPrompt(item) { return isNameless && isNew ? .behind : .ended }
+            return isNameless ? .front : .behind
+        }
+
+        /// Of a shell that does not want to be told itself, as fish does.
+        private static func isPrompt(_ item: AgentItem) -> Bool {
+            TerminalPaging.isShell(item.pane.fgCommand) && !item.pane.fgCommand.hasSuffix("fish")
+        }
+    }
+
+    private var isReaderThere: Bool {
+        guard let reader, !hasLeft else { return false }
+        guard isReaderOfBefore, let _pane else { return true }
+        return reader.place(in: _pane) == .front
+    }
+
+    private static func news(_ isDark: Bool) -> Data { Data("\u{1B}[?997;\(isDark ? 1 : 2)n".utf8) }
+
+    /// Ghostty has said that the terminal is light or dark: its colours have changed, or a program has asked. It says so a little later,
+    /// when another pane can be here, and for one change it says first what was. So this is only the sign to look what is now.
+    fileprivate func ghosttySays(_ isDark: Bool) {
+        let next: (visit: Int, isAnswer: Bool)? = lock.withLock {
+            if !hasLeft, questions > 0 {
+                questions -= 1
+                return (visit, true)
+            }
+            guard !isTelling, !hasLeft, reader != nil else { return nil }
+            isTelling = true
+            return (visit, false)
+        }
+        guard let next else { return }
+        // All changes of colours are made on the main thread, so this one is complete then.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { self.tell(self.isDark?() ?? isDark, on: next.visit, isAnswer: next.isAnswer) }
+        }
+    }
+
+    @MainActor
+    private func tell(_ isDark: Bool, on visit: Int, isAnswer: Bool) {
+        let isWanted = lock.withLock {
+            guard visit == self.visit, !hasLeft else { return false }
+            if isAnswer { return true }
+            isTelling = false
+            isNewsOwed = !isReaderThere
+            return !isNewsOwed
+        }
+        if isWanted { input.write(Self.news(isDark)) }
+    }
+
+    /// What Ghostty writes for the program: keys, text, and answers.
+    private final class Input: @unchecked Sendable {
+        let write: @Sendable (Data) -> Void
+        /// Set once, before there is a terminal.
+        weak var output: TerminalOutput?
+        private static let start = Data("\u{1B}[?997;".utf8)
+
+        init(_ write: @escaping @Sendable (Data) -> Void) { self.write = write }
+
+        func send(_ data: Data) {
+            guard let output, var found = data.range(of: Self.start) else { return write(data) }
+            var rest = Data(), news: [Bool] = [], taken = data.startIndex, from = data.startIndex
+            while true {
+                let end = found.upperBound
+                from = end
+                if data.endIndex - end >= 2, data[end] == UInt8(ascii: "1") || data[end] == UInt8(ascii: "2"), data[end + 1] == UInt8(ascii: "n") {
+                    rest += data[taken ..< found.lowerBound]
+                    news.append(data[end] == UInt8(ascii: "1"))
+                    taken = end + 2
+                    from = taken
+                }
+                guard let next = data.range(of: Self.start, in: from ..< data.endIndex) else { break }
+                found = next
+            }
+            rest += data[taken...]
+            if !rest.isEmpty { write(rest) }
+            news.forEach(output.ghosttySays)
+        }
+    }
 }
 
 /// Follows what a program does with the cursor, and adds to it whether the cursor may be seen at all. Also notes whether it wants to be
-/// told of light and dark.
+/// told of light and dark, and whether it asks which one it is.
 struct CursorFilter {
     private enum State { case text, escape, escapeIntermediate, control, deviceString, command, otherString }
 
@@ -100,6 +237,8 @@ struct CursorFilter {
 
         var isCursor: Bool { hadCursor || number == 25 }
         var isScheme: Bool { hadScheme || number == 2031 }
+        /// "Light or dark?"
+        var isQuestion: Bool { separators == 0 && number == 996 }
 
         mutating func take(_ byte: UInt8) {
             defer { isEmpty = false }
@@ -126,7 +265,21 @@ struct CursorFilter {
     private var restOfCharacter = 0
     private var sequence = Control()
 
-    private(set) var wantsScheme = false
+    private var wantsScheme = false, savedWantsScheme = false
+    private var schemeNews: Bool?
+    private var questions = 0
+
+    /// What the program has said since the last time of being told of light and dark. Nil: nothing.
+    mutating func takeSchemeNews() -> Bool? {
+        defer { schemeNews = nil }
+        return schemeNews
+    }
+
+    mutating func takeQuestions() -> Int {
+        defer { questions = 0 }
+        return questions
+    }
+
     private var isShown = true
     /// What the program wants, and what it saved with XTSAVE.
     private var isWanted = true, savedWanted = true
@@ -286,8 +439,9 @@ struct CursorFilter {
         guard sequence.isValid else { return false }
         // DECSTR
         if final == UInt8(ascii: "p"), sequence.mark == UInt8(ascii: "!") { return reset(forgetsSaved: false) }
+        if final == UInt8(ascii: "n"), sequence.mark == UInt8(ascii: "?"), sequence.isQuestion { questions += 1 }
         guard sequence.mark == UInt8(ascii: "?"), "hlsr".utf8.contains(final) else { return false }
-        if sequence.isScheme, "hl".utf8.contains(final) { wantsScheme = final == UInt8(ascii: "h") }
+        if sequence.isScheme { scheme(final) }
         guard sequence.isCursor else { return false }
         switch final {
         case UInt8(ascii: "h"): isWanted = true
@@ -303,11 +457,20 @@ struct CursorFilter {
         return isWanted && !isShown
     }
 
+    private mutating func scheme(_ final: UInt8) {
+        switch final {
+        case UInt8(ascii: "s"): savedWantsScheme = wantsScheme
+        case UInt8(ascii: "r"): wantsScheme = savedWantsScheme
+        default: wantsScheme = final == UInt8(ascii: "h")
+        }
+        if final != UInt8(ascii: "s") { schemeNews = wantsScheme }
+    }
+
     private mutating func reset(forgetsSaved: Bool) -> Bool {
         isWanted = true
         if forgetsSaved {
             savedWanted = true
-            wantsScheme = false
+            (wantsScheme, savedWantsScheme, schemeNews) = (false, false, false)
         }
         return !isShown
     }

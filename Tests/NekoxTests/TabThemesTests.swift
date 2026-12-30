@@ -8,14 +8,14 @@ import XCTest
 final class TabThemesTests: SplitTestCase {
     private let dark = ThemeSelection.preset("github-dark"), light = ThemeSelection.preset("github-light")
 
-    private func item(_ id: String, host: String = "h", window: String? = nil, command: String = "") -> AgentItem {
+    private func item(_ id: String, host: String = "h", window: String? = nil, command: String = "", provider: AgentProvider = .shell) -> AgentItem {
         AgentItem(
             key: "\(host):\(id)",
             pane: PaneInfo(
                 hostID: host, hostLabel: host, paneID: id, session: "main", windowName: id, fgCommand: command,
                 backendKind: id.hasPrefix("%") ? .tmux : .native, windowID: window ?? "w-\(id)"
             ),
-            provider: .shell, state: .idle, displayName: id
+            provider: provider, state: .idle, displayName: id
         )
     }
 
@@ -396,6 +396,117 @@ final class TabThemesTests: SplitTestCase {
         XCTAssertEqual(hosts.typed["h:p-2"] ?? "", "")
         _ = try await preview(item("p-1", command: "nvim"), in: rig)
         try await wait("dark again") { self.shows("0D1117", view) }
+    }
+
+    /// The longest time that the main thread did nothing else.
+    private func longestStop(while body: () async throws -> Void) async rethrows -> Duration {
+        let watch = Task.detached {
+            var longest = Duration.zero
+            while !Task.isCancelled {
+                let start = ContinuousClock.now
+                await MainActor.run {}
+                longest = max(longest, .now - start)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            return longest
+        }
+        defer { watch.cancel() }
+        try await body()
+        watch.cancel()
+        return await watch.value
+    }
+
+    /// The terminal has many megabytes of the first pane to read still. Nothing waits for that.
+    func testAPaneThatWritesALotIsLeftAtOnce() async throws {
+        let rig = try rig(item: item("p-0")), hosts = rig.factory.hosts
+        let view = try await preview(item("p-1", command: "yes"), in: rig)
+        try give(dark, to: rig.main.tabPool.activeTab, in: rig)
+        let much = String(repeating: "x\r\n", count: 1 << 17)
+        for _ in 0 ..< 200 { hosts.write(much, in: "h:p-1") }
+        try await Task.sleep(for: .milliseconds(700))
+        let longest = try await longestStop {
+            _ = try await preview(item("p-2", command: "zsh"), in: rig)
+            XCTAssertNil(view.ownPalette)
+        }
+        XCTAssertLessThan(longest, .milliseconds(700))
+
+        // Also a theme for a pane that writes all the time.
+        for _ in 0 ..< 200 { hosts.write(much, in: "h:p-2") }
+        try await Task.sleep(for: .milliseconds(700))
+        let next = try await longestStop {
+            try give(dark, to: rig.main.tabPool.activeTab, in: rig)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertLessThan(next, .milliseconds(700))
+    }
+
+    /// Goes away and comes back, with what the host says is in front there at that time.
+    private func comeBack(_ rig: Rig, left: AgentItem, back: AgentItem) async throws -> AxonTerminalSlot {
+        _ = try await preview(left, in: rig)
+        rig.factory.hosts.write(Self.subscribe, in: left.key)
+        try await Task.sleep(for: .milliseconds(200))
+        _ = try await preview(item("p-9", command: "zsh"), in: rig)
+        _ = try await preview(back, in: rig)
+        return try XCTUnwrap(rig.main.tabPool.previewSlotsByHost["h:axon"] as? AxonTerminalSlot)
+    }
+
+    private func isTold(_ key: String, in rig: Rig) async throws -> Bool {
+        let before = rig.factory.hosts.typed[key]?.count ?? 0
+        rig.main.applyThemeSelection(rig.main.themeRegistry.activePalette.isDark ? light : dark, isPreview: false)
+        try await Task.sleep(for: .milliseconds(500))
+        return rig.factory.hosts.typed[key]?.count ?? 0 > before
+    }
+
+    /// An agent runs a command, and an editor does. Neither has ended.
+    func testAProgramThatRunsAnotherIsStillTold() async throws {
+        let rig = try rig(item: item("p-0"))
+        _ = try await comeBack(rig, left: item("p-1", command: "zsh", provider: .claude), back: item("p-1", command: "bash", provider: .claude))
+        var wasTold = try await self.isTold("h:p-1", in: rig)
+        XCTAssertTrue(wasTold, "the agent")
+
+        let editor = try await comeBack(rig, left: item("p-2", command: "nvim"), back: item("p-2", command: "make"))
+        editor.updateMetadata(from: item("p-2", command: "nvim"))
+        wasTold = try await self.isTold("h:p-2", in: rig)
+        XCTAssertTrue(wasTold, "the editor")
+
+        // The host has not looked yet.
+        let new = try await comeBack(rig, left: item("p-3", command: "zsh"), back: item("p-3", command: "zsh"))
+        new.updateMetadata(from: item("p-3", command: "nvim"))
+        wasTold = try await self.isTold("h:p-3", in: rig)
+        XCTAssertTrue(wasTold, "one that had just begun")
+    }
+
+    func testAProgramThatHasEndedMeanwhileIsNotTold() async throws {
+        let rig = try rig(item: item("p-0"))
+        _ = try await comeBack(rig, left: item("p-1", command: "nvim"), back: item("p-1", command: "zsh"))
+        var wasTold = try await self.isTold("h:p-1", in: rig)
+        XCTAssertFalse(wasTold, "the shell")
+        // It had ended already, but the host had not looked yet.
+        let slot = try await comeBack(rig, left: item("p-2", command: "nvim"), back: item("p-2", command: "nvim"))
+        slot.updateMetadata(from: item("p-2", command: "zsh"))
+        wasTold = try await self.isTold("h:p-2", in: rig)
+        XCTAssertFalse(wasTold, "the shell after that")
+        slot.updateMetadata(from: item("p-2", command: "less"))
+        wasTold = try await self.isTold("h:p-2", in: rig)
+        XCTAssertFalse(wasTold, "another program")
+    }
+
+    /// A program can also ask once, without asking to be told later.
+    func testAQuestionForLightOrDarkGetsItsAnswer() async throws {
+        let rig = try rig(item: item("p-0")), hosts = rig.factory.hosts
+        _ = try await preview(item("p-1", command: "delta"), in: rig)
+        hosts.write("\u{1B}[?996n", in: "h:p-1")
+        try await wait("answer") { hosts.typed["h:p-1"] == "\(Self.told)2n" }
+        try give(dark, to: rig.main.tabPool.activeTab, in: rig)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(hosts.typed["h:p-1"], "\(Self.told)2n")
+        hosts.write("\u{1B}[?996n\u{1B}[?996n", in: "h:p-1")
+        try await wait("two more") { hosts.typed["h:p-1"] == "\(Self.told)2n\(Self.told)1n\(Self.told)1n" }
+        // The next pane does not get the answer.
+        hosts.write("\u{1B}[?996n", in: "h:p-1")
+        _ = try await preview(item("p-2", command: "zsh"), in: rig)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(hosts.typed["h:p-2"] ?? "", "")
     }
 
     func testToTellOfColoursIsNoUseOfThePane() async throws {

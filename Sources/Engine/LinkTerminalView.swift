@@ -279,6 +279,8 @@ class LinkTerminalView: TerminalView {
     /// What Ghostty has been told.
     private var applied: (palette: NekoxThemePalette, base: String)?
 
+    private var isDark: Bool? { ownPalette?.isDark ?? controller.map { TerminalColors.isDark($0) } }
+
     /// A change for all terminals takes the own colours away, so this has to be called after each one.
     func setColors(_ palette: NekoxThemePalette, isOwn: Bool) {
         guard isOwn || ownPalette != nil else { return }
@@ -298,7 +300,6 @@ class LinkTerminalView: TerminalView {
     private func color() {
         guard let ownPalette, let base = controller?.renderedConfig, let surface else { return }
         if let applied, applied == (ownPalette, base) { return }
-        output?.waitForNewPane()
         guard TerminalColors.set(ownPalette, over: base, on: surface) else { return }
         applied = (ownPalette, base)
         // The package tells Ghostty light or dark by this, and would take back what was set.
@@ -309,7 +310,10 @@ class LinkTerminalView: TerminalView {
 
     /// What the program writes goes through here. The cursor is there only while the user is.
     var output: TerminalOutput? {
-        didSet { output?.showCursor(showsCursor) }
+        didSet {
+            output?.showCursor(showsCursor)
+            output?.isDark = { [weak self] in self?.isDark }
+        }
     }
 
     /// Where its text is.
