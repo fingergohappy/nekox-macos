@@ -663,6 +663,7 @@ private final class HoverLinkPillView: NSView {
 
 private final class EmptyStagePlaceholderView: NSView {
     var axonNotice: AxonNotice? { didSet { if axonNotice != oldValue { render() } } }
+    var onOpenAxonSettings: (() -> Void)?
     private var palette: NekoxThemePalette?
     private let host = NSHostingView(rootView: AnyView(EmptyView()))
 
@@ -693,7 +694,7 @@ private final class EmptyStagePlaceholderView: NSView {
 
     private func render() {
         guard let palette else { return }
-        host.rootView = AnyView(EmptyStageView(axonNotice: axonNotice, palette: palette))
+        host.rootView = AnyView(EmptyStageView(axonNotice: axonNotice, palette: palette) { [weak self] in self?.onOpenAxonSettings?() })
     }
 }
 
@@ -796,6 +797,10 @@ public final class StageViewController: NSViewController {
     var axonNotice: AxonNotice? {
         get { emptyPlaceholder.axonNotice }
         set { emptyPlaceholder.axonNotice = newValue }
+    }
+    var onOpenAxonSettings: (() -> Void)? {
+        get { emptyPlaceholder.onOpenAxonSettings }
+        set { emptyPlaceholder.onOpenAxonSettings = newValue }
     }
     private let overlayHostView = NSView()
     private var overlayHostingView: NSHostingView<AnyView>?

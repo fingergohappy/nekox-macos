@@ -216,11 +216,6 @@ public actor AxonControlClient {
         let (status, respBody): (Int, Data)
         switch endpoint {
         case let .unixSocket(path, token):
-            var headers: [String: String] = [:]
-            if !token.isEmpty {
-                headers["Authorization"] = "Bearer \(token)"
-            }
-            let reqHeaders = headers
             let reqTimeout = timeoutSeconds
             (status, respBody) = try await withCheckedThrowingContinuation { cont in
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -231,7 +226,7 @@ public actor AxonControlClient {
                             pathAndQuery: pathAndQuery,
                             body: body,
                             contentType: contentType,
-                            headers: reqHeaders,
+                            headers: LocalAxon.own.withLock { $0 }.headers(socket: path, token: token),
                             timeoutSeconds: reqTimeout
                         )
                         cont.resume(returning: result)
@@ -541,6 +536,13 @@ public actor AxonControlClient {
 
     public func health() async throws -> AxonHealthResponse {
         try await getJSON(AxonHealthResponse.self, pathAndQuery: "/v1/health", timeoutSeconds: Self.pollingTimeoutSeconds)
+    }
+
+    /// Needs the token, unlike the health, which is for everybody. Without `local` Axon first waits for the hosts that sleep.
+    static let tokenCheck = "/v1/topology?local=1"
+
+    public func checkToken() async throws {
+        _ = try await getJSON(AxonTopologyResponse.self, pathAndQuery: Self.tokenCheck, timeoutSeconds: Self.pollingTimeoutSeconds)
     }
 
     public func fetchTopology() async throws -> AxonTopologyResponse {
@@ -1027,11 +1029,6 @@ public actor AxonControlClient {
     }
 
     private func runUnixEventWS(socketPath: String, token: String, afterSeq: Int64) async throws {
-        var headers: [String: String] = [:]
-        if !token.isEmpty {
-            headers["Authorization"] = "Bearer \(token)"
-        }
-        let hsHeaders = headers
         let fd: AxonRawFD = try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
                 do {
@@ -1040,7 +1037,7 @@ public actor AxonControlClient {
                         // No session is open in the sense of Axon: the terminals have their own streams, and only the images
                         // among the messages are of use here.
                         pathAndQuery: "/v1/ws?after_seq=\(afterSeq)&focus=",
-                        headers: hsHeaders
+                        headers: LocalAxon.own.withLock { $0 }.headers(socket: socketPath, token: token)
                     )
                     cont.resume(returning: conn)
                 } catch {

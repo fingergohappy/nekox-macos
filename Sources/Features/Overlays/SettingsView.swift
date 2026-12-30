@@ -247,7 +247,9 @@ public final class SettingsViewModel {
 
     public func testAxon(
         health: @MainActor (AxonEndpoint) async throws -> String = { endpoint in
-            let health = try await AxonControlClient(endpoint: endpoint).health()
+            let client = AxonControlClient(endpoint: endpoint)
+            let health = try await client.health()
+            try await client.checkToken()
             return "v\(health.version) · seq=\(health.latestSeq)"
         }
     ) async {
@@ -259,6 +261,8 @@ public final class SettingsViewModel {
         defer { isTestingAxon = false }
         do {
             axonTest = (endpoint, .connected(try await health(endpoint)))
+        } catch AxonTransportError.httpStatus(401, _) {
+            axonTest = (endpoint, .failed(L10n.s("访问令牌不对", "Wrong access token")))
         } catch {
             axonTest = (endpoint, .failed(error.localizedDescription))
         }

@@ -173,7 +173,7 @@ make install
 
 ## Configuration
 
-Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**. A token left empty comes from `AXON_TOKEN`:
+Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**. A token left empty comes from `AXON_TOKEN`, or for the default socket from the config of Axon on this Mac:
 
 ```toml
 poll_interval_ms = 1500
