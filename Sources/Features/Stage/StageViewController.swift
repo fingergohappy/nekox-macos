@@ -1408,7 +1408,8 @@ public final class StageViewController: NSViewController {
                   let tab = pool.activeTab,
                   let activeView = pool.activeSlot(for: tab)?.nsView
             else { return false }
-            return view.window?.firstResponder !== activeView
+            // In Axon's the terminal is inside of it. This runs with each new title, so nothing may come back to where it is.
+            return (view.window?.firstResponder as? NSView)?.isDescendant(of: activeView) != true
         }()
         renderActiveTab(focusTerminal: shouldRefocus)
         refreshTabBar()
