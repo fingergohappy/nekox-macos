@@ -1463,8 +1463,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
            m.cellWidthPt > 0,
            m.cellHeightPt > 0
         {
-            let targetW = min(bounds.width, ceil(CGFloat(server.columns) * m.cellWidthPt + Self.paddingXPt) + 1)
-            let targetH = min(bounds.height, ceil(CGFloat(server.rows) * m.cellHeightPt + Self.paddingYPt) + 1)
+            // Also when that is more than there is room for: in a smaller grid the text would break. The end of it, with the prompt, is seen.
+            let targetW = ceil(CGFloat(server.columns) * m.cellWidthPt + Self.paddingXPt) + 1
+            let targetH = ceil(CGFloat(server.rows) * m.cellHeightPt + Self.paddingYPt) + 1
             let targetFrame = NSRect(
                 x: 0,
                 y: max(0, bounds.height - targetH),

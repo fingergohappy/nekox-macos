@@ -142,6 +142,27 @@ final class SharedSizeTests: SplitTestCase {
         XCTAssertEqual(pane.size, rig.size("p-1"), "the user moves something here")
     }
 
+    /// The window of the other one is larger. The text here is as it is there, and what there is no room for is cut off above and on the right.
+    func testASmallWindowShowsALargePaneAsItIs() async throws {
+        let (pane, a, b) = try await twoMacs(.init()), own = b.size
+        try press("z", 6, in: a)
+        try await sleep(700)
+        XCTAssertEqual(pane.size, a.size)
+        XCTAssertEqual(b.size, own, "the room is still what it was")
+        XCTAssertGreaterThan(a.size[0], b.size[0])
+        XCTAssertEqual(b.slot.reportedGrid.map { [$0.columns, $0.rows] }, a.size)
+        XCTAssertEqual(b.slot.visibleTextForTesting?.components(separatedBy: "\n").first, String(repeating: "=", count: a.size[0]))
+        let view = b.slot.terminalView, room = try XCTUnwrap(view.superview)
+        XCTAssertEqual(view.frame.minX, 0)
+        XCTAssertEqual(view.frame.minY, 0, "the last rows are there")
+        XCTAssertGreaterThan(view.frame.width, room.bounds.width)
+        XCTAssertEqual(room.layer?.masksToBounds, true)
+        try press("k", 40, in: b)
+        try await sleep(700)
+        XCTAssertEqual(view.frame, room.bounds)
+        XCTAssertEqual(pane.size, b.size)
+    }
+
     // MARK: - Somebody does something
 
     func testWhatTheUserDoesTakesTheSizeOnce() async throws {
