@@ -61,9 +61,12 @@ notarize() {
   local answer=$work/notary.plist status id
   xcrun notarytool submit "$1" --keychain-profile "$profile" --wait --timeout 2h --output-format plist > "$answer" || true
   status=$(plutil -extract status raw -o - "$answer" 2>/dev/null || true)
-  if [[ $status == Accepted ]]; then return; fi
-  echo "Apple did not notarize ${1##*/}: ${status:-no answer}" >&2
   id=$(plutil -extract id raw -o - "$answer" 2>/dev/null || true)
+  if [[ $status == Accepted ]]; then
+    echo "notarized: ${1##*/}, submission $id"
+    return
+  fi
+  echo "Apple did not notarize ${1##*/}: ${status:-no answer}" >&2
   if [[ $id ]]; then xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || true; fi
   return 1
 }
