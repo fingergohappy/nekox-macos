@@ -2,7 +2,7 @@
 
 Effective date: 〔生效日期〕
 
-Nekox is a remote client to see and control the coding agents on your own computer. Your computer runs Axon, and your phone connects to it directly. If you have joined several computers into a group and one cannot be reached, the phone connects to another one of the group.
+This policy covers Nekox for iPhone. It is a remote client to see and control the coding agents on your own computer. Your computer runs Axon, and your phone connects to it directly. If you have joined several computers into a group and one cannot be reached, the phone connects to another one of the group.
 
 **What we do not collect**
 
