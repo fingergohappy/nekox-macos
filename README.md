@@ -68,12 +68,6 @@ Download the matching build from [**GitHub Releases**](https://github.com/finger
 
 Open the `.dmg` and drag **Nekox.app** into **Applications**.
 
-> **First-Launch Note (Ad-hoc Signed):** Release builds are currently ad-hoc signed without Apple notarization. macOS refuses to open the app the first time. Close that message, then go to **System Settings → Privacy & Security** and click **Open Anyway** next to Nekox. Or run this in a terminal instead:
->
-> ```bash
-> xattr -dr com.apple.quarantine /Applications/Nekox.app
-> ```
-
 ### 2. Install & Start Axon (Recommended Backend)
 
 [**Axon**](https://github.com/fingergohappy/axon) (MIT, Rust) is the decentralized peer-to-peer daemon and per-pane `axon-shim` PTY host that powers multi-host sync, agent state detection, cross-node search/history, headless workers, and iOS connectivity. Nekox automatically connects to `~/.local/state/axon/axon.sock`. *(Traditional SSH `tmux -C` hosts also work without Axon.)*
