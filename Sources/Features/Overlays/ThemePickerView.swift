@@ -422,7 +422,7 @@ public struct ThemePickerView: View {
     private var followsAllCard: some View {
         let isSelected = model.followsAll, theme = model.allTabsPalette
         return HStack(spacing: 5) {
-            if isSelected || model.present == nil { checkmark(isSelected: isSelected) }
+            if model.present == nil { checkmark(isSelected: isSelected) }
             Text(L10n.s("跟随全局", "Same as All Tabs"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
@@ -438,6 +438,7 @@ public struct ThemePickerView: View {
         .onTapGesture { if isSelected { onApply() } else { onSelectFollowsAll() } }
     }
 
+    /// Only for the theme that is in use. The one that is looked at has the frame.
     private func checkmark(isSelected: Bool) -> some View {
         Image(systemName: "checkmark")
             .font(.system(size: 10.5, weight: .bold))
@@ -475,7 +476,7 @@ public struct ThemePickerView: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: isNarrow ? 7 : 3) {
                 HStack(spacing: 5) {
-                    if isSelected || isOriginal { checkmark(isSelected: isSelected) }
+                    if isOriginal { checkmark(isSelected: isSelected) }
                     Text(preset.name)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.textPrimary.swiftUIColor)
@@ -579,7 +580,7 @@ public struct ThemePickerView: View {
         onTap: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 10) {
-            if isSelected || isOriginal {
+            if isOriginal {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(
