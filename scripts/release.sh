@@ -78,11 +78,17 @@ for arch in arm64 x86_64; do
     -clonedSourcePackagesDirPath "$root/.build/swiftpm" -derivedDataPath "$work/dd-$arch" \
     ARCHS="$arch" ONLY_ACTIVE_ARCH=NO \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$(git -C "$root" rev-list --count "$commit")" \
+    DEPLOYMENT_POSTPROCESSING=YES STRIP_STYLE=debugging \
     "${signing[@]}" build
   app=$work/dd-$arch/Build/Products/Release/Nekox.app
   lipo -archs "$app/Contents/MacOS/Nekox" | grep -qx "$arch"
   codesign --verify --deep --strict "$app"
   "$scripts/check_entitlements.sh" "$app"
+  # The debug symbols name every folder of the build. Those of this Mac are nobody's business.
+  if grep -raqF -e "$root/" -e "${work##*/}" "$app"; then
+    echo "the app names folders of this Mac" >&2
+    exit 1
+  fi
   file=Nekox-$name-macos-$arch.dmg
   if [[ $team ]]; then
     # The app gets a ticket of its own, for a Mac that is offline when it opens the app.
