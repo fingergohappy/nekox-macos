@@ -1852,6 +1852,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func windowShouldZoom(_: NSWindow, toFrame _: NSRect) -> Bool {
+        UserActivity.note()
         stageViewController.beginInteractiveStageReflow(debounceMs: 220)
         return true
     }

@@ -366,6 +366,21 @@ final class SharedSizeTests: SplitTestCase {
         }
     }
 
+    /// A double click on the title bar, or the green button.
+    func testAZoomOfTheWindowTakesTheSize() async throws {
+        let rig = try Rig(plan: .init()), pane = rig.pane("p-1")
+        addTeardownBlock { @MainActor in rig.end() }
+        try await waitUntilFinished(rig)
+        try await sleep(1200)
+        pane.phoneTakes([50, 20])
+        try await wait("the size of the phone") { rig.slot("p-1").serverViewportSize?.columns == 50 }
+        XCTAssertFalse(UserActivity.isRecent)
+        let window = try XCTUnwrap(rig.main.window)
+        XCTAssertTrue(rig.main.windowShouldZoom(window, toFrame: window.frame))
+        try await sleep(800)
+        XCTAssertEqual(pane.size, rig.size("p-1"))
+    }
+
     /// Nor does the end of a movement, or a finger that only rests, or a focus that nobody gave.
     func testWhatIsNotOfTheUserTakesNothing() async throws {
         let (pane, a, b) = try await twoMacs(.init())
