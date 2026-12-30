@@ -10,6 +10,7 @@ name=$(git config user.name) mail=$(git config user.email)
 
 git archive HEAD site | tar -x -C "$work"
 cd "$work/site"
+python3 build.py > /dev/null  # stops when the privacy policy has no date
 rm -r src build.py publish.sh
 touch .nojekyll
 git init -q -b gh-pages

@@ -225,3 +225,13 @@ footer { padding-block: clamp(60px, 8vw, 100px) 48px; display: grid; justify-ite
 .three .quotes li { background: light-dark(#fff, #3a4447); } .shapes div { display: grid; grid-template-columns: 6em 1fr; padding: 9px 0; border-top: 1px solid light-dark(#0000001a, #ffffff1f); } .shapes dt { font-weight: 700; } #more h2 { margin-bottom: 30px; }
 @media (min-width: 900px) { .two { grid-template-columns: 1fr 1fr; } .three { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 620px) { .top nav { gap: 4px 15px; font-size: 15px; } .top nav .hub { display: none; } .top .brand { font-size: 0; } }
+
+/* The privacy policy. The round font has only the letters of the other headings. */
+.page-privacy { background: light-dark(#fff, #1e2426); }
+.policy { width: min(100% - 36px, 42em); margin: clamp(28px, 5vw, 64px) auto clamp(60px, 8vw, 100px); overflow-wrap: anywhere; }
+.policy h1, .policy h2 { font-family: var(--text); font-weight: 700; }
+.policy h1 { font-size: clamp(28px, 4vw, 40px); }
+.policy h2 { font-size: 21px; line-height: 1.4; margin-top: 44px; }
+.policy p, .policy ul { margin-top: 14px; }
+.policy ul { list-style: disc; padding-left: 1.3em; } .policy li + li { margin-top: 8px; }
+.policy code { font: .88em var(--mono); background: light-dark(#eaf1ed, #333c3f); border-radius: 5px; padding: 2px 6px; }
