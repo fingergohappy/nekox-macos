@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # Builds the DMGs of a tag for both kinds of Mac. With --publish it also makes the GitHub release.
+# Any other commit works too, for a test: its packages are named after the commit, and cannot be published.
+#
+# Without settings the app is signed ad hoc, and macOS stops it at the first start. For packages that open at once, set these in the
+# environment or in release.env, which git ignores. Names of people, teams and certificates stay out of this repository.
+#   NEKOX_TEAM            the team of the "Developer ID Application" certificate in the keychain
+#   NEKOX_NOTARY_PROFILE  what "xcrun notarytool store-credentials" was told to call the credentials: nekox-notary if this is not set
+# Signing needs the keychain, so run it in a terminal of the Mac itself and not over ssh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -8,32 +15,85 @@ if [[ ${1:-} == --publish ]]; then
   publish=1
   shift
 fi
-tag=${1:?usage: release.sh [--publish] TAG}
+ref=${1:?usage: release.sh [--publish] TAG}
 repo=fingergohappy/nekox-macos
 root=$PWD
+scripts=$root/scripts
 out=$root/dist
-work=$(mktemp -d)
+if [[ -f release.env ]]; then source ./release.env; fi
+team=${NEKOX_TEAM:-}
+profile=${NEKOX_NOTARY_PROFILE:-nekox-notary}
+identity="Developer ID Application"
+
+if git show-ref --verify --quiet "refs/tags/$ref"; then
+  commit=refs/tags/$ref name=$ref version=${ref#v}
+elif [[ $publish ]]; then
+  echo "$ref is not a tag" >&2
+  exit 1
+else
+  commit=$(git rev-parse --verify "$ref^{commit}")
+  version=$(git describe --tags --abbrev=0 "$commit")
+  version=${version#v} name=$(git rev-parse --short "$commit")
+fi
+# Better now than after the build.
+if [[ $team ]] && ! xcrun notarytool history --keychain-profile "$profile" > /dev/null; then
+  echo "there are no credentials for Apple's notary service called $profile" >&2
+  exit 1
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/nekox-release.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 # The tag is built, whatever is checked out here.
-git archive "refs/tags/$tag" | tar -x -C "$work"
+git archive "$commit" | tar -x -C "$work"
 mkdir -p "$out"
 cd "$work"
 xcodegen generate
+
+signing=(CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO)
+if [[ $team ]]; then
+  signing=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" DEVELOPMENT_TEAM="$team"
+    ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS=--timestamp)
+fi
+
+# Sends a file to Apple and waits for the answer. If it is no, Apple says why.
+notarize() {
+  local answer=$work/notary.plist status id
+  xcrun notarytool submit "$1" --keychain-profile "$profile" --wait --timeout 2h --output-format plist > "$answer" || true
+  status=$(plutil -extract status raw -o - "$answer" 2>/dev/null || true)
+  if [[ $status == Accepted ]]; then return; fi
+  echo "Apple did not notarize ${1##*/}: ${status:-no answer}" >&2
+  id=$(plutil -extract id raw -o - "$answer" 2>/dev/null || true)
+  if [[ $id ]]; then xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || true; fi
+  return 1
+}
+
 files=()
 for arch in arm64 x86_64; do
   xcodebuild -quiet -project Nekox.xcodeproj -scheme Nekox -configuration Release \
     -destination "generic/platform=macOS" \
     -clonedSourcePackagesDirPath "$root/.build/swiftpm" -derivedDataPath "$work/dd-$arch" \
     ARCHS="$arch" ONLY_ACTIVE_ARCH=NO \
-    MARKETING_VERSION="${tag#v}" CURRENT_PROJECT_VERSION="$(git -C "$root" rev-list --count "$tag")" \
-    CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO build
+    MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$(git -C "$root" rev-list --count "$commit")" \
+    "${signing[@]}" build
   app=$work/dd-$arch/Build/Products/Release/Nekox.app
   lipo -archs "$app/Contents/MacOS/Nekox" | grep -qx "$arch"
   codesign --verify --deep --strict "$app"
-  ./scripts/check_entitlements.sh "$app"
-  file=Nekox-$tag-macos-$arch.dmg
-  ./scripts/package_dmg.sh "$app" "$out/$file" Nekox
+  "$scripts/check_entitlements.sh" "$app"
+  file=Nekox-$name-macos-$arch.dmg
+  if [[ $team ]]; then
+    # The app gets a ticket of its own, for a Mac that is offline when it opens the app.
+    ditto -c -k --keepParent "$app" "$work/$arch.zip"
+    notarize "$work/$arch.zip"
+    xcrun stapler staple "$app"
+  fi
+  "$scripts/package_dmg.sh" "$app" "$out/$file" Nekox
+  if [[ $team ]]; then
+    codesign --sign "$identity" --timestamp "$out/$file"
+    notarize "$out/$file"
+    xcrun stapler staple "$out/$file"
+    "$scripts/check_notarized.sh" "$out/$file"
+  fi
   files+=("$file")
 done
 cd "$out"
@@ -43,20 +103,24 @@ if [[ $publish ]]; then
   cat > "$work/notes.md" <<EOF
 | Mac | Package |
 | --- | --- |
-| Apple Silicon | \`Nekox-$tag-macos-arm64.dmg\` |
-| Intel | \`Nekox-$tag-macos-x86_64.dmg\` |
+| Apple Silicon | \`Nekox-$ref-macos-arm64.dmg\` |
+| Intel | \`Nekox-$ref-macos-x86_64.dmg\` |
+EOF
+  if [[ ! $team ]]; then
+    cat >> "$work/notes.md" <<'EOF'
 
 The app is not notarized by Apple, so macOS refuses to open it the first time. Then go to **System Settings → Privacy & Security** and click **Open Anyway**, or run:
 
-\`\`\`bash
+```bash
 xattr -dr com.apple.quarantine /Applications/Nekox.app
-\`\`\`
+```
 EOF
+  fi
   # One after the other: gh sends a file again after a network error, and that ends a parallel upload.
-  gh release create "$tag" --repo "$repo" --draft --verify-tag --title "Nekox $tag" \
+  gh release create "$ref" --repo "$repo" --draft --verify-tag --title "Nekox $ref" \
     --notes-file "$work/notes.md" --generate-notes
   for file in "${files[@]}" SHA256SUMS.txt; do
-    gh release upload "$tag" "$file" --repo "$repo" --clobber
+    gh release upload "$ref" "$file" --repo "$repo" --clobber
   done
-  gh release edit "$tag" --repo "$repo" --draft=false
+  gh release edit "$ref" --repo "$repo" --draft=false
 fi
