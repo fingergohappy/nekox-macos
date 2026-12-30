@@ -32,6 +32,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var estimate: [Int]?
         /// Whoever connects may look, but not type.
         var isReadOnly = false
+        /// Several Macs have the pane open, and all of them may type, as with the real one.
+        var isShared = false
+        /// What the program writes each time that it has painted for a new size.
+        var says = ""
     }
 
     /// The panes as the host has them, by their keys, whichever terminal is connected to them. The last one that wants to type may,
@@ -59,7 +63,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
                 connected.append((key, { [weak new] in new }))
                 return others
             }
-            if wantsKeys { others.forEach { other in other.queue.async { other.loseLease() } } }
+            if wantsKeys, !new.pane.plan.isShared { others.forEach { other in other.queue.async { other.loseLease() } } }
         }
 
         fileprivate func leave(_ old: PretendAxon) { lock.withLock { connected.removeAll { one in one.connection().map { $0 === old } ?? true } } }
@@ -93,7 +97,11 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         private var _typed = Data()
         private var isOfPhone = false
         private var lastOfOurs: [Int] = []
-        fileprivate weak var connection: PretendAxon?
+        /// Of a shared one: the size that each has given it, and who was the last.
+        private var lastOf: [ObjectIdentifier: [Int]] = [:]
+        private var owner: ObjectIdentifier?
+        private var sharing: [() -> PretendAxon?] = []
+        fileprivate weak var connection: PretendAxon? { didSet { sharing.append { [weak connection] in connection } } }
         fileprivate let host: Host
         init(_ plan: Plan, host: Host = Host()) {
             _plan = plan
@@ -115,11 +123,14 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         }
 
         /// Whether the program has another size now.
-        fileprivate func resize(to size: [Int], isSubscription: Bool) -> Bool {
+        fileprivate func resize(to size: [Int], isSubscription: Bool, by one: PretendAxon) -> Bool {
             lock.withLock {
-                defer { lastOfOurs = size }
-                if isOfPhone, isSubscription || lastOfOurs == size { return false }
+                let id = ObjectIdentifier(one)
+                defer { lastOfOurs = size; lastOf[id] = size }
+                let isOfAnother = isOfPhone || (_plan.isShared && owner != nil && owner != id)
+                if isOfAnother, isSubscription || (_plan.isShared ? lastOf[id] : lastOfOurs) == size { return false }
                 isOfPhone = false
+                owner = id
                 guard _sizes.last != size else { return false }
                 _sizes.append(size)
                 return true
@@ -134,8 +145,16 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
                 _sizes.append(size)
                 return true
             }
-            if isNew { connection?.sizeChanged() }
+            if isNew { tellAll() }
         }
+
+        /// Everyone who shows the pane hears of a new size.
+        fileprivate func tellAll() {
+            guard plan.isShared else { connection?.sizeChanged(); return }
+            sharing.compactMap { $0() }.forEach { $0.sizeChanged() }
+        }
+
+        fileprivate func leave(_ one: PretendAxon) { lock.withLock { if owner == ObjectIdentifier(one) { owner = nil } } }
 
         /// All that the program was sent.
         var typed: String { lock.withLock { String(decoding: _typed, as: UTF8.self) } }
@@ -256,7 +275,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             key = wanted.paneKey
             pane.host.connect(self, to: key, wantsKeys: wanted.isOwner)
             // The size is that of whoever types.
-            if wanted.isOwner || pane.sizes.isEmpty { _ = pane.resize(to: [Int(wanted.cols), Int(wanted.rows)], isSubscription: true) }
+            if wanted.isOwner || pane.sizes.isEmpty { _ = pane.resize(to: [Int(wanted.cols), Int(wanted.rows)], isSubscription: true, by: self) }
             size = (pane.size[0], pane.size[1])
             painted = size
             if wanted.isOwner { grant(1) } else { loseLease() }
@@ -267,8 +286,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             case .refused?:
                 answer(.error(AxonStreamError(code: "lease_required", message: "refused")))
                 after(30) { [weak self] in self?.grant(2) }
-            case nil: if pane.resize(to: [Int(cols), Int(rows)], isSubscription: false) { tellSize() }
-            case .unanswered?: _ = pane.resize(to: [Int(cols), Int(rows)], isSubscription: false); size = (pane.size[0], pane.size[1])
+            case nil: if pane.resize(to: [Int(cols), Int(rows)], isSubscription: false, by: self) { if pane.plan.isShared { pane.tellAll() } else { tellSize() } }
+            case .unanswered?: _ = pane.resize(to: [Int(cols), Int(rows)], isSubscription: false, by: self); size = (pane.size[0], pane.size[1])
             default: break
             }
         case .resume:
@@ -278,6 +297,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case .unsubscribe:
             timer?.cancel()
             pane.host.leave(self)
+            pane.leave(self)
         case let .input(data):
             pane.host.take(data, for: key, isAllowed: mayType)
             if mayType { pane.take(data) }
@@ -288,7 +308,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private func repaint(_ count: Int) {
         guard count == sizeCount else { return }
         painted = size
-        answer(.output(Data(("\u{1B}[H\u{1B}[J" + screen()).utf8)))
+        answer(.output(Data(("\u{1B}[H\u{1B}[J" + screen() + pane.plan.says).utf8)))
     }
 
     /// The first row is a rule from edge to edge, so that it shows for which width it was painted.
@@ -343,6 +363,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     }
 
     func close() {
+        pane.leave(self)
         queue.async { [weak self] in self?.timer?.cancel() }
         lock.withLock { () -> CheckedContinuation<AxonTermFrame, Error>? in
             isClosed = true

@@ -404,6 +404,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, !self.isProgrammaticResize, !self.isSidebarMoving, !self.isZenMode else { return }
             let clamped = Self.clampSidebarWidth(width)
             if abs(clamped - self.sidebarWidth) >= 1 {
+                // The mouse is not heard of while it moves an edge, here and below.
+                UserActivity.note()
                 self.stageViewController.beginInteractiveStageReflow(debounceMs: 140)
                 let crossedHostTagBreakpoint = (self.sidebarWidth >= 245) != (clamped >= 245)
                 self.sidebarWidth = clamped
@@ -1840,6 +1842,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func windowDidEndLiveResize(_: Notification) {
+        UserActivity.note()
         stageViewController.endStageReflowTransition()
     }
 
@@ -1848,6 +1851,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func windowDidEnterFullScreen(_: Notification) {
+        UserActivity.note()
         stageViewController.endStageReflowTransition()
     }
 
@@ -1856,10 +1860,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func windowDidExitFullScreen(_: Notification) {
+        UserActivity.note()
         stageViewController.endStageReflowTransition()
     }
 
     public func windowShouldZoom(_: NSWindow, toFrame _: NSRect) -> Bool {
+        UserActivity.note()
         stageViewController.beginInteractiveStageReflow(debounceMs: 220)
         return true
     }

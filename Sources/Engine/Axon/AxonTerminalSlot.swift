@@ -351,8 +351,17 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var gridCheckTask: Task<Void, Never>?
     private(set) var copyModeView: CopyModeView?
     private static let gridLog = Logger(subsystem: "Nekox", category: "grid")
-    /// Focus arrived before the server size was known. The next snapshot settles it once.
-    private var reclaimOnNextSnapshot = false
+    /// Somebody at another device has given the pane its size, and nobody has done anything here since.
+    private var isSizeOfAnother = false
+    /// The sizes that this terminal has given the pane and whose snapshots can still come, however late. There can be fewer snapshots than
+    /// sizes, so this is not for anything that waits.
+    private var sizesFromHere: [(columns: Int, rows: Int)] = []
+    /// The user did something here before the size of the pane was known. The next snapshot settles it once.
+    private var actedBeforeSize: ContinuousClock.Instant?
+    /// After more than this the user can be at another device by now.
+    private static let actCounts: Duration = .seconds(10)
+    /// The terminal has the keyboard, in a window that has it.
+    private var hasKeys = false
     /// The user brought the pane back, and nobody seemed to have its size. If somebody took it just before, their snapshot comes until then.
     private var takesSizeBackUntil: ContinuousClock.Instant?
     static let newsOfAnotherDevice: Duration = .milliseconds(500)
@@ -417,6 +426,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         self.interactiveTerminalView = AxonInteractiveTerminalView(frame: .zero)
         super.init()
 
+        UserActivity.watch()
         interactiveTerminalView.delegate = self
         interactiveTerminalView.controller = controller
         interactiveTerminalView.translatesAutoresizingMaskIntoConstraints = true
@@ -428,10 +438,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         interactiveTerminalView.onMouseUp = { [weak self] in
             guard let self else { return }
             self.showWhatCameDuringTheSelection()
-            self.reclaimViewportSizeIfNeeded()
+            self.userActs()
         }
+        interactiveTerminalView.onAct = { [weak self] in self?.userActs() }
         interactiveTerminalView.onPasteboard = { [weak self] pasteboard, isDrop in
-            self?.uploadFiles(from: pasteboard, isDrop: isDrop) ?? false
+            self?.userActs()
+            return self?.uploadFiles(from: pasteboard, isDrop: isDrop) ?? false
         }
         interactiveTerminalView.controlVPastesImage = { [weak self] in
             self?.target.provider.isAgent ?? false
@@ -439,7 +451,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         viewportContainerView.onMouseDown = { [weak self] in
             guard let self else { return }
             self.focus(in: self.viewportContainerView.window)
-            self.reclaimViewportSizeIfNeeded()
+            self.userActs()
         }
         viewportContainerView.onBoundsChange = { [weak self] in
             self?.handleContainerBoundsChanged()
@@ -568,6 +580,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if !sameKey {
             dropUnsentInput()
             isAwaitingPane = false
+            // The keyboard stays where it is, but now it is for this pane.
+            if isFirstResponder, UserActivity.isRecent { actedBeforeSize = .now }
             onSwitch?()
         }
 
@@ -683,9 +697,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         resizeDebounceTask = nil
         lastSync += 1
         isSyncing = true
-        let number = lastSync, end = ContinuousClock.now + Repaint.limit
+        // The layout can also be new because of somebody else.
+        let number = lastSync, end = ContinuousClock.now + Repaint.limit, isOfUser = UserActivity.isRecent
         Task { @MainActor [weak self] in
-            await self?.sync(number, until: end)
+            await self?.sync(number, until: end, takingOver: isOfUser)
             onSettled?()
         }
     }
@@ -696,7 +711,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         isSyncing = false
     }
 
-    private func sync(_ number: Int, until end: ContinuousClock.Instant) async {
+    private func sync(_ number: Int, until end: ContinuousClock.Instant, takingOver: Bool) async {
         try? await Task.sleep(for: .milliseconds(16))
         var sent: (columns: Int, rows: Int)?
         await Repaint.wait(until: end, in: self.terminalView, unless: { self.didTerminate || self.lastSync != number }) {
@@ -706,7 +721,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             // The size can still change, as with a new pane that began with an estimate.
             if sent.map({ $0 == self.lastViewportSize }) != true {
                 sent = self.lastViewportSize
-                self.sendSize(takingOver: true)
+                self.sendSize(takingOver: takingOver)
             }
             return self.isDrawn
         }
@@ -716,12 +731,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     /// Everything that gives the server the size of the view goes through here. When somebody at another device has given it theirs
-    /// since, it stays with that, unless the user here does something: `takingOver`.
+    /// since, it stays with that, unless the user here does something: `takingOver`. Before the first snapshot nobody knows, so that
+    /// comes first.
     private func sendSize(takingOver: Bool) {
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
         let size = lastViewportSize
-        guard !didTerminate, leaseMachine.canSendInteractive, let sender = outboundSender, size.columns >= 2, size.rows >= 2 else { return }
+        guard !didTerminate, leaseMachine.canSendInteractive, let sender = outboundSender, size.columns >= 2, size.rows >= 2,
+              takingOver || (serverViewportSize != nil && !isSizeOfAnother) else { return }
         // Each size makes the program paint once more, so one that is on its way is not sent again.
         if let sizeOnItsWay, sizeOnItsWay == size { return }
         if let requested = lastRequestedServerSize, requested == size {
@@ -731,8 +748,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             send(server, on: sender)
         }
         send(size, on: sender)
+        sizesFromHere.append(size)
         // This takes the size over already.
-        reclaimOnNextSnapshot = false
+        isSizeOfAnother = false
+        actedBeforeSize = nil
         takesSizeBackUntil = nil
     }
 
@@ -764,8 +783,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// The server, Ghostty and the view have the same size, and what the server sent for it is in the terminal. When somebody else has
     /// taken the size over, it is theirs.
     var isDrawn: Bool {
-        guard sizeOnItsWay == nil, heldOutput == nil, let lastRequestedServerSize, let serverViewportSize, let appliedGrid, let reportedGrid else { return false }
-        return lastRequestedServerSize == lastViewportSize && appliedGrid == serverViewportSize && reportedGrid == serverViewportSize
+        guard sizeOnItsWay == nil, heldOutput == nil, let serverViewportSize, let appliedGrid, let reportedGrid,
+              isSizeOfAnother || lastRequestedServerSize.map({ $0 == lastViewportSize }) == true else { return false }
+        return appliedGrid == serverViewportSize && reportedGrid == serverViewportSize
     }
 
     var isInCopyMode: Bool { copyModeView != nil }
@@ -817,12 +837,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             copyModeView.takeFocus()
             return
         }
+        let hadFocus = isFirstResponder
         terminalView.fitToSize()
         if !terminalView.acquireProgrammaticFocus() {
             window.makeFirstResponder(terminalView)
         }
-        reclaimOnNextSnapshot = serverViewportSize == nil
-        reclaimViewportSizeAfterClick()
+        // The stage also gives the focus where it is already, as after each new title.
+        if !hadFocus { userCame() }
         if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
                 await self?.resumeStream()
@@ -835,6 +856,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             copyModeView.perform(up ? .pageUp : .pageDown)
             return
         }
+        userActs()
         TerminalPaging.scroll(
             terminalView,
             up: up,
@@ -854,9 +876,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard leaseMachine.canSendInteractive, let sender = outboundSender else {
             done?(.notSent)
             return
-        }
-        if !TmuxCCParser.stripTerminalQueryResponses(data).isEmpty, !Self.isFromNobody(data) {
-            reclaimViewportSizeIfNeeded()
         }
         let streamID = leaseMachine.activeStreamID
         sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)), completion: done)
@@ -1178,9 +1197,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let wantOwner = forceObserver ? false : isOwner
         subscribedAsOwner = wantOwner
         serverViewportSize = nil
+        isSizeOfAnother = false
         let size = (columns: Int(cols), rows: Int(rows))
         lastRequestedServerSize = size
         sizesOnTheirWay = [size]
+        sizesFromHere = [size]
         lastSizeSentAt = .now
         streamPaneKey = item.key
         interactiveTerminalView.output?.follow(item)
@@ -1445,8 +1466,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
            m.cellWidthPt > 0,
            m.cellHeightPt > 0
         {
-            let targetW = min(bounds.width, ceil(CGFloat(server.columns) * m.cellWidthPt + Self.paddingXPt) + 1)
-            let targetH = min(bounds.height, ceil(CGFloat(server.rows) * m.cellHeightPt + Self.paddingYPt) + 1)
+            // Also when that is more than there is room for: in a smaller grid the text would break. The end of it, with the prompt, is seen.
+            let targetW = ceil(CGFloat(server.columns) * m.cellWidthPt + Self.paddingXPt) + 1
+            let targetH = ceil(CGFloat(server.rows) * m.cellHeightPt + Self.paddingYPt) + 1
             let targetFrame = NSRect(
                 x: 0,
                 y: max(0, bounds.height - targetH),
@@ -1467,20 +1489,48 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     var isTakenOver: Bool { serverViewportSize.map { $0 != lastViewportSize } ?? false }
 
     /// The pane is on the screen again with the size it had, so there is nothing to send. Somebody else may have it all the same.
-    func takeSizeBackIfNewsComes() { takesSizeBackUntil = .now + Self.newsOfAnotherDevice }
+    func takeSizeBackIfNewsComes() {
+        if UserActivity.isRecent { takesSizeBackUntil = .now + Self.newsOfAnotherDevice }
+    }
 
-    /// Reclaims the canvas viewport size from another active client (e.g. tmux) on user interaction.
-    ///
+    /// The user does something here, so the pane gets the size it has room for here. This is never asked for by what the terminal
+    /// writes: it answers programs by itself, on every device, and the devices would take the size from each other without end.
+    func userActs() {
+        UserActivity.note()
+        takeSize()
+    }
+
+    /// Whether this snapshot is for a size that this terminal has given the pane. They come in the order of the sizes.
+    private func isFromHere(_ size: (columns: Int, rows: Int)) -> Bool {
+        if let first = sizesFromHere.firstIndex(where: { $0 == size }) {
+            sizesFromHere.removeFirst(first + 1)
+            return true
+        }
+        if let lastRequestedServerSize, lastRequestedServerSize == size { return true }
+        sizesFromHere = []
+        return false
+    }
+
     /// Not while the mouse is down: the snapshot that follows would replace the text the user is selecting.
-    public func reclaimViewportSizeIfNeeded() {
-        guard !interactiveTerminalView.isMouseDown, let server = serverViewportSize, server != lastViewportSize else { return }
+    private func takeSize() {
+        guard let server = serverViewportSize else {
+            actedBeforeSize = .now
+            return
+        }
+        // Also when it is the same by chance: from now on it changes with the room here.
+        guard !interactiveTerminalView.isMouseDown, server != lastViewportSize || isSizeOfAnother else { return }
         sendSize(takingOver: true)
     }
 
-    /// A click brings the focus before the terminal hears of the click itself, so this lets it go first.
-    private func reclaimViewportSizeAfterClick() {
-        Task { @MainActor [weak self] in self?.reclaimViewportSizeIfNeeded() }
+    /// The terminal has the focus now, and it did not have it before. A click brings the focus before the terminal hears of the click
+    /// itself, so this lets it go first.
+    private func userCame() {
+        Task { @MainActor [weak self] in
+            if UserActivity.isRecent { self?.takeSize() }
+        }
     }
+
+    private var isFirstResponder: Bool { (terminalView.window?.firstResponder as? NSView)?.isDescendant(of: terminalView) == true }
 
     func syncViewportToServerIfNeeded(immediate: Bool = true) {
         guard !didTerminate, leaseMachine.canSendInteractive else { return }
@@ -1538,16 +1588,22 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             // Render strictly at server dimensions (leaving blank margin on mismatch) and NEVER echo Resize,
             // except once for a focus that came before this snapshot.
             let size = (columns: Int(cols), rows: Int(rows))
+            let isFirst = serverViewportSize == nil
+            // The same picture can come twice. That says nothing new about the size.
+            if serverViewportSize.map({ $0 == size }) != true { isSizeOfAnother = !isFromHere(size) }
             serverViewportSize = size
             // Several sizes can have one snapshot, for the last of them. If this one is not ours, somebody else has the size now, and none
             // is on its way any more.
-            sizesOnTheirWay.removeFirst(sizesOnTheirWay.lastIndex { $0 == size }.map { $0 + 1 } ?? sizesOnTheirWay.count)
+            if let last = sizesOnTheirWay.lastIndex(where: { $0 == size }) { sizesOnTheirWay.removeFirst(last + 1) } else if isSizeOfAnother { sizesOnTheirWay = [] }
             applyTerminalViewportLayout()
             checkGridAfterSnapshot()
-            if reclaimOnNextSnapshot || (isTakenOver && takesSizeBackUntil.map { .now < $0 } == true), leaseMachine.canSendInteractive {
-                reclaimOnNextSnapshot = false
-                reclaimViewportSizeIfNeeded()
+            let hasActed = actedBeforeSize.map { $0.duration(to: .now) < Self.actCounts } == true
+            if hasActed || (isTakenOver && takesSizeBackUntil.map { .now < $0 } == true), leaseMachine.canSendInteractive {
+                actedBeforeSize = nil
+                takeSize()
             }
+            // The room can have changed since the subscription.
+            if isFirst { syncViewportToServerIfNeeded() }
             // A snapshot repaints everything, so it replaces whatever is still held.
             heldOutput = HeldOutput(snapshot: rawBytes)
             flushHeldOutputSoon()
@@ -1660,9 +1716,10 @@ extension AxonTerminalSlot:
     }
 
     public func terminalDidChangeFocus(_ focused: Bool) {
-        if focused {
-            reclaimViewportSizeAfterClick()
-        }
+        // It is told again and again, also when nothing has changed.
+        let hadKeys = hasKeys
+        hasKeys = focused && terminalView.window?.isKeyWindow == true
+        if hasKeys, !hadKeys { userCame() }
         onFocusChange?(focused)
     }
 
