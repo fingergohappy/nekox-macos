@@ -31,6 +31,7 @@ for arch in arm64 x86_64; do
   app=$work/dd-$arch/Build/Products/Release/Nekox.app
   lipo -archs "$app/Contents/MacOS/Nekox" | grep -qx "$arch"
   codesign --verify --deep --strict "$app"
+  ./scripts/check_entitlements.sh "$app"
   file=Nekox-$tag-macos-$arch.dmg
   ./scripts/package_dmg.sh "$app" "$out/$file" Nekox
   files+=("$file")
@@ -45,7 +46,7 @@ if [[ $publish ]]; then
 | Apple Silicon | \`Nekox-$tag-macos-arm64.dmg\` |
 | Intel | \`Nekox-$tag-macos-x86_64.dmg\` |
 
-The app is not notarized by Apple. If macOS refuses to open it, run:
+The app is not notarized by Apple, so macOS refuses to open it the first time. Then go to **System Settings → Privacy & Security** and click **Open Anyway**, or run:
 
 \`\`\`bash
 xattr -dr com.apple.quarantine /Applications/Nekox.app

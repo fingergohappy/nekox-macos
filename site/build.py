@@ -9,7 +9,7 @@ import re
 
 HERE = pathlib.Path(__file__).resolve().parent
 # The release that the download buttons fetch. Change it with every release.
-RELEASE = "v0.2.0"
+RELEASE = "v0.3.0"
 DMG = f"https://github.com/fingergohappy/nekox-macos/releases/download/{RELEASE}/Nekox-{RELEASE}-macos-"
 SITE = "https://fingergohappy.github.io/nekox-macos/"
 PAIR = re.compile(r"⟦([^⟦⟧¦]*)¦([^⟦⟧¦]*)⟧")

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 @testable import Nekox
 import XCTest
@@ -422,6 +423,154 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertGreaterThan(first, index - 3, "it scrolled no further than it had to")
     }
 
+    /// The rows are somewhere else once those above them are gone, but nobody drew them there yet.
+    func testAKeyRightAfterAChangeGoesByTheNewPlaces() throws {
+        var all = items(60, session: "a")
+        for index in all.indices { all[index].state = index < 30 ? .waiting : .idle }
+        let sidebar = makeSidebar(all)
+        sidebar.state.groupingMode = .byStatus
+        sidebar.nav.sync(with: sidebar.state.projection)
+        let list = try list(in: sidebar.host)
+        let drop = try drop(in: sidebar)
+        sidebar.nav.selectRow(id: "sitem:local:%a31")
+        pump(sidebar.host, 60)
+        for index in 5 ..< 30 { sidebar.state.hiddenStore.togglePane("local:%a\(index)") }
+        sidebar.nav.sync(with: sidebar.state.projection)
+        sidebar.nav.moveUp()
+        XCTAssertEqual(sidebar.nav.selectedRowID, "sitem:local:%a30")
+        XCTAssertNil(drop.motion, "it does not know where to")
+        pump(sidebar.host, 20)
+        XCTAssertTrue(sidebar.nav.selection(of: "sitem:local:%a30").isSelected)
+        let row = try XCTUnwrap(sidebar.nav.places["sitem:local:%a30"]), above = try XCTUnwrap(sidebar.nav.places["sitem:local:%a4"])
+        XCTAssertLessThan(row.minY, 400)
+        XCTAssertLessThanOrEqual(list.documentVisibleRect.minY, above.maxY + 12, "with its title")
+        XCTAssertGreaterThanOrEqual(list.documentVisibleRect.maxY, row.maxY)
+        sidebar.nav.moveDown()
+        XCTAssertNotNil(drop.motion, "now it does")
+    }
+
+    /// A list that is drawn only when the test says so: every row has 40 points.
+    private func undrawnList(_ count: Int) throws -> (nav: SidebarNavigationModel, list: NSScrollView, show: (Int) -> Void, draw: (Range<Int>) -> Void) {
+        final class Document: NSView { override var isFlipped: Bool { true } }
+        let all = items(count, session: "a")
+        let host = HostConfig(id: "local", label: "mini", local: true)
+        let state = AppState(config: NekoxConfig(hosts: [host], showBareShells: true), hiddenStore: HiddenStore(fileURL: nil))
+        state.groupingMode = .byStatus
+        let nav = SidebarNavigationModel()
+        let list = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        let document = Document(frame: NSRect(x: 0, y: 0, width: 300, height: 40 * count))
+        let drop = SelectionDropView(frame: document.bounds)
+        document.addSubview(drop)
+        list.documentView = document
+        nav.selectionDrop = drop
+        addTeardownBlock { @MainActor in withExtendedLifetime((list, state)) {} }
+        return (nav, list, { shown in
+            state.snapshots = [HostSnapshot(host: host, online: true, items: Array(all.prefix(shown)))]
+            nav.sync(with: state.projection)
+        }, { range in
+            for (index, row) in nav.rows.enumerated() where range.contains(index) {
+                nav.place(row.id, at: CGRect(x: 0, y: 40 * index, width: 300, height: 40))
+            }
+        })
+    }
+
+    private func run(for seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    func testTheListGoesToARowOnlyByItsNewPlace() throws {
+        let (nav, list, show, draw) = try undrawnList(30)
+        show(20)
+        draw(0 ..< 20)
+        let id = nav.rows[15].id
+        show(19)
+        nav.selectRow(id: id)
+        nav.show(id, scrolls: true)
+        run(for: 0.03)
+        if nav.placesAreOld { XCTAssertEqual(list.documentVisibleRect.minY, 0, "its place is the one from before") }
+        // Another row tells that they are new. This one stayed where it was, and nobody tells that.
+        draw(3 ..< 4)
+        run(for: 0.03)
+        XCTAssertGreaterThan(list.documentVisibleRect.minY, 400)
+
+        // Nor any other row.
+        let first = nav.rows[0].id
+        show(18)
+        nav.selectRow(id: first)
+        nav.show(first, scrolls: true)
+        run(for: 0.3)
+        XCTAssertEqual(list.documentVisibleRect.minY, 0)
+    }
+
+    func testAnEarlierChangeDoesNotMakeThePlacesNew() throws {
+        let (nav, _, show, draw) = try undrawnList(30)
+        // The machine can be too slow for it.
+        for attempt in 0 ..< 20 {
+            show(20)
+            draw(0 ..< 20)
+            XCTAssertFalse(nav.placesAreOld)
+            show(19)
+            let start = CACurrentMediaTime()
+            run(for: 0.07)
+            show(18)
+            let second = CACurrentMediaTime()
+            while CACurrentMediaTime() < start + 0.12 { run(for: 0.005) }
+            let areOld = nav.placesAreOld
+            guard second < start + 0.09, CACurrentMediaTime() < second + 0.09 else { continue }
+            XCTAssertTrue(areOld, "attempt \(attempt)")
+            run(for: 0.3)
+            XCTAssertFalse(nav.placesAreOld)
+            return
+        }
+        throw XCTSkip("Nothing came in time.")
+    }
+
+    /// The first row of a section brings the title above it, and the first one of the list everything.
+    func testCursorKeysShowTheTitleOfASection() throws {
+        var all = items(44, session: "a")
+        for index in all.indices {
+            all[index].state = index < 22 ? .waiting : .idle
+            all[index].unreadDone = index >= 22
+        }
+        let sidebar = makeSidebar(all)
+        let list = try list(in: sidebar.host)
+        for key in ["local:%a3", "local:%a5"] { _ = try sidebar.state.togglePinned(key: key, persist: false) }
+        let drop = try XCTUnwrap(sidebar.nav.selectionDrop)
+        /// The first rows of the sections, from below.
+        func check(_ name: String, _ sections: [String]) {
+            sidebar.nav.sync(with: sidebar.state.projection)
+            pump(sidebar.host)
+            for moves in [false, true] {
+                drop.movesUnseen = moves
+                sidebar.nav.jumpBottom()
+                pump(sidebar.host)
+                XCTAssertGreaterThan(list.documentVisibleRect.minY, 500, name)
+                var seen: [String] = []
+                while let index = sidebar.nav.selectedIndex, index > 0 {
+                    let before = list.documentVisibleRect.minY
+                    sidebar.nav.moveUp()
+                    let atOnce = list.documentVisibleRect.minY
+                    pump(sidebar.host, 2)
+                    let top = list.documentVisibleRect.minY
+                    let id = sidebar.nav.rows[index - 1].id
+                    if moves { XCTAssertEqual(top, atOnce, accuracy: 0.5, "\(name): it scrolls once for \(id)") }
+                    XCTAssertLessThanOrEqual(top, before + 0.5, name)
+                    guard sections.contains(id) else { continue }
+                    seen.append(id)
+                    guard index > 1, let above = sidebar.nav.places[sidebar.nav.rows[index - 2].id] else { continue }
+                    // The letters of the title begin a little below the last row of the section above.
+                    XCTAssertLessThanOrEqual(top, above.maxY + 12, "\(name): \(id)")
+                }
+                XCTAssertEqual(seen, sections, name)
+                XCTAssertEqual(list.documentVisibleRect.minY, 0, accuracy: 0.5, name)
+            }
+        }
+        check("pinned", ["pin:local:%a3"])
+        sidebar.state.groupingMode = .byStatus
+        check("by state", ["sitem:local:%a22", "sitem:local:%a0", "pin:local:%a3"])
+        sidebar.state.groupingMode = .byHost
+        sidebar.state.filter = .todo
+        check("to do", ["active:local:%a22", "active:local:%a0"])
+    }
+
     func testTabsWithoutTheTree() throws {
         let sidebar = makeSidebar(items(30, session: "a", running: 2))
         let list = try list(in: sidebar.host)
@@ -437,6 +586,95 @@ final class SidebarClickTests: XCTestCase {
         XCTAssertEqual(sidebar.nav.rows.map(\.id), ["active:local:%a1"])
         try click(45, in: list, of: sidebar)
         XCTAssertEqual(sidebar.log.calls.last, "select active:local:%a1")
+    }
+
+    /// What VoiceOver reads in the window. The test asks about itself only.
+    private func labels(in window: NSWindow) -> [String] {
+        let app = AXUIElementCreateApplication(getpid())
+        AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var result: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success ? result : nil
+        }
+        func all(_ element: AXUIElement, _ depth: Int) -> [String] {
+            guard depth < 40 else { return [] }
+            return [value(element, "AXDescription") as? String].compactMap(\.self)
+                + (value(element, "AXChildren") as? [AXUIElement] ?? []).flatMap { all($0, depth + 1) }
+        }
+        return (value(app, "AXWindows") as? [AXUIElement] ?? []).filter { value($0, "AXTitle") as? String == window.title }.flatMap { all($0, 0) }
+    }
+
+    func testAFailedAgentSaysSo() throws {
+        try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
+        let language = L10n.shared.language
+        defer { L10n.shared.language = language }
+        L10n.shared.language = .zhHans
+        let sidebar = makeSidebar(items(1, session: "a"))
+        sidebar.window.title = "a failed agent of the test"
+        for state in ["failed", "running", "failed"] {
+            sidebar.state.applyAxonWorkers([AxonWorker(workerKey: "local:w-1", state: state, parentPaneKey: "local:%a0")])
+            sidebar.nav.sync(with: sidebar.state.projection)
+            pump(sidebar.host)
+            XCTAssertEqual(labels(in: sidebar.window).contains("失败"), state == "failed", state)
+        }
+    }
+
+    func testTheNumbersAboveAndBelowTheListAgree() throws {
+        try XCTSkipIf(DesktopMac().isLocked, "While the screen is locked, no app gives out its controls.")
+        let language = L10n.shared.language
+        defer { L10n.shared.language = language }
+        L10n.shared.language = .zhHans
+        var all = items(7, session: "a", running: 6)
+        all[1].parentPaneKey = all[0].key // works for another one
+        all[2].provider = .shell
+        let sidebar = makeSidebar(all + items(1, session: "b", running: 1, host: "linux"))
+        sidebar.window.title = "sidebar of the test"
+        let state = sidebar.state
+        _ = try state.hidePane(key: all[3].key, persist: false)
+        state.applyAxonWorkers([
+            AxonWorker(workerKey: "local:w-1", state: "running", parentPaneKey: all[0].key),
+            AxonWorker(workerKey: "local:w-2", state: "idle_cold", parentPaneKey: all[0].key),
+        ])
+        func check(_ working: Int, _ hosts: String, line: UInt = #line) {
+            sidebar.nav.sync(with: state.projection)
+            pump(sidebar.host)
+            XCTAssertEqual(state.tabItems.working.count, working, line: line)
+            let found = labels(in: sidebar.window)
+            for label in [working > 0 ? "工作中 \(working)" : "工作中", "\(working) 个工作中", hosts] {
+                XCTAssertTrue(found.contains(label), "\(label) is not in \(found)", line: line)
+            }
+        }
+        check(5, "2 台主机在线")
+        state.snapshots[1].online = false
+        check(5, "1/2 台主机在线，掉线：linux")
+        // Nobody wants to hear about a host that is hidden.
+        _ = try state.hideHost(hostID: "linux", persist: false)
+        check(4, "1 台主机在线")
+        state.snapshots[0].items = []
+        check(0, "1 台主机在线")
+
+        L10n.shared.language = .en
+        XCTAssertEqual(SidebarFooter.hostLabel(count: 1, offline: []), "1 host online")
+        XCTAssertEqual(SidebarFooter.hostLabel(count: 3, offline: ["mbp", "fedora"]), "1 of 3 hosts online, offline: mbp, fedora")
+    }
+
+    func testTheTabsFitIntoTheNarrowestSidebar() {
+        let language = L10n.shared.language
+        defer { L10n.shared.language = language }
+        let room = MainWindowController.minSidebarWidth - 20
+        for (language, filter) in [AppLanguage.zhHans, .en].flatMap({ language in [SidebarFilter.all, .todo, .working].map { (language, $0) } }) {
+            L10n.shared.language = language
+            func width(_ count: Int, in room: CGFloat) -> CGFloat {
+                NSHostingController(rootView: SidebarTabBar(
+                    palette: ThemePresets.crispLight, filter: filter, totalCount: count, todoCount: count, workingCount: count,
+                    isWaiting: true, onFilterChange: { _ in }
+                )).sizeThatFits(in: NSSize(width: room, height: 26)).width
+            }
+            // What it needs. It takes no less than that.
+            XCTAssertLessThanOrEqual(width(888, in: 1), room, "\(language) \(filter)")
+            XCTAssertGreaterThan(width(888, in: 1), width(8, in: 1) + 20, "the numbers are there")
+            XCTAssertEqual(width(888, in: 300), 300, accuracy: 0.5)
+        }
     }
 
     func testToDoGroups() {

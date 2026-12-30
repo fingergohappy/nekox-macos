@@ -1,5 +1,4 @@
 import Foundation
-import GhosttyKit
 import GhosttyTerminal
 
 /// What a program writes, on its way to the terminal. Without the user the terminal shows no cursor.
@@ -11,14 +10,22 @@ final class TerminalOutput: @unchecked Sendable {
     private let lock = NSLock()
     private var cursor = CursorFilter()
 
-    init(_ session: InMemoryTerminalSession) { self.session = session }
+    private var _lastReceived: ContinuousClock.Instant?
 
-    @MainActor var surface: ghostty_surface_t? { TerminalColors.surface(of: session) }
+    init(_ session: InMemoryTerminalSession) { self.session = session }
 
     func receive(_ data: Data) {
         // The order has to stay, so the terminal gets it before the lock is free.
-        lock.withLock { session.receive(cursor.filter(data)) }
+        lock.withLock {
+            session.receive(cursor.filter(data))
+            _lastReceived = .now
+        }
     }
+
+    var lastReceived: ContinuousClock.Instant? { lock.withLock { _lastReceived } }
+
+    /// One line for each row, also for the empty ones.
+    var viewportText: String? { session.readViewportText() }
 
     func showCursor(_ isShown: Bool) {
         lock.withLock {

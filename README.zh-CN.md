@@ -68,7 +68,7 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 
 打开 `.dmg`，将 **Nekox.app** 拖入 **Applications（应用程序）** 即可。
 
-> **首次启动说明（Ad-hoc 本地签名）：** 当前 Release 构建未进行 Apple 公证。若 macOS Gatekeeper 弹出拦截提示，可执行以下命令解除隔离标记：
+> **首次启动说明（Ad-hoc 本地签名）：** 当前 Release 构建未进行 Apple 公证。第一次打开时 macOS 会拦下来。关掉提示，到**系统设置 → 隐私与安全性**，点 Nekox 旁边的**仍要打开**。也可以改在终端里执行：
 >
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Nekox.app
@@ -173,7 +173,7 @@ make install
 
 ## 配置文件
 
-可直接编辑 `~/.config/nekox/config.toml` 或在应用内按 **`⌘,`** 打开设置。没填的令牌取自环境变量 `AXON_TOKEN` 和 `SILIGOD_TOKEN`：
+可直接编辑 `~/.config/nekox/config.toml` 或在应用内按 **`⌘,`** 打开设置。没填的令牌取自环境变量 `AXON_TOKEN`：
 
 ```toml
 poll_interval_ms = 1500
@@ -223,6 +223,7 @@ control_mode = true
 | `⌥Space` | 临时终端，开在当前 Agent 所在的机器上，每台机器各一个。从屏幕顶部滑下，和主窗口的终端区一样宽，在任何应用里都能呼出 |
 | `⌥⇧Space` | 语音，任何应用里都能用：短按开始或结束，按住说话。先在设置里打开，并在 Axon 里配置 Gemini key |
 | `⌥⌘Y` | 复制模式（Axon 窗口）：`hjkl` `w` `b` `e` 移动，`v` `V` `⌃V` 选择，`/` 搜索，`y` 复制，`q` 退出 |
+| `⌃⌥E` | 从终端里挑网址、路径、词或行（所有终端，包括临时终端）：打字筛选，`⌃F` 换类别，`↵` 复制，`⇥` 填进终端 |
 | `⌘Y` | 复制当前 Pane ID |
 | `j` / `k` · `d` / `u` · `gg` / `G` · `]]` / `[[` | 在文档窗口里：下一段 / 上一段 · 向下 / 向上半页 · 开头 / 结尾 · 下一个 / 上一个标题。正文左边的竖线标出当前段落，按 `i` 从这一段开始编辑 |
 | `⌘/` | 在文档窗口里：在预览和编辑之间切换 |

@@ -3,14 +3,6 @@ import Foundation
 import QuartzCore
 import SwiftUI
 
-struct AnimatedGlyphWindowVisibility {
-    var isWindowVisible: Bool
-    var isOcclusionVisible: Bool
-    var isMiniaturized: Bool
-    var isOnActiveSpace: Bool
-    var isAppHidden: Bool
-}
-
 enum AnimatedGlyphVisibilityPolicy {
     static func shouldAnimate(
         hasWindow: Bool,
@@ -23,11 +15,10 @@ enum AnimatedGlyphVisibilityPolicy {
         reduceMotion: Bool
     ) -> Bool {
         hasWindow
-            && isWindowVisible
-            && isOcclusionVisible
-            && !isMiniaturized
-            && isOnActiveSpace
-            && !isAppHidden
+            && WindowSight(
+                isWindowVisible: isWindowVisible, isOcclusionVisible: isOcclusionVisible, isMiniaturized: isMiniaturized,
+                isOnActiveSpace: isOnActiveSpace, isAppHidden: isAppHidden
+            ).isSeen
             && !isViewHiddenOrHasHiddenAncestor
             && !reduceMotion
     }
@@ -51,7 +42,7 @@ class OcclusionAwareAnimatedGlyphView: NSView {
     }
 
     private(set) var isAnimating: Bool = false
-    var windowVisibilityOverride: (() -> AnimatedGlyphWindowVisibility)?
+    var windowVisibilityOverride: (() -> WindowSight)?
 
     nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var appObservers: [NSObjectProtocol] = []
@@ -132,13 +123,7 @@ class OcclusionAwareAnimatedGlyphView: NSView {
     }
 
     func syncAnimationState() {
-        let winVis = windowVisibilityOverride?() ?? AnimatedGlyphWindowVisibility(
-            isWindowVisible: window?.isVisible ?? false,
-            isOcclusionVisible: window?.occlusionState.contains(.visible) ?? false,
-            isMiniaturized: window?.isMiniaturized ?? false,
-            isOnActiveSpace: window?.isOnActiveSpace ?? false,
-            isAppHidden: NSApp?.isHidden ?? false
-        )
+        let winVis = windowVisibilityOverride?() ?? WindowSight(window)
         let shouldRun = AnimatedGlyphVisibilityPolicy.shouldAnimate(
             hasWindow: window != nil,
             isWindowVisible: winVis.isWindowVisible,
@@ -533,7 +518,6 @@ public struct AgentRowView: View {
     public let isRaised: Bool
     /// How far it is indented in the tree. Nil in a list without hosts and sessions, where the row tells more.
     public let treeIndent: Int?
-    public let childSummary: ChildAgentSummary?
     public let isExpanded: Bool
     public let onToggleChildren: (() -> Void)?
     /// Gets how many clicks came in a row.
@@ -548,7 +532,6 @@ public struct AgentRowView: View {
         isSelected: Bool,
         isRaised: Bool,
         treeIndent: Int?,
-        childSummary: ChildAgentSummary? = nil,
         isExpanded: Bool = false,
         onToggleChildren: (() -> Void)? = nil,
         onClick: @escaping (Int) -> Void
@@ -558,7 +541,6 @@ public struct AgentRowView: View {
         self.isSelected = isSelected
         self.isRaised = isRaised
         self.treeIndent = treeIndent
-        self.childSummary = childSummary
         self.isExpanded = isExpanded
         self.onToggleChildren = onToggleChildren
         self.onClick = onClick
@@ -572,9 +554,9 @@ public struct AgentRowView: View {
         return L10n.s("\(minutes / 60) 小时前", "\(minutes / 60)h ago")
     }
 
-    /// When the child finished. Nil while it works.
-    private var finishedAt: Date? {
-        [.running, .waiting].contains(projected.item.state) ? nil : projected.record?.finishedAt
+    /// When the child finished. Nil while it works, and if it failed: Axon counts its task as over then, too.
+    var finishedAt: Date? {
+        projected.item.hasFailed || [.running, .waiting].contains(projected.item.state) ? nil : projected.record?.finishedAt
     }
 
     private func finishedLabel(_ date: Date) -> some View {
@@ -761,33 +743,34 @@ public struct AgentRowView: View {
                     .help(L10n.s("已开启持久化：重启后自动恢复此 Agent 对话", "Persisted: auto-restores this agent session after reboot"))
                 }
 
-                if let summary = childSummary, summary.totalCount > 0 {
-                    let hidesWaiting = !isExpanded && summary.hasWaiting
-                    let hint = hidesWaiting
-                        ? L10n.s(
-                            "\(summary.totalCount) 个子 Agent，\(summary.waitingCount) 个待处理，点击展开 (z)",
-                            "\(summary.totalCount) child agents, \(summary.waitingCount) waiting, click to show (z)"
-                        )
-                        : L10n.s(
-                            "\(summary.totalCount) 个子 Agent，点击展开或收起 (z)",
-                            "\(summary.totalCount) child agents, click to show or hide (z)"
-                        )
+                if projected.childCount > 0 {
+                    let count = projected.childCount
+                    let waiting = projected.waitingBelow
+                    let hidesWaiting = !isExpanded && waiting > 0
+                    let label = L10n.s("派出 \(count) 个", "\(count) dispatched")
+                        + (hidesWaiting ? L10n.s("，下面有 \(waiting) 个待处理", ", \(waiting) waiting below") : "")
                     Button {
                         onToggleChildren?()
                     } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            .foregroundStyle(
-                                hidesWaiting ? palette.stateDanger.swiftUIColor : palette.textSecondary.swiftUIColor.opacity(0.75)
-                            )
-                            .frame(width: 16, height: 16)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 0) {
+                            Text("\(count)")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary.swiftUIColor)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                                .foregroundStyle(
+                                    hidesWaiting ? palette.stateDanger.swiftUIColor : palette.textSecondary.swiftUIColor.opacity(0.75)
+                                )
+                                .frame(width: 16, height: 16)
+                        }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
-                    .help(hint)
-                    .accessibilityLabel(hint)
+                    .help(label + L10n.s("，点击展开或收起 (z)", ", click to show or hide (z)"))
+                    .accessibilityLabel(label)
                     .accessibilityValue(isExpanded ? L10n.s("已展开", "Shown") : L10n.s("已收起", "Folded"))
                 }
 
@@ -799,7 +782,14 @@ public struct AgentRowView: View {
                         .fixedSize()
                 }
 
-                if item.state != .idle || item.unreadDone {
+                if item.hasFailed {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
+                        .frame(width: 12, height: 12)
+                        .fixedSize()
+                        .accessibilityLabel(L10n.s("失败", "Failed"))
+                } else if item.state != .idle || item.unreadDone {
                     let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
                     AgentStatusGlyph(state: glyphState, palette: palette, size: 12)
                         .fixedSize()

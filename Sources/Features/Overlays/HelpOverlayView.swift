@@ -112,6 +112,7 @@ extension HelpOverlayView {
         (.tabsSplits, [.toggleSplitZoom, .closeSplitPane]),
         (.tabsSplits, [.pageUp, .pageDown]),
         (.tabsSplits, [.copyMode]),
+        (.tabsSplits, [.pickText]),
         (.tabsSplits, [.copyPaneID]),
         (.tabsSplits, [.togglePersist]),
         (.app, [.quickTerminal]),
@@ -229,6 +230,7 @@ extension HelpOverlayView {
     static var overlaySection: Section {
         Section(title: L10n.s("浮层", "Overlays"), rows: [
             Row(keys: ["⌃J", "⌃K"], text: L10n.s("搜索列表里下一个 / 上一个", "Next / Previous in a Search List")),
+            Row(keys: ["Tab", "⇧Tab"], text: L10n.s("全局搜索：下一个 / 上一个分类", "Global Search: Next / Previous Category")),
             Row(keys: ["y", "n", "Space"], text: L10n.s("关闭 Pane：确认 / 取消 / 看进程", "Close Pane: Confirm / Cancel / Processes")),
             Row(keys: ["←", "→"], text: L10n.s("图片：上一张 / 下一张", "Picture: Previous / Next")),
             Row(keys: ["+", "−", "0"], text: L10n.s("图片：放大 / 缩小 / 还原", "Picture: Zoom In / Out / Reset")),

@@ -1173,10 +1173,14 @@ final class OverlayAndOpsTests: XCTestCase {
         tab.zoomedRemotePaneID = nil
 
         // Only what the user really looks at counts.
-        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: true), ["h1:p1", "h1:p2"])
-        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: false), [])
+        var isSeen = true
+        wc.canSeeWindow = { isSeen }
+        XCTAssertEqual(wc.itemKeysInView(), ["h1:p1", "h1:p2"])
+        isSeen = false
+        XCTAssertEqual(wc.itemKeysInView(), [])
+        isSeen = true
         wc.focusSidebar()
-        XCTAssertEqual(wc.itemKeysInView(canSeeWindow: true), [])
+        XCTAssertEqual(wc.itemKeysInView(), [])
         wc.focusTerminal()
 
         // While the user moves through the sidebar, the selection is theirs.
@@ -1723,10 +1727,6 @@ final class OverlayAndOpsTests: XCTestCase {
         func event(_ key: String, _ title: String) -> NotificationEvent {
             NotificationEvent(itemKey: key, title: title, body: "b", reason: .unreadDone, paneID: key)
         }
-        XCTAssertFalse(NotificationManager.shouldPostToSystem(events: [event("a", "A")], isAppActive: true))
-        XCTAssertTrue(NotificationManager.shouldPostToSystem(events: [event("a", "A")], isAppActive: false))
-        XCTAssertFalse(NotificationManager.shouldPostToSystem(events: [], isAppActive: false))
-
         let wc = makeOfflineWindowController()
         defer { wc.shutdown() }
         let stage = wc.stageViewController
@@ -1750,17 +1750,12 @@ final class OverlayAndOpsTests: XCTestCase {
 
         // Alerts still waiting when the user leaves are handed over, not shown to nobody.
         var unseen: [String] = []
-        stage.onQueuedToastsUnseen = { unseen += $0.map(\.title) }
+        stage.onToastsUnseen = { unseen += $0.map(\.title) }
         stage.queueNotificationToasts([event("b", "B"), event("c", "C")])
         stage.canUserSeeToasts = { false }
         stage.dismissToastForTesting()
         XCTAssertNil(stage.toastTitleForTesting)
         XCTAssertEqual(unseen, ["B", "C"])
-
-        XCTAssertTrue(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: false, isUncovered: true))
-        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: true, isUncovered: true))
-        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: false, isMiniaturized: false, isUncovered: false))
-        XCTAssertFalse(MainWindowController.canUserSee(isAppActive: true, isVisible: true, isMiniaturized: false, isUncovered: false))
     }
 
     @MainActor
@@ -1891,7 +1886,7 @@ final class OverlayAndOpsTests: XCTestCase {
 
         // 3. Notification-driven pause/resume lifecycle (100% offscreen, never ordered on screen).
         final class VisibilityBox: @unchecked Sendable {
-            var state = AnimatedGlyphWindowVisibility(
+            var state = WindowSight(
                 isWindowVisible: true,
                 isOcclusionVisible: true,
                 isMiniaturized: false,

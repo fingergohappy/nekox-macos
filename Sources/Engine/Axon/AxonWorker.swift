@@ -28,12 +28,17 @@ public struct AxonWorker: Decodable, Sendable, Equatable {
 
     public var hostID: String { String(workerKey.prefix { $0 != ":" }) }
     public var isWorking: Bool { ["starting", "running"].contains(state) || (queued > 0 && isListed) }
+    /// Its last turn ended as it should and nothing is left to do. A new dispatch wakes it.
+    public var isFinished: Bool { state == "idle_cold" && !isWorking }
+    /// Its last turn gave no result: the program did not start, broke off, took too long or said nothing. One that was ended on
+    /// purpose is `stopped`, and one that has a question is `waiting_lead`.
+    public var hasFailed: Bool { state == "failed" && !isWorking }
     /// A stopped one is like a closed window.
     public var isListed: Bool { !["stopped", "promoted"].contains(state) }
 
     public func toAgentItem() -> AgentItem {
         let directory = DiscoveryEngine.dirBasename(cwd)
-        return AgentItem(
+        var item = AgentItem(
             key: workerKey,
             pane: PaneInfo(
                 hostID: hostID,
@@ -54,6 +59,8 @@ public struct AxonWorker: Decodable, Sendable, Equatable {
             summary: lastError ?? "",
             parentPaneKey: parentPaneKey
         )
+        item.hasFailed = hasFailed
+        return item
     }
 }
 

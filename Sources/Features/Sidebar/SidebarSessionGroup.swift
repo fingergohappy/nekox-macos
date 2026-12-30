@@ -3,7 +3,7 @@ import SwiftUI
 /// A session with its rows. Its header stays in sight while they scroll.
 struct SidebarSessionGroup: View {
     let session: SessionGroup
-    let children: SidebarChildren
+    let foldedParents: Set<String>
     let navModel: SidebarNavigationModel
     let chromeState: SidebarChromeState
     let actions: SidebarRowActions
@@ -48,7 +48,7 @@ struct SidebarSessionGroup: View {
             if !session.isCollapsed && !session.items.isEmpty {
                 SidebarRowBlocks(
                     blocks: SidebarRowBlock.blocks(of: session.items), depth: 0,
-                    children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                    foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                 )
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
@@ -96,7 +96,7 @@ private struct SidebarRowBlocks: View {
     let blocks: [SidebarRowBlock]
     /// The one of the box around the rows. It is already indented.
     let depth: Int
-    let children: SidebarChildren
+    let foldedParents: Set<String>
     let navModel: SidebarNavigationModel
     let chromeState: SidebarChromeState
     let actions: SidebarRowActions
@@ -113,7 +113,7 @@ private struct SidebarRowBlocks: View {
                     let rowID = "item:\(row.id)"
                     SidebarItemRow(
                         rowID: rowID, projected: row, treeIndent: row.indentLevel - depth,
-                        children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                        foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                     )
                     if index + 1 < blocks.count, !blocks[index + 1].isSplit {
                         SidebarRowDivider(
@@ -133,7 +133,7 @@ private struct SidebarRowBlocks: View {
         let gutter: CGFloat = 18
         let ownDepth = block.rows[0].indentLevel
         return SidebarRowBlocks(
-            blocks: block.parts, depth: ownDepth, children: children, navModel: navModel, chromeState: chromeState, actions: actions
+            blocks: block.parts, depth: ownDepth, foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
         )
         .padding(.leading, gutter)
         .background {

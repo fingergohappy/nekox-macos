@@ -343,15 +343,15 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     public func start() throws {
         guard !didStart, !didTerminate else { return }
         didStart = true
-        setLoading(true)
-
         let host = hostConfig
+        // Before the stage hears of the pane and shows it: a surface made without this has to be made again.
+        if host.effectiveControlMode { configureInMemorySession() }
+        setLoading(true)
         guard host.effectiveControlMode else {
             activateFallback(for: target)
             return
         }
 
-        configureInMemorySession()
         let initialItem = target
         let expectedEpoch = switchEpoch
         let bridgeEpoch = ioBridge.beginNewTarget()
@@ -536,7 +536,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
     private func sync(_ number: Int, until end: ContinuousClock.Instant) async {
         func isOver() -> Bool { didTerminate || lastSync != number }
-        // Wait 1 runloop frame so NSSplitView divider positions finish settling.
+        // Wait 1 runloop frame, so that the size of the view is the last one.
         try? await Task.sleep(for: .milliseconds(16))
         while !isOver(), isLoading || ioBridge.snapshot().connection == nil, .now < end {
             try? await Task.sleep(for: .milliseconds(10))
@@ -549,6 +549,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         // TabSurfacePool.syncSplitSizes sends the sizes, and tmux is only asked what the pane has.
         var sent = (columns: 0, rows: 0), confirmed = sent
         var start: ContinuousClock.Instant?
+        let begin = ContinuousClock.now
         while !isOver() {
             let snap = ioBridge.snapshot(), size = (columns: snap.columns, rows: snap.rows)
             if sent != size, await sendSize() { sent = size }
@@ -560,7 +561,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                     start = .now
                 }
             }
-            if let start, start.duration(to: .now) >= Repaint.moment { break }
+            if let start, start.duration(to: .now) >= Repaint.moment || (terminalView as? LinkTerminalView)?.hasAnswered(since: begin) == true { break }
             guard .now < end else { break }
             try? await Task.sleep(for: .milliseconds(20))
         }
@@ -631,7 +632,11 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         ioBridge.submitInput(data)
     }
 
-    public func terminate() {
+    public func terminate() { terminate(leavingConnectionTo: nil) }
+
+    /// The connection ends with its last terminal. When `heir` has only just begun, this one keeps it until then, also for what tmux
+    /// is still to be told.
+    func terminate(leavingConnectionTo heir: TmuxCCSlot?) {
         guard !didTerminate else { return }
         didTerminate = true
         switchEpoch &+= 1
@@ -663,10 +668,14 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         if let key, let token {
             let manager = sessionManager
             Task.detached(priority: .utility) {
+                let end = ContinuousClock.now + .seconds(5)
+                while .now < end, await heir?.isWaitingForConnection == true { try? await Task.sleep(for: .milliseconds(20)) }
                 await manager.releaseSubscriber(for: key, token: token)
             }
         }
     }
+
+    private var isWaitingForConnection: Bool { didStart && !didTerminate && fallbackSlot == nil && activeToken == nil }
 
     // MARK: - Private Helpers
 
@@ -837,6 +846,9 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             if managesWindowSize, postSnap.columns > 1 && postSnap.rows > 1 {
                 await conn.setPaneViewportSize(paneID: paneID, columns: postSnap.columns, rows: postSnap.rows)
                 guard !didTerminate, switchEpoch == expectedEpoch else { return }
+            } else if postSnap.columns > 1, postSnap.rows > 1 {
+                // Changes from before it had its pane were not told.
+                onViewportSizeChange?(paneID, postSnap.columns, postSnap.rows)
             }
             if isVisibleNow {
                 terminalView.fitToSize()

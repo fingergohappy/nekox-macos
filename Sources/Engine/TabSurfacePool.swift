@@ -70,7 +70,8 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
         return LocalTerminalSlot(
             controller: controller,
             launchConfig: launchConfig,
-            initialTitle: initialTitle
+            initialTitle: initialTitle,
+            isNewShell: true
         )
     }
 
@@ -130,6 +131,81 @@ public final class LiveTabSurfaceSlotFactory: TabSurfaceSlotFactory {
     }
 }
 
+/// A pane that the user has asked Axon for. It is on the screen from the start, also before Axon tells of it.
+@MainActor
+final class NewAxonPane {
+    /// Its name in the tab until Axon has given it one.
+    private let temporaryID: String
+    /// The pane that was split.
+    fileprivate(set) var source: String
+    let axis: SplitAxis
+    let slot: AxonTerminalSlot
+    fileprivate(set) var paneID: String?
+    fileprivate var toldAt: ContinuousClock.Instant?
+
+    init(id: String, source: String, axis: SplitAxis, slot: AxonTerminalSlot) {
+        temporaryID = id
+        self.source = source
+        self.axis = axis
+        self.slot = slot
+    }
+
+    var id: String { paneID ?? temporaryID }
+
+    /// What Axon tells is still from before it had the pane, for so long.
+    fileprivate var isKnown: Bool { toldAt.map { $0.duration(to: .now) > .seconds(2) } == true }
+}
+
+/// All that Nekox knows of the split of one window at a host. When another tab takes the window over, it gets this as a whole.
+struct WindowSplit {
+    var windowID: String?
+    var layout: TmuxParsedLayout?
+    /// While tmux shows only one pane of the window: all of them. `layout` and `tree` have only what is seen.
+    var layoutBehindZoom: TmuxParsedLayout?
+    var tree: SplitTree<String>? { didSet { noteUse(of: tree?.focusedPaneID) } }
+    var slots: [String: any TmuxSlotHandle] = [:]
+    var previousFocus: String?
+    var pendingUserSplitAt: ContinuousClock.Instant?
+    var needsPostSplitRehydrate = false
+    var zoomedPaneID: String?
+    /// Until they are in the tree that Axon tells.
+    var newPanes: [NewAxonPane] = []
+    var isZoomedInTmux = false
+    var tmuxUpdates = 0
+    /// The panes that had the focus, the last one first. Also those that are only side by side here.
+    private(set) var usedPanes: [AnyHashable] = []
+
+    mutating func noteUse(of pane: (some Hashable)?) {
+        guard let pane, usedPanes.first != AnyHashable(pane) else { return }
+        usedPanes.removeAll { $0 == AnyHashable(pane) }
+        usedPanes.insert(pane, at: 0)
+        if usedPanes.count > 50 { usedPanes.removeLast() }
+    }
+
+    /// The same panes get other names when Axon has made one, and when the tab begins or ends to be a composite.
+    mutating func renamePanes(_ names: [some Hashable: some Hashable]) {
+        let names = Dictionary(uniqueKeysWithValues: names.map { (AnyHashable($0), AnyHashable($1)) })
+        usedPanes = usedPanes.map { names[$0] ?? $0 }
+    }
+
+    /// With all panes, also with those behind a zoomed one. That has the focus then.
+    var wholeTree: SplitTree<String>? {
+        if let layoutBehindZoom, let seen = layout?.paneIDs.first { return SplitTree(root: layoutBehindZoom.root, focusedPaneID: seen) }
+        return tree
+    }
+
+    /// Nothing is left of the terminals. The rest is still true of the window.
+    mutating func end() {
+        self = WindowSplit(tmuxUpdates: tmuxUpdates, usedPanes: usedPanes)
+    }
+
+    init() {}
+    private init(tmuxUpdates: Int, usedPanes: [AnyHashable]) {
+        self.tmuxUpdates = tmuxUpdates
+        self.usedPanes = usedPanes
+    }
+}
+
 @MainActor
 @Observable
 public final class ManagedTab: Identifiable {
@@ -139,26 +215,28 @@ public final class ManagedTab: Identifiable {
     public var lastAccessedTick: UInt64
 
     // `.localNative`
-    public var splitTree: SplitTree<UUID>?
+    public var splitTree: SplitTree<UUID>? { didSet { split.noteUse(of: splitTree?.focusedPaneID) } }
     public var localSlots: [UUID: any SurfaceSlotHandle] = [:]
 
     // `.committedTmux` and `.preview`
     public var item: AgentItem?
     // `.committedTmux` only (`nil` when LRU-evicted; metadata stays intact for transparent reconnect).
     public var tmuxSlot: (any TmuxSlotHandle)?
-    // Native Ghostty split state for multi-pane `tmux -C` or `axon` windows.
-    public var tmuxWindowID: String?
-    public var tmuxLayout: TmuxParsedLayout?
-    public var tmuxSplitTree: SplitTree<String>?
-    public var tmuxPaneSlots: [String: any TmuxSlotHandle] = [:]
-    public var previousFocusedTmuxPaneID: String?
-    public var pendingUserSplitAt: ContinuousClock.Instant?
-    public var needsPostSplitRehydrate: Bool = false
-    /// What the user has chosen for this tab.
-    @ObservationIgnored var chosenColors: TabColors?
-    @ObservationIgnored private var settled: (colors: TabColors, agents: [String: Bool])?
-    var isTmuxZoomed = false
-    var tmuxLayoutUpdates = 0
+    /// Of the window at the host, for `tmux -C` and `axon`.
+    var split = WindowSplit()
+    public var tmuxWindowID: String? { get { split.windowID } set { split.windowID = newValue } }
+    public var tmuxLayout: TmuxParsedLayout? { get { split.layout } set { split.layout = newValue } }
+    public var tmuxSplitTree: SplitTree<String>? { get { split.tree } set { split.tree = newValue } }
+    public var tmuxPaneSlots: [String: any TmuxSlotHandle] { get { split.slots } set { split.slots = newValue } }
+    public var previousFocusedTmuxPaneID: String? { get { split.previousFocus } set { split.previousFocus = newValue } }
+    public var pendingUserSplitAt: ContinuousClock.Instant? { get { split.pendingUserSplitAt } set { split.pendingUserSplitAt = newValue } }
+    public var needsPostSplitRehydrate: Bool { get { split.needsPostSplitRehydrate } set { split.needsPostSplitRehydrate = newValue } }
+    public var zoomedRemotePaneID: String? { get { split.zoomedPaneID } set { split.zoomedPaneID = newValue } }
+    var newAxonPanes: [NewAxonPane] { get { split.newPanes } set { split.newPanes = newValue } }
+    var isTmuxZoomed: Bool { get { split.isZoomedInTmux } set { split.isZoomedInTmux = newValue } }
+    var tmuxLayoutUpdates: Int { get { split.tmuxUpdates } set { split.tmuxUpdates = newValue } }
+
+    func recentPanes<ID: Hashable>() -> [ID] { split.usedPanes.compactMap { $0.base as? ID } }
 
     public func consumePendingUserSplit(now: ContinuousClock.Instant = .now) -> Bool {
         guard let markedAt = pendingUserSplitAt else { return false }
@@ -166,9 +244,8 @@ public final class ManagedTab: Identifiable {
         return markedAt.duration(to: now) <= .seconds(5)
     }
     public var zoomedLocalPaneID: UUID?
-    public var zoomedRemotePaneID: String?
     // Client-side docked composite splits (supports cross-host & cross-backend without mutating remote topology).
-    public var dockedSplitTree: SplitTree<UUID>?
+    public var dockedSplitTree: SplitTree<UUID>? { didSet { split.noteUse(of: dockedSplitTree?.focusedPaneID) } }
     public var dockedSlots: [UUID: any SurfaceSlotHandle] = [:]
     public var dockedPrimarySlotID: UUID?
     public var zoomedDockedPaneID: UUID?
@@ -191,32 +268,6 @@ public final class ManagedTab: Identifiable {
         self.tmuxSlot = tmuxSlot
         self.splitTree = splitTree
         self.localSlots = localSlots
-    }
-
-    /// All panes of the tab.
-    var slots: [any SurfaceSlotHandle] {
-        if isDockedComposite { return Array(dockedSlots.values) }
-        if kind == .localNative { return Array(localSlots.values) }
-        return tmuxPaneSlots.isEmpty ? tmuxSlot.map { [$0] } ?? [] : Array(tmuxPaneSlots.values)
-    }
-
-    var hasAgent: Bool {
-        slots.contains { ($0 as? any TmuxSlotHandle)?.target.provider.isAgent == true } || (!isDockedComposite && item?.provider.isAgent == true)
-    }
-
-    /// Decided when the tab opens, and again when a pane with an agent comes or goes. What starts or ends in a pane changes nothing.
-    func settledColors() -> TabColors {
-        var agents: [String: Bool] = [:]
-        for slot in slots {
-            let target = (slot as? any TmuxSlotHandle)?.target
-            agents[target?.key ?? slot.id.uuidString] = target?.provider.isAgent == true
-        }
-        if agents.isEmpty, let item { agents[item.key] = item.provider.isAgent }
-        let before = settled?.agents ?? [:]
-        let hasMoved = agents.contains { before[$0.key] == nil && $0.value } || before.contains { agents[$0.key] == nil && $0.value }
-        let colors: TabColors = if let settled, !hasMoved { settled.colors } else { agents.values.contains(true) ? .agent : .other }
-        settled = (colors, agents)
-        return colors
     }
 
     public var isDockedComposite: Bool {
@@ -260,6 +311,7 @@ public final class ManagedTab: Identifiable {
         }
         if let tree = tmuxSplitTree {
             if let slot = tmuxPaneSlots[tree.focusedPaneID] {
+                if (slot as? AxonTerminalSlot)?.isAwaitingPane == true { return nil }
                 let id = slot.target.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
                 return id.isEmpty ? nil : (id, slot.target.isAxonBacked)
             }
@@ -308,7 +360,13 @@ public final class TabSurfacePool {
     /// A path that the user clicked in the pane with this key.
     var onOpenDocument: ((_ path: String, _ paneKey: String) -> Void)?
     @ObservationIgnored
-    public var onFocusAxonPane: ((String) -> Void)?
+    public var onFocusAxonPane: ((String) async -> Void)?
+    /// A terminal ends, and so many characters were typed there that nobody has got.
+    var onUnsentInput: ((Int) -> Void)?
+    /// So many characters may not have arrived: the connection broke while they were sent.
+    var onDoubtfulInput: ((Int) -> Void)?
+    /// Files for a pane did not get there.
+    var onUnsentFiles: (() -> Void)?
 
     @ObservationIgnored
     private let slotFactory: any TabSurfaceSlotFactory
@@ -316,6 +374,25 @@ public final class TabSurfacePool {
     private let poolInstanceTag: String
     @ObservationIgnored
     private var accessClock: UInt64 = 0
+    /// Closed panes, and who got the focus then.
+    @ObservationIgnored
+    private var heirKeys: [String: String] = [:]
+    /// Panes that are closed here already, by their keys, and until when they are left out of what their host tells.
+    @ObservationIgnored
+    private var closingPanes: [String: ContinuousClock.Instant] = [:]
+    /// What each host is told and asked about its panes. One after the other: a pane is split, gets the focus and is closed in this order.
+    @ObservationIgnored
+    private var errands: [String: (number: Int, last: Task<Void, Never>)] = [:]
+    @ObservationIgnored
+    private var focusToTell: [String: UUID] = [:]
+    /// Terminals that nobody sees any more, until what was typed there has arrived.
+    @ObservationIgnored
+    private var leaving: [UUID: AxonTerminalSlot] = [:]
+    /// Holds what is typed until it is known whether something comes before it, whichever terminal has it by then.
+    @ObservationIgnored
+    private var waiting: [(hostID: String, input: TypeAhead)] = []
+    @ObservationIgnored
+    private var isEnding = false
     @ObservationIgnored
     private var previewHostAccessTicks: [String: UInt64] = [:]
     @ObservationIgnored
@@ -427,8 +504,7 @@ public final class TabSurfacePool {
            existingPreview.item?.pane.hostID == item.pane.hostID,
            existingPreview.tmuxSplitTree?.root.contains(item.pane.paneID) ?? false
         {
-            existingPreview.item = item
-            existingPreview.title = Self.displayTitle(for: item)
+            goBy(item, in: existingPreview)
             existingPreview.lastAccessedTick = nextTick()
             focusTmuxPane(paneID: item.pane.paneID, in: existingPreview.id)
             activeTabID = existingPreview.id
@@ -439,6 +515,14 @@ public final class TabSurfacePool {
 
         if let existingPreview = tabs.first(where: { $0.kind == .preview }) {
             teardownPreviewSplits(in: existingPreview)
+        }
+        let pKey = Self.previewKey(for: item)
+        // One that does not know its pane yet is no use for later.
+        for (key, slot) in previewSlotsByHost where key != pKey && (slot as? AxonTerminalSlot)?.isAwaitingPane == true {
+            previewSwitchTasks.removeValue(forKey: key)?.cancel()
+            previewSlotsByHost[key] = nil
+            previewHostAccessTicks[key] = nil
+            leave(slot)
         }
 
         let previewTab: ManagedTab
@@ -457,7 +541,6 @@ public final class TabSurfacePool {
             tabs.append(previewTab)
         }
 
-        let pKey = Self.previewKey(for: item)
         previewHostAccessTicks[pKey] = nextTick()
         evictPreviewSlotsIfNeeded(keepingHostID: pKey)
         let wantsCC = slotFactory.prefersControlMode(for: item)
@@ -465,9 +548,11 @@ public final class TabSurfacePool {
             let transportMismatch =
                 (existingHostSlot.kind == .axonNative) != item.isAxonBacked
                 || (!item.isAxonBacked && ((existingHostSlot is TmuxCCSlot && !wantsCC) || (existingHostSlot is TmuxTerminalSlot && wantsCC)))
-            if transportMismatch {
+            // What is typed for the pane that it shows is still to be sent there.
+            let isBound = (existingHostSlot as? AxonTerminalSlot).map { $0.target.key != item.key && ($0.isAwaitingPane || $0.isHoldingInput) } == true
+            if transportMismatch || isBound {
                 previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
-                existingHostSlot.terminate()
+                leave(existingHostSlot)
                 previewSlotsByHost.removeValue(forKey: pKey)
                 let sanitizedHost = DiscoveryScripts.sanitizeSessionComponent(pKey)
                 let deckID = "p_\(sanitizedHost)_\(poolInstanceTag)"
@@ -513,6 +598,17 @@ public final class TabSurfacePool {
         syncVisibility()
         onChange?()
         return previewTab
+    }
+
+    /// The preview goes by this pane of its split from now on.
+    private func goBy(_ item: AgentItem, in preview: ManagedTab) {
+        preview.item = item
+        preview.title = Self.displayTitle(for: item)
+        let pKey = Self.previewKey(for: item)
+        guard let slot = preview.tmuxPaneSlots[item.pane.paneID], slot.target.key == item.key, previewSlotsByHost[pKey]?.id != slot.id else { return }
+        previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
+        previewSlotsByHost[pKey] = slot
+        if let slot = slot as? TmuxCCSlot { wireControlModeLayoutTracking(slot, in: preview) }
     }
 
     // MARK: - Committed tmux Tabs
@@ -583,6 +679,11 @@ public final class TabSurfacePool {
 
         // Zero-flash promotion: if the active preview tab and its warm slot are already showing
         // this exact item, transfer the live slot(s) directly into the committed tab without tearing down.
+        if let preview = tabs.first(where: {
+            $0.kind == .preview && $0.item?.pane.hostID == item.pane.hostID && $0.tmuxPaneSlots[item.pane.paneID]?.target.key == item.key
+        }) {
+            goBy(item, in: preview)
+        }
         let exactPreview = tabs.first(where: { $0.kind == .preview && $0.itemKey == item.key })
         let commitPreviewKey = Self.previewKey(for: item)
         if let exactPreview,
@@ -590,20 +691,11 @@ public final class TabSurfacePool {
            hostSlot.target.key == item.key
         {
             let wasPreviewActive = (exactPreview.id == activeTabID)
-            let promotedWindowID = exactPreview.tmuxWindowID
-            let promotedLayout = exactPreview.tmuxLayout
-            let promotedSplitTree = exactPreview.tmuxSplitTree
-            let promotedPaneSlots = exactPreview.tmuxPaneSlots
-            let promotedPrevFocus = exactPreview.previousFocusedTmuxPaneID
-
             previewSlotsByHost.removeValue(forKey: commitPreviewKey)
             previewHostAccessTicks.removeValue(forKey: commitPreviewKey)
             teardownLayoutObserver(for: exactPreview.id)
-            exactPreview.tmuxPaneSlots.removeAll()
-            exactPreview.tmuxSplitTree = nil
-            exactPreview.tmuxLayout = nil
-            exactPreview.tmuxWindowID = nil
-            exactPreview.previousFocusedTmuxPaneID = nil
+            let split = exactPreview.split
+            exactPreview.split = WindowSplit()
             tabs.removeAll(where: { $0.id == exactPreview.id })
 
             let tab = ManagedTab(
@@ -614,11 +706,7 @@ public final class TabSurfacePool {
                 item: item,
                 tmuxSlot: hostSlot
             )
-            tab.tmuxWindowID = promotedWindowID
-            tab.tmuxLayout = promotedLayout
-            tab.tmuxSplitTree = promotedSplitTree
-            tab.tmuxPaneSlots = promotedPaneSlots
-            tab.previousFocusedTmuxPaneID = promotedPrevFocus
+            tab.split = split
             wireTmuxSlotCallbacks(hostSlot)
             hostSlot.updateMetadata(from: item)
             insertBeforePreview(tab)
@@ -779,7 +867,7 @@ public final class TabSurfacePool {
         guard let slot = tab.localSlots.removeValue(forKey: paneID) else { return }
         slot.terminate()
 
-        guard let remainingTree = tree.closing(paneID) else {
+        guard let remainingTree = tree.closing(paneID, recent: tab.recentPanes()) else {
             closeTab(id: tabID)
             return
         }
@@ -861,6 +949,8 @@ public final class TabSurfacePool {
                     hydrateCommittedTab(tab)
                 }
                 teardownLayoutObserver(for: tab.id)
+                tab.zoomedRemotePaneID = nil
+                tab.split.layoutBehindZoom = nil
                 if let tmuxTree = tab.tmuxSplitTree, !tab.tmuxPaneSlots.isEmpty,
                    let mappedRoot = tmuxTree.root.map({ tab.tmuxPaneSlots[$0]?.id })
                 {
@@ -873,6 +963,7 @@ public final class TabSurfacePool {
                         }
                     }
                     let focusedUUID = tab.tmuxPaneSlots[tmuxTree.focusedPaneID]?.id ?? mappedRoot.paneIDs[0]
+                    tab.split.renamePanes(tab.tmuxPaneSlots.mapValues(\.id))
                     tab.dockedSlots = slots
                     tab.dockedSplitTree = SplitTree(root: mappedRoot, focusedPaneID: focusedUUID)
                     tab.dockedPrimarySlotID = tab.tmuxSlot?.id ?? focusedUUID
@@ -935,8 +1026,9 @@ public final class TabSurfacePool {
         }
     }
 
+    /// `isGone`: the pane itself is closed, and not only its place here.
     @discardableResult
-    public func undockPane(paneID: UUID, in tabID: UUID) -> Bool {
+    public func undockPane(paneID: UUID, in tabID: UUID, isGone: Bool = false) -> Bool {
         guard let tab = tabs.first(where: { $0.id == tabID }),
               let tree = tab.dockedSplitTree,
               tree.root.contains(paneID)
@@ -953,11 +1045,14 @@ public final class TabSurfacePool {
         if tab.tmuxSlot?.id == paneID {
             tab.tmuxSlot = nil
         }
-        removedSlot?.terminate()
+        if let removedSlot { if isGone { removedSlot.terminate() } else { leave(removedSlot) } }
 
-        guard let remainingTree = tree.closing(paneID) else {
+        guard let remainingTree = tree.closing(paneID, recent: tab.recentPanes()) else {
             closeTab(id: tabID)
             return true
+        }
+        if isGone, let removed = removedSlot as? any TmuxSlotHandle, let heir = tab.dockedSlots[remainingTree.focusedPaneID] as? any TmuxSlotHandle {
+            noteClosed([removed.target.key], heir: heir.target.key)
         }
 
         tab.dockedSplitTree = remainingTree
@@ -1019,6 +1114,7 @@ public final class TabSurfacePool {
                     }
                     let primary = nextPaneSlots[focusedPaneID] ?? firstRemote
                     let targetTabID = tab.id
+                    tab.split.renamePanes(Dictionary(uniqueKeysWithValues: nextPaneSlots.map { ($1.id, $0) }))
                     tab.tmuxWindowID = targetWinID
                     tab.tmuxSplitTree = SplitTree(root: mappedRoot, focusedPaneID: focusedPaneID)
                     tab.tmuxPaneSlots = nextPaneSlots
@@ -1109,9 +1205,7 @@ public final class TabSurfacePool {
         var terminatedIDs = Set<UUID>()
 
         func terminateOnce(_ slot: any SurfaceSlotHandle) {
-            if terminatedIDs.insert(slot.id).inserted {
-                slot.terminate()
-            }
+            if terminatedIDs.insert(slot.id).inserted { leave(slot) }
         }
 
         for slot in tab.dockedSlots.values {
@@ -1162,11 +1256,15 @@ public final class TabSurfacePool {
     }
 
     public func closeTabs(matchingItemKey key: String) {
-        let matchingIDs = tabs
-            .filter { $0.itemKey == key }
-            .map(\.id)
-        for id in matchingIDs {
-            closeTab(id: id)
+        for tab in tabs where dockedItemKeys(in: tab).contains(key) {
+            // The other panes of its tab stay, whichever way it is closed.
+            if tab.isDockedComposite {
+                if let slotID = tab.dockedSlots.first(where: { ($0.value as? any TmuxSlotHandle)?.target.key == key })?.key { undockPane(paneID: slotID, in: tab.id, isGone: true) }
+            } else if let hostID = tab.item?.pane.hostID, let paneID = tab.split.wholeTree?.paneIDs.first(where: { "\(hostID):\($0)" == key }), takeOut(paneID, of: tab) {
+                continue
+            } else if tab.itemKey == key {
+                closeTab(id: tab.id)
+            }
         }
     }
 
@@ -1212,7 +1310,9 @@ public final class TabSurfacePool {
         if let focusedPaneID = tab.tmuxSplitTree?.focusedPaneID,
            let hostID = tab.item?.pane.hostID
         {
-            return "\(hostID):\(focusedPaneID)"
+            // The sidebar has no row for a new pane yet.
+            let new = tab.newAxonPanes.first { $0.id == focusedPaneID && $0.paneID == nil }
+            return "\(hostID):\(new?.source ?? focusedPaneID)"
         }
         return tab.itemKey
     }
@@ -1329,12 +1429,13 @@ public final class TabSurfacePool {
         var changed = false
         var deadTabIDs: [UUID] = []
         var dockedToUndock: [(tabID: UUID, paneID: UUID)] = []
-        let hadAgent = tabs.map(\.hasAgent)
 
         for tab in tabs {
+            if tab.newAxonPanes.contains(where: \.isKnown) { tab.newAxonPanes.removeAll(where: \.isKnown) }
             if tab.isDockedComposite {
                 for (slotID, slot) in tab.dockedSlots {
-                    guard let tmuxSlot = slot as? any TmuxSlotHandle else { continue }
+                    // What is told can be from before the pane was there.
+                    guard let tmuxSlot = slot as? any TmuxSlotHandle, !tab.newAxonPanes.contains(where: { $0.slot === slot && !$0.isKnown }) else { continue }
                     let slotKey = tmuxSlot.target.key
                     if let updated = byKey[slotKey] {
                         tmuxSlot.updateMetadata(from: updated)
@@ -1373,17 +1474,15 @@ public final class TabSurfacePool {
                 {
                     hostSlot.updateMetadata(from: updated)
                 }
-            } else if onlineHostIDs.contains(hostID) || onlineHostIDs.contains(hostID.lowercased()) {
+            } else if tab.newAxonPanes.isEmpty, onlineHostIDs.contains(hostID) || onlineHostIDs.contains(hostID.lowercased()) {
                 // Target pane disappeared on an online host (e.g. `kill-pane`, `ctrl-opt-q`, or exit).
-                if let tree = tab.tmuxSplitTree,
-                   let survivorPaneID = tree.root.paneIDs.first(where: { byKey["\(hostID):\($0)"] != nil }),
-                   let survivor = byKey["\(hostID):\(survivorPaneID)"]
-                {
+                // The others stay, as when the terminal itself hears of the end.
+                while let gone = tab.item?.pane.paneID, byKey["\(hostID):\(gone)"] == nil,
+                      tab.split.wholeTree?.paneIDs.contains(where: { byKey["\(hostID):\($0)"] != nil }) == true, takeOut(gone, of: tab)
+                {}
+                if let key = tab.itemKey, let survivor = byKey[key] {
                     tab.item = survivor
                     tab.title = Self.displayTitle(for: survivor)
-                    if byKey["\(hostID):\(tree.focusedPaneID)"] == nil {
-                        tab.tmuxSplitTree = tree.focusing(survivorPaneID)
-                    }
                     changed = true
                 } else {
                     deadTabIDs.append(tab.id)
@@ -1393,7 +1492,7 @@ public final class TabSurfacePool {
 
         var closedAny = false
         for entry in dockedToUndock {
-            if undockPane(paneID: entry.paneID, in: entry.tabID) {
+            if undockPane(paneID: entry.paneID, in: entry.tabID, isGone: true) {
                 closedAny = true
             }
         }
@@ -1401,7 +1500,7 @@ public final class TabSurfacePool {
             closeTab(id: deadID)
             closedAny = true
         }
-        if (changed || tabs.map(\.hasAgent) != hadAgent) && !closedAny {
+        if changed && !closedAny {
             onChange?()
         }
         return closedAny
@@ -1416,7 +1515,7 @@ public final class TabSurfacePool {
             previewSwitchTasks.removeValue(forKey: pKey)?.cancel()
             previewHostAccessTicks.removeValue(forKey: pKey)
             if let previewSlot = previewSlotsByHost.removeValue(forKey: pKey) {
-                previewSlot.terminate()
+                leave(previewSlot)
             }
         }
 
@@ -1482,6 +1581,12 @@ public final class TabSurfacePool {
     }
 
     public func terminateAll() {
+        // Nobody is there any more to hear of it.
+        isEnding = true
+        defer { isEnding = false }
+        leaving.values.forEach { $0.terminate() }
+        leaving.removeAll()
+        waiting.removeAll()
         for task in previewSwitchTasks.values {
             task.cancel()
         }
@@ -1532,7 +1637,7 @@ public final class TabSurfacePool {
             }
             previewSwitchTasks.removeValue(forKey: evictHostID)?.cancel()
             previewHostAccessTicks.removeValue(forKey: evictHostID)
-            evicted.terminate()
+            leave(evicted)
         }
     }
 
@@ -1606,13 +1711,9 @@ public final class TabSurfacePool {
             if let ccSlot = tab.tmuxPaneSlots[paneID] as? TmuxCCSlot,
                let conn = ccSlot.activeCCConnection
             {
-                Task {
-                    await conn.runControlCommand("select-pane -t \(paneID)")
-                }
-            } else if let axonSlot = tab.tmuxPaneSlots[paneID] as? AxonTerminalSlot {
-                onFocusAxonPane?(axonSlot.target.key)
+                runErrand(at: ccSlot.target.pane.hostID) { await conn.runControlCommand("select-pane -t \(paneID)") }
             } else if let slot = tab.tmuxPaneSlots[paneID], slot.kind == .axonNative {
-                onFocusAxonPane?(slot.target.key)
+                tellFocus(slot)
             }
             onChange?()
         }
@@ -1721,6 +1822,249 @@ public final class TabSurfacePool {
         }
     }
 
+    /// Puts a new pane beside the focused one of the active tab, at once and with the focus. `finish` tells what Axon made of it.
+    func beginAxonSplit(axis: SplitAxis) -> NewAxonPane? {
+        guard let tab = activeTab, tab.kind != .localNative, !tab.isDockedComposite, let item = tab.item, item.isAxonBacked,
+              let focused = (tab.tmuxSplitTree.flatMap { tab.tmuxPaneSlots[$0.focusedPaneID] } ?? activeSlot(for: tab)) as? AxonTerminalSlot
+        else { return nil }
+        let tree = tab.tmuxSplitTree ?? SplitTree(rootPaneID: focused.target.pane.paneID)
+        if tab.tmuxPaneSlots.isEmpty { tab.tmuxPaneSlots[focused.target.pane.paneID] = focused }
+
+        var target = focused.target
+        target.provider = .shell
+        target.state = .idle
+        let id = "new-" + UUID().uuidString
+        target.pane.paneID = id
+        target.key = "\(target.pane.hostID):\(id)"
+        guard let slot = slotFactory.makeTmuxSlot(item: target, deckID: "ax_\(id.suffix(8))") as? AxonTerminalSlot else { return nil }
+        slot.awaitPane()
+        wireTmuxSlotCallbacks(slot)
+        let new = NewAxonPane(id: id, source: tree.focusedPaneID, axis: axis, slot: slot)
+        tab.newAxonPanes.append(new)
+        tab.tmuxPaneSlots[id] = slot
+        tab.zoomedRemotePaneID = nil
+        tab.previousFocusedTmuxPaneID = tree.focusedPaneID
+        tab.tmuxSplitTree = tree.splittingFocused(axis: axis, newPaneID: id)
+        startSlotSafely(slot)
+        syncVisibility()
+        onChange?()
+        return new
+    }
+
+    /// Nil if there is no such pane after all.
+    func finish(_ new: NewAxonPane, paneID: String?) {
+        let old = new.id, hostID = new.slot.target.pane.hostID
+        let tab = tabs.first { $0.newAxonPanes.contains { $0 === new } }
+        guard let paneID else {
+            new.slot.terminate()
+            leaving[new.slot.id] = nil
+            endWaiting(at: hostID)
+            guard let tab else { return }
+            tab.newAxonPanes.removeAll { $0 === new }
+            closingPanes["\(hostID):\(old)"] = nil
+            if tab.isDockedComposite {
+                undockPane(paneID: new.slot.id, in: tab.id)
+            } else if !takeOut(old, of: tab), tab.itemKey == "\(hostID):\(old)" {
+                // The others are gone, so the tab goes by this one.
+                closeTab(id: tab.id)
+            }
+            return
+        }
+        defer {
+            var item = new.slot.target
+            let oldKey = item.key
+            item.pane.paneID = paneID
+            item.key = "\(hostID):\(paneID)"
+            new.slot.paneIsThere(item)
+            if let tab {
+                if tab.itemKey == oldKey { tab.item = item }
+                onChange?()
+            }
+            // The user has opened the pane somewhere else already.
+            for other in slots(showing: item.key) where other !== new.slot {
+                if leaving[new.slot.id] != nil || tab?.id != activeTabID { handOver(from: new.slot, to: other) } else { handOver(from: other, to: new.slot) }
+            }
+            endWaiting(at: hostID)
+        }
+        if let end = closingPanes.removeValue(forKey: "\(hostID):\(old)") { closingPanes["\(hostID):\(paneID)"] = end }
+        new.paneID = paneID
+        new.toldAt = .now
+        guard let tab else { return }
+        for other in tab.newAxonPanes where other.source == old { other.source = paneID }
+        tab.split.renamePanes([old: paneID])
+        if let slot = tab.tmuxPaneSlots.removeValue(forKey: old) { tab.tmuxPaneSlots[paneID] = slot }
+        tab.tmuxSplitTree = tab.tmuxSplitTree.map { tree in
+            SplitTree(root: tree.root.map { $0 == old ? paneID : $0 }!, focusedPaneID: tree.focusedPaneID == old ? paneID : tree.focusedPaneID)
+        }
+        if tab.zoomedRemotePaneID == old { tab.zoomedRemotePaneID = paneID }
+        if tab.previousFocusedTmuxPaneID == old { tab.previousFocusedTmuxPaneID = paneID }
+    }
+
+    // MARK: - Closing
+
+    /// Takes a pane out of its split before its host tells of it, so that the focus moves once, and at once. The host has `time` to
+    /// tell a layout without it. False if the pane is not in a split.
+    @discardableResult
+    func takeOut(_ paneID: String, of tab: ManagedTab, within time: Duration = .seconds(2)) -> Bool {
+        guard let hostID = tab.item?.pane.hostID, let tree = tab.split.wholeTree, tree.paneCount > 1, tree.root.contains(paneID),
+              let rest = tree.closing(paneID, recent: tab.recentPanes()) else { return false }
+        closingPanes = closingPanes.filter { $1 > .now }
+        closingPanes["\(hostID):\(paneID)"] = .now + time
+        if let layout = (tab.split.layoutBehindZoom ?? tab.tmuxLayout)?.removing(paneID), let windowID = tab.tmuxWindowID, let connection = layoutObservers[tab.id]?.connection {
+            // What tmux closes while it is zoomed ends the zoom.
+            tab.isTmuxZoomed = false
+            applyTmuxLayout(TmuxWindowLayoutUpdate(windowID: windowID, layout: layout, isZoomed: false, activePaneID: rest.focusedPaneID), toTabID: tab.id, connection: connection)
+        } else {
+            let items = Dictionary(tab.tmuxPaneSlots.values.map { ($0.target.key, $0.target) }) { $1 }
+            if apply(rest, windowID: tab.tmuxWindowID ?? "", to: tab, allItemsByKey: items) {
+                syncVisibility()
+                onChange?()
+            }
+        }
+        return true
+    }
+
+    /// The host has closed it, or could not.
+    func finishTakingOut(_ paneID: String, of tab: ManagedTab, isClosed: Bool) {
+        guard let hostID = tab.item?.pane.hostID, closingPanes["\(hostID):\(paneID)"] != nil else { return }
+        closingPanes["\(hostID):\(paneID)"] = isClosed ? .now + .seconds(2) : nil
+    }
+
+    /// Closes a pane that is taken out here already. When tmux refuses, the pane comes back. False then.
+    func close(_ paneID: String, of tab: ManagedTab, at connection: TmuxCCConnection) async -> Bool {
+        do {
+            _ = try await connection.sendCommand("kill-pane -t \(paneID)")
+            finishTakingOut(paneID, of: tab, isClosed: true)
+            return true
+        } catch {
+            finishTakingOut(paneID, of: tab, isClosed: false)
+            // By now another tab can have the window.
+            guard let now = await connection.fetchWindowLayout(paneID: paneID), let tab = tabs.first(where: { $0.tmuxWindowID == now.windowID && layoutObservers[$0.id]?.connection === connection }) else { return true }
+            tab.isTmuxZoomed = now.isZoomed
+            applyTmuxLayout(now, toTabID: tab.id, connection: connection)
+            return false
+        }
+    }
+
+    /// Those of `told` that are closed here already. IDs of panes are not used again, so it does not matter that the host may know it too.
+    private func closing(in told: [String], hostID: String) -> [String] {
+        told.filter { closingPanes["\(hostID):\($0)"].map { $0 > .now } == true }
+    }
+
+    // MARK: - What the hosts are told
+
+    /// After everything that this host was told and asked before.
+    func runErrand(at hostID: String, _ errand: @escaping @MainActor () async -> Void) {
+        let before = errands[hostID], number = (before?.number ?? 0) + 1
+        errands[hostID] = (number, Task { @MainActor [weak self] in
+            await before?.last.value
+            await errand()
+            if let self, errands[hostID]?.number == number { errands[hostID] = nil }
+        })
+    }
+
+    private func tellFocus(_ slot: any TmuxSlotHandle) {
+        let hostID = slot.target.pane.hostID
+        focusToTell[hostID] = slot.id
+        runErrand(at: hostID) { [weak self] in
+            // Only the last one, and by the name that Axon has given it meanwhile.
+            guard let self, focusToTell[hostID] == slot.id else { return }
+            focusToTell[hostID] = nil
+            if (slot as? AxonTerminalSlot)?.isAwaitingPane != true { await onFocusAxonPane?(slot.target.key) }
+        }
+    }
+
+    /// Ends a terminal whose pane lives on. If the user has typed something there that its shell does not read yet, that arrives first.
+    private func leave(_ slot: any SurfaceSlotHandle) {
+        guard !isEnding, let axon = slot as? AxonTerminalSlot, axon.isHoldingInput || axon.isSendingInput else { return slot.terminate() }
+        axon.setVisible(false)
+        axon.onExit = nil
+        axon.onSwitch = nil
+        leaving[axon.id] = axon
+        Task { @MainActor [weak self] in
+            await axon.sendTheRest(within: .seconds(30))
+            self?.leaving[axon.id] = nil
+            axon.terminate()
+            self?.endWaiting(at: axon.target.pane.hostID)
+        }
+    }
+
+    /// What was typed for this pane in another terminal goes on in this one, which gets the keys of the pane from now on.
+    private func takeUnsentInput(for slot: AxonTerminalSlot) {
+        guard !slot.isAwaitingPane else { return }
+        for old in slots(showing: slot.target.key) where old !== slot { handOver(from: old, to: slot) }
+        // What comes is another pane if this one has been made here before.
+        if !slot.isHoldingInput, isPaneComing(at: slot.target.pane.hostID) {
+            waiting.append((slot.target.pane.hostID, slot.waitForUnsentInput()))
+        }
+    }
+
+    /// Axon still has to tell which pane it has made, and the user has typed something for it already.
+    private func isPaneComing(at hostID: String) -> Bool {
+        (Array(leaving.values) + tabs.flatMap { $0.newAxonPanes.map(\.slot) }).contains { $0.isAwaitingPane && $0.isHoldingInput && $0.target.pane.hostID == hostID }
+    }
+
+    private func endWaiting(at hostID: String) {
+        guard !isPaneComing(at: hostID) else { return }
+        for one in waiting where one.hostID == hostID { one.input.goOn() }
+        waiting.removeAll { $0.hostID == hostID }
+    }
+
+    private func handOver(from old: AxonTerminalSlot, to new: AxonTerminalSlot) {
+        guard let input = old.giveUnsentInput() else { return }
+        new.takeUnsentInput(input)
+        // Otherwise it ends as soon as it is known whether that has arrived.
+        guard leaving[old.id] != nil, !old.isSendingInput else { return }
+        leaving[old.id] = nil
+        old.terminate()
+    }
+
+    /// Also those that nobody sees any more.
+    private func slots(showing key: String) -> [AxonTerminalSlot] {
+        let all = tabs.flatMap { tab in Array(tab.dockedSlots.values) + Array(tab.tmuxPaneSlots.values) + [tab.tmuxSlot].compactMap { $0 } } + Array(previewSlotsByHost.values) + Array(leaving.values)
+        var seen: Set<UUID> = []
+        return all.compactMap { $0 as? AxonTerminalSlot }.filter { !$0.isAwaitingPane && $0.target.key == key && seen.insert($0.id).inserted }
+    }
+
+    /// Where the focus went when the pane with this key closed.
+    func heir(of key: String) -> String? {
+        var next = heirKeys[key], seen: Set = [key]
+        while let key = next, seen.insert(key).inserted, let more = heirKeys[key] { next = more }
+        return next
+    }
+
+    private func noteClosed(_ keys: [String], heir: String) {
+        if heirKeys.count > 100 { heirKeys.removeAll() }
+        for key in keys { heirKeys[key] = heir }
+        heirKeys[heir] = nil
+    }
+
+    private func noteClosed(_ panes: Set<String>, heir: String, hostID: String) { noteClosed(panes.map { "\(hostID):\($0)" }, heir: "\(hostID):\(heir)") }
+
+    /// The tree as Axon tells it, with the panes that it does not know of yet, and without those that are closed here.
+    private func correcting(_ told: SplitNode<String>, in tab: ManagedTab, known: Set<String>) -> SplitNode<String> {
+        let root = addingNewPanes(to: told, in: tab, known: known)
+        return closing(in: root.paneIDs, hostID: tab.item?.pane.hostID ?? "").reduce(root) { $0.removing($1).node ?? $0 }
+    }
+
+    private func addingNewPanes(to told: SplitNode<String>, in tab: ManagedTab, known: Set<String>) -> SplitNode<String> {
+        tab.newAxonPanes.removeAll { new in
+            new.paneID.map(told.contains) == true || new.isKnown
+        }
+        guard !tab.newAxonPanes.isEmpty else { return told }
+        var root = told
+        // One of these will be ours, but only the answer to the request says which.
+        if tab.newAxonPanes.contains(where: { $0.paneID == nil }) {
+            for id in told.paneIDs where !known.contains(id) { root = root.removing(id).node ?? root }
+        }
+        // What is told is from here after a pane was closed, and has them already.
+        for new in tab.newAxonPanes where !root.contains(new.id) {
+            let split = root.splitting(target: new.source, axis: new.axis, newPaneID: new.id, ratio: 0.5)
+            root = split.didSplit ? split.node : .split(axis: new.axis, ratio: 0.5, first: root, second: .leaf(new.id))
+        }
+        return root
+    }
+
     public func expectUserSplit(in tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
         tab.pendingUserSplitAt = .now
@@ -1728,20 +2072,37 @@ public final class TabSurfacePool {
 
     func applyTmuxLayout(_ update: TmuxWindowLayoutUpdate, toTabID tabID: UUID, connection: TmuxCCConnection) {
         guard let tab = tabs.first(where: { $0.id == tabID }), tab.kind != .localNative, !tab.isDockedComposite else { return }
+        let hostID = tab.item?.pane.hostID ?? ""
+        func open(_ layout: TmuxParsedLayout) -> TmuxParsedLayout { closing(in: layout.paneIDs, hostID: hostID).reduce(layout) { $0.removing($1) ?? $0 } }
+        // The zoomed one is closed here, and what is behind it was shown at once then.
+        let hidden = update.layoutBehindZoom.map(open), isZoomed = update.isZoomed && hidden.map { $0.root.contains(update.layout.paneIDs[0]) } != false
+        let update = TmuxWindowLayoutUpdate(
+            windowID: update.windowID, layout: open(isZoomed ? update.layout : hidden ?? update.layout), isZoomed: isZoomed,
+            activePaneID: update.activePaneID, layoutBehindZoom: isZoomed ? hidden : nil
+        )
         let leaves = update.layout.paneIDs
         let primarySlot = primaryControlModeSlot(for: tab)
+        let previousTree = tab.split.wholeTree
         let previousRoot = tab.tmuxSplitTree?.root
-        let previousFocus = tab.tmuxSplitTree?.focusedPaneID
+        let previousFocus = previousTree?.focusedPaneID
         let previousPaneIDs = Set(tab.tmuxPaneSlots.keys)
+        let closed = Set(previousTree?.paneIDs ?? []).subtracting((update.layoutBehindZoom ?? update.layout).paneIDs)
 
         tab.tmuxWindowID = update.windowID
         tab.tmuxLayout = update.layout
+        tab.split.layoutBehindZoom = update.layoutBehindZoom.flatMap { $0.paneIDs.count > 1 && leaves.count == 1 ? $0 : nil }
 
         if leaves.count <= 1 {
+            if let heir = leaves.first { noteClosed(closed, heir: heir, hostID: hostID) }
             // Collapse back to single-pane rendering; if the old primary pane was killed,
             // promote the surviving pane slot so we never kill the live view.
             let survivingPaneID = leaves.first
-            let survivingSlot = survivingPaneID.flatMap { tab.tmuxPaneSlots[$0] as? TmuxCCSlot }
+            let survivingSlot = survivingPaneID.flatMap { paneID -> TmuxCCSlot? in
+                if let slot = tab.tmuxPaneSlots[paneID] as? TmuxCCSlot { return slot }
+                // It was behind the zoomed one, which is closed. Or it is the zoomed one now, and another was before.
+                guard let shown = primarySlot?.target.pane.paneID, shown != paneID else { return nil }
+                return makePaneSlot(paneID, in: tab, count: 1)
+            }
             if let survivingSlot, survivingSlot.id != primarySlot?.id {
                 if tab.kind == .committedTmux {
                     tab.tmuxSlot = survivingSlot
@@ -1756,7 +2117,7 @@ public final class TabSurfacePool {
                     extraSlot.terminate()
                 }
                 if let oldPrimary = primarySlot, oldPrimary.id != survivingSlot.id {
-                    oldPrimary.terminate()
+                    oldPrimary.terminate(leavingConnectionTo: survivingSlot)
                 }
                 survivingSlot.managesWindowSize = true
                 survivingSlot.onViewportSizeChange = nil
@@ -1795,7 +2156,6 @@ public final class TabSurfacePool {
             }
         }
 
-        guard let baseItem = tab.item else { return }
         for paneID in leaves {
             let slot: TmuxCCSlot
             if let existing = tab.tmuxPaneSlots[paneID] as? TmuxCCSlot {
@@ -1803,24 +2163,7 @@ public final class TabSurfacePool {
             } else if paneID == primaryPaneID, let primarySlot {
                 slot = primarySlot
             } else {
-                var siblingPane = baseItem.pane
-                siblingPane.paneID = paneID
-                siblingPane.windowPaneCount = leaves.count
-                let siblingItem = AgentItem(
-                    key: "\(baseItem.pane.hostID):\(paneID)",
-                    pane: siblingPane,
-                    provider: .shell,
-                    state: .idle,
-                    displayName: baseItem.displayName,
-                    dirName: baseItem.dirName
-                )
-                let deckID = "p_\(tab.id.uuidString.prefix(6).lowercased())_\(paneID.replacingOccurrences(of: "%", with: ""))"
-                guard let created = slotFactory.makeControlModePaneSlot(item: siblingItem, deckID: deckID) else {
-                    continue
-                }
-                created.managesWindowSize = false
-                wireTmuxSlotCallbacks(created)
-                startSlotSafely(created)
+                guard let created = makePaneSlot(paneID, in: tab, count: leaves.count) else { continue }
                 slot = created
             }
 
@@ -1831,10 +2174,8 @@ public final class TabSurfacePool {
             nextSlots[paneID] = slot
         }
 
-        let isInitialMultiPaneLayout = previousPaneIDs.isEmpty && tab.tmuxSplitTree == nil
-        let existingPaneSet: Set<String> = previousPaneIDs.isEmpty
-            ? Set([primaryPaneID].compactMap { $0 })
-            : previousPaneIDs
+        let isInitialMultiPaneLayout = previousPaneIDs.isEmpty && previousTree == nil
+        let existingPaneSet = previousTree.map { Set($0.paneIDs) } ?? Set([primaryPaneID].compactMap { $0 })
         let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
         let userInitiatedSplit = !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
 
@@ -1862,8 +2203,10 @@ public final class TabSurfacePool {
             } else {
                 chosenFocus = newlyAddedPanes.last!
             }
-        } else if let currentFocused, leafSet.contains(currentFocused) {
-            chosenFocus = currentFocused
+        } else if let rest = previousTree?.keeping(leafSet, recent: tab.recentPanes()) {
+            chosenFocus = rest.focusedPaneID
+            // tmux goes to the pane that was used before, wherever that is.
+            if chosenFocus != currentFocused { runErrand(at: hostID) { await connection.runControlCommand("select-pane -t \(chosenFocus)") } }
         } else if let activePane = update.activePaneID, leafSet.contains(activePane) {
             chosenFocus = activePane
         } else if let primaryPaneID, leafSet.contains(primaryPaneID) {
@@ -1871,6 +2214,7 @@ public final class TabSurfacePool {
         } else {
             chosenFocus = leaves[0]
         }
+        noteClosed(closed, heir: chosenFocus, hostID: hostID)
 
         if let primaryPaneID, !leafSet.contains(primaryPaneID), let next = nextSlots[chosenFocus] {
             replacePrimarySlot(in: tab, with: next)
@@ -1890,6 +2234,21 @@ public final class TabSurfacePool {
         }
     }
 
+    /// The terminal of another pane in the tmux window of this tab.
+    private func makePaneSlot(_ paneID: String, in tab: ManagedTab, count: Int) -> TmuxCCSlot? {
+        guard let item = tab.item else { return nil }
+        var pane = item.pane
+        pane.paneID = paneID
+        pane.windowPaneCount = count
+        let sibling = AgentItem(key: "\(pane.hostID):\(paneID)", pane: pane, provider: .shell, state: .idle, displayName: item.displayName, dirName: item.dirName)
+        let deckID = "p_\(tab.id.uuidString.prefix(6).lowercased())_\(paneID.replacingOccurrences(of: "%", with: ""))"
+        guard let slot = slotFactory.makeControlModePaneSlot(item: sibling, deckID: deckID) else { return nil }
+        slot.managesWindowSize = false
+        wireTmuxSlotCallbacks(slot)
+        startSlotSafely(slot)
+        return slot
+    }
+
     /// The pane that identified this tab left the window (closed, or moved to another one), but other
     /// splits remain. Without this, the tab would still claim the pane it no longer shows.
     private func replacePrimarySlot(in tab: ManagedTab, with next: any TmuxSlotHandle) {
@@ -1904,7 +2263,7 @@ public final class TabSurfacePool {
         tab.title = Self.displayTitle(for: next.target)
         wireTmuxSlotCallbacks(next)
         if let previous, previous.id != next.id {
-            previous.terminate()
+            if let previous = previous as? TmuxCCSlot, let next = next as? TmuxCCSlot { previous.terminate(leavingConnectionTo: next) } else { previous.terminate() }
         }
     }
 
@@ -1914,7 +2273,7 @@ public final class TabSurfacePool {
         guard let tab = activeTab, tab.kind == .localNative, !tab.isDockedComposite,
               let tree = tab.splitTree, tree.paneCount > 1,
               let slot = tab.localSlots[tree.focusedPaneID],
-              let remaining = tree.closing(slot.id)
+              let remaining = tree.closing(slot.id, recent: tab.recentPanes())
         else { return nil }
         tab.localSlots.removeValue(forKey: slot.id)
         tab.splitTree = remaining
@@ -1956,152 +2315,7 @@ public final class TabSurfacePool {
                 }
             }()
             guard let window = resolvedWindow else { continue }
-
-            let leaves = window.splitTree.paneIDs
-            let leafSet = Set(leaves)
-            let pKey = Self.previewKey(for: baseItem)
-            let primarySlot: (any TmuxSlotHandle)? = (tab.kind == .committedTmux)
-                ? tab.tmuxSlot
-                : previewSlotsByHost[pKey]
-            let previousRoot = tab.tmuxSplitTree?.root
-            let previousFocus = tab.tmuxSplitTree?.focusedPaneID
-            let previousPaneIDs = Set(tab.tmuxPaneSlots.keys)
-
-            tab.tmuxWindowID = window.windowId
-            let targetTree = window.splitTree.toSplitTree()
-
-            if leaves.count <= 1 {
-                if !tab.tmuxPaneSlots.isEmpty || tab.tmuxSplitTree != nil {
-                    let survivingPaneID = leaves.first
-                    let survivingSlot = survivingPaneID.flatMap { tab.tmuxPaneSlots[$0] }
-                    if let survivingSlot, survivingSlot.id != primarySlot?.id {
-                        if tab.kind == .committedTmux {
-                            tab.tmuxSlot = survivingSlot
-                        } else if tab.kind == .preview {
-                            previewSlotsByHost[pKey] = survivingSlot
-                        }
-                        tab.item = survivingSlot.target
-                        tab.title = Self.displayTitle(for: survivingSlot.target)
-                        wireTmuxSlotCallbacks(survivingSlot)
-                        var terminatedIDs = Set<UUID>()
-                        for (_, extraSlot) in tab.tmuxPaneSlots where extraSlot.id != survivingSlot.id {
-                            if terminatedIDs.insert(extraSlot.id).inserted {
-                                extraSlot.terminate()
-                            }
-                        }
-                        if let oldPrimary = primarySlot,
-                           oldPrimary.id != survivingSlot.id,
-                           terminatedIDs.insert(oldPrimary.id).inserted
-                        {
-                            oldPrimary.terminate()
-                        }
-                    } else {
-                        let primaryID = primarySlot?.id
-                        for (_, extraSlot) in tab.tmuxPaneSlots where extraSlot.id != primaryID {
-                            extraSlot.terminate()
-                        }
-                    }
-                    tab.tmuxPaneSlots.removeAll()
-                    tab.tmuxSplitTree = nil
-                    tab.zoomedRemotePaneID = nil
-                    didChangeAny = true
-                }
-                continue
-            }
-
-            // Terminate slots whose pane vanished from the split tree.
-            for (existingPaneID, existingSlot) in tab.tmuxPaneSlots where !leafSet.contains(existingPaneID) {
-                if existingSlot.id != primarySlot?.id {
-                    existingSlot.terminate()
-                }
-            }
-
-            var nextSlots: [String: any TmuxSlotHandle] = [:]
-            let primaryPaneID = primarySlot?.target.pane.paneID ?? baseItem.pane.paneID
-
-            for paneID in leaves {
-                let siblingKey = "\(hostID):\(paneID)"
-                let resolvedSibling: AgentItem = {
-                    if let known = allItemsByKey[siblingKey] {
-                        return known
-                    }
-                    var siblingPane = baseItem.pane
-                    siblingPane.paneID = paneID
-                    siblingPane.windowID = window.windowId
-                    siblingPane.windowPaneCount = leaves.count
-                    return AgentItem(
-                        key: siblingKey,
-                        pane: siblingPane,
-                        provider: .shell,
-                        state: .idle,
-                        displayName: baseItem.displayName,
-                        dirName: baseItem.dirName
-                    )
-                }()
-
-                if let existing = tab.tmuxPaneSlots[paneID] {
-                    existing.updateMetadata(from: resolvedSibling)
-                    nextSlots[paneID] = existing
-                } else if paneID == primaryPaneID, let primarySlot {
-                    primarySlot.updateMetadata(from: resolvedSibling)
-                    nextSlots[paneID] = primarySlot
-                } else {
-                    let deckID = "ax_\(tab.id.uuidString.prefix(6).lowercased())_\(paneID.prefix(8))"
-                    let created = slotFactory.makeTmuxSlot(item: resolvedSibling, deckID: deckID)
-                    wireTmuxSlotCallbacks(created)
-                    startSlotSafely(created)
-                    nextSlots[paneID] = created
-                }
-            }
-
-            let isInitialMultiPaneLayout = previousPaneIDs.isEmpty && tab.tmuxSplitTree == nil
-            let existingPaneSet: Set<String> = previousPaneIDs.isEmpty
-                ? Set([primaryPaneID])
-                : previousPaneIDs
-            let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
-            let userInitiatedSplit = !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
-
-            let chosenFocus: String
-            if userInitiatedSplit {
-                if newlyAddedPanes.contains(targetTree.focusedPaneID) {
-                    chosenFocus = targetTree.focusedPaneID
-                } else {
-                    chosenFocus = newlyAddedPanes.last!
-                }
-            } else if isInitialMultiPaneLayout {
-                if leafSet.contains(primaryPaneID) {
-                    chosenFocus = primaryPaneID
-                } else if let current = previousFocus, leafSet.contains(current) {
-                    chosenFocus = current
-                } else if leafSet.contains(targetTree.focusedPaneID) {
-                    chosenFocus = targetTree.focusedPaneID
-                } else {
-                    chosenFocus = leaves[0]
-                }
-            } else if let current = previousFocus, leafSet.contains(current) {
-                chosenFocus = current
-            } else if leafSet.contains(targetTree.focusedPaneID) {
-                chosenFocus = targetTree.focusedPaneID
-            } else if leafSet.contains(primaryPaneID) {
-                chosenFocus = primaryPaneID
-            } else {
-                chosenFocus = leaves[0]
-            }
-
-            if !leafSet.contains(primaryPaneID), let next = nextSlots[chosenFocus] {
-                replacePrimarySlot(in: tab, with: next)
-            }
-            tab.tmuxPaneSlots = nextSlots
-            tab.tmuxSplitTree = SplitTree(root: targetTree.root, focusedPaneID: chosenFocus)
-            if let zoomed = tab.zoomedRemotePaneID, !leafSet.contains(zoomed) {
-                tab.zoomedRemotePaneID = nil
-            }
-
-            let sameStructure = (previousRoot?.hasSameStructure(as: targetTree.root) ?? false) && previousPaneIDs == leafSet
-            let ratioChanged = previousRoot?.hasMateriallyDifferentRatios(from: targetTree.root, tolerance: 0.03) ?? true
-            if !sameStructure || ratioChanged || previousFocus != chosenFocus {
-                didChangeAny = true
-            }
+            if apply(window.splitTree.toSplitTree(), windowID: window.windowId, to: tab, allItemsByKey: allItemsByKey) { didChangeAny = true }
         }
 
         if didChangeAny {
@@ -2110,6 +2324,160 @@ public final class TabSurfacePool {
         }
         return didChangeAny
     }
+
+    /// True if anything has changed.
+    private func apply(_ told: SplitTree<String>, windowID: String, to tab: ManagedTab, allItemsByKey: [String: AgentItem]) -> Bool {
+        guard let baseItem = tab.item else { return false }
+        let hostID = baseItem.pane.hostID
+        let pKey = Self.previewKey(for: baseItem)
+        let primarySlot: (any TmuxSlotHandle)? = (tab.kind == .committedTmux)
+            ? tab.tmuxSlot
+            : previewSlotsByHost[pKey]
+        let previousRoot = tab.tmuxSplitTree?.root
+        let previousFocus = tab.tmuxSplitTree?.focusedPaneID
+        let previousPaneIDs = Set(tab.tmuxPaneSlots.keys)
+
+        tab.tmuxWindowID = windowID
+        let known = previousPaneIDs.union([primarySlot?.target.pane.paneID ?? baseItem.pane.paneID])
+        let root = correcting(told.root, in: tab, known: known)
+        let targetTree = SplitTree(root: root, focusedPaneID: told.focusedPaneID)
+        let leaves = targetTree.paneIDs
+        let leafSet = Set(leaves)
+
+        if leaves.count <= 1 {
+            if let heir = leaves.first { noteClosed(previousPaneIDs.subtracting([heir]), heir: heir, hostID: hostID) }
+            if !tab.tmuxPaneSlots.isEmpty || tab.tmuxSplitTree != nil {
+                let survivingPaneID = leaves.first
+                let survivingSlot = survivingPaneID.flatMap { tab.tmuxPaneSlots[$0] }
+                if let survivingSlot, survivingSlot.id != primarySlot?.id {
+                    if tab.kind == .committedTmux {
+                        tab.tmuxSlot = survivingSlot
+                    } else if tab.kind == .preview {
+                        previewSlotsByHost[pKey] = survivingSlot
+                    }
+                    tab.item = survivingSlot.target
+                    tab.title = Self.displayTitle(for: survivingSlot.target)
+                    wireTmuxSlotCallbacks(survivingSlot)
+                    var terminatedIDs = Set<UUID>()
+                    for (_, extraSlot) in tab.tmuxPaneSlots where extraSlot.id != survivingSlot.id {
+                        if terminatedIDs.insert(extraSlot.id).inserted {
+                            extraSlot.terminate()
+                        }
+                    }
+                    if let oldPrimary = primarySlot,
+                       oldPrimary.id != survivingSlot.id,
+                       terminatedIDs.insert(oldPrimary.id).inserted
+                    {
+                        oldPrimary.terminate()
+                    }
+                } else {
+                    let primaryID = primarySlot?.id
+                    for (_, extraSlot) in tab.tmuxPaneSlots where extraSlot.id != primaryID {
+                        extraSlot.terminate()
+                    }
+                }
+                tab.tmuxPaneSlots.removeAll()
+                tab.tmuxSplitTree = nil
+                tab.zoomedRemotePaneID = nil
+                return true
+            }
+            return false
+        }
+
+        // Terminate slots whose pane vanished from the split tree.
+        for (existingPaneID, existingSlot) in tab.tmuxPaneSlots where !leafSet.contains(existingPaneID) {
+            if existingSlot.id != primarySlot?.id {
+                existingSlot.terminate()
+            }
+        }
+
+        var nextSlots: [String: any TmuxSlotHandle] = [:]
+        let primaryPaneID = primarySlot?.target.pane.paneID ?? baseItem.pane.paneID
+
+        for paneID in leaves {
+            let siblingKey = "\(hostID):\(paneID)"
+            let resolvedSibling: AgentItem = {
+                if let known = allItemsByKey[siblingKey] {
+                    return known
+                }
+                var siblingPane = baseItem.pane
+                siblingPane.paneID = paneID
+                siblingPane.windowID = windowID
+                siblingPane.windowPaneCount = leaves.count
+                return AgentItem(
+                    key: siblingKey,
+                    pane: siblingPane,
+                    provider: .shell,
+                    state: .idle,
+                    displayName: baseItem.displayName,
+                    dirName: baseItem.dirName
+                )
+            }()
+
+            if let existing = tab.tmuxPaneSlots[paneID] {
+                if (existing as? AxonTerminalSlot)?.isAwaitingPane != true { existing.updateMetadata(from: resolvedSibling) }
+                nextSlots[paneID] = existing
+            } else if paneID == primaryPaneID, let primarySlot {
+                primarySlot.updateMetadata(from: resolvedSibling)
+                nextSlots[paneID] = primarySlot
+            } else {
+                let deckID = "ax_\(tab.id.uuidString.prefix(6).lowercased())_\(paneID.prefix(8))"
+                let created = slotFactory.makeTmuxSlot(item: resolvedSibling, deckID: deckID)
+                wireTmuxSlotCallbacks(created)
+                startSlotSafely(created)
+                nextSlots[paneID] = created
+            }
+        }
+
+        let isInitialMultiPaneLayout = previousPaneIDs.isEmpty && tab.tmuxSplitTree == nil
+        let existingPaneSet: Set<String> = previousPaneIDs.isEmpty
+            ? Set([primaryPaneID])
+            : previousPaneIDs
+        let newlyAddedPanes = leaves.filter { !existingPaneSet.contains($0) }
+        let userInitiatedSplit = !newlyAddedPanes.isEmpty && tab.consumePendingUserSplit()
+
+        let chosenFocus: String
+        if userInitiatedSplit {
+            if newlyAddedPanes.contains(targetTree.focusedPaneID) {
+                chosenFocus = targetTree.focusedPaneID
+            } else {
+                chosenFocus = newlyAddedPanes.last!
+            }
+        } else if isInitialMultiPaneLayout {
+            if leafSet.contains(primaryPaneID) {
+                chosenFocus = primaryPaneID
+            } else if let current = previousFocus, leafSet.contains(current) {
+                chosenFocus = current
+            } else if leafSet.contains(targetTree.focusedPaneID) {
+                chosenFocus = targetTree.focusedPaneID
+            } else {
+                chosenFocus = leaves[0]
+            }
+        } else if let rest = tab.tmuxSplitTree?.keeping(leafSet, recent: tab.recentPanes()) {
+            chosenFocus = rest.focusedPaneID
+            if chosenFocus != previousFocus, tab.id == activeTabID, let slot = nextSlots[chosenFocus] { tellFocus(slot) }
+        } else if leafSet.contains(targetTree.focusedPaneID) {
+            chosenFocus = targetTree.focusedPaneID
+        } else if leafSet.contains(primaryPaneID) {
+            chosenFocus = primaryPaneID
+        } else {
+            chosenFocus = leaves[0]
+        }
+        noteClosed(previousPaneIDs.subtracting(leafSet), heir: chosenFocus, hostID: hostID)
+
+        if !leafSet.contains(primaryPaneID), let next = nextSlots[chosenFocus] {
+            replacePrimarySlot(in: tab, with: next)
+        }
+        tab.tmuxPaneSlots = nextSlots
+        tab.tmuxSplitTree = SplitTree(root: targetTree.root, focusedPaneID: chosenFocus)
+        if let zoomed = tab.zoomedRemotePaneID, !leafSet.contains(zoomed) {
+            tab.zoomedRemotePaneID = nil
+        }
+
+        let sameStructure = (previousRoot?.hasSameStructure(as: targetTree.root) ?? false) && previousPaneIDs == leafSet
+        let ratioChanged = previousRoot?.hasMateriallyDifferentRatios(from: targetTree.root, tolerance: 0.03) ?? true
+        return !sameStructure || ratioChanged || previousFocus != chosenFocus
+        }
 
     private func teardownPreviewSplits(in tab: ManagedTab) {
         teardownLayoutObserver(for: tab.id)
@@ -2121,16 +2489,10 @@ public final class TabSurfacePool {
                     ccPane.onViewportSizeChange = nil
                 }
             } else {
-                paneSlot.terminate()
+                leave(paneSlot)
             }
         }
-        tab.tmuxPaneSlots.removeAll()
-        tab.tmuxSplitTree = nil
-        tab.zoomedRemotePaneID = nil
-        tab.tmuxLayout = nil
-        tab.tmuxWindowID = nil
-        tab.previousFocusedTmuxPaneID = nil
-        tab.needsPostSplitRehydrate = false
+        tab.split.end()
     }
 
     private func teardownTmuxSlots(in tab: ManagedTab) {
@@ -2142,20 +2504,10 @@ public final class TabSurfacePool {
         teardownLayoutObserver(for: tab.id)
         let primaryID = tab.tmuxSlot?.id
         for (_, paneSlot) in tab.tmuxPaneSlots where paneSlot.id != primaryID {
-            if alreadyTerminated.insert(paneSlot.id).inserted {
-                paneSlot.terminate()
-            }
+            if alreadyTerminated.insert(paneSlot.id).inserted { leave(paneSlot) }
         }
-        tab.tmuxPaneSlots.removeAll()
-        tab.tmuxSplitTree = nil
-        tab.zoomedRemotePaneID = nil
-        tab.tmuxLayout = nil
-        tab.tmuxWindowID = nil
-        tab.previousFocusedTmuxPaneID = nil
-        tab.needsPostSplitRehydrate = false
-        if let primary = tab.tmuxSlot, alreadyTerminated.insert(primary.id).inserted {
-            primary.terminate()
-        }
+        tab.split.end()
+        if let primary = tab.tmuxSlot, alreadyTerminated.insert(primary.id).inserted { leave(primary) }
         tab.tmuxSlot = nil
     }
 
@@ -2174,6 +2526,7 @@ public final class TabSurfacePool {
     }
 
     private func startSlotSafely(_ slot: any SurfaceSlotHandle) {
+        if let slot = slot as? AxonTerminalSlot { takeUnsentInput(for: slot) }
         do {
             try slot.start()
         } catch {
@@ -2182,6 +2535,7 @@ public final class TabSurfacePool {
     }
 
     private func wireLocalSlotCallbacks(_ slot: any SurfaceSlotHandle, in tab: ManagedTab) {
+        (slot as? LocalTerminalSlot)?.onUnsentInput = { [weak self] count in if let self, !isEnding { onUnsentInput?(count) } }
         slot.onTitleChange = { [weak self, weak tab] _ in
             guard let self, let tab else { return }
             if tab.isDockedComposite {
@@ -2231,6 +2585,10 @@ public final class TabSurfacePool {
             self.onHoverLinkChange?(url)
         }
         if let slot = slot as? AxonTerminalSlot {
+            slot.onUnsentInput = { [weak self] count in if let self, !isEnding { onUnsentInput?(count) } }
+            slot.onDoubtfulInput = { [weak self] count in if let self, !isEnding { onDoubtfulInput?(count) } }
+            slot.onUnsentFiles = { [weak self] in if let self, !isEnding { onUnsentFiles?() } }
+            slot.onSwitch = { [weak self, weak slot] in if let self, let slot { takeUnsentInput(for: slot) } }
             slot.onOpenDocument = { [weak self, weak slot] path in
                 guard let self, let slot else { return }
                 self.onOpenDocument?(path, slot.target.key)
@@ -2249,8 +2607,14 @@ public final class TabSurfacePool {
 
     private func handleTmuxSlotExit(slotID: UUID) {
         if let tab = tabs.first(where: { $0.isDockedComposite && $0.dockedSlots[slotID] != nil }) {
-            undockPane(paneID: slotID, in: tab.id)
+            undockPane(paneID: slotID, in: tab.id, isGone: true)
             return
+        }
+        // The other panes of its window stay as they are. Of a zoomed one, tmux shows only the terminal that the tab goes by.
+        for tab in tabs {
+            let primary = tab.kind == .preview ? tab.item.flatMap { previewSlotsByHost[Self.previewKey(for: $0)] } : tab.tmuxSlot
+            let paneID = tab.tmuxPaneSlots.first { $0.value.id == slotID }?.key ?? (primary?.id == slotID ? primary?.target.pane.paneID : nil)
+            if let paneID, takeOut(paneID, of: tab) { return }
         }
         if let tab = tabs.first(where: { $0.kind == .committedTmux && $0.tmuxSlot?.id == slotID }) {
             teardownTmuxSlots(in: tab)

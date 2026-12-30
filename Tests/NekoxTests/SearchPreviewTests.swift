@@ -314,6 +314,74 @@ final class SearchPreviewTests: XCTestCase {
         XCTAssertNil(route(kVK_ANSI_U, "u", in: .sessionHistory))
     }
 
+    func testTabGoesThroughTheScopes() {
+        func route(_ modifiers: NSEvent.ModifierFlags = [], marked: Bool = false, in kind: OverlayKind = .globalSearch) -> FocusAction? {
+            let event = KeyEventSnapshot(
+                keyCode: UInt16(kVK_Tab), modifierFlags: modifiers, charactersIgnoringModifiers: modifiers == .shift ? "\u{19}" : "\t", hasMarkedText: marked
+            )
+            return FocusRouter.route(event, zone: .overlay(kind))
+        }
+        XCTAssertEqual(route(), .overlayNextScope)
+        XCTAssertEqual(route(.shift), .overlayPreviousScope)
+        // An input method that is picking characters keeps the key.
+        XCTAssertNil(route(marked: true))
+        XCTAssertNil(route(.shift, marked: true))
+        XCTAssertNil(route(.option))
+        XCTAssertNil(route(in: .sessionHistory))
+        XCTAssertEqual(route(in: .search), .overlaySearchNextAttention)
+
+        let model = GlobalSearchModel()
+        var seen: [AxonSearchScope] = []
+        for offset in [1, 1, 1, 1, -1, -1] { model.moveScope(by: offset); seen.append(model.scope) }
+        XCTAssertEqual(seen, [.screen, .timeline, .meta, .all, .meta, .timeline])
+    }
+
+    func testOnlyTheLastOfSeveralTabsSearches() async throws {
+        actor Asked { var scopes: [AxonSearchScope] = []; func add(_ scope: AxonSearchScope) { scopes.append(scope) } }
+        let asked = Asked(), hits = ["1", "2", "3"].map { hit($0) }
+        let model = GlobalSearchModel(
+            debounceNanoseconds: 60_000_000,
+            previewLoader: SearchPreviewLoader(screen: { [server] in try await server.screen($0) }, chat: { _ in [] })
+        ) { query in
+            await asked.add(query.scope)
+            return AxonSearchResponse(query: query.q, hits: query.scope == .timeline ? hits.reversed() : hits)
+        }
+        model.updateQuery("mesh")
+        try await wait { firstLine(model.preview) == "screen of 1" }
+        model.moveDown()
+        try await wait { firstLine(model.preview) == "screen of 2" }
+
+        model.moveScope(by: 1)
+        model.moveScope(by: 1)
+        try await wait { firstLine(model.preview) == "screen of 3" }
+        XCTAssertEqual(model.selectedIndex, 0)
+        XCTAssertEqual(model.query, "mesh")
+        let scopes = await asked.scopes
+        XCTAssertEqual(scopes, [.all, .timeline])
+    }
+
+    func testTabLeavesTheFieldAsItIs() async throws {
+        let rig = try SplitTestCase.Rig()
+        defer { rig.end() }
+        rig.main.openGlobalSearch()
+        let overlay = try XCTUnwrap(Mirror(reflecting: rig.main).descendant("activeOverlay", "some"))
+        let model = try XCTUnwrap(Mirror(reflecting: overlay).children.first?.value as? GlobalSearchModel)
+        let window = try XCTUnwrap(rig.main.window)
+        try await wait { (window.firstResponder as? NSTextView)?.isFieldEditor == true }
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("mesh 网格", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        for (action, scope) in [(FocusAction.overlayNextScope, AxonSearchScope.screen), (.overlayPreviousScope, .all), (.overlayPreviousScope, .meta)] {
+            rig.main.handleFocusAction(action)
+            try await Task.sleep(for: .milliseconds(80))
+            XCTAssertEqual(model.scope, scope)
+            XCTAssertEqual(model.query, "mesh 网格")
+            XCTAssertTrue(window.firstResponder === editor)
+            XCTAssertEqual(editor.string, "mesh 网格")
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 0))
+        }
+    }
+
     func testTheMatchIsInTheMiddleAndTheKeysMoveByHalfThePage() async throws {
         var lines = (1 ... 2000).map { "line \($0)" }
         lines[1199] = "mesh"

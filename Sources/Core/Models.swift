@@ -60,18 +60,30 @@ public struct AgentPreset: Sendable, Equatable, Hashable, Identifiable, Codable 
     public var name: String
     public var command: String
     public var cwd: String
+    /// Goes with the command where the program knows it. An old version would not start with it. Only presets of the app have one,
+    /// and their command is the program alone.
+    public private(set) var optionalFlag: String?
 
-    public init(id: String = UUID().uuidString, name: String, command: String, cwd: String = "") {
+    public init(id: String = UUID().uuidString, name: String, command: String, cwd: String = "", optionalFlag: String? = nil) {
         self.id = id
         self.name = name
         self.command = command
         self.cwd = cwd
+        self.optionalFlag = optionalFlag
     }
 
     /// Nil starts the default shell. An empty command string would run and exit at once.
     public var launchCommand: String? {
-        command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : command
+        let program = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !program.isEmpty else { return nil }
+        guard let optionalFlag else { return command }
+        // `sh` of the host runs it there, so it asks the program that starts then.
+        let start = "exec \(ShellRunner.shellQuote(program))"
+        return "\(FlagCheck.script(program: program, flag: optionalFlag)); if [ \"$known\" ]; then \(start) \(ShellRunner.shellQuote(optionalFlag)); else \(start); fi"
     }
+
+    /// For the user to read.
+    public var shownCommand: String { optionalFlag.map { "\(command) \($0)" } ?? command }
 }
 
 public enum TerminalGlowPreset: String, CaseIterable, Identifiable, Sendable, Codable {
@@ -158,6 +170,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public static let defaultTransport = "ssh"
     public static let transportMosh = "mosh"
     public static let defaultTheme = "auto"
+    /// Where Axon listens on this Mac. `ConfigStore` fills it in, and `defaults()` does not: tests start from that, and must
+    /// not reach the Axon of the user.
+    public static let defaultAxonSocketPath = "~/\(AxonEndpoint.defaultSocketRelativePath)"
     public static let defaultTerminalFocusGlowColor = TerminalGlowPreset.phosphorGreen.rawValue
 
     public var hosts: [HostConfig]
@@ -171,7 +186,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var desktopIdleThresholdSec: Int
     public var siligodURL: String
     public var siligodToken: String
-    public var axonSocketPath: String
+    public var axonSocketPath: String { didSet { if axonSocketPath != oldValue { isAxonSocketImplied = false } } }
+    /// The socket is only the default that nobody wrote, so any other address goes before it.
+    public private(set) var isAxonSocketImplied = false
     public var axonURL: String
     public var axonToken: String
     public var axonDeviceID: String
@@ -187,6 +204,11 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var language: String
     /// Whether agents may look at this Mac and operate it.
     public var desktopControl = false
+
+    mutating func implyAxonSocket() {
+        axonSocketPath = Self.defaultAxonSocketPath
+        isAxonSocketImplied = true
+    }
 
     public var isAxonConfigured: Bool {
         !axonSocketPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -383,6 +405,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
         axonToken = axonToken.trimmingCharacters(in: .whitespacesAndNewlines)
         axonDeviceID = axonDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
         axonQuicAddr = axonQuicAddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Otherwise the token for the other address would go to this Mac.
+        if isAxonSocketImplied, !axonURL.isEmpty { axonSocketPath = "" }
 
         if hosts.isEmpty {
             hosts = Self.defaults(hostname: hostname).hosts
@@ -662,6 +686,8 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var pinned: Bool
     public var persisted: Bool
     public var parentPaneKey: String?
+    /// The last turn of a headless agent ended without a result, and it has nothing new to do yet.
+    public var hasFailed = false
 
     public var canPersist: Bool {
         isAxonBacked && provider.isAgent && !isWorker

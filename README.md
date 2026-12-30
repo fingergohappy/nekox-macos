@@ -68,7 +68,7 @@ Download the matching build from [**GitHub Releases**](https://github.com/finger
 
 Open the `.dmg` and drag **Nekox.app** into **Applications**.
 
-> **First-Launch Note (Ad-hoc Signed):** Release builds are currently ad-hoc signed without Apple notarization. If macOS Gatekeeper warns when opening the app, clear the quarantine attribute:
+> **First-Launch Note (Ad-hoc Signed):** Release builds are currently ad-hoc signed without Apple notarization. macOS refuses to open the app the first time. Close that message, then go to **System Settings → Privacy & Security** and click **Open Anyway** next to Nekox. Or run this in a terminal instead:
 >
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Nekox.app
@@ -173,7 +173,7 @@ make install
 
 ## Configuration
 
-Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**. Tokens left empty come from `AXON_TOKEN` and `SILIGOD_TOKEN`:
+Edit `~/.config/nekox/config.toml` or open **Settings (`⌘,`)**. A token left empty comes from `AXON_TOKEN`:
 
 ```toml
 poll_interval_ms = 1500
@@ -223,6 +223,7 @@ control_mode = true
 | `⌥Space` | Quick terminal on the host of the agent in view, one per host. Drops down from the top of the screen, as wide as the terminal area, from any app |
 | `⌥⇧Space` | Voice, from any app: press to start or end a conversation, hold to talk. Switch it on in the settings; needs a Gemini key in Axon |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
+| `⌃⌥E` | Pick a URL, path, word or line from any terminal, the quick terminal too: type to filter, `⌃F` next category, `↵` copy, `⇥` insert into the terminal |
 | `⌘Y` | Copy current pane ID |
 | `j` / `k` · `d` / `u` · `gg` / `G` · `]]` / `[[` | In the document window: next / previous paragraph · half a page down / up · start / end · next / previous heading. The bar beside the text shows the current paragraph, and `i` edits the document from there |
 | `⌘/` | In the document window: switch between reading and editing |

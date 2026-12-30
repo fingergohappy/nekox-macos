@@ -22,12 +22,53 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var isMute = false
         /// The snapshot after a new size comes this much later, in milliseconds.
         var late = 0.0
+        /// The first snapshot comes this much later, in milliseconds.
+        var firstLate = 0.0
         /// So long until a frame is sent, in milliseconds.
         var sending = 0.0
         /// The size of a phone that uses the pane already.
         var phone: [Int]?
         /// What the slot takes for its size until the terminal has told.
         var estimate: [Int]?
+        /// Whoever connects may look, but not type.
+        var isReadOnly = false
+    }
+
+    /// The panes as the host has them, by their keys, whichever terminal is connected to them. The last one that wants to type may,
+    /// and one that only looks takes that from nobody.
+    final class Host: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _typed: [String: String] = [:]
+        private var _refused: [String: String] = [:]
+        private var connected: [(key: String, connection: () -> PretendAxon?)] = []
+
+        /// What each pane has got.
+        var typed: [String: String] { lock.withLock { _typed } }
+        /// What came from a terminal that may not type.
+        var refused: [String: String] { lock.withLock { _refused } }
+
+        fileprivate func take(_ input: Data, for key: String, isAllowed: Bool) {
+            let text = String(decoding: input, as: UTF8.self)
+            lock.withLock { if isAllowed { _typed[key, default: ""] += text } else { _refused[key, default: ""] += text } }
+        }
+
+        fileprivate func connect(_ new: PretendAxon, to key: String, wantsKeys: Bool) {
+            let others = lock.withLock { () -> [PretendAxon] in
+                let others = connected.filter { $0.key == key }.compactMap { $0.connection() }.filter { $0 !== new }
+                connected.removeAll { one in one.connection().map { $0 === new } ?? true }
+                connected.append((key, { [weak new] in new }))
+                return others
+            }
+            if wantsKeys { others.forEach { other in other.queue.async { other.loseLease() } } }
+        }
+
+        fileprivate func leave(_ old: PretendAxon) { lock.withLock { connected.removeAll { one in one.connection().map { $0 === old } ?? true } } }
+
+        /// The program in this pane writes this. Everyone who is connected sees it.
+        func write(_ text: String, in key: String) {
+            let all = lock.withLock { connected.filter { $0.key == key }.compactMap { $0.connection() } }
+            all.forEach { one in one.queue.async { one.answer(.output(Data(text.utf8))) } }
+        }
     }
 
     /// What becomes of the next size.
@@ -35,6 +76,12 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case lost, failed, refused
         /// The program gets it, but its snapshot is lost.
         case unanswered
+        /// The next keys arrive, or not, and that takes a while to be known.
+        case lateKeys, lostKeys
+        /// The next keys arrive, or not, and the connection breaks before that is known.
+        case brokenAfterKeys, brokenBeforeKeys
+        /// The next keys arrive, but that is known only after some seconds, or not before the connection ends.
+        case slowKeys, stuckKeys
     }
 
     /// Shared by the test and the connections of one pane.
@@ -43,11 +90,14 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         private var _plan: Plan
         private var _sizes: [[Int]] = []
         private var _fate: Fate?
+        private var _typed = Data()
         private var isOfPhone = false
         private var lastOfOurs: [Int] = []
         fileprivate weak var connection: PretendAxon?
-        init(_ plan: Plan) {
+        fileprivate let host: Host
+        init(_ plan: Plan, host: Host = Host()) {
             _plan = plan
+            self.host = host
             if let phone = plan.phone { _sizes = [phone]; isOfPhone = true }
         }
         /// What the program has now.
@@ -87,7 +137,22 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             if isNew { connection?.sizeChanged() }
         }
 
+        /// All that the program was sent.
+        var typed: String { lock.withLock { String(decoding: _typed, as: UTF8.self) } }
+        fileprivate func take(_ input: Data) { lock.withLock { _typed.append(input) } }
+        /// The program writes this.
+        func write(_ text: String) { connection?.queue.async { [weak connection] in connection?.answer(.output(Data(text.utf8))) } }
+
         func disconnect() { connection?.close() }
+        /// The program ends.
+        func exit() {
+            connection?.queue.async { [weak connection] in connection?.answer(.streamState(AxonStreamState(state: .exited, paneKey: nil, leaseGranted: false, leaseGen: nil))) }
+        }
+        /// Whoever is connected may type from now on.
+        func grant() {
+            plan.isReadOnly = false
+            connection?.queue.async { [weak connection] in connection?.grant(9) }
+        }
         var plan: Plan {
             get { lock.withLock { _plan } }
             set { lock.withLock { _plan = newValue } }
@@ -97,11 +162,13 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     }
 
     private let pane: Pane
-    private let queue = DispatchQueue(label: "pretend-axon")
+    fileprivate let queue = DispatchQueue(label: "pretend-axon")
     // All of these only on the queue.
     private var size = (cols: 0, rows: 0)
     private var painted = (cols: 0, rows: 0)
     private var stream: UInt32 = 0
+    private var key = ""
+    private var mayType = false
     private var line = 0
     private var timer: DispatchSourceTimer?
     private var outbox: [AxonTermFrame] = []
@@ -111,6 +178,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private var inbox: [AxonTermFrame] = []
     private var waiter: CheckedContinuation<AxonTermFrame, Error>?
     private var isClosed = false
+    /// Some keys do not get through, and nothing that is sent after them does.
+    private var isStuck = false
 
     init(_ pane: Pane) {
         self.pane = pane
@@ -125,8 +194,29 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
 
     func send(_ frame: AxonTermFrame) async throws {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
+        if lock.withLock({ isStuck }) { try await waitUntilClosed() }
         if case .resize = frame.payload, pane.takeFate(.failed) != nil { throw AxonQuicError.streamClosed }
-        after(pane.plan.delay) { [weak self] in self?.take(frame) }
+        if case .input = frame.payload, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys) {
+            if fate != .lostKeys, fate != .brokenBeforeKeys { after(0) { [weak self] in self?.take(frame) } }
+            if fate == .stuckKeys { lock.withLock { isStuck = true } }
+            // Also when the terminal has ended meanwhile.
+            await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + (fate == .slowKeys ? 4 : 0.4)) { told.resume() } }
+            switch fate {
+            case .lostKeys: throw AxonFrameNotSent(reason: AxonQuicError.streamClosed)
+            case .brokenAfterKeys, .brokenBeforeKeys:
+                close()
+                throw AxonQuicError.streamClosed
+            case .stuckKeys: try await waitUntilClosed()
+            default: return
+            }
+        }
+        // What was sent arrives, also if the terminal ends right after it.
+        after(pane.plan.delay) { self.take(frame) }
+    }
+
+    private func waitUntilClosed() async throws {
+        while !lock.withLock({ isClosed }) { await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) { told.resume() } } }
+        throw AxonQuicError.streamClosed
     }
 
     fileprivate func sizeChanged() {
@@ -148,20 +238,30 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         }
     }
 
-    private func grant(_ number: UInt64) {
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: true, leaseGen: number)))
+    fileprivate func loseLease() {
+        mayType = false
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: false, leaseGen: nil)))
+    }
+
+    fileprivate func grant(_ number: UInt64) {
+        let isGranted = !pane.plan.isReadOnly
+        mayType = isGranted
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: isGranted, leaseGen: isGranted ? number : nil)))
     }
 
     private func take(_ frame: AxonTermFrame) {
         switch frame.payload {
         case let .subscribe(wanted):
             stream = frame.streamID
-            _ = pane.resize(to: [Int(wanted.cols), Int(wanted.rows)], isSubscription: true)
+            key = wanted.paneKey
+            pane.host.connect(self, to: key, wantsKeys: wanted.isOwner)
+            // The size is that of whoever types.
+            if wanted.isOwner || pane.sizes.isEmpty { _ = pane.resize(to: [Int(wanted.cols), Int(wanted.rows)], isSubscription: true) }
             size = (pane.size[0], pane.size[1])
             painted = size
-            grant(1)
-            answer(snapshot())
-            start()
+            if wanted.isOwner { grant(1) } else { loseLease() }
+            guard pane.plan.firstLate == 0 else { return after(pane.plan.firstLate) { [weak self] in self?.begin() } }
+            begin()
         case let .resize(cols, rows):
             switch pane.takeFate(.lost, .refused, .unanswered) {
             case .refused?:
@@ -177,6 +277,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             answer(snapshot())
         case .unsubscribe:
             timer?.cancel()
+            pane.host.leave(self)
+        case let .input(data):
+            pane.host.take(data, for: key, isAllowed: mayType)
+            if mayType { pane.take(data) }
         default: break
         }
     }
@@ -196,6 +300,11 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private func snapshot() -> AxonTermPayload {
         let text = "\u{1B}[?2026h\u{1B}[H\u{1B}[J" + screen() + "\u{1B}[?2026l"
         return .hydrateSnapshot(cursorX: 2, cursorY: 2, cols: UInt16(size.cols), rows: UInt16(size.rows), rawBytes: Data(text.utf8))
+    }
+
+    private func begin() {
+        answer(snapshot())
+        start()
     }
 
     private func start() {
@@ -219,7 +328,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     }
 
     /// In the order in which they were said.
-    private func answer(_ payload: AxonTermPayload) {
+    fileprivate func answer(_ payload: AxonTermPayload) {
         guard !pane.plan.isMute else { return }
         outbox.append(AxonTermFrame(streamID: stream, payload: payload))
         after(pane.plan.delay) { [weak self] in

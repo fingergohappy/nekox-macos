@@ -86,6 +86,8 @@ public actor DiscoveryEngine {
     private var trackedStates: [String: TrackedPaneState] = [:]
     private var inFlight = false
     private var lastSnapshots: [HostSnapshot] = []
+    /// What each host said last, and when it last had panes.
+    private var lastAnswers: [String: (snapshot: HostSnapshot, time: Date, hadPanes: Date)] = [:]
 
     public init(
         controlDir: String = NekoxConfig.defaultSSHControlDir,
@@ -462,7 +464,13 @@ public actor DiscoveryEngine {
     }
 
     /// Concurrently polls all hosts with an `inFlight` re-entrancy guard and per-host timeout isolation.
-    public func pollAll(hosts: [HostConfig], activeKey: String = "") async -> [HostSnapshot] {
+    /// A host in `resting` that has had no tmux panes for that many seconds is asked only that often.
+    public func pollAll(
+        hosts: [HostConfig],
+        activeKey: String = "",
+        resting: [String: TimeInterval] = [:],
+        now: Date = Date()
+    ) async -> [HostSnapshot] {
         guard !inFlight else {
             return lastSnapshots
         }
@@ -473,11 +481,20 @@ public actor DiscoveryEngine {
         let controlDir = self.controlDir
         let perHostTimeout = self.perHostTimeout
 
+        var kept: [Int: HostSnapshot] = [:]
+        for (index, host) in hosts.enumerated() {
+            guard let rest = resting[host.id], let last = lastAnswers[host.id], last.snapshot.host == host,
+                  last.snapshot.online, last.snapshot.items.isEmpty,
+                  (0 ..< rest).contains(now.timeIntervalSince(last.time)), now.timeIntervalSince(last.hadPanes) >= rest
+            else { continue }
+            kept[index] = last.snapshot
+        }
+
         var outcomes: [Int: Result<ShellRunResult, Error>] = [:]
         outcomes.reserveCapacity(hosts.count)
 
         await withTaskGroup(of: (Int, Result<ShellRunResult, Error>).self) { group in
-            for (index, host) in hosts.enumerated() {
+            for (index, host) in hosts.enumerated() where kept[index] == nil {
                 let script = DiscoveryScripts.buildCollectScript(tmuxBin: host.effectiveTmuxBin)
                 group.addTask {
                     let result = await Self.executeHostScript(
@@ -498,8 +515,15 @@ public actor DiscoveryEngine {
         var snapshots: [HostSnapshot] = []
         snapshots.reserveCapacity(hosts.count)
         for (index, host) in hosts.enumerated() {
+            if let snapshot = kept[index] {
+                snapshots.append(snapshot)
+                continue
+            }
             let outcome = outcomes[index] ?? .failure(CancellationError())
-            snapshots.append(finalizeHostOutcome(host: host, outcome: outcome, activeKey: activeKey))
+            let snapshot = finalizeHostOutcome(host: host, outcome: outcome, activeKey: activeKey)
+            let hadPanes = snapshot.items.isEmpty ? lastAnswers[host.id]?.hadPanes ?? .distantPast : now
+            lastAnswers[host.id] = (snapshot, now, hadPanes)
+            snapshots.append(snapshot)
         }
         lastSnapshots = snapshots
         return snapshots
@@ -609,6 +633,7 @@ public actor DiscoveryEngine {
         windowName: String,
         cwd: String = "~",
         command: String = "",
+        optionalFlag: String? = nil,
         timeout: TimeInterval = 5.0
     ) async throws -> PaneInfo {
         let script = DiscoveryScripts.buildNewWindowScript(
@@ -616,8 +641,11 @@ public actor DiscoveryEngine {
             sessionName: sessionName,
             windowName: windowName,
             cwd: cwd,
-            command: command
+            command: command,
+            optionalFlag: optionalFlag
         )
+        // The program is asked first, and that takes none of the time that the window has.
+        let timeout = optionalFlag == nil ? timeout : timeout + TimeInterval(FlagCheck.limit + 1)
         let result = try await runner.runScript(host: host, controlDir: controlDir, script: script, timeout: timeout)
         return try Self.parseSinglePaneOutput(host: host, stdout: result.stdout)
     }

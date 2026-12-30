@@ -167,9 +167,18 @@ final class AxonRawFD: @unchecked Sendable {
     }
 
     func writeAll(_ data: Data) throws {
+        var hasBegun = false
+        try writeAll(data, hasBegun: &hasBegun)
+    }
+
+    /// `hasBegun`: some of it can be out. An error says nothing of that: the system gives the same one if it has taken a part before.
+    func writeAll(_ data: Data, hasBegun: inout Bool) throws {
         guard !data.isEmpty else { return }
         let sock = currentFD()
         guard sock >= 0 else { throw AxonTransportError.socketClosed }
+        var peer = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
+        if poll(&peer, 1, 0) > 0, peer.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 { throw AxonTransportError.socketClosed }
+        hasBegun = true
         try data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             var offset = 0
@@ -462,8 +471,14 @@ final class AxonRawFD: @unchecked Sendable {
 
 // MARK: - Terminal Stream Transport Abstraction (/v1/ws/term)
 
+/// Nothing of the frame went out, so it can be sent again. After any other error of `send` nobody knows whether it has arrived.
+struct AxonFrameNotSent: Error {
+    let reason: any Error
+}
+
 public protocol AxonTermTransport: AnyObject, Sendable {
     func connect() async throws
+    /// Throws `AxonFrameNotSent` only if that is certain.
     func send(_ frame: AxonTermFrame) async throws
     func receive() async throws -> AxonTermFrame
     func close()
@@ -517,15 +532,18 @@ public final class AxonUnixTermTransport: AxonTermTransport, @unchecked Sendable
     public func send(_ frame: AxonTermFrame) async throws {
         let encoded = try frame.encode()
         guard let active = stateLock.withLock({ conn }) else {
-            throw AxonTransportError.socketClosed
+            throw AxonFrameNotSent(reason: AxonTransportError.socketClosed)
         }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             writeQueue.async {
+                var hasBegun = false
                 do {
-                    try active.writeAll(encoded)
+                    try active.writeAll(encoded, hasBegun: &hasBegun)
                     cont.resume()
                 } catch {
-                    cont.resume(throwing: error)
+                    // After half a frame the host would take the next one for the rest of it.
+                    if hasBegun { active.close() }
+                    cont.resume(throwing: hasBegun ? error : AxonFrameNotSent(reason: error))
                 }
             }
         }
@@ -619,8 +637,8 @@ public final class AxonWebSocketTermTransport: AxonTermTransport, @unchecked Sen
 
     public func send(_ frame: AxonTermFrame) async throws {
         let encoded = try frame.encode()
-        guard let wsTask = lock.withLock({ task }) else {
-            throw AxonTransportError.socketClosed
+        guard let wsTask = lock.withLock({ task }), wsTask.state == .running, wsTask.closeCode == .invalid else {
+            throw AxonFrameNotSent(reason: AxonTransportError.socketClosed)
         }
         try await wsTask.send(.data(encoded))
     }

@@ -231,6 +231,11 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.openSessionHistory()
     }
 
+    @objc private func pickTextAction(_: Any?) {
+        guard let controller = mainWindowController else { return }
+        controller.pickTextFromMenu(bringToFront: controller.bringToFront)
+    }
+
     @objc private func openAttentionQueueAction(_: Any?) {
         mainWindowController?.toggleAttentionQueue()
     }
@@ -252,7 +257,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Menu Construction
 
-    private func makeMainMenu() -> NSMenu {
+    func makeMainMenu() -> NSMenu {
         let appName = "Nekox"
 
         let appMenu = NSMenu(title: appName)
@@ -292,13 +297,21 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: "q"
         )
 
-        // Edit menu (routes Cmd+C/V/X/A to the active Ghostty TerminalView or text field)
+        // Edit menu (routes Cmd+Z/C/V/X/A to the active Ghostty TerminalView or text field)
         let editMenu = NSMenu(title: L10n.s("编辑", "Edit"))
+        editMenu.addItem(withTitle: L10n.s("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L10n.s("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "z").keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
         editMenu.addItem(withTitle: L10n.s("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: L10n.s("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: L10n.s("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: L10n.s("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        let pickText = editMenu.addItem(withTitle: L10n.s("挑选文字…", "Pick Text…"), action: #selector(pickTextAction(_:)), keyEquivalent: "e")
+        pickText.keyEquivalentModifierMask = [.control, .option]
+        pickText.target = self
+        shortcutMenuItems[.pickText] = pickText
 
         // Shell menu
         let shellMenu = NSMenu(title: L10n.s("终端", "Shell"))

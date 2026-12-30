@@ -13,33 +13,25 @@ struct SidebarRowActions {
     let context: SidebarContextActions
 }
 
-/// The agents that others opened, and whose are folded.
-struct SidebarChildren: Equatable {
-    var summaries: [String: ChildAgentSummary] = [:]
-    var folded: Set<String> = []
-}
-
 /// The row of an agent or a shell, wherever the list has it.
 struct SidebarItemRow: View {
     let rowID: String
     let projected: ProjectedItem
     /// Nil outside of the tree. A row has no host and session above it there, so it tells more.
     let treeIndent: Int?
-    let childSummary: ChildAgentSummary?
     let isExpanded: Bool
     let navModel: SidebarNavigationModel
     let chromeState: SidebarChromeState
     let actions: SidebarRowActions
 
     init(
-        rowID: String, projected: ProjectedItem, treeIndent: Int? = nil, children: SidebarChildren,
+        rowID: String, projected: ProjectedItem, treeIndent: Int? = nil, foldedParents: Set<String>,
         navModel: SidebarNavigationModel, chromeState: SidebarChromeState, actions: SidebarRowActions
     ) {
         self.rowID = rowID
         self.projected = projected
         self.treeIndent = treeIndent
-        childSummary = children.summaries[projected.item.key]
-        isExpanded = !children.folded.contains(projected.item.key)
+        isExpanded = !foldedParents.contains(projected.item.key)
         self.navModel = navModel
         self.chromeState = chromeState
         self.actions = actions
@@ -53,7 +45,6 @@ struct SidebarItemRow: View {
                 isSelected: isSelected,
                 isRaised: isRaised,
                 treeIndent: treeIndent,
-                childSummary: childSummary,
                 isExpanded: isExpanded,
                 onToggleChildren: { actions.onToggleChildren(projected.item.key) },
                 onClick: { click(count: $0) }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -15,6 +16,10 @@ public struct ProjectedItem: Sendable, Equatable, Identifiable {
     public let listedUnder: String?
     /// What that agent dispatched, and whether it is done.
     public let record: ChildRecord?
+    /// How many rows are below this one while its children are shown.
+    public fileprivate(set) var childCount = 0
+    /// How many agents below this one wait for the user, also where more is folded.
+    public fileprivate(set) var waitingBelow = 0
 
     public var isHidden: Bool {
         hiddenReason != nil
@@ -132,6 +137,8 @@ public struct HostGroup: Sendable, Equatable, Identifiable {
     public var id: String { host.id }
     public let host: HostConfig
     public let online: Bool
+    /// False on a Mac that still needs Axon. It is not offline, but there is nothing to show as fine either.
+    public let isReady: Bool
     public let seen: Bool
     public let error: String
     public let isCollapsed: Bool
@@ -164,8 +171,6 @@ public struct ChildAgentSummary: Sendable, Equatable {
     public let waitingCount: Int
     public let doneCount: Int
 
-    public var hasWaiting: Bool { waitingCount > 0 }
-
     public init(totalCount: Int, runningCount: Int, waitingCount: Int, doneCount: Int) {
         self.totalCount = totalCount
         self.runningCount = runningCount
@@ -192,6 +197,8 @@ public struct SidebarProjection: Sendable, Equatable {
     public let childSummaries: [String: ChildAgentSummary]
     /// Which agent each agent works for.
     public let parentKeys: [String: String]
+    /// Finished workers. `allItems` has them, but there is no row for them.
+    public let finishedWorkerKeys: Set<String>
 
     public var attentionCount: Int {
         unreadItems.count
@@ -211,7 +218,8 @@ public struct SidebarProjection: Sendable, Equatable {
         hasWaitingUnread: Bool,
         hiddenItemCount: Int,
         childSummaries: [String: ChildAgentSummary] = [:],
-        parentKeys: [String: String] = [:]
+        parentKeys: [String: String] = [:],
+        finishedWorkerKeys: Set<String> = []
     ) {
         self.allItems = allItems
         self.filteredItems = filteredItems
@@ -227,6 +235,7 @@ public struct SidebarProjection: Sendable, Equatable {
         self.hiddenItemCount = hiddenItemCount
         self.childSummaries = childSummaries
         self.parentKeys = parentKeys
+        self.finishedWorkerKeys = finishedWorkerKeys
     }
 }
 
@@ -239,6 +248,14 @@ public final class AppState {
     public var axonClient: AxonControlClient?
     /// Every time, also after a break.
     @ObservationIgnored var onAxonConnected: (() -> Void)?
+    @ObservationIgnored var onAxonNoticeChanged: (() -> Void)?
+    @ObservationIgnored var localAxon = LocalAxon()
+    @ObservationIgnored private var axonWatch: Task<Void, Never>?
+    @ObservationIgnored private var axonScreenWatch: UUID?
+    /// What the last looks at this Mac found, and how many of them in a row.
+    @ObservationIgnored private var axonLooks: (found: AxonNotice?, count: Int) = (nil, 0)
+    /// What is missing for certain, whether the user needs Axon or not.
+    private(set) var missingAxon: AxonNotice? { didSet { if missingAxon != oldValue { onAxonNoticeChanged?() } } }
     public let paneImages = PaneImagesModel()
     public let paneDocuments = PaneDocumentsModel()
     public private(set) var documentSource: DocumentSource?
@@ -265,6 +282,18 @@ public final class AppState {
     public private(set) var dispatchEdges: [AxonDispatchEdge] = []
     public private(set) var axonWorkers: [AxonWorker] = []
     private var knowsWorkers = false
+    /// The agent whose row has the cursor.
+    @ObservationIgnored
+    var cursorKey: String? {
+        didSet { if cursorKey != oldValue { releaseFinishedWorkers() } }
+    }
+    /// Workers that finished under the cursor. Their rows stay until it is somewhere else.
+    private var heldWorkerKeys: Set<String> = []
+    @ObservationIgnored
+    private var releaseTask: Task<Void, Never>?
+    /// The rows below move up then. That must not happen between the two clicks on one of them.
+    @ObservationIgnored
+    var releaseDelay: Duration = .seconds(NSEvent.doubleClickInterval)
     public private(set) var siligoMatches: [String: SiliGoMatchedSession] = [:]
 
     public var activeKey: String = ""
@@ -298,6 +327,14 @@ public final class AppState {
     private var pollRequestedSeq: UInt64 = 0
     @ObservationIgnored
     private var pollCompletedSeq: UInt64 = 0
+    /// Somebody wants to know now, also about hosts that rest.
+    @ObservationIgnored
+    private var looksEverywhere = false
+    @ObservationIgnored
+    private var activation: (any NSObjectProtocol)?
+    /// Whether the user can be looking at Nekox.
+    @ObservationIgnored
+    var isInUse: () -> Bool = { NSApp?.isActive == true && ScreenWatch.shared.isOn }
     @ObservationIgnored
     private var dismissedWaitingSignatures: [String: String] = [:]
 
@@ -426,8 +463,15 @@ public final class AppState {
                 return incoming.state == .waiting
             }
         }
+        let isGone = nextAxon.isEmpty && !axonSnapshots.isEmpty
         axonSnapshots = nextAxon
         axonWindowsByKey = windows
+        if !nextAxon.isEmpty {
+            missingAxon = nil
+            axonWatch?.cancel()
+        } else if isGone {
+            watchForAxon()
+        }
         // First, because the sidebar is rebuilt from both as soon as the snapshots change.
         updateChildHistory()
         rebuildMergedSnapshots()
@@ -447,7 +491,8 @@ public final class AppState {
                 // Not asked yet is not the same as gone.
                 if !self.knowsWorkers, key.contains(":w-") { return false }
                 return onlineHosts.contains(self.canonicalHostID(for: String(key.prefix { $0 != ":" })))
-            }
+            },
+            unlisted: Set(axonWorkers.filter(\.isFinished).map(\.workerKey)).subtracting(heldWorkerKeys)
         )
         guard isChanged else { return }
         childHistory = next
@@ -463,9 +508,27 @@ public final class AppState {
     public func applyAxonWorkers(_ workers: [AxonWorker]) {
         guard workers != axonWorkers || !knowsWorkers else { return }
         knowsWorkers = true
+        var held = heldWorkerKeys
+        if let cursorKey, axonWorkers.contains(where: { $0.workerKey == cursorKey && !$0.isFinished }) { held.insert(cursorKey) }
+        held.formIntersection(workers.filter(\.isFinished).map(\.workerKey))
+        if held != heldWorkerKeys { heldWorkerKeys = held }
         axonWorkers = workers
         updateChildHistory()
         onDispatchesUpdated?(dispatchEdges)
+    }
+
+    private func releaseFinishedWorkers() {
+        guard heldWorkerKeys.contains(where: { $0 != cursorKey }) else { return }
+        releaseTask?.cancel()
+        releaseTask = Task { [weak self, releaseDelay] in
+            try? await Task.sleep(for: releaseDelay)
+            guard !Task.isCancelled, let self else { return }
+            let held = heldWorkerKeys.filter { $0 == self.cursorKey }
+            guard held != heldWorkerKeys else { return }
+            heldWorkerKeys = held
+            updateChildHistory()
+            onDispatchesUpdated?(dispatchEdges)
+        }
     }
 
     /// `items` and the agents without a window that work for one of them. They are not in `snapshots`:
@@ -559,26 +622,34 @@ public final class AppState {
         })
     }
 
-    /// Children to list below each parent in `listed` that isn't folded. A child has one place only,
+    /// The children of each parent in `listed`, and theirs, folded or not. A child has one place only,
     /// also when parents form a cycle.
     static func nestedChildren(
-        of listed: [AgentItem], candidates: [AgentItem], parents: [String: String], folded: Set<String>
+        of listed: [AgentItem], candidates: [AgentItem], parents: [String: String]
     ) -> [String: [AgentItem]] {
         let byParent = Dictionary(grouping: candidates.filter { parents[$0.key] != nil }, by: { parents[$0.key] ?? "" })
         let listedKeys = Set(listed.map(\.key))
+        let candidateKeys = Set(candidates.map(\.key))
         var placed = Set<String>()
         var result: [String: [AgentItem]] = [:]
         func place(_ key: String) {
-            guard placed.insert(key).inserted, !folded.contains(key) else { return }
+            guard placed.insert(key).inserted else { return }
             for child in byParent[key] ?? [] where !placed.contains(child.key) {
                 result[key, default: []].append(child)
                 place(child.key)
             }
         }
-        // Items that may end up below a listed parent wait until that parent had its turn.
+        // Items that may end up below a listed one, however far, wait until that one had its turn.
         let waits: (AgentItem) -> Bool = { item in
-            guard let parent = parents[item.key] else { return false }
-            return !folded.contains(parent) && listedKeys.contains(parent)
+            var key = item.key
+            var seen: Set<String> = [key]
+            while let up = parents[key], seen.insert(up).inserted {
+                if listedKeys.contains(up) { return true }
+                // Without that one there is no way down from the others above it.
+                guard candidateKeys.contains(up) else { return false }
+                key = up
+            }
+            return false
         }
         for item in listed where !waits(item) { place(item.key) }
         for item in listed where waits(item) { place(item.key) }
@@ -658,6 +729,67 @@ public final class AppState {
         return summaries
     }
 
+    /// What the user has to do before Axon works here, if they have a use for it.
+    var axonNotice: AxonNotice? {
+        guard axonSnapshots.isEmpty, watchedSocket != nil, let missingAxon else { return nil }
+        guard missingAxon == .notInstalled else { return missingAxon }
+        // The first answer about this Mac says whether they work in tmux here.
+        return worksWithoutAxon || tmuxSnapshots.isEmpty ? nil : missingAxon
+    }
+
+    /// In tmux, here or over SSH.
+    private var worksWithoutAxon: Bool { snapshots.contains { !$0.items.isEmpty } || config.hosts.contains { !$0.local } }
+
+    /// The socket of the Axon of this Mac. Any other address leads to one that is not here, and an empty one means that Axon is off.
+    private var watchedSocket: String? {
+        guard case let .unixSocket(path, _) = AxonEndpoint.fromConfig(config),
+              path == AxonEndpoint.expandTilde(NekoxConfig.defaultAxonSocketPath) || path == testedSocket
+        else { return nil }
+        return path
+    }
+
+    /// Set by tests, which must not look for the Axon of the user.
+    @ObservationIgnored var testedSocket: String?
+
+    func lookForAxon() async {
+        guard axonSnapshots.isEmpty, let socket = watchedSocket else { return }
+        let local = localAxon
+        let found = await Task.detached(priority: .utility) { local.notice(socket: socket) }.value
+        // Meanwhile Axon can have answered, or the user can have changed the address.
+        guard !Task.isCancelled, axonSnapshots.isEmpty, watchedSocket == socket else { return }
+        axonLooks = (found, found == axonLooks.found ? axonLooks.count + 1 : 1)
+        // Axon takes some seconds to start or to restart. After 8 of them it is not on its way.
+        let isCertain = axonLooks.count >= (found == .notInstalled ? 2 : 5)
+        // What the user reads already stays while it is counted anew.
+        if isCertain || found != missingAxon { missingAxon = isCertain ? found : nil }
+    }
+
+    /// Until the next look for Axon. Nil while there is nothing to look for.
+    var axonPause: Duration? {
+        guard axonSnapshots.isEmpty, watchedSocket != nil else { return nil }
+        guard isInUse() else { return .seconds(15) }
+        return switch axonLooks.found {
+        case nil: .seconds(axonLooks.count == 0 ? 2 : 5)
+        case .notInstalled where axonLooks.count > 1 && worksWithoutAxon: .seconds(60)
+        default: .seconds(2)
+        }
+    }
+
+    /// Starts to count anew: after a break Axon needs its time again.
+    private func watchForAxon() {
+        axonWatch?.cancel()
+        axonWatch = nil
+        axonLooks = (nil, 0)
+        guard pollLoopTask != nil, axonPause != nil else { return }
+        axonWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                if self?.isInUse() == true { await self?.lookForAxon() } else { self?.axonLooks = (nil, 0) }
+                guard let pause = self?.axonPause else { return }
+                try? await Task.sleep(for: pause)
+            }
+        }
+    }
+
     public func reconfigureAxon() {
         let oldClient = axonClient
         if let oldClient {
@@ -666,7 +798,10 @@ public final class AppState {
             }
         }
         axonWorkers = []
+        heldWorkerKeys = []
         knowsWorkers = false
+        missingAxon = nil
+        defer { watchForAxon() }
         guard let endpoint = AxonEndpoint.fromConfig(config) else {
             axonClient = nil
             paneImages.connect(to: nil)
@@ -1043,7 +1178,10 @@ public final class AppState {
             uniquingKeysWith: { first, _ in first }
         )
 
-        let parentKeys = Self.openers(of: allItems)
+        var parentKeys = Self.openers(of: allItems)
+        // The graph and the search still have them.
+        let finishedWorkerKeys = isSearching ? [] : Set(axonWorkers.filter(\.isFinished).map(\.workerKey)).subtracting(heldWorkerKeys)
+        for (key, parent) in parentKeys where finishedWorkerKeys.contains(parent) { parentKeys[key] = parentKeys[parent] }
         let isAttentionFilter = [.waiting, .unread, .attention].contains(filter)
         // These lists show every match, so there is nothing to fold in them.
         let canFold = !isSearching && !showChildAgents && !peekHidden && !isAttentionFilter
@@ -1054,6 +1192,7 @@ public final class AppState {
         var hiddenItemCount = 0
 
         for item in allItems {
+            if finishedWorkerKeys.contains(item.key) { continue }
             if filter != .shells && !showBareShells && !item.provider.isAgent {
                 continue
             }
@@ -1182,16 +1321,26 @@ public final class AppState {
         }
 
         // From here on, a child listed under its parent no longer has a row of its own.
-        let nested: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
+        let children: [String: [AgentItem]] = isSearching ? [:] : Self.nestedChildren(
             of: decorated.map(\.item).filter {
                 !foldedKeys.contains($0.key) || pinnedKeys.contains($0.key)
             },
             candidates: listedItems,
-            parents: parentKeys,
-            folded: foldedParents
+            parents: parentKeys
         )
+        let nested = children.filter { !foldedParents.contains($0.key) }
         let nestedKeys = Set(nested.values.joined().map(\.key))
         decorated.removeAll { nestedKeys.contains($0.item.key) || foldedKeys.contains($0.item.key) }
+        /// The rows that are there when `key` is unfolded, and all that wait below it, however far.
+        func below(_ key: String, leavingOut skipped: Set<String>) -> (rows: Int, waiting: Int) {
+            (children[key] ?? []).filter { !skipped.contains($0.key) }.reduce((0, 0)) { sum, child in
+                let more = below(child.key, leavingOut: skipped)
+                return (
+                    sum.0 + 1 + (foldedParents.contains(child.key) ? 0 : more.rows),
+                    sum.1 + (child.isWaitingForConfirmation ? 1 : 0) + more.waiting
+                )
+            }
+        }
         func withChildren(_ parent: ProjectedItem, leavingOut skipped: Set<String> = []) -> [ProjectedItem] {
             let opened = (nested[parent.item.key] ?? []).filter { !skipped.contains($0.key) }.flatMap { child in
                 let reason = hiddenState(of: child).reason
@@ -1205,6 +1354,8 @@ public final class AppState {
                     record: childHistory.records[child.key]
                 ), leavingOut: skipped)
             }
+            var parent = parent
+            (parent.childCount, parent.waitingBelow) = below(parent.item.key, leavingOut: skipped)
             return [parent] + opened
         }
         // A pinned child already has its own row in that section, with its own children below it.
@@ -1250,7 +1401,8 @@ public final class AppState {
                 hasWaitingUnread: hasWaitingUnread,
                 hiddenItemCount: hiddenItemCount,
                 childSummaries: childSummaries,
-                parentKeys: parentKeys
+                parentKeys: parentKeys,
+                finishedWorkerKeys: finishedWorkerKeys
             )
         }
 
@@ -1357,6 +1509,7 @@ public final class AppState {
             hostGroups.append(HostGroup(
                 host: host,
                 online: online,
+                isReady: !host.local || axonNotice == nil,
                 seen: seen,
                 error: snap?.error ?? "",
                 isCollapsed: hostCollapsed,
@@ -1394,7 +1547,8 @@ public final class AppState {
             hasWaitingUnread: hasWaitingUnread,
             hiddenItemCount: hiddenItemCount,
             childSummaries: childSummaries,
-            parentKeys: parentKeys
+            parentKeys: parentKeys,
+            finishedWorkerKeys: finishedWorkerKeys
         )
     }
 
@@ -1411,6 +1565,32 @@ public final class AppState {
     // MARK: - Polling
 
     public func refreshNow() async {
+        looksEverywhere = true
+        await poll()
+    }
+
+    /// If the polling goes on at all.
+    func refreshSoon() {
+        guard pollLoopTask != nil else { return }
+        Task { await refreshNow() }
+    }
+
+    /// Hosts that need no look at tmux in every round as long as they have none, and the seconds between two looks.
+    var restingHosts: [String: TimeInterval] {
+        let rest: TimeInterval = isInUse() ? 15 : 60
+        var result: [String: TimeInterval] = [:]
+        for host in config.hosts {
+            let seen = axonSnapshots.filter { canonicalHostID(for: $0.host.id) == host.id }
+            // For any other host these looks are what tells that it is offline.
+            guard host.local || seen.contains(where: \.online) else { continue }
+            // Somebody has just started tmux there.
+            if seen.contains(where: { $0.items.contains { $0.pane.fgCommand.hasPrefix("tmux") } }) { continue }
+            result[host.id] = rest
+        }
+        return result
+    }
+
+    private func poll() async {
         pollRequestedSeq &+= 1
         let targetSeq = pollRequestedSeq
         if let existing = activePollTask {
@@ -1444,7 +1624,9 @@ public final class AppState {
                     _ = try? await client.fetchTopology()
                 }
             }()
-            async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey)
+            let resting = looksEverywhere ? [:] : restingHosts
+            looksEverywhere = false
+            async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey, resting: resting)
             let result = await tmuxResult
             tmuxSnapshots = result
             rebuildMergedSnapshots()
@@ -1460,10 +1642,19 @@ public final class AppState {
                 await axonClient.startEventStream()
             }
         }
+        activation = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshSoon()
+                self?.watchForAxon()
+            }
+        }
+        axonScreenWatch = ScreenWatch.shared.observe { [weak self] in self?.watchForAxon() }
         pollLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                await self.refreshNow()
+                await self.poll()
                 let intervalMs = max(NekoxConfig.minPollIntervalMs, self.config.pollIntervalMs)
                 do {
                     try await Task.sleep(for: .milliseconds(intervalMs))
@@ -1472,11 +1663,18 @@ public final class AppState {
                 }
             }
         }
+        watchForAxon()
     }
 
     public func stopPollingLoop() {
         pollLoopTask?.cancel()
         pollLoopTask = nil
+        axonWatch?.cancel()
+        axonWatch = nil
+        if let axonScreenWatch { ScreenWatch.shared.stop(axonScreenWatch) }
+        axonScreenWatch = nil
+        if let activation { NotificationCenter.default.removeObserver(activation) }
+        activation = nil
         for key in pausedKeys { endPause(of: key) }
         if let axonClient {
             Task {

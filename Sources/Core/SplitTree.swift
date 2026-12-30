@@ -119,7 +119,7 @@ public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable
         }
     }
 
-    fileprivate func splitting(
+    func splitting(
         target: PaneID,
         axis: SplitAxis,
         newPaneID: PaneID,
@@ -178,7 +178,26 @@ public indirect enum SplitNode<PaneID: Hashable & Sendable>: Sendable, Equatable
         }
     }
 
-    fileprivate func removing(_ target: PaneID) -> (node: SplitNode<PaneID>?, didRemove: Bool) {
+    /// The panes that touch `pane` in the other half of its split, which gets the room when it closes.
+    fileprivate func heirs(of pane: PaneID) -> [PaneID] {
+        guard case let .split(axis, _, first, second) = self else { return [] }
+        if case .leaf(pane) = first { return second.edge(axis, isStart: true) }
+        if case .leaf(pane) = second { return first.edge(axis, isStart: false) }
+        return first.heirs(of: pane) + second.heirs(of: pane)
+    }
+
+    /// The panes along the left or the right edge, or along the top or the bottom.
+    private func edge(_ side: SplitAxis, isStart: Bool) -> [PaneID] {
+        switch self {
+        case let .leaf(id): [id]
+        case let .split(axis, _, first, second):
+            axis == side
+                ? (isStart ? first : second).edge(side, isStart: isStart)
+                : first.edge(side, isStart: isStart) + second.edge(side, isStart: isStart)
+        }
+    }
+
+    func removing(_ target: PaneID) -> (node: SplitNode<PaneID>?, didRemove: Bool) {
         switch self {
         case let .leaf(id):
             if id == target {
@@ -342,23 +361,20 @@ public struct SplitTree<PaneID: Hashable & Sendable>: Sendable, Equatable {
     }
 
     /// Closes the given pane. Returns `nil` when closing the last pane.
-    public func closing(_ paneID: PaneID) -> SplitTree<PaneID>? {
-        let previousOrder = paneIDs
-        guard let removedIndex = previousOrder.firstIndex(of: paneID) else {
-            return self
-        }
-        let result = root.removing(paneID)
-        guard result.didRemove else {
-            return self
-        }
-        guard let newRoot = result.node else {
-            return nil
-        }
-        if paneID != focusedPaneID {
-            return SplitTree(root: newRoot, focusedPaneID: focusedPaneID)
-        }
-        let newOrder = newRoot.paneIDs
-        let fallbackIndex = min(removedIndex, newOrder.count - 1)
-        return SplitTree(root: newRoot, focusedPaneID: newOrder[max(0, fallbackIndex)])
+    ///
+    /// The focus goes to who gets its room. Where several panes do, it goes to the one used last, and `recent` begins with that.
+    public func closing(_ paneID: PaneID, recent: [PaneID] = []) -> SplitTree<PaneID>? {
+        guard root.contains(paneID) else { return self }
+        guard let newRoot = root.removing(paneID).node else { return nil }
+        guard paneID == focusedPaneID else { return SplitTree(root: newRoot, focusedPaneID: focusedPaneID) }
+        let heirs = root.heirs(of: paneID)
+        return SplitTree(root: newRoot, focusedPaneID: recent.first(where: heirs.contains) ?? heirs[0])
+    }
+
+    /// Closes all but these. Returns `nil` when none is left.
+    func keeping(_ kept: Set<PaneID>, recent: [PaneID]) -> SplitTree<PaneID>? {
+        // The focused one last, so that its room goes to somebody who stays.
+        let gone = paneIDs.filter { !kept.contains($0) && $0 != focusedPaneID } + (kept.contains(focusedPaneID) ? [] : [focusedPaneID])
+        return gone.reduce(self) { $0?.closing($1, recent: recent) }
     }
 }

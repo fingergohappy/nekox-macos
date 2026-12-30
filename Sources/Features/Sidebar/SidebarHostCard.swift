@@ -56,7 +56,7 @@ enum HostIconStyle {
 /// A host with its sessions.
 struct SidebarHostCard: View {
     let host: HostGroup
-    let children: SidebarChildren
+    let foldedParents: Set<String>
     let navModel: SidebarNavigationModel
     let chromeState: SidebarChromeState
     let actions: SidebarRowActions
@@ -93,7 +93,7 @@ struct SidebarHostCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(host.sessions.enumerated()), id: \.element.id) { index, session in
                         SidebarSessionGroup(
-                            session: session, children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                            session: session, foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                         )
                         .padding(.top, index == 0 ? 1 : 5)
                     }
@@ -161,21 +161,23 @@ private struct SidebarHostRow: View {
                             .foregroundStyle(palette.isDark ? iconTint.opacity(0.95) : iconTint)
                     }
 
-                Circle()
-                    .fill(
-                        host.online
-                            ? palette.stateDone.swiftUIColor
-                            : palette.textMuted.swiftUIColor.opacity(0.50)
-                    )
-                    .frame(width: 6, height: 6)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                palette.bgSidebar.swiftUIColor,
-                                lineWidth: 1.0
-                            )
-                    )
-                    .offset(x: 1.5, y: 1.5)
+                if host.isReady {
+                    Circle()
+                        .fill(
+                            host.online
+                                ? palette.stateDone.swiftUIColor
+                                : palette.textMuted.swiftUIColor.opacity(0.50)
+                        )
+                        .frame(width: 6, height: 6)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    palette.bgSidebar.swiftUIColor,
+                                    lineWidth: 1.0
+                                )
+                        )
+                        .offset(x: 1.5, y: 1.5)
+                }
             }
             .frame(width: 23, height: 23)
 

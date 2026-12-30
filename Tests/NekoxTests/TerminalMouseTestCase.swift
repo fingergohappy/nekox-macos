@@ -20,7 +20,7 @@ class TerminalMouseTestCase: XCTestCase {
 
         func shell(_ command: String, title: String = "sh") -> LocalTerminalSlot {
             let script = "printf 'hello wonderful world\\nsecond line\\n'; \(command)"
-            return LocalTerminalSlot(controller: controller, launchConfig: .init(executable: "/bin/sh", arguments: ["-c", script]), initialTitle: title)
+            return LocalTerminalSlot(controller: controller, launchConfig: .init(executable: "/bin/sh", arguments: ["-c", script]), initialTitle: title, isNewShell: true)
         }
     }
 

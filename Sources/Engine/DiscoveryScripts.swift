@@ -266,6 +266,7 @@ public enum DiscoveryScripts: Sendable {
     }
 
     /// Single-round-trip zero-capture-pane discovery script using `<|NX|>` delimiters.
+    /// The processes only tell which agent is in a pane of tmux. Without one nobody asks for them, as that is most of the work.
     public static func buildCollectScript(tmuxBin: String = NekoxConfig.defaultTmuxBin) -> String {
         let tb = ShellRunner.shellQuote(tmuxBin)
         let paneFmt = [
@@ -289,10 +290,11 @@ public enum DiscoveryScripts: Sendable {
 
         return """
         \(ShellRunner.remotePathExport)TMUX_BIN=\(tb)
+        PANES=$("$TMUX_BIN" -u list-panes -a -F \(fmtQ) 2>/dev/null) || true
         printf '%s\\n' '\(markerPanes)'
-        "$TMUX_BIN" -u list-panes -a -F \(fmtQ) 2>/dev/null || true
+        [ -z "$PANES" ] || printf '%s\\n' "$PANES"
         printf '%s\\n' '\(markerPS)'
-        ps -eo pid=,ppid=,stat=,tty=,args= 2>/dev/null | awk '$4 != "?" && $4 != "??" { print substr($0, 1, 512) }' || true
+        [ -z "$PANES" ] || ps -eo pid=,ppid=,stat=,tty=,args= 2>/dev/null | awk '$4 != "?" && $4 != "??" { print substr($0, 1, 512) }' || true
         """
     }
 
@@ -561,7 +563,8 @@ public enum DiscoveryScripts: Sendable {
         sessionName: String,
         windowName: String,
         cwd: String = "~",
-        command: String = ""
+        command: String = "",
+        optionalFlag: String? = nil
     ) -> String {
         let trimmedSession = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalSession = trimmedSession.isEmpty ? "agents" : trimmedSession
@@ -574,12 +577,12 @@ public enum DiscoveryScripts: Sendable {
         WIN=\(ShellRunner.shellQuote(finalWindow))
         CWD=\(shellCwdExpr(cwd))
         FMT=\(ShellRunner.shellQuote(basicPaneFormat()))
-        if "$TMUX_BIN" -u has-session -t "=$SESS" 2>/dev/null; then
+        \(optionalFlag.map { startWithFlagSnippet(command, flag: $0) } ?? "")if "$TMUX_BIN" -u has-session -t "=$SESS" 2>/dev/null; then
           OUT="$("$TMUX_BIN" -u new-window -d -P -F "$FMT" -t "$SESS:" -n "$WIN" -c "$CWD")"
         else
           OUT="$("$TMUX_BIN" -u new-session -d -P -F "$FMT" -s "$SESS" -n "$WIN" -c "$CWD")"
         fi
-        \(sendStartCommandSnippet(command))printf '%s\\n' "$OUT"
+        \(sendStartCommandSnippet(command, isChosen: optionalFlag != nil))printf '%s\\n' "$OUT"
         """
     }
 
@@ -692,14 +695,41 @@ public enum DiscoveryScripts: Sendable {
         return ShellRunner.shellQuote(effective)
     }
 
-    private static func sendStartCommandSnippet(_ command: String) -> String {
+    /// Chooses what is typed, before there is a window: whatever the program does, no empty one is left behind.
+    ///
+    /// With the flag it is the very program that was asked, by its path. The user's shell can find another version by the name,
+    /// and an alias there can bring the same flag, which the program does not take twice.
+    private static func startWithFlagSnippet(_ command: String, flag: String) -> String {
+        let program = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !program.isEmpty else { return "" }
+        return """
+        START=\(ShellRunner.shellQuote(shellWord(program)))
+        FOUND="$(command -v \(ShellRunner.shellQuote(program)))"
+        case "$FOUND" in /*)
+          if [ "$(cd "$CWD" 2>/dev/null; \(FlagCheck.script(program: program, flag: flag)); echo "$known")" ]; then
+            case "$FOUND" in *[!A-Za-z0-9_./+-]*) FOUND="'$(printf '%s' "$FOUND" | sed "s/'/'\\\\\\\\''/g")'" ;; esac
+            START="$FOUND "\(ShellRunner.shellQuote(shellWord(flag)))
+          fi ;;
+        esac
+
+        """
+    }
+
+    /// Quoted only if it has to be, as the user sees it.
+    private static func shellWord(_ text: String) -> String {
+        text.range(of: "^[A-Za-z0-9_./+-]+$", options: .regularExpression) == nil ? ShellRunner.shellQuote(text) : text
+    }
+
+    /// `isChosen`: `startWithFlagSnippet` has chosen the line.
+    private static func sendStartCommandSnippet(_ command: String, isChosen: Bool = false) -> String {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        let line = isChosen ? "\"$START\"" : ShellRunner.shellQuote(trimmed)
         return """
         NEW_PANE="${OUT%%\(paneFieldSep)*}"
         if [ -n "$NEW_PANE" ]; then
           sleep 0.08
-          "$TMUX_BIN" -u send-keys -t "$NEW_PANE" -l \(ShellRunner.shellQuote(trimmed))
+          "$TMUX_BIN" -u send-keys -t "$NEW_PANE" -l \(line)
           "$TMUX_BIN" -u send-keys -t "$NEW_PANE" C-m
         fi
 

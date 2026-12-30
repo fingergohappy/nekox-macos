@@ -9,6 +9,7 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
     case pullPane
     case movePane
     case documents
+    case pickText
     case attentionQueue
     case dispatchGraph
     case agentLauncher
@@ -31,11 +32,16 @@ public enum OverlayKind: String, Sendable, Equatable, Hashable {
 
     public var isTextInput: Bool {
         switch self {
-        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .documents, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .documents, .pickText, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
             true
         case .attentionQueue, .dispatchGraph, .agentLauncher, .killConfirm, .hiddenManager, .help, .imageViewer, .workerSteps, .themePicker, .templateFormPlace:
             false
         }
+    }
+
+    /// A field with a list below it, in which the arrow keys move.
+    var isSearchList: Bool {
+        [.search, .globalSearch, .sessionHistory, .pullPane, .movePane, .documents, .pickText].contains(self)
     }
 }
 
@@ -74,6 +80,7 @@ public enum FocusAction: Equatable, Sendable {
     case undockSplitPane
     case copyActivePaneID
     case enterCopyMode
+    case pickText
     case toggleQuickTerminal
     case toggleVoice
     case pageUp
@@ -144,6 +151,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlayMoveDown
     case overlayPreviewDown
     case overlayPreviewUp
+    case overlayNextScope
+    case overlayPreviousScope
     case overlayMoveLeft
     case overlayMoveRight
     case overlayThemeSearch
@@ -162,6 +171,8 @@ public enum FocusAction: Equatable, Sendable {
     case overlayDeleteTemplate
     case overlayNextField
     case overlayPreviousField
+    case overlayPickInsert
+    case overlayPickCategory
     case overlayPullSplit
     case overlayRefresh
     case overlayCopyImage
@@ -380,6 +391,7 @@ public final class FocusRouter {
             if keyCode == kVK_ANSI_B || lowerChar == "b" { return .undockSplitPane }
             // The keys many tmux setups use for copy mode.
             if keyCode == kVK_ANSI_Y || keyCode == kVK_ANSI_LeftBracket { return .enterCopyMode }
+            if keyCode == kVK_ANSI_E || lowerChar == "e" { return .pickText }
             return nil
         }
 
@@ -468,12 +480,16 @@ public final class FocusRouter {
                     return .overlayDismiss
                 case kVK_Return, kVK_ANSI_KeypadEnter:
                     return kind == .settings ? nil : .overlayConfirm
-                case kVK_UpArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .documents:
+                case kVK_UpArrow where kind.isSearchList:
                     return .overlayMoveUp
-                case kVK_DownArrow where kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .documents:
+                case kVK_DownArrow where kind.isSearchList:
                     return .overlayMoveDown
                 case kVK_Tab where kind == .search:
                     return .overlaySearchNextAttention
+                case kVK_Tab where kind == .globalSearch:
+                    return .overlayNextScope
+                case kVK_Tab where kind == .pickText:
+                    return .overlayPickInsert
                 case kVK_Tab where kind == .pullPane:
                     return .overlayCycleDirection
                 case kVK_Tab where kind == .themePickerSearch:
@@ -500,10 +516,12 @@ public final class FocusRouter {
                     return nil
                 }
             }
-            if (kind == .search || kind == .globalSearch || kind == .sessionHistory || kind == .pullPane || kind == .movePane || kind == .documents || kind == .themePickerSearch) && mods == [.control] {
+            if (kind.isSearchList || kind == .themePickerSearch) && mods == [.control] {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
+            if kind == .pickText, mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
+            if kind == .globalSearch, mods == [.shift], keyCode == kVK_Tab { return .overlayPreviousScope }
             if kind == .globalSearch && mods == [.control] {
                 if keyCode == kVK_ANSI_D { return .overlayPreviewDown }
                 if keyCode == kVK_ANSI_U { return .overlayPreviewUp }
@@ -704,7 +722,7 @@ public final class FocusRouter {
                 }
             }
 
-        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .documents, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
+        case .search, .globalSearch, .sessionHistory, .pullPane, .movePane, .documents, .pickText, .renameAgent, .renameWindow, .newSession, .newWindow, .themePickerSearch, .settings, .templateStart, .templateForm:
             return nil
         }
     }

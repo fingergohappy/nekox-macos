@@ -62,6 +62,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     public let focusRouter: FocusRouter
     public let siligoClient: SiliGoClient
     public let notificationManager = NotificationManager()
+    private(set) lazy var notices = NoticeRouter(system: notificationManager)
+    private var sightObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var screenObserver: UUID?
+    private var sightCheck: Task<Void, Never>?
+    /// The user sees the window. A test has none in view.
+    lazy var canSeeWindow: () -> Bool = { [weak self] in self?.canUserSeeMainWindow ?? false }
+    /// Where other windows of Nekox cover it.
+    lazy var coveredAreas: () -> [NSRect] = { [weak self] in
+        guard let self else { return [] }
+        return window?.frames(inFront: [
+            settingsWindowController?.window, loadedDocuments?.window, loadedQuickTerminal?.shade, loadedQuickTerminal?.panel,
+        ]) ?? []
+    }
     public let desktopPresenceReporter = DesktopPresenceReporter()
     public var onAppearanceModeDidChange: ((ThemeAppearanceMode) -> Void)?
     public var onShortcutsDidChange: ((ShortcutRegistry) -> Void)?
@@ -80,6 +93,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case sessionHistory(SessionHistoryModel)
         case pullPane(PullPaneModel)
         case documents(DocumentPickerModel)
+        case pickText(PickModel)
         case movePane(MovePaneModel)
         case attentionQueue(AttentionQueueModel)
         case dispatchGraph(DispatchGraphModel)
@@ -101,6 +115,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .sessionHistory: .sessionHistory
             case .pullPane: .pullPane
             case .documents: .documents
+            case .pickText: .pickText
             case .movePane: .movePane
             case .attentionQueue: .attentionQueue
             case .dispatchGraph: .dispatchGraph
@@ -200,7 +215,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         ) { [terminalController, weak self] host in
             LocalTerminalSlot(
                 controller: terminalController,
-                launchConfig: host.launchConfig(controlDir: self?.appState.config.sshControlDir ?? NekoxConfig.defaultSSHControlDir)
+                launchConfig: host.launchConfig(controlDir: self?.appState.config.sshControlDir ?? NekoxConfig.defaultSSHControlDir),
+                isNewShell: host.remote == nil
             )
         }
         controller.currentHost = { [weak self] in self?.quickTerminalHost ?? QuickTerminalHost(id: "", name: "") }
@@ -212,6 +228,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 window.isVisible && window.occlusionState.contains(.visible)
             )
         }
+        controller.onCoverChange = { [weak self] in self?.notices.sightChanged() }
         loadedQuickTerminal = controller
         return controller
     }
@@ -383,7 +400,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, !self.isProgrammaticResize, !self.isSidebarMoving, !self.isZenMode else { return }
             let clamped = Self.clampSidebarWidth(width)
             if abs(clamped - self.sidebarWidth) >= 1 {
-                self.stageViewController.beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
+                self.stageViewController.beginInteractiveStageReflow(debounceMs: 140)
                 let crossedHostTagBreakpoint = (self.sidebarWidth >= 245) != (clamped >= 245)
                 self.sidebarWidth = clamped
                 self.sidebarWidthPersistTask?.cancel()
@@ -423,17 +440,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.openNewTab()
         }
 
-        stage.canUserSeeToasts = { [weak self] in
-            self?.canUserSeeMainWindow ?? false
+        notices.canSee = { [weak self] in
+            guard let self else { return false }
+            return canSeeWindow() && !isCovered(stageViewController.toastArea)
         }
-        stage.onQueuedToastsUnseen = { [weak self] events in
-            guard let self, !self.appState.notificationsMuted else { return }
-            Task { @MainActor in
-                for event in events {
-                    _ = await self.notificationManager.postSystemNotification(for: event)
-                }
-            }
+        notices.keysInView = { [weak self] in
+            guard let self else { return [] }
+            return itemKeysInView()
         }
+        notices.isMuted = { [weak self] in self?.appState.notificationsMuted ?? true }
+        notices.showInApp = { [weak stage] in stage?.queueNotificationToasts($0) }
+        notices.takeQueued = { [weak stage] in stage?.takeUnseenToasts() ?? [] }
+        notices.dropQueued = { [weak stage] in stage?.dropToasts(of: $0) }
+        notificationManager.mayPresent = { [weak self] in self?.notices.mayPresent($0) ?? true }
+        stage.canUserSeeToasts = { [weak self] in self?.notices.canSee() ?? false }
+        stage.onToastsUnseen = { [weak self] in self?.notices.send($0) }
+        observeSight()
 
         stage.paneImages = appState.paneImages
         stage.paneDocuments = appState.paneDocuments
@@ -455,13 +477,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.window?.makeFirstResponder(self.window?.contentView)
             }
             self.refreshAllChrome()
+            if self.looksAtPanes, !self.isCovered(self.stageViewController.stageArea) { self.notices.opened([item.key]) }
         }
 
         pool.onFocusAxonPane = { [weak state] paneKey in
-            guard let axonClient = state?.axonClient else { return }
-            Task {
-                try? await axonClient.focusPane(paneKey: paneKey)
-            }
+            try? await state?.axonClient?.focusPane(paneKey: paneKey)
+        }
+        pool.onUnsentInput = { [weak self] count in
+            self?.showNote(title: L10n.s("没有送出去", "Not sent"), body: Self.unsentNote(count))
+        }
+        pool.onDoubtfulInput = { [weak self] count in
+            self?.showNote(title: L10n.s("可能没有送到", "May not have arrived"), body: Self.doubtfulNote(count))
+        }
+        pool.onUnsentFiles = { [weak self] in
+            self?.showNote(title: L10n.s("没有送出去", "Not sent"), body: L10n.s("刚才放进新面板的文件没有传过去", "The files for the new pane were not sent"))
         }
 
         pool.onOpenDocument = { [weak self] path, paneKey in self?.openDocument(path, inPane: paneKey) }
@@ -469,6 +498,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         stageViewController.onItemOpened = { [weak self] key in self?.noteOpened(key) }
 
+        appState.onAxonNoticeChanged = { [weak self] in self?.refreshAllChrome() }
         appState.onSnapshotsUpdated = { [weak self] snapshots in
             guard let self else { return }
             // Not if the user has gone elsewhere since.
@@ -476,24 +506,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let endedNvim = self.nvimWindows.takeEnded(in: snapshots).first { $0.paneKey == inView }
             let closedDeadTabs = self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
             let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
-            self.sidebarNav.sync(with: self.appState.projection)
+            self.syncSidebarRows()
             self.syncActiveOverlayData()
-            // The user sees all of the window they work in, not only the pane with the focus.
-            let visibleKeys = self.itemKeysInView(canSeeWindow: self.canUserSeeMainWindow)
+            self.settingsViewModel?.noteTmux(in: self.appState.tmuxSnapshots)
             let events = self.notificationManager.processSnapshots(
                 snapshots,
                 hiddenStore: self.appState.hiddenStore,
                 isMuted: self.appState.notificationsMuted,
-                visibleKeys: visibleKeys,
-                isAppActive: self.canUserSeeMainWindow,
+                // The user sees all of the window they work in, not only the pane with the focus.
+                visibleKeys: self.itemKeysInView(),
+                isAppActive: self.canSeeWindow(),
                 hideChildUnread: !self.appState.showChildAgents
             )
-            if self.canUserSeeMainWindow {
-                // No system notifications are sent in this case, so every event needs its own toast.
-                self.stageViewController.queueNotificationToasts(events)
-            } else if let latestEvent = events.last {
-                self.stageViewController.showNotificationToast(latestEvent)
-            }
+            self.notices.notify(events)
             if closedDeadTabs || axonLayoutChanged {
                 self.stageViewController.refreshUI()
             }
@@ -512,7 +537,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.pendingNotificationItemKey = nil
                 self.activateItemFromNotification(key: pendingKey)
             }
-            if self.focusZone == .terminal && self.canUserSeeMainWindow {
+            if self.focusZone == .terminal {
                 self.markActiveTabReadIfNeeded()
             }
             self.syncSiliGoIfNeeded()
@@ -520,7 +545,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         appState.onDispatchesUpdated = { [weak self] _ in
             guard let self else { return }
-            self.sidebarNav.sync(with: self.appState.projection)
+            self.syncSidebarRows()
             self.syncActiveOverlayData()
             self.refreshSidebar()
         }
@@ -533,6 +558,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
 
+        sidebarNav.onSelect = { [weak appState] in appState?.cursorKey = $0 }
         sidebarNav.sync(with: appState.projection)
         sidebarVC.installIfNeeded(sidebarView: makeSidebarView())
         observeEffectiveAppearance(on: window)
@@ -757,6 +783,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return tab.itemKey
         }()
         guard let key = targetKey, !inFlightMarkReadKeys.contains(key) else { return }
+        // If not now, then with an update after the user is back.
+        guard looksAtPanes, !isCovered(stageViewController.area(ofPane: key)) else { return }
         guard let item = appState.snapshots.lazy.flatMap(\.items).first(where: { $0.key == key }),
               item.unreadDone || item.state == .done
         else { return }
@@ -796,17 +824,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// The app can be active while this window is minimized, closed, covered or on another Space.
     private var canUserSeeMainWindow: Bool {
-        guard let window else { return false }
-        return Self.canUserSee(
-            isAppActive: NSApp.isActive,
-            isVisible: window.isVisible,
-            isMiniaturized: window.isMiniaturized,
-            isUncovered: window.occlusionState.contains(.visible)
-        )
+        Self.canUserSee(isAppActive: NSApp.isActive, isScreenOn: ScreenWatch.shared.isOn, window: WindowSight(window))
     }
 
-    static func canUserSee(isAppActive: Bool, isVisible: Bool, isMiniaturized: Bool, isUncovered: Bool) -> Bool {
-        isAppActive && isVisible && !isMiniaturized && isUncovered
+    static func canUserSee(isAppActive: Bool, isScreenOn: Bool, window: WindowSight) -> Bool {
+        isAppActive && isScreenOn && window.isSeen
+    }
+
+    /// All that can bring the window into the user's view, or out of it.
+    private func observeSight() {
+        func on(_ center: NotificationCenter, _ names: [Notification.Name], _ handler: @escaping @MainActor (MainWindowController) -> Void) {
+            for name in names {
+                let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { _ = self.map(handler) }
+                }
+                sightObservers.append((center, observer))
+            }
+        }
+        on(.default, [
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+            // Those of the other windows too: they can cover the toasts.
+            NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+            NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+        ]) { $0.notices.sightChanged() }
+        // There can be one for every frame, and a window that closes is still there.
+        on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification]) { $0.checkSightSoon() }
+        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
+        screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
+    }
+
+    /// Always after the last one of many changes.
+    private func checkSightSoon() {
+        guard sightCheck == nil, !didShutdown else { return }
+        sightCheck = Task { [weak self] in
+            guard (try? await Task.sleep(for: .milliseconds(200))) != nil, let self else { return }
+            sightCheck = nil
+            notices.sightChanged()
+        }
     }
 
     /// Makes the quick terminal available in every app.
@@ -907,6 +961,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         wasConfigSelected = isConfig
     }
 
+    private static func unsentNote(_ count: Int) -> String {
+        L10n.s("刚才在里面打的 \(count) 个字没有送出去", "\(count) characters that were typed there were not sent")
+    }
+
+    private static func doubtfulNote(_ count: Int) -> String {
+        count > 0
+            ? L10n.s("发送时连接断了。刚才打的 \(count) 个字不会再发，请看一下终端", "The connection broke. The last \(count) characters are not sent again. Please check the terminal")
+            : L10n.s("发送时连接断了。刚才的按键不会再发，请看一下终端", "The connection broke. The last key is not sent again. Please check the terminal")
+    }
+
     private func showNote(title: String, body: String) {
         stageViewController.showNotificationToast(
             NotificationEvent(itemKey: "", title: title, body: body, reason: .unreadDone, paneID: ""),
@@ -933,7 +997,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if focusZone != .terminal { focusTerminal() }
-        guard !slot.isInCopyMode else { return }
+        guard !slot.isInCopyMode, !slot.isAwaitingPane else { return }
         let key = slot.target.key
         Task { @MainActor [weak self, weak slot] in
             do {
@@ -951,6 +1015,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 )
             }
         }
+    }
+
+    /// The cursor of the sidebar does not stay on a closed pane or go to its neighbor in the list, but where the focus went.
+    private func syncSidebarRows() {
+        let selected = sidebarNav.selectedItem?.key, projection = appState.projection
+        sidebarNav.sync(with: projection)
+        if let selected, !projection.allItems.contains(where: { $0.key == selected }), let heir = tabPool.heir(of: selected) { sidebarNav.selectItem(key: heir) }
+    }
+
+    /// Works in every terminal: its text is here already, whatever runs in it.
+    public func pickText() {
+        if case .pickText = activeOverlay { return dismissOverlay() }
+        if case .overlay = focusZone { return }
+        guard let tab = tabPool.activeTab, let slot = tabPool.activeSlot(for: tab), let model = PickModel(slot: slot) else { return }
+        if focusZone != .terminal { focusTerminal() }
+        model.onDone = { [weak self, weak model] in
+            guard let model, self?.picker === model else { return }
+            self?.dismissOverlay()
+        }
+        model.read()
+        presentOverlay(.pickText(model))
+    }
+
+    /// From the menu, which also other windows have.
+    func pickTextFromMenu(bringToFront: () -> Void) {
+        if let loadedQuickTerminal, loadedQuickTerminal.isShown { return loadedQuickTerminal.togglePicker() }
+        if window?.isKeyWindow != true { bringToFront() }
+        pickText()
+    }
+
+    var picker: PickModel? {
+        if case let .pickText(model) = activeOverlay { model } else { nil }
+    }
+
+    private func performInPicker(_ action: FocusAction) {
+        guard case let .pickText(model) = activeOverlay, model.perform(action) else { return }
+        dismissOverlay()
     }
 
     private func syncSidebarSelectionToActiveTab() {
@@ -977,27 +1078,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
            let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
            let axonClient = appState.axonClient
         {
-            let paneKey = slot.target.key
             let cwd = slot.workingDirectory
-            tabPool.expectUserSplit(in: tab.id)
-            Task { @MainActor [weak self] in
-                let spawned = try? await axonClient.splitPane(
-                    paneKey: paneKey,
-                    axis: axis == .horizontal ? .horizontal : .vertical,
-                    cwd: cwd
-                )
+            guard let new = tabPool.beginAxonSplit(axis: axis) else { return }
+            stageViewController.focusActiveTerminal()
+            tabPool.runErrand(at: slot.target.pane.hostID) { [weak self] in
                 guard let self else { return }
-                await self.appState.syncAxonProjectionFromClient()
-                _ = self.syncAxonLayoutsIfNeeded()
-                if let spawned,
-                   let spawnedPaneID = spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init),
-                   let activeTab = self.tabPool.activeTab,
-                   activeTab.tmuxSplitTree?.root.contains(spawnedPaneID) == true
-                {
-                    self.tabPool.focusTmuxPane(paneID: spawnedPaneID, in: activeTab.id)
-                    self.stageViewController.refreshUI()
-                    self.stageViewController.focusActiveTerminal()
+                // The user can split a pane that is new itself. That one was refused, and they know.
+                guard !slot.isAwaitingPane else { return tabPool.finish(new, paneID: nil) }
+                do {
+                    let spawned = try await axonClient.splitPane(
+                        paneKey: slot.target.key,
+                        axis: axis == .horizontal ? .horizontal : .vertical,
+                        cwd: cwd
+                    )
+                    tabPool.finish(new, paneID: spawned.paneKey.split(separator: ":", maxSplits: 1).last.map(String.init))
+                } catch {
+                    let unsent = new.slot.unsentInput
+                    new.slot.onUnsentInput = nil
+                    new.slot.onUnsentFiles = nil
+                    tabPool.finish(new, paneID: nil)
+                    showNote(
+                        title: L10n.s("没能分屏", "Could not split the pane"),
+                        body: AxonControlClient.extractServerErrorMessage(from: error) + (unsent > 0 ? "\n" + Self.unsentNote(unsent) : "")
+                    )
                 }
+                await appState.syncAxonProjectionFromClient()
+                _ = syncAxonLayoutsIfNeeded()
+                syncSidebarSelectionToActiveTab()
             }
         } else if let tab = tabPool.activeTab,
                   tab.kind != .localNative,
@@ -1007,7 +1114,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
             let flag = axis == .horizontal ? "-h" : "-v"
             tabPool.expectUserSplit(in: tab.id)
-            Task {
+            tabPool.runErrand(at: slot.target.pane.hostID) {
                 await conn.runControlCommand("split-window -t \(activePaneID) \(flag) -c \"#{pane_current_path}\"")
             }
         } else {
@@ -1105,24 +1212,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        if tab.paneCount > 1 {
+        // Also of a window that tmux shows only one pane of.
+        if let tree = tab.split.wholeTree, tree.paneCount > 1 {
+            let paneID = tree.focusedPaneID
             if let slot = tabPool.activeSlot(for: tab) as? AxonTerminalSlot,
                let axonClient = appState.axonClient
             {
-                let paneKey = slot.target.key
-                Task { @MainActor [weak self] in
-                    try? await axonClient.closeSplitPane(paneKey: paneKey)
-                    await self?.appState.refreshNow()
+                tabPool.takeOut(paneID, of: tab, within: .seconds(60))
+                refreshAllChrome()
+                tabPool.runErrand(at: slot.target.pane.hostID) { [weak self] in
+                    if !slot.isAwaitingPane {
+                        let isClosed: Bool
+                        do {
+                            try await axonClient.closeSplitPane(paneKey: slot.target.key)
+                            isClosed = true
+                        } catch {
+                            isClosed = false
+                            self?.showNote(
+                                title: L10n.s("没能关闭分屏", "Could not close the pane"),
+                                body: AxonControlClient.extractServerErrorMessage(from: error)
+                            )
+                        }
+                        self?.tabPool.finishTakingOut(slot.target.pane.paneID, of: tab, isClosed: isClosed)
+                    }
+                    Task { await self?.appState.refreshNow() }
                 }
                 return
             }
             if let slot = tabPool.activeSlot(for: tab) as? TmuxCCSlot,
                let conn = slot.activeCCConnection
             {
-                let activePaneID = tab.tmuxSplitTree?.focusedPaneID ?? slot.target.pane.paneID
-                guard DiscoveryScripts.isValidPaneID(activePaneID) else { return }
-                Task {
-                    await conn.runControlCommand("kill-pane -t \(activePaneID)")
+                guard DiscoveryScripts.isValidPaneID(paneID) else { return }
+                tabPool.takeOut(paneID, of: tab, within: .seconds(60))
+                refreshAllChrome()
+                tabPool.runErrand(at: slot.target.pane.hostID) { [weak self] in
+                    guard let self, await !tabPool.close(paneID, of: tab, at: conn) else { return }
+                    showNote(title: L10n.s("没能关闭分屏", "Could not close the pane"), body: L10n.s("tmux 没有关掉它", "tmux did not close it"))
                 }
                 return
             }
@@ -1481,8 +1606,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func itemKeysInView(canSeeWindow: Bool) -> Set<String> {
-        focusZone == .terminal && canSeeWindow ? tabPool.visibleItemKeys : []
+    /// The panes that the user looks at. One that another window of Nekox covers is not among them, if only a corner of it: better one
+    /// notice too many than none.
+    func itemKeysInView() -> Set<String> {
+        guard focusZone == .terminal, looksAtPanes else { return [] }
+        let covered = coveredAreas()
+        return tabPool.visibleItemKeys.filter { key in
+            covered.isEmpty || !isCovered(stageViewController.area(ofPane: key), by: covered)
+        }
+    }
+
+    /// With the quick terminal open, the user looks at that one, on whichever screen it is.
+    private var looksAtPanes: Bool { canSeeWindow() && loadedQuickTerminal?.isInFront != true }
+
+    private func isCovered(_ area: NSRect?, by covered: [NSRect]? = nil) -> Bool {
+        guard let area else { return false }
+        return (covered ?? coveredAreas()).contains { $0.intersects(area) }
     }
 
     public enum CloseTabOrPaneBehavior: Equatable, Sendable {
@@ -1579,7 +1718,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         isSidebarMoving = false
         isProgrammaticResize = false
-        stageViewController.endStageReflowTransition(settleMs: 95)
+        stageViewController.endStageReflowTransition()
     }
 
     public func adjustSidebarWidth(by delta: CGFloat) {
@@ -1605,7 +1744,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         guard !isZenMode else { return }
         if persist && widthChanged {
-            stageViewController.beginInteractiveStageReflow(debounceMs: 140, settleMs: 95)
+            stageViewController.beginInteractiveStageReflow(debounceMs: 140)
         }
         isProgrammaticResize = true
         CATransaction.begin()
@@ -1684,31 +1823,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Lifecycle
 
     public func windowWillStartLiveResize(_: Notification) {
-        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+        stageViewController.beginStageReflowTransition()
     }
 
     public func windowDidEndLiveResize(_: Notification) {
-        stageViewController.endStageReflowTransition(settleMs: 110)
+        stageViewController.endStageReflowTransition()
     }
 
     public func windowWillEnterFullScreen(_: Notification) {
-        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+        stageViewController.beginStageReflowTransition()
     }
 
     public func windowDidEnterFullScreen(_: Notification) {
-        stageViewController.endStageReflowTransition(settleMs: 120)
+        stageViewController.endStageReflowTransition()
     }
 
     public func windowWillExitFullScreen(_: Notification) {
-        stageViewController.beginStageReflowTransition(holdFitToSize: true)
+        stageViewController.beginStageReflowTransition()
     }
 
     public func windowDidExitFullScreen(_: Notification) {
-        stageViewController.endStageReflowTransition(settleMs: 120)
+        stageViewController.endStageReflowTransition()
     }
 
     public func windowShouldZoom(_: NSWindow, toFrame _: NSRect) -> Bool {
-        stageViewController.beginInteractiveStageReflow(debounceMs: 220, settleMs: 100)
+        stageViewController.beginInteractiveStageReflow(debounceMs: 220)
         return true
     }
 
@@ -1732,10 +1871,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask?.cancel()
         killPreviewTask = nil
         if case let .workerSteps(model) = activeOverlay { model.stop() }
+        if case let .pickText(model) = activeOverlay { model.stop() }
         siligoSyncTask?.cancel()
         siligoSyncTask = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
+        for (center, observer) in sightObservers { center.removeObserver(observer) }
+        sightObservers = []
+        sightCheck?.cancel()
+        screenObserver.map(ScreenWatch.shared.stop)
         settingsWindowController?.close()
         settingsWindowController = nil
         settingsViewModel = nil
@@ -2201,7 +2345,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         sessionName: targetSession,
                         windowName: winName,
                         cwd: targetCwd,
-                        command: preset.command
+                        command: preset.command,
+                        optionalFlag: preset.optionalFlag
                     )
                     createdKey = "\(targetHost.id):\(createdPane.paneID)"
                 }
@@ -2333,6 +2478,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                         model?.errorMessage = nil
                         model?.statusMessage = L10n.s("已重新加载 config.toml", "Reloaded config.toml")
                         self.applyConfigChange(previous: previous, current: reloaded, model: model)
+                        model?.readAxon(from: reloaded)
                     } catch {
                         self.configLoadError = error.localizedDescription
                         model?.configLoadError = error.localizedDescription
@@ -2369,6 +2515,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let model = settingsViewModel {
             model.configLoadError = configLoadError
             model.sync(config: appState.config, activeSelection: themeRegistry.selection)
+            model.noteTmux(in: appState.tmuxSnapshots)
+            appState.refreshSoon()
             model.selectedTab = initialTab
             model.statusMessage = nil
             model.errorMessage = nil
@@ -2431,7 +2579,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         if appState.notificationsMuted != current.disableNotifications {
             appState.notificationsMuted = current.disableNotifications
-            notificationManager.setMuted(appState.notificationsMuted)
         }
         desktopPresenceReporter.configure(
             enabled: current.muteMobilePushWhenDesktopActive,
@@ -2487,6 +2634,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         killPreviewTask?.cancel()
         killPreviewTask = nil
         if case let .workerSteps(model) = activeOverlay { model.stop() }
+        if case let .pickText(model) = activeOverlay { model.stop() }
         if case let .imageViewer(model) = activeOverlay { model.isViewing = false }
         activeOverlay = overlay
 
@@ -2516,6 +2664,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.isViewing = false
         }
         if case let .workerSteps(model) = activeOverlay {
+            model.stop()
+        }
+        if case let .pickText(model) = activeOverlay {
             model.stop()
         }
         activeOverlay = nil
@@ -2592,7 +2743,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case let .pullPane(model):
             let excluded = tabPool.activeTab.map { tabPool.dockedItemKeys(in: $0) } ?? []
             model.updateCandidates(makePullPaneCandidates(excluding: excluded))
-        case .documents:
+        case .documents, .pickText:
             break
         case let .movePane(model):
             model.updateDestinations(movePaneDestinations(for: model.source))
@@ -2688,6 +2839,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     palette: palette,
                     onOpen: { [weak self] in self?.open($0) },
                     onDismiss: { [weak self] in self?.dismissOverlay() }
+                )
+            ))
+        case let .pickText(model):
+            stageViewController.setOverlayView(AnyView(
+                PickView(
+                    model: model,
+                    palette: palette,
+                    pane: { [weak stageViewController, weak model] in model?.terminal.flatMap { stageViewController?.placeInOverlay(of: $0) } },
+                    onAction: { [weak self] in self?.performInPicker($0) }
                 )
             ))
         case let .movePane(model):
@@ -2896,11 +3056,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// There is no terminal behind a worker, so its steps open over the one on screen.
-    private func openWorkerSteps(_ item: AgentItem) {
+    func openWorkerSteps(_ item: AgentItem) {
         guard let client = appState.axonClient else { return }
         appState.cancelPendingPreview()
         appState.selectedKey = item.key
         let key = item.key
+        notices.opened([key])
         presentOverlay(.workerSteps(WorkerStepsModel(item: item) {
             try await client.peekPane(paneKey: key, lines: WorkerStepsModel.limit)
         }))
@@ -3589,10 +3750,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func markItemReadFromSidebar(_ item: AgentItem) {
+    func markItemReadFromSidebar(_ item: AgentItem) {
         guard item.needsAttention || item.unreadDone else { return }
         if focusZone == .sidebar { handleSidebarCommand(sidebarNav.moveOffReadItem(key: item.key)) }
         appState.endPause(of: item.key)
+        notices.opened([item.key])
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.appState.markRead(key: item.key)
@@ -3846,6 +4008,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyActiveOrSelectedPaneID()
         case .enterCopyMode:
             enterCopyMode()
+        case .pickText:
+            pickText()
+        case .overlayPickInsert, .overlayPickCategory:
+            performInPicker(action)
         case .toggleQuickTerminal:
             quickTerminal.toggle()
         case .toggleVoice:
@@ -3926,7 +4092,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             openKillConfirmForSelection()
         case .sidebarToggleMute:
             appState.toggleNotificationsMuted()
-            notificationManager.setMuted(appState.notificationsMuted)
             refreshSidebar()
         case .sidebarToggleHelp:
             if case .help = activeOverlay {
@@ -3982,6 +4147,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             case let .documents(model):
                 if let entry = model.selected { open(entry) }
+            case .pickText:
+                performInPicker(action)
             case let .movePane(model):
                 if let destination = model.selectedDestination() {
                     confirmMovePane(destination, source: model.source)
@@ -4059,6 +4226,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveUp()
             case let .documents(model):
                 model.move(by: -1)
+            case .pickText:
+                performInPicker(action)
             case let .movePane(model):
                 model.moveUp()
             case let .attentionQueue(model):
@@ -4091,6 +4260,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 model.moveDown()
             case let .documents(model):
                 model.move(by: 1)
+            case .pickText:
+                performInPicker(action)
             case let .movePane(model):
                 model.moveDown()
             case let .attentionQueue(model):
@@ -4113,6 +4284,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .overlayPreviewDown, .overlayPreviewUp:
             if case let .globalSearch(model) = activeOverlay {
                 model.preview.scroller.moveHalfPage(action == .overlayPreviewDown ? 1 : -1)
+            }
+        case .overlayNextScope, .overlayPreviousScope:
+            if case let .globalSearch(model) = activeOverlay {
+                model.moveScope(by: action == .overlayNextScope ? 1 : -1)
             }
         case .overlayMoveLeft:
             if case let .themePicker(model) = activeOverlay {
@@ -4229,6 +4404,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func noteOpened(_ key: String?) {
+        notices.opened(notices.keysInView())
         if let key, key != steppedKey { steppedKey = nil }
         guard appState.noteOpened(key, inPassing: key == steppedKey), appState.groupingMode == .byStatus else { return }
         sidebarNav.sync(with: appState.projection)
@@ -4320,6 +4496,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Chrome Refresh
 
     private func refreshAllChrome() {
+        stageViewController.axonNotice = appState.axonNotice
         let projection = appState.projection
         stageViewController.attentionCount = projection.attentionCount
         stageViewController.refreshTabBar()
@@ -4421,7 +4598,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             onToggleMute: { [weak self] in
                 guard let self else { return }
                 self.appState.toggleNotificationsMuted()
-                self.notificationManager.setMuted(self.appState.notificationsMuted)
                 self.refreshSidebar()
             },
             onOpenHelp: { [weak self] in

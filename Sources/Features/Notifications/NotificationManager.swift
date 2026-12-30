@@ -161,26 +161,28 @@ public struct NotificationEvaluator: Sendable {
 
 private final class NotificationDelegateProxy: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let onSelectItemKey: @Sendable (String, @escaping @Sendable () -> Void) -> Void
-    private let isMutedProvider: @Sendable () -> Bool
+    /// Answers whether the system shows it. A test has no event.
+    private let mayPresent: @Sendable (NotificationEvent?, @escaping @Sendable (Bool) -> Void) -> Void
 
     init(
         onSelectItemKey: @escaping @Sendable (String, @escaping @Sendable () -> Void) -> Void,
-        isMutedProvider: @escaping @Sendable () -> Bool
+        mayPresent: @escaping @Sendable (NotificationEvent?, @escaping @Sendable (Bool) -> Void) -> Void
     ) {
         self.onSelectItemKey = onSelectItemKey
-        self.isMutedProvider = isMutedProvider
+        self.mayPresent = mayPresent
     }
 
     func userNotificationCenter(
         _: UNUserNotificationCenter,
-        willPresent _: UNNotification,
+        willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        if isMutedProvider() {
-            completionHandler([])
-        } else {
-            completionHandler([.banner, .sound])
+        final class CompletionBox: @unchecked Sendable {
+            let handler: (UNNotificationPresentationOptions) -> Void
+            init(_ handler: @escaping (UNNotificationPresentationOptions) -> Void) { self.handler = handler }
         }
+        let box = CompletionBox(completionHandler)
+        mayPresent(NotificationManager.event(from: notification.request)) { box.handler(NotificationManager.presentation(isShown: $0)) }
     }
 
     func userNotificationCenter(
@@ -221,14 +223,14 @@ public enum NotificationAuthorizationSummary: String, Sendable, Equatable {
 @MainActor
 public final class NotificationManager {
     public var onSelectItemKey: (@MainActor (String) -> Void)?
+    /// Asked just before the system shows one while Nekox is the active app.
+    var mayPresent: @MainActor (NotificationEvent?) -> Bool = { _ in true }
 
     private var evaluator = NotificationEvaluator()
     private var didPrime = false
     private var primedOnlineHostIDs: Set<String> = []
     private var didStart = false
     private var delegateProxy: NotificationDelegateProxy?
-    private let mutedLock = NSLock()
-    private nonisolated(unsafe) var currentMuted = false
 
     public init() {}
 
@@ -264,11 +266,8 @@ public final class NotificationManager {
         return bundleURL.pathExtension == "app"
     }
 
-    public func setMuted(_ muted: Bool) {
-        mutedLock.withLock {
-            currentMuted = muted
-        }
-    }
+    /// With `.list` it is in Notification Center too. For a user without banners that is the only place.
+    nonisolated static func presentation(isShown: Bool) -> UNNotificationPresentationOptions { isShown ? [.banner, .list, .sound] : [] }
 
     public func start() {
         guard !didStart else { return }
@@ -284,9 +283,10 @@ public final class NotificationManager {
                     }
                 }
             },
-            isMutedProvider: { [weak self] in
-                guard let self else { return true }
-                return self.mutedLock.withLock { self.currentMuted }
+            mayPresent: { [weak self] event, answer in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { answer(self?.mayPresent(event) ?? true) }
+                }
             }
         )
         self.delegateProxy = proxy
@@ -315,31 +315,36 @@ public final class NotificationManager {
         }
     }
 
-    public func postSystemNotification(
-        for event: NotificationEvent,
-        identifier: String? = nil
-    ) async -> Bool {
-        guard Self.canUseSystemNotificationCenter() else {
-            return false
-        }
+    /// A newer one with the same identifier takes the place of the older one.
+    nonisolated static func identifier(_ reason: NotificationTriggerReason, _ itemKey: String) -> String { "nekox.\(reason.rawValue).\(itemKey)" }
+
+    nonisolated static func request(for event: NotificationEvent, identifier: String? = nil) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = event.title
         content.body = event.body
         content.sound = .default
-        content.userInfo = ["itemKey": event.itemKey]
+        // With the pane and the source the app can show it itself, if the user is back by then.
+        content.userInfo = ["itemKey": event.itemKey, "paneID": event.paneID].merging(event.markdown.map { ["markdown": $0] } ?? [:]) { $1 }
+        return UNNotificationRequest(identifier: identifier ?? Self.identifier(event.reason, event.itemKey), content: content, trigger: nil)
+    }
 
-        let requestID = identifier ?? "nekox.\(event.reason.rawValue).\(event.itemKey)"
-        let request = UNNotificationRequest(
-            identifier: requestID,
-            content: content,
-            trigger: nil
+    /// Nil for a test.
+    nonisolated static func event(from request: UNNotificationRequest) -> NotificationEvent? {
+        let content = request.content, info = content.userInfo
+        guard let key = info["itemKey"] as? String,
+              let reason = [NotificationTriggerReason.waiting, .unreadDone].first(where: { identifier($0, key) == request.identifier })
+        else { return nil }
+        return NotificationEvent(
+            itemKey: key, title: content.title, body: content.body, reason: reason, paneID: info["paneID"] as? String ?? "", markdown: info["markdown"] as? String
         )
-        do {
-            try await UNUserNotificationCenter.current().add(request)
-            return true
-        } catch {
+    }
+
+    private func post(_ event: NotificationEvent, identifier: String? = nil) async -> Bool {
+        guard Self.canUseSystemNotificationCenter() else {
             return false
         }
+        let request = Self.request(for: event, identifier: identifier)
+        return await Self.answer { answer in UNUserNotificationCenter.current().add(request) { @Sendable error in answer(error == nil) } }
     }
 
     public func sendTestNotification(
@@ -368,19 +373,14 @@ public final class NotificationManager {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
             status = await fetchAuthorizationStatus()
         }
-        let delivered = await postSystemNotification(
-            for: event,
+        let delivered = await post(
+            event,
             identifier: "nekox.test.\(UUID().uuidString)"
         )
         return (event, delivered, status)
     }
 
-    /// With the app in front, its own toast is enough.
-    static func shouldPostToSystem(events: [NotificationEvent], isAppActive: Bool) -> Bool {
-        !events.isEmpty && !isAppActive
-    }
-
-    @discardableResult
+    /// What the user has to hear of. `NoticeRouter` decides where.
     public func processSnapshots(
         _ snapshots: [HostSnapshot],
         hiddenStore: HiddenStore,
@@ -389,8 +389,6 @@ public final class NotificationManager {
         isAppActive: Bool,
         hideChildUnread: Bool = true
     ) -> [NotificationEvent] {
-        setMuted(isMuted)
-
         var allItems: [AgentItem] = []
         var onlineItemsByHost: [(hostID: String, items: [AgentItem])] = []
         var preservedKeys = Set<String>()
@@ -444,7 +442,7 @@ public final class NotificationManager {
             }
         }
 
-        let events = evaluator.evaluate(
+        return evaluator.evaluate(
             items: itemsToEvaluate,
             isMuted: isMuted,
             visibleKeys: visibleKeys,
@@ -454,28 +452,40 @@ public final class NotificationManager {
             preservedKeys: preservedKeys,
             offlineHostIDs: offlineHostIDs
         )
+    }
+}
 
-        guard Self.shouldPostToSystem(events: events, isAppActive: isAppActive),
-              Self.canUseSystemNotificationCenter()
-        else {
-            return events
+extension NotificationManager: SystemNotices {
+    func isUsable() async -> Bool {
+        guard Self.canUseSystemNotificationCenter() else { return false }
+        return await Self.answer { answer in
+            UNUserNotificationCenter.current().getNotificationSettings { @Sendable settings in
+                answer(Self.isUsable(
+                    isAllowed: [.authorized, .provisional].contains(settings.authorizationStatus),
+                    hasBanners: settings.alertSetting == .enabled && settings.alertStyle != .none,
+                    hasCenter: settings.notificationCenterSetting == .enabled
+                ))
+            }
         }
+    }
 
+    /// The calls of the system do not end with the task, and may never answer. False then.
+    static func answer(_ ask: (@escaping @Sendable (Bool) -> Void) -> Void) async -> Bool {
+        let first = FirstAnswer()
+        ask { first.give($0) }
+        return await withTaskCancellationHandler { await first.value ?? false } onCancel: { first.give(nil) }
+    }
+
+    /// Without banners they are still in Notification Center, unless the user has switched that off as well.
+    nonisolated static func isUsable(isAllowed: Bool, hasBanners: Bool, hasCenter: Bool) -> Bool { isAllowed && (hasBanners || hasCenter) }
+
+    func add(_ event: NotificationEvent) async -> Bool { await post(event) }
+
+    func withdraw(itemKeys: Set<String>) {
+        guard Self.canUseSystemNotificationCenter() else { return }
+        let ids = itemKeys.flatMap { [Self.identifier(.waiting, $0), Self.identifier(.unreadDone, $0)] }
         let center = UNUserNotificationCenter.current()
-        for event in events {
-            let content = UNMutableNotificationContent()
-            content.title = event.title
-            content.body = event.body
-            content.sound = .default
-            content.userInfo = ["itemKey": event.itemKey]
-
-            let request = UNNotificationRequest(
-                identifier: "nekox.\(event.reason.rawValue).\(event.itemKey)",
-                content: content,
-                trigger: nil
-            )
-            center.add(request)
-        }
-        return events
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 }

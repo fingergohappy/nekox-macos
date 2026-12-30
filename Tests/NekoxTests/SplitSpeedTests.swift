@@ -9,17 +9,22 @@ class SplitTestCase: TerminalMouseTestCase {
         let shells = ShellFactory()
         var plan = PretendAxon.Plan()
         var command = "sleep 300"
+        /// Gets the key of the pane that the files are for, and says where they are now.
+        var upload: @Sendable (String) async throws -> [String] = { _ in [] }
+        let hosts = PretendAxon.Host()
         /// By the key of the pane.
         private(set) var panes: [String: PretendAxon.Pane] = [:]
 
         func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle { shells.shell(command, title: initialTitle) }
         func makeControlModePaneSlot(item _: AgentItem, deckID _: String) -> TmuxCCSlot? { nil }
         func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
-            let pane = PretendAxon.Pane(plan)
+            let pane = PretendAxon.Pane(plan, host: hosts)
             panes[item.key] = pane
+            let upload = upload
             return AxonTerminalSlot(
                 deckID: deckID, target: item, controller: shells.controller,
-                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), initialViewport: plan.estimate.map { ($0[0], $0[1]) }, transportFactory: { _ in PretendAxon(pane) }
+                endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), initialViewport: plan.estimate.map { ($0[0], $0[1]) },
+                uploader: { _, key, _ in try await upload(key) }, transportFactory: { _ in PretendAxon(pane) }
             )
         }
     }
@@ -88,11 +93,8 @@ class SplitTestCase: TerminalMouseTestCase {
             main.focusTerminal()
         }
 
-        private func curtains(in view: NSView) -> [NSView] {
-            (String(describing: type(of: view)) == "ReflowCurtainView" ? [view] : []) + view.subviews.flatMap { curtains(in: $0) }
-        }
-
-        var curtains: [NSView] { curtains(in: stage.view).filter { !$0.isHiddenOrHasHiddenAncestor } }
+        /// Those that still show the picture from before a change.
+        var held: [PaneCard] { stage.heldCards.allObjects.filter { !$0.isHiddenOrHasHiddenAncestor && $0.window != nil } }
 
         var slots: [AxonTerminalSlot] {
             main.tabPool.activeSurfaceSlots().compactMap { $0 as? AxonTerminalSlot }.filter { $0.nsView?.isHiddenOrHasHiddenAncestor == false && $0.nsView?.window != nil }
@@ -101,24 +103,25 @@ class SplitTestCase: TerminalMouseTestCase {
         var isSplit: Bool { factory.panes["host-p-2:p-2"].map { _ in main.tabPool.activeTab?.dockedSlots.count == 2 } ?? false }
         func pane(_ name: String) -> PretendAxon.Pane { factory.panes["host-\(name):\(name)"]! }
         func each(_ body: (PretendAxon.Pane) -> Void) { factory.panes.values.forEach(body) }
-        func slot(_ name: String) -> AxonTerminalSlot { main.tabPool.activeSurfaceSlots().compactMap { $0 as? AxonTerminalSlot }.first { $0.target.displayName == name }! }
+        /// Also one that is behind a zoomed one.
+        func slot(_ name: String) -> AxonTerminalSlot {
+            let docked = main.tabPool.activeTab.map { Array($0.dockedSlots.values) } ?? []
+            return (main.tabPool.activeSurfaceSlots() + docked).compactMap { $0 as? AxonTerminalSlot }.first { $0.target.displayName == name }!
+        }
         /// What the view has room for.
         func size(_ name: String) -> [Int] { let size = slot(name).lastViewportSize; return [size.columns, size.rows] }
 
-        private var splitView: NSSplitView? {
-            func find(in view: NSView) -> NSSplitView? { (view as? NSSplitView) ?? view.subviews.lazy.filter { !$0.isHidden }.compactMap { find(in: $0) }.first }
+        private var panes: SplitPanesView? {
+            func find(in view: NSView) -> SplitPanesView? { (view as? SplitPanesView) ?? view.subviews.lazy.filter { !$0.isHidden }.compactMap { find(in: $0) }.first }
             return find(in: stage.view)
         }
         /// Where the divider is, from 0 to 1.
-        var divider: Double { splitView.map { $0.arrangedSubviews[0].frame.width / $0.bounds.width } ?? 0 }
-        func setDivider(to place: Double) {
-            guard let splitView else { return }
-            splitView.setPosition(splitView.bounds.width * place, ofDividerAt: 0)
-        }
+        var divider: Double { if case let .split(_, ratio, _, _)? = panes?.tree { ratio } else { 0 } }
+        func setDivider(_ index: Int = 0, to place: Double) { panes?.moveDivider(index, to: place) }
         /// The divider, let go at once.
-        func drag(to place: Double) {
-            stage.beginInteractiveStageReflow(debounceMs: 90, settleMs: 95)
-            setDivider(to: place)
+        func drag(_ index: Int = 0, to place: Double) {
+            stage.beginInteractiveStageReflow(debounceMs: 90)
+            setDivider(index, to: place)
         }
         /// The user takes the edge of the window and lets go of it again, without a new size.
         func nudge() {
@@ -127,8 +130,9 @@ class SplitTestCase: TerminalMouseTestCase {
         }
 
         /// What is not as it stays: a pane whose text is for another size than it has room for.
-        var unfinished: [String] {
-            slots.compactMap { slot in
+        var unfinished: [String] { unfinished { _ in true } }
+        func unfinished(where isMeant: (AxonTerminalSlot) -> Bool) -> [String] {
+            slots.filter(isMeant).compactMap { slot in
                 let size = slot.lastViewportSize, rows = (slot.visibleTextForTesting ?? "").split(separator: "\n", omittingEmptySubsequences: false)
                 let rule = rows.first?.prefix { $0 == "=" }.count ?? 0
                 let server = slot.serverViewportSize ?? (0, 0)
@@ -139,49 +143,48 @@ class SplitTestCase: TerminalMouseTestCase {
     }
 
     struct Reveal {
-        /// Milliseconds from the key to the first curtain that begins to fade, and to when half of the last one is gone.
+        /// Milliseconds from the key to when the first pane shows its new text, and the last one.
         var start = -1, seen = -1
+        /// Of those that kept their picture, at the end of that.
         var unfinished: [String] = []
-        /// Curtains that came back after they had gone.
+        /// Pictures that came back after they had gone.
         var again = 0
+        /// The panes that kept their picture for a while.
+        var held: Set<UUID> = []
     }
 
-    /// Follows one step until nothing has been covered for a while.
+    /// Follows one step until every pane has shown its own text for a while.
     func follow(_ rig: Rig, _ act: () -> Void) async throws -> Reveal {
         let start = ContinuousClock.now
         func time() -> Int { Int((ContinuousClock.now - start) / .milliseconds(1)) }
-        func opacity(_ view: NSView) -> Float { view.layer?.presentation()?.opacity ?? view.layer?.opacity ?? 0 }
-        var reveal = Reveal(), wasCovered = false, end = 3000
+        var reveal = Reveal(), before: Set<UUID> = [], end = 3000
         act()
         while time() < end {
-            let up = rig.curtains
-            if up.contains(where: { $0.layer?.animation(forKey: "nekox.reflow.curtain") != nil }), reveal.start < 0 {
-                reveal.start = time()
-                reveal.unfinished = rig.unfinished
+            let now = Set(rig.held.map(\.slot.id)), gone = before.subtracting(now)
+            if !gone.isEmpty {
+                if reveal.start < 0 { reveal.start = time() }
+                reveal.unfinished += rig.unfinished { gone.contains($0.id) }
             }
-            let isCovered = up.contains { opacity($0) >= 0.5 }
-            if isCovered, reveal.seen >= 0 {
-                reveal.again += 1
-                reveal.seen = -1
-            }
-            if !isCovered, wasCovered, reveal.seen < 0 {
+            reveal.again += now.subtracting(before).intersection(reveal.held).count
+            reveal.held.formUnion(now)
+            if !now.isEmpty { reveal.seen = -1 } else if !reveal.held.isEmpty, reveal.seen < 0 {
                 reveal.seen = time()
                 end = reveal.seen + 250
             }
-            wasCovered = isCovered
+            before = now
             try await Task.sleep(for: .milliseconds(4))
         }
         return reveal
     }
 
     func waitUntilFinished(_ rig: Rig) async throws {
-        try await wait("all of it is painted") { rig.curtains.isEmpty && rig.unfinished.isEmpty && !rig.main.tabPool.activeSurfaceSlots().isEmpty }
+        try await wait("all of it is painted") { rig.held.isEmpty && rig.unfinished.isEmpty && !rig.main.tabPool.activeSurfaceSlots().isEmpty }
     }
 }
 
 final class SplitSpeedTests: SplitTestCase {
-    /// The slide takes 260 ms, and a busy computer a little more.
-    private let soon = 250 ..< 520
+    /// A moment for the program to paint, the way there and back, and a busy computer.
+    private let soon = 0 ..< 400
     /// 600 ms.
     private let late = 560 ..< 850
 
@@ -211,9 +214,8 @@ final class SplitSpeedTests: SplitTestCase {
         let rig = try await start(.init(program: .shell, delay: 100))
         for step in Step.allCases {
             let reveal = try await follow(rig) { rig.take(step) }
-            XCTAssertLessThan(reveal.start, 850, "\(step)")
-            // A new pane has to connect first.
-            if step != .split { XCTAssertEqual(reveal.unfinished, [], "\(step)") }
+            XCTAssertLessThan(reveal.start, 700, "\(step)")
+            XCTAssertEqual(reveal.unfinished, [], "\(step)")
             try await waitUntilFinished(rig)
         }
     }
@@ -244,13 +246,11 @@ final class SplitSpeedTests: SplitTestCase {
         rig.factory.plan.isMute = true
         let start = ContinuousClock.now
         rig.take(.split)
-        XCTAssertEqual(rig.curtains.count, 2)
-        try await wait("the first pane is uncovered") { rig.curtains.count == 1 }
-        XCTAssertLessThan(start.duration(to: .now), .milliseconds(800))
+        XCTAssertEqual(rig.held.count, 1, "the new one has no picture to keep")
+        try await wait("the first pane is there again") { rig.held.isEmpty }
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(400))
         let first = try XCTUnwrap(rig.slots.first { $0.target.displayName == "p-1" })
         XCTAssertTrue(first.isDrawn)
-        try await wait("and then the other") { rig.curtains.isEmpty }
-        XCTAssertLessThan(start.duration(to: .now), .milliseconds(1200))
     }
 
     func testOneAfterTheOtherWithoutWaiting() async throws {

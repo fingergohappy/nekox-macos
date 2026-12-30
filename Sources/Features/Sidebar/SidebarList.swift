@@ -12,10 +12,9 @@ struct SidebarList: View {
 
     var body: some View {
         let palette = chromeState.palette
-        let children = SidebarChildren(summaries: projection.childSummaries, folded: foldedParents)
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 3) {
-                topSections(children: children)
+                topSections()
                 if !projection.statusGroups.isEmpty {
                     ForEach(Array(projection.statusGroups.enumerated()), id: \.element.id) { index, group in
                         SidebarSectionHeader(
@@ -23,19 +22,21 @@ struct SidebarList: View {
                             meta: "\(group.items.count)",
                             color: sectionColor(group.state),
                             topPadding: index == 0 && projection.pinnedItems.isEmpty ? 6 : 12,
-                            palette: palette
+                            palette: palette,
+                            firstRow: "sitem:\(group.items[0].id)",
+                            navModel: navModel
                         )
                         ForEach(group.items) { projected in
                             SidebarItemRow(
                                 rowID: "sitem:\(projected.id)", projected: projected,
-                                children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                                foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                             )
                         }
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(projection.hostGroups) { host in
-                            SidebarHostCard(host: host, children: children, navModel: navModel, chromeState: chromeState, actions: actions)
+                            SidebarHostCard(host: host, foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions)
                         }
                     }
                     .padding(.top, projection.pinnedItems.isEmpty ? 0 : 7)
@@ -64,7 +65,7 @@ struct SidebarList: View {
 
     /// What is pinned, or the list of a tab that has no tree.
     @ViewBuilder
-    private func topSections(children: SidebarChildren) -> some View {
+    private func topSections() -> some View {
         let palette = chromeState.palette
         if !projection.pinnedItems.isEmpty {
             SidebarSectionHeader(
@@ -73,20 +74,23 @@ struct SidebarList: View {
                 meta: "\(projection.pinnedItems.count(where: { $0.depth == 0 }))",
                 color: palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.92 : 0.86),
                 topPadding: 6,
-                palette: palette
+                palette: palette,
+                firstRow: "pin:\(projection.pinnedItems[0].id)",
+                navModel: navModel
             )
             rowCard(
                 projection.pinnedItems,
                 idPrefix: "pin",
                 tint: palette.borderFocusSidebar.swiftUIColor,
-                children: children
+                foldedParents: foldedParents
             )
         }
 
         if filter == .todo {
             ForEach(Self.todoGroups(projection.activeItems), id: \.state) { group in
                 SidebarSectionHeader(
-                    title: group.state.title, meta: "\(group.items.count)", color: sectionColor(group.state), topPadding: 6, palette: palette
+                    title: group.state.title, meta: "\(group.items.count)", color: sectionColor(group.state), topPadding: 6, palette: palette,
+                    firstRow: "active:\(group.items[0].id)", navModel: navModel
                 )
                 rowCard(group.items, idPrefix: "active", tint: palette.color(of: group.state).swiftUIColor)
             }
@@ -116,13 +120,13 @@ struct SidebarList: View {
         _ items: [ProjectedItem],
         idPrefix: String,
         tint: Color,
-        children: SidebarChildren = SidebarChildren()
+        foldedParents: Set<String> = []
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, projected in
                 let rowID = "\(idPrefix):\(projected.id)"
                 SidebarItemRow(
-                    rowID: rowID, projected: projected, children: children, navModel: navModel, chromeState: chromeState, actions: actions
+                    rowID: rowID, projected: projected, foldedParents: foldedParents, navModel: navModel, chromeState: chromeState, actions: actions
                 )
 
                 if idx + 1 < items.count {
@@ -156,6 +160,15 @@ private struct SidebarSectionHeader: View {
     let color: Color
     let topPadding: CGFloat
     let palette: NekoxThemePalette
+    let firstRow: String
+    let navModel: SidebarNavigationModel
+
+    private struct Place: Equatable {
+        let firstRow: String
+        let top: CGFloat
+    }
+
+    @State private var id = UUID()
 
     var body: some View {
         HStack(spacing: 4.5) {
@@ -184,5 +197,12 @@ private struct SidebarSectionHeader: View {
         .padding(.horizontal, 8)
         .padding(.top, topPadding)
         .padding(.bottom, 3)
+        // The list has to show it together with the row below it.
+        .onGeometryChange(for: Place.self) { [firstRow] in
+            Place(firstRow: firstRow, top: $0.frame(in: .named(RowPlace.list)).minY)
+        } action: { [navModel, id] in
+            navModel.placeTitle(id, above: $0.firstRow, at: $0.top)
+        }
+        .onDisappear { navModel.placeTitle(id, above: firstRow, at: nil) }
     }
 }

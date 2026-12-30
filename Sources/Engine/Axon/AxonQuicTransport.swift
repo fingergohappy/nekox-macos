@@ -286,7 +286,11 @@ public final class AxonQuicTermTransport: AxonTermTransport, @unchecked Sendable
     public func send(_ frame: AxonTermFrame) async throws {
         let encoded = try frame.encode()
         guard let conn = stateLock.withLock({ closed ? nil : tabConnection }) else {
-            throw AxonQuicError.streamClosed
+            throw AxonFrameNotSent(reason: AxonQuicError.streamClosed)
+        }
+        switch conn.state {
+        case .failed, .cancelled: throw AxonFrameNotSent(reason: AxonQuicError.streamClosed)
+        default: break
         }
         try await sendRaw(encoded, on: conn, isComplete: false)
     }
@@ -531,7 +535,7 @@ public final class AxonPreferQuicTermTransport: AxonTermTransport, @unchecked Se
 
     public func send(_ frame: AxonTermFrame) async throws {
         guard let current = lock.withLock({ active }) else {
-            throw AxonQuicError.streamClosed
+            throw AxonFrameNotSent(reason: AxonQuicError.streamClosed)
         }
         try await current.send(frame)
     }

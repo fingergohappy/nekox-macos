@@ -23,10 +23,10 @@ public extension TerminalLinkDelegate {
         if let view = terminalView as? LinkTerminalView { view.show(url) } else { onHoverLinkChange?(url) }
     }
 
-    func terminalDidAttachSurface(_: TerminalSurface) {
+    func terminalDidAttachSurface(_ surface: TerminalSurface) {
         guard let view = terminalView as? LinkTerminalView else { return }
+        view.surface = surface
         view.output?.terminalIsNew()
-        view.terminalIsNew()
     }
 
     func terminalDidDetachSurface() {}
@@ -43,6 +43,11 @@ class LinkTerminalView: TerminalView {
         case link(from: NSPoint, open: (() -> Void)?)
         /// Ghostty has it, so it also has to get the end of it.
         case terminal(at: NSPoint, NSEvent.ModifierFlags, selects: Bool)
+    }
+
+    /// The terminal of any kind of pane.
+    static func of(_ slot: any SurfaceSlotHandle) -> LinkTerminalView? {
+        (slot as? any TerminalLinkDelegate)?.terminalView as? LinkTerminalView
     }
 
     /// Tests have no real mouse.
@@ -70,6 +75,55 @@ class LinkTerminalView: TerminalView {
 
     private static func isCommandAlone(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+    }
+
+    /// The user does something with what the pane shows, so that has to be what is really there.
+    var onUse: (() -> Void)?
+    /// Takes a paste while the shell does not read yet. Ghostty does not know then whether it can tell a paste from keys.
+    var holdsPaste: ((String) -> Bool)?
+
+    private func takesPaste(from pasteboard: NSPasteboard) -> Bool {
+        guard let holdsPaste, !pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]),
+              let text = pasteboard.string(forType: .string) else { return false }
+        return holdsPaste(text)
+    }
+
+    override func paste(_ sender: Any?) {
+        if !takesPaste(from: .general) { super.paste(sender) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, window?.firstResponder === self, Self.isCommandAlone(event),
+           event.charactersIgnoringModifiers?.lowercased() == "v", takesPaste(from: .general) { return true }
+        // Undo and Redo in the menu would keep these from the program, also while there is nothing to undo.
+        if event.type == .keyDown, window?.firstResponder === self, event.charactersIgnoringModifiers?.lowercased() == "z",
+           [.command, [.command, .shift]].contains(event.modifierFlags.intersection([.command, .shift, .option, .control])) {
+            keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        takesPaste(from: sender.draggingPasteboard) || super.performDragOperation(sender)
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        onUse?()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    private var lastKey: ContinuousClock.Instant?
+
+    override func keyDown(with event: NSEvent) {
+        lastKey = .now
+        super.keyDown(with: event)
+    }
+
+    /// Whether a key was pressed since `start`, and something came after it.
+    func hasAnswered(since start: ContinuousClock.Instant) -> Bool {
+        guard let lastKey, lastKey >= start, let last = output?.lastReceived else { return false }
+        return last > lastKey
     }
 
     override func resetCursorRects() {
@@ -147,11 +201,14 @@ class LinkTerminalView: TerminalView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // Not for what is left of a movement from before.
+        if event.momentumPhase.isEmpty { onUse?() }
         takeShiftBack(for: event)
         super.scrollWheel(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        onUse?()
         takeShiftBack(for: event)
         super.rightMouseDown(with: event)
     }
@@ -164,6 +221,7 @@ class LinkTerminalView: TerminalView {
     // MARK: Clicks
 
     override func mouseDown(with event: NSEvent) {
+        onUse?()
         endPress()
         let point = event.locationInWindow
         if Self.isCommandAlone(event) {
@@ -213,37 +271,15 @@ class LinkTerminalView: TerminalView {
         onMouseUp?()
     }
 
-    // MARK: Colours
-
-    /// The colours of its tab. Nil: those of the app.
-    var palette: NekoxThemePalette? {
-        didSet { if palette != oldValue { applyPalette() } }
-    }
-
-    /// What Ghostty has been told.
-    private var applied: (palette: NekoxThemePalette, base: String)?
-
-    func terminalIsNew() {
-        applied = nil
-        applyPalette()
-    }
-
-    /// A change for all terminals takes the own colours away.
-    func applyPalette() {
-        guard let palette, let base = controller?.renderedConfig, let surface = output?.surface else { return }
-        if let applied, applied == (palette, base) { return }
-        guard TerminalColors.set(palette, over: base, on: surface) else { return }
-        applied = (palette, base)
-        // The package tells Ghostty light or dark by this, and would take back what was set.
-        appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
-    }
-
     // MARK: Getting and losing the keyboard or the window
 
     /// What the program writes goes through here. The cursor is there only while the user is.
     var output: TerminalOutput? {
         didSet { output?.showCursor(showsCursor) }
     }
+
+    /// Where its text is.
+    fileprivate(set) weak var surface: TerminalSurface?
 
     private(set) var showsCursor = false
 
