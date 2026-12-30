@@ -79,6 +79,9 @@ class LinkTerminalView: TerminalView {
 
     /// The user does something with what the pane shows, so that has to be what is really there.
     var onUse: (() -> Void)?
+    /// The user has a hand on this terminal: a key, the input method, a paste, a drop, the wheel or a button of the mouse. The left one
+    /// is told by `onMouseUp`. Nothing that the terminal writes by itself comes here.
+    var onAct: (() -> Void)?
     /// Takes a paste while the shell does not read yet. Ghostty does not know then whether it can tell a paste from keys.
     var holdsPaste: ((String) -> Bool)?
 
@@ -89,12 +92,16 @@ class LinkTerminalView: TerminalView {
     }
 
     override func paste(_ sender: Any?) {
+        onAct?()
         if !takesPaste(from: .general) { super.paste(sender) }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.type == .keyDown, window?.firstResponder === self, Self.isCommandAlone(event),
-           event.charactersIgnoringModifiers?.lowercased() == "v", takesPaste(from: .general) { return true }
+           event.charactersIgnoringModifiers?.lowercased() == "v", takesPaste(from: .general) {
+            onAct?()
+            return true
+        }
         // Undo and Redo in the menu would keep these from the program, also while there is nothing to undo.
         if event.type == .keyDown, window?.firstResponder === self, event.charactersIgnoringModifiers?.lowercased() == "z",
            [.command, [.command, .shift]].contains(event.modifierFlags.intersection([.command, .shift, .option, .control])) {
@@ -105,18 +112,27 @@ class LinkTerminalView: TerminalView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        takesPaste(from: sender.draggingPasteboard) || super.performDragOperation(sender)
+        onAct?()
+        return takesPaste(from: sender.draggingPasteboard) || super.performDragOperation(sender)
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         onUse?()
+        onAct?()
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    /// Also without a key, as with dictation.
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        onAct?()
+        super.insertText(string, replacementRange: replacementRange)
     }
 
     private var lastKey: ContinuousClock.Instant?
 
     override func keyDown(with event: NSEvent) {
         lastKey = .now
+        onAct?()
         super.keyDown(with: event)
     }
 
@@ -202,18 +218,24 @@ class LinkTerminalView: TerminalView {
 
     override func scrollWheel(with event: NSEvent) {
         // Not for what is left of a movement from before.
-        if event.momentumPhase.isEmpty { onUse?() }
+        if event.momentumPhase.isEmpty {
+            onUse?()
+            // Fingers that only rest there move nothing.
+            if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 { onAct?() }
+        }
         takeShiftBack(for: event)
         super.scrollWheel(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
         onUse?()
+        onAct?()
         takeShiftBack(for: event)
         super.rightMouseDown(with: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        onAct?()
         takeShiftBack(for: event)
         super.otherMouseDown(with: event)
     }

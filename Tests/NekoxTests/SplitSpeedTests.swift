@@ -14,11 +14,13 @@ class SplitTestCase: TerminalMouseTestCase {
         let hosts = PretendAxon.Host()
         /// By the key of the pane.
         private(set) var panes: [String: PretendAxon.Pane] = [:]
+        /// Another window shows this one too.
+        var shared: PretendAxon.Pane?
 
         func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle { shells.shell(command, title: initialTitle) }
         func makeControlModePaneSlot(item _: AgentItem, deckID _: String) -> TmuxCCSlot? { nil }
         func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle {
-            let pane = PretendAxon.Pane(plan, host: hosts)
+            let pane = shared ?? PretendAxon.Pane(plan, host: hosts)
             panes[item.key] = pane
             let upload = upload
             return AxonTerminalSlot(
@@ -57,6 +59,7 @@ class SplitTestCase: TerminalMouseTestCase {
             let window = try XCTUnwrap(main.window)
             window.setFrame(NSRect(x: 0, y: 0, width: 1100, height: 700), display: true)
             window.orderFront(nil)
+            UserActivity.note()
             if isLocal { main.openNewTab() } else { stage.commitTmuxItem(first ?? item("p-1")) }
             main.focusTerminal()
         }
@@ -78,6 +81,7 @@ class SplitTestCase: TerminalMouseTestCase {
         }
 
         func take(_ step: Step) {
+            UserActivity.note()
             switch step {
             case .split where isLocal: stage.splitFocused(axis: .horizontal)
             case .split: main.tabPool.dockPane(item: item("p-2"), position: .right, in: main.tabPool.activeTab!.id)
@@ -120,11 +124,13 @@ class SplitTestCase: TerminalMouseTestCase {
         func setDivider(_ index: Int = 0, to place: Double) { panes?.moveDivider(index, to: place) }
         /// The divider, let go at once.
         func drag(_ index: Int = 0, to place: Double) {
+            UserActivity.note()
             stage.beginInteractiveStageReflow(debounceMs: 90)
             setDivider(index, to: place)
         }
         /// The user takes the edge of the window and lets go of it again, without a new size.
         func nudge() {
+            UserActivity.note()
             stage.beginStageReflowTransition()
             stage.endStageReflowTransition()
         }

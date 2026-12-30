@@ -232,7 +232,7 @@ final class SplitSizeTests: SplitTestCase {
         case .zoom: if !isZoomed { return toggle() }
         case .unzoom: if isZoomed { return toggle() }
         case .drag: rig.drag(to: rig.divider < 0.45 ? 0.5 : 0.4); return true
-        case .sidebar: rig.main.toggleZenMode(); return true
+        case .sidebar: UserActivity.note(); rig.main.toggleZenMode(); return true
         case .phone: rig.pane("p-1").phoneTakes(phone)
         case .late: rig.each { $0.plan.late = 300 }; return toggle()
         case .lost:

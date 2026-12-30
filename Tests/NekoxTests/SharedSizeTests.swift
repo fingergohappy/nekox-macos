@@ -1,0 +1,229 @@
+import AppKit
+@testable import Nekox
+import XCTest
+
+/// Two Macs show the same pane in windows of different sizes. It has the size of the one that somebody used last.
+final class SharedSizeTests: SplitTestCase {
+    private struct Mac {
+        let slot: AxonTerminalSlot
+        let window: Window
+        @MainActor var size: [Int] { [slot.lastViewportSize.columns, slot.lastViewportSize.rows] }
+        @MainActor var shown: [Int] { slot.serverViewportSize.map { [$0.columns, $0.rows] } ?? [] }
+    }
+
+    private func sleep(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+
+    private func mac(_ pane: PretendAxon.Pane, width: CGFloat, height: CGFloat) async throws -> Mac {
+        let item = AgentItem(
+            key: "alpha:p-1",
+            pane: PaneInfo(hostID: "alpha", hostLabel: "alpha", paneID: "p-1", session: "main", windowName: "win", cwd: "/tmp", backendKind: .native, windowID: "w-1"),
+            provider: .shell, state: .idle, displayName: "p-1"
+        )
+        let slot = AxonTerminalSlot(
+            target: item, controller: ShellFactory().controller,
+            endpoint: .unixSocket(path: "/tmp/unused-axon.sock"), transportFactory: { _ in PretendAxon(pane) }
+        )
+        let window = show(try XCTUnwrap(slot.nsView))
+        window.setContentSize(NSSize(width: width, height: height))
+        addTeardownBlock { @MainActor in slot.terminate() }
+        slot.setVisible(true)
+        try slot.start()
+        slot.focus(in: window)
+        try await wait("a picture") { slot.serverViewportSize != nil && !slot.isLoading }
+        return Mac(slot: slot, window: window)
+    }
+
+    /// Both have the focus, each in its own world.
+    private func twoMacs(_ plan: PretendAxon.Plan) async throws -> (pane: PretendAxon.Pane, a: Mac, b: Mac) {
+        var plan = plan
+        plan.isShared = true
+        let pane = PretendAxon.Pane(plan)
+        let a = try await mac(pane, width: 640, height: 400), b = try await mac(pane, width: 480, height: 300)
+        try await sleep(300)
+        XCTAssertNotEqual(a.size, b.size)
+        return (pane, a, b)
+    }
+
+    private func press(_ letter: String, _ code: UInt16, in mac: Mac) throws {
+        mac.slot.terminalView.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: mac.window.windowNumber,
+            context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code
+        )))
+    }
+
+    // MARK: - Nobody does anything
+
+    /// What the terminal answers by itself, to a program that asks after each new size.
+    func testAnAnswerOfTheTerminalDoesNotTakeTheSize() async throws {
+        let asked = [
+            "focus": "\u{1B}[?1004h", "attributes": "\u{1B}[c", "more attributes": "\u{1B}[>c", "version": "\u{1B}[>0q", "status": "\u{1B}[5n", "cursor": "\u{1B}[6n",
+            "text colour": "\u{1B}]10;?\u{07}", "background": "\u{1B}]11;?\u{07}", "palette": "\u{1B}]4;1;?\u{07}", "keyboard": "\u{1B}[?u",
+            "light or dark": "\u{1B}[?996n", "its changes": "\u{1B}[?2031h", "size": "\u{1B}[18t", "size in pixels": "\u{1B}[14t", "changes of the size": "\u{1B}[?2048h",
+            "mode": "\u{1B}[?2026$p", "setting": "\u{1B}P$qm\u{1B}\\", "terminfo": "\u{1B}P+q544e\u{1B}\\",
+        ]
+        for (name, says) in asked.sorted(by: { $0.key < $1.key }) {
+            let (pane, a, b) = try await twoMacs(.init(says: says))
+            try press("z", 6, in: a)
+            try await sleep(500)
+            var count = pane.sizes.count
+            XCTAssertEqual(pane.size, a.size, "\(name): \(pane.sizes)")
+            try await sleep(700)
+            XCTAssertEqual(pane.sizes.count, count, "\(name): nobody did anything, but \(pane.sizes)")
+            count = pane.sizes.count
+            try press("k", 40, in: b)
+            try await sleep(700)
+            XCTAssertEqual(pane.size, b.size, "\(name): \(pane.sizes)")
+            XCTAssertEqual(pane.sizes.count, count + 1, "\(name): once, but \(pane.sizes)")
+            XCTAssertEqual(a.shown, b.size, name)
+            XCTAssertEqual(pane.typed.filter { "zk".contains($0) }.suffix(1), "k", name)
+            a.slot.terminate()
+            b.slot.terminate()
+        }
+    }
+
+    /// An agent at work changes its title all the time, and both windows hear of it.
+    func testATitleDoesNotTakeTheSize() async throws {
+        let a = try Rig(plan: .init(isShared: true)), pane = a.pane("p-1"), factory = Factory()
+        addTeardownBlock { @MainActor in a.end() }
+        try await waitUntilFinished(a)
+        factory.shared = pane
+        let b = try Rig(plan: .init(isShared: true), factory: factory)
+        addTeardownBlock { @MainActor in b.end() }
+        b.main.window?.setContentSize(NSSize(width: 800, height: 500))
+        try await sleep(1200)
+        XCTAssertNotEqual(a.size("p-1"), b.size("p-1"))
+        let before = pane.sizes
+        for number in 1 ... 10 {
+            a.factory.hosts.write("\u{1B}]0;working \(number)\u{07}", in: "host-p-1:p-1")
+            try await sleep(150)
+        }
+        XCTAssertEqual(a.slot("p-1").title, "working 10")
+        XCTAssertEqual(b.slot("p-1").title, "working 10")
+        XCTAssertEqual(pane.sizes, before, "sizes since the first title: \(pane.sizes.dropFirst(before.count))")
+    }
+
+    /// The same with a phone.
+    func testATitleDoesNotTakeTheSizeFromAPhone() async throws {
+        let rig = try Rig(plan: .init()), pane = rig.pane("p-1")
+        addTeardownBlock { @MainActor in rig.end() }
+        try await waitUntilFinished(rig)
+        try await sleep(1200)
+        pane.phoneTakes([50, 20])
+        try await wait("the size of the phone") { rig.slot("p-1").serverViewportSize?.columns == 50 }
+        for number in 1 ... 5 {
+            pane.write("\u{1B}]0;working \(number)\u{07}")
+            try await sleep(150)
+        }
+        XCTAssertEqual(pane.size, [50, 20], "\(pane.sizes)")
+    }
+
+    /// Somebody splits the window at another device, and the room for the pane is smaller here too.
+    func testANewLayoutFromElsewhereDoesNotTakeTheSize() async throws {
+        let rig = try Rig(plan: .init()), pane = rig.pane("p-1")
+        addTeardownBlock { @MainActor in rig.end() }
+        try await waitUntilFinished(rig)
+        try await sleep(1200)
+        pane.phoneTakes([50, 20])
+        try await wait("the size of the phone") { rig.slot("p-1").serverViewportSize?.columns == 50 }
+        let room = rig.size("p-1")
+        rig.main.tabPool.syncAxonWindowLayouts(["host-p-1:w-p-1": AxonWindowSummary(
+            hostId: "host-p-1", sessionId: "s", windowId: "w-p-1", windowIndex: 0, windowName: "win",
+            splitTree: AxonSplitTree(root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p-1"), second: .leaf(paneId: "p-2")), focusedPaneId: "p-1"),
+            activePaneId: "p-1"
+        )], allItemsByKey: [:])
+        try await wait("the split") { rig.size("p-1")[0] < room[0] }
+        // The layout settles, and then the terminal has a moment. There is no new size to wait for.
+        try await sleep(500)
+        XCTAssertEqual(rig.held.count, 0)
+        try await sleep(700)
+        XCTAssertEqual(pane.size, [50, 20], "\(pane.sizes)")
+        rig.nudge()
+        try await sleep(500)
+        XCTAssertEqual(pane.size, rig.size("p-1"), "the user moves something here")
+    }
+
+    // MARK: - Somebody does something
+
+    func testWhatTheUserDoesTakesTheSizeOnce() async throws {
+        let (pane, a, b) = try await twoMacs(.init())
+        let view = try XCTUnwrap(b.slot.terminalView as? LinkTerminalView)
+        func wheel(_ lines: Int32) throws {
+            view.scrollWheel(with: try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:))))
+        }
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: view.convert(point(60, 10, in: view), to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: b.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        // The rows at the top have no room here while the pane has the size of the other one.
+        let acts: [(String, @MainActor () throws -> Void)] = [
+            ("key", { try self.press("k", 40, in: b) }),
+            ("input method", { view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)); view.unmarkText() }),
+            ("text", { view.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0)) }),
+            ("paste", { NSPasteboard.general.clearContents(); NSPasteboard.general.setString("x", forType: .string); view.paste(nil) }),
+            ("wheel", { try wheel(3) }),
+            ("click", { try self.send(.leftMouseDown, 60, row: 10, in: view); try self.send(.leftMouseUp, 60, row: 10, in: view) }),
+            ("middle button", { view.otherMouseDown(with: try mouse(.otherMouseDown)); view.otherMouseUp(with: try mouse(.otherMouseUp)) }),
+            ("page", { b.slot.scrollPage(up: true) }),
+            ("window", {
+                b.window.isInFront = false
+                NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: b.window)
+                b.window.isInFront = true
+                NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: b.window)
+            }),
+            ("focus", { b.window.makeFirstResponder(nil); UserActivity.note(); b.slot.focus(in: b.window) }),
+        ]
+        for (name, act) in acts {
+            try press("z", 6, in: a)
+            try await sleep(700)
+            XCTAssertEqual(pane.size, a.size, "before \(name)")
+            XCTAssertEqual(b.shown, a.size, "before \(name)")
+            let count = pane.sizes.count
+            try act()
+            try await sleep(700)
+            XCTAssertEqual(pane.size, b.size, name)
+            XCTAssertEqual(pane.sizes.count, count + 1, "\(name): \(pane.sizes.dropFirst(count))")
+            XCTAssertEqual(a.shown, b.size, name)
+        }
+    }
+
+    /// Nor does the end of a movement, or a finger that only rests, or a focus that nobody gave.
+    func testWhatIsNotOfTheUserTakesNothing() async throws {
+        let (pane, a, b) = try await twoMacs(.init())
+        try press("z", 6, in: a)
+        try await sleep(1200)
+        let before = pane.sizes, view = b.slot.terminalView
+        let still = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:)))
+        view.scrollWheel(with: still)
+        let rest = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0))
+        rest.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2)
+        view.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: rest)))
+        b.window.makeFirstResponder(nil)
+        b.slot.focus(in: b.window)
+        for _ in 0 ..< 5 { b.slot.focus(in: b.window); _ = view.becomeFirstResponder() }
+        b.slot.sendInput(Data("\u{1B}[I".utf8))
+        b.window.setContentSize(NSSize(width: 520, height: 340))
+        try await sleep(700)
+        XCTAssertEqual(pane.sizes, before)
+        XCTAssertNotEqual(b.size, before.last)
+    }
+
+    /// Keys at full speed while the size goes from one to the other. All of them arrive, in their order.
+    func testNoKeyIsLostWhileTheSizeChanges() async throws {
+        let (pane, a, b) = try await twoMacs(.init())
+        let letters: [(String, UInt16)] = [("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4)]
+        var wanted = ""
+        for round in 0 ..< 6 {
+            for (letter, code) in letters {
+                try press(letter, code, in: round % 2 == 0 ? a : b)
+                wanted += letter
+                try await sleep(8)
+            }
+            try await sleep(150)
+            XCTAssertEqual(pane.size, round % 2 == 0 ? a.size : b.size)
+        }
+        try await sleep(200)
+        XCTAssertEqual(pane.typed.filter { "asdfh".contains($0) }, wanted)
+    }
+}

@@ -479,6 +479,7 @@ final class AxonIntegrationTests: XCTestCase {
         XCTAssertEqual(slot.serverViewportSize?.rows, 24)
 
         // User interaction reclaims canvas size (140, 42).
+        slot.userActs()
         slot.sendInput(Data("x".utf8))
         var gotResize = false
         for _ in 0 ..< 50 {
@@ -4694,6 +4695,7 @@ final class AxonIntegrationTests: XCTestCase {
 
         // 4. User interaction (real typing) triggers reclaim through axon's should_apply_resize ONCE.
         let beforeReclaimCount = server.ptyResizeCount
+        slot.userActs()
         slot.sendInput(Data("a".utf8))
         var reclaimFrames: [(UInt16, UInt16)] = []
         for _ in 0 ..< 50 {
@@ -4735,6 +4737,8 @@ final class AxonIntegrationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(transport.sent().filter { if case .resize = $0.payload { return true }; return false }.isEmpty)
 
+        window.makeFirstResponder(nil)
+        UserActivity.note()
         slot.focus(in: window)
         var focusReclaimFrames: [(UInt16, UInt16)] = []
         for _ in 0 ..< 50 {
@@ -5062,6 +5066,9 @@ final class AxonIntegrationTests: XCTestCase {
 
         slot.terminalDidResize(sizingMetrics(cellPoints: 20, by: 40))
         try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(transport.resizes(), [], "the size is that of another device until the user does something here")
+        slot.userActs()
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(transport.resizes(), [[58, 16]])
         XCTAssertEqual(slot.lastViewportSize.columns, 58)
         XCTAssertEqual(slot.lastViewportSize.rows, 16)
@@ -5102,6 +5109,7 @@ final class AxonIntegrationTests: XCTestCase {
         transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: id)
         var seen = 0
         for step in 0 ..< 24 {
+            UserActivity.note()
             // Change the size in quick succession, as a live drag or launch layout does, so that late
             // callbacks for an old size meet the new bounds. Odd steps cover every remainder of the cell size.
             for (dx, dy, pause) in [(-173, 91, 0), (88, -64, 4), (-31, 45, 0), (0, 0, 0)] {
@@ -5178,6 +5186,7 @@ final class AxonIntegrationTests: XCTestCase {
         var server: [UInt16] = [80, 24]
         var seen = 0
         for (step, size) in [(700, 500), (1500, 900), (640, 420), (1320, 860), (900, 900), (1500, 500)].enumerated() {
+            UserActivity.note()
             window.setContentSize(NSSize(width: size.0, height: size.1))
             container.layoutSubtreeIfNeeded()
             if step == 0 { slot.focus(in: window) }
@@ -5315,6 +5324,7 @@ final class AxonIntegrationTests: XCTestCase {
         let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         defer { window.close() }
+        UserActivity.note()
         slot.focus(in: window)
         transport.deliver(sizingLease(), streamID: streamID)
         transport.deliver(sizingSnapshot(cols: 80, rows: 24), streamID: streamID)
