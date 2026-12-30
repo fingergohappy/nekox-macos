@@ -69,6 +69,8 @@ public struct TabBarView: View {
     public let onOpenSearch: () -> Void
     public let onCycleAppearance: () -> Void
     public let onOpenThemePicker: (() -> Void)?
+    /// The name of the theme that the picker shows only in the tab in front.
+    var previewedTabTheme: String?
     var imageCount = 0
     var isImagesPanelOpen = false
     var onToggleImages: () -> Void = {}
@@ -140,6 +142,7 @@ public struct TabBarView: View {
             && activePaneFullID == other.activePaneFullID
             && activePaneDisplayID == other.activePaneDisplayID
             && activePaneIsAxon == other.activePaneIsAxon
+            && previewedTabTheme == other.previewedTabTheme
             && imageCount == other.imageCount
             && isImagesPanelOpen == other.isImagesPanelOpen
             && documentCount == other.documentCount
@@ -213,7 +216,7 @@ public struct TabBarView: View {
 
             // Trailing unified macOS 26 toolbar capsule
             HStack(spacing: 6) {
-                if !isThemePreviewing,
+                if !isThemePreviewing, previewedTabTheme == nil,
                    let fullID = activePaneFullID,
                    let displayID = activePaneDisplayID,
                    !displayID.isEmpty
@@ -228,8 +231,8 @@ public struct TabBarView: View {
                     }
                 }
 
-                if isThemePreviewing {
-                    Text(L10n.s("预览 · \(palette.name)", "Preview · \(palette.name)"))
+                if isThemePreviewing || previewedTabTheme != nil {
+                    Text(previewedTabTheme.map { L10n.s("预览 · 仅此标签页 · \($0)", "Preview · This Tab · \($0)") } ?? L10n.s("预览 · \(palette.name)", "Preview · \(palette.name)"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
                         .padding(.horizontal, 10)

@@ -844,6 +844,19 @@ public final class AppState {
         return rawHostID
     }
 
+    /// The keys of all panes that share the window of this one, itself first.
+    func keysInWindow(of item: AgentItem) -> [String] {
+        guard let window = item.pane.windowKey else { return [item.key] }
+        return [item.key] + snapshots.lazy.flatMap(\.items).filter { $0.pane.windowKey == window && $0.key != item.key }.map(\.key)
+    }
+
+    /// Only if its host says so. One that is offline, or was not asked yet, says nothing.
+    func isClosed(_ paneKey: String) -> Bool {
+        let hostID = canonicalHostID(for: String(paneKey.prefix { $0 != ":" }))
+        let told = (paneKey.contains(":%") ? tmuxSnapshots : axonSnapshots).filter { $0.online && canonicalHostID(for: $0.host.id) == hostID }
+        return !told.isEmpty && !told.contains { $0.items.contains { $0.key == paneKey } }
+    }
+
     public func isAxonHost(_ hostID: String) -> Bool {
         axonSnapshots.contains(where: { $0.host.id == hostID || canonicalHostID(for: $0.host.id) == hostID })
     }

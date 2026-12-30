@@ -27,6 +27,7 @@ public extension TerminalLinkDelegate {
         guard let view = terminalView as? LinkTerminalView else { return }
         view.surface = surface
         view.output?.terminalIsNew()
+        view.colorNewTerminal()
     }
 
     func terminalDidDetachSurface() {}
@@ -269,6 +270,38 @@ class LinkTerminalView: TerminalView {
         press = nil
         if case let .terminal(point, flags, _) = ended, let event = mouseEvent(.leftMouseUp, at: point, flags) { super.mouseUp(with: event) }
         onMouseUp?()
+    }
+
+    // MARK: Colours
+
+    /// Those of its tab. Nil: Ghostty gives it the colours of all terminals.
+    private(set) var ownPalette: NekoxThemePalette?
+    /// What Ghostty has been told.
+    private var applied: (palette: NekoxThemePalette, base: String)?
+
+    /// A change for all terminals takes the own colours away, so this has to be called after each one.
+    func setColors(_ palette: NekoxThemePalette, isOwn: Bool) {
+        guard isOwn || ownPalette != nil else { return }
+        ownPalette = palette
+        color()
+        guard !isOwn else { return }
+        ownPalette = nil
+        applied = nil
+        appearance = nil
+    }
+
+    fileprivate func colorNewTerminal() {
+        applied = nil
+        color()
+    }
+
+    private func color() {
+        guard let ownPalette, let base = controller?.renderedConfig, let surface else { return }
+        if let applied, applied == (ownPalette, base) { return }
+        guard TerminalColors.set(ownPalette, over: base, on: surface) else { return }
+        applied = (ownPalette, base)
+        // The package tells Ghostty light or dark by this, and would take back what was set.
+        appearance = NSAppearance(named: ownPalette.isDark ? .darkAqua : .aqua)
     }
 
     // MARK: Getting and losing the keyboard or the window

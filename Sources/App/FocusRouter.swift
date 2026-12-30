@@ -157,6 +157,7 @@ public enum FocusAction: Equatable, Sendable {
     case overlayMoveRight
     case overlayThemeSearch
     case overlayThemeToggleSearch
+    case overlayThemeSwitchScope
     case overlayToggleSessionBackend
     case overlayToggleProcesses
     case overlayCycleDirection
@@ -683,6 +684,8 @@ public final class FocusRouter {
                 return .overlayMoveUp
             case kVK_ANSI_Slash:
                 return .overlayThemeSearch
+            case kVK_ANSI_S:
+                return .overlayThemeSwitchScope
             case kVK_Return, kVK_ANSI_KeypadEnter:
                 return .overlayConfirm
             case kVK_Escape:
@@ -694,6 +697,7 @@ public final class FocusRouter {
                 case "j": return .overlayMoveDown
                 case "k": return .overlayMoveUp
                 case "/": return .overlayThemeSearch
+                case "s": return .overlayThemeSwitchScope
                 default: return nil
                 }
             }

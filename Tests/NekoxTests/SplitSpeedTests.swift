@@ -42,7 +42,7 @@ class SplitTestCase: TerminalMouseTestCase {
         /// What else is not as it stays.
         var check: () -> [String] = { [] }
 
-        init(plan: PretendAxon.Plan = .init(), command: String? = nil, factory: Factory = Factory(), item first: AgentItem? = nil) throws {
+        init(plan: PretendAxon.Plan = .init(), command: String? = nil, factory: Factory = Factory(), item first: AgentItem? = nil, hasTheme: Bool = false) throws {
             self.factory = factory
             factory.plan = plan
             isLocal = command != nil
@@ -54,6 +54,8 @@ class SplitTestCase: TerminalMouseTestCase {
             config.axonSocketPath = ""
             config.axonURL = ""
             main = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil), slotFactoryOverride: factory)
+            // The terminals have the colours of the window, as in the app.
+            if hasTheme { factory.shells.controller = main.terminalController }
             let window = try XCTUnwrap(main.window)
             window.setFrame(NSRect(x: 0, y: 0, width: 1100, height: 700), display: true)
             window.orderFront(nil)

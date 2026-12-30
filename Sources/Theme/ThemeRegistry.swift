@@ -196,6 +196,7 @@ public final class ThemeRegistry {
     public private(set) var customOverrides: [String: String]
     public private(set) var isPreviewing: Bool = false
     public private(set) var systemIsDark: Bool
+    @ObservationIgnored var tabThemes = TabThemes()
 
     public init(
         mode: ThemeAppearanceMode = .auto,
@@ -292,6 +293,11 @@ public final class ThemeRegistry {
     }
 
     public var terminalTheme: TerminalTheme {
+        // A terminal with its own theme says light or dark for itself, and the package takes that for all of them.
+        if tabThemes.isInUse {
+            let config = activePalette.toGhosttyTerminalConfiguration()
+            return TerminalTheme(light: config, dark: config)
+        }
         switch selection {
         case .auto:
             let light = ThemePresets.crispLight.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
