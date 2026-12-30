@@ -128,6 +128,17 @@ class LinkTerminalView: TerminalView {
         super.insertText(string, replacementRange: replacementRange)
     }
 
+    /// Where the candidates of the input method are shown. The cursor can be in a row that there is no room for, and they stay with what
+    /// is seen.
+    override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let place = super.firstRect(forCharacterRange: range, actualRange: actualRange)
+        guard let window, !visibleRect.isEmpty else { return place }
+        let seen = window.convertToScreen(convert(visibleRect, to: nil)), width = min(place.width, seen.width), height = min(place.height, seen.height)
+        return NSRect(
+            x: min(max(place.minX, seen.minX), seen.maxX - width), y: min(max(place.minY, seen.minY), seen.maxY - height), width: width, height: height
+        )
+    }
+
     private var lastKey: ContinuousClock.Instant?
 
     override func keyDown(with event: NSEvent) {

@@ -295,6 +295,31 @@ final class SharedSizeTests: SplitTestCase {
         XCTAssertEqual(pane.size, b.size)
     }
 
+    /// The prompt is in a row that there is no room for. The candidates of the input method are not shown over something else for that, and
+    /// what cannot be seen gets no mouse.
+    func testWhatIsCutOffIsNowhereElse() async throws {
+        let (_, a, b) = try await twoMacs(.init()), view = b.slot.terminalView, room = try XCTUnwrap(view.superview)
+        // There is something above it and beside it, as in the app.
+        let around = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        b.window.contentView = around
+        b.window.setContentSize(around.frame.size)
+        room.frame = NSRect(x: 100, y: 50, width: 480, height: 300)
+        around.addSubview(room)
+        b.window.makeFirstResponder(view)
+        try press("z", 6, in: a)
+        try await sleep(700)
+        func place() -> NSRect { view.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil) }
+        let seen = b.window.convertToScreen(room.convert(room.bounds, to: nil))
+        XCTAssertGreaterThan(view.frame.height, room.bounds.height + 60)
+        XCTAssertTrue(seen.contains(place()), "\(place()) in \(seen)")
+        XCTAssertGreaterThan(place().height, 0)
+        XCTAssertTrue(room.bounds.contains(view.convert(view.visibleRect, to: room)), "\(view.visibleRect)")
+        try press("k", 40, in: b)
+        try await sleep(700)
+        XCTAssertTrue(seen.contains(place()))
+        XCTAssertLessThan(place().maxY, seen.maxY - 30, "the third row")
+    }
+
     // MARK: - Somebody does something
 
     func testWhatTheUserDoesTakesTheSizeOnce() async throws {
