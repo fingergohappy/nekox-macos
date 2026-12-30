@@ -15,7 +15,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 RELEASE = "v0.3.0"
 # The day on which the privacy policy goes online, as 2026-12-31. Nothing is built without it.
 # Change it whenever src/privacy.zh.md and src/privacy.en.md change.
-POLICY_DATE = ""
+POLICY_DATE = "2026-12-30"
 DMG = f"https://github.com/fingergohappy/nekox-macos/releases/download/{RELEASE}/Nekox-{RELEASE}-macos-"
 SITE = "https://fingergohappy.github.io/nekox-macos/"
 PAIR = re.compile(r"⟦([^⟦⟧¦]*)¦([^⟦⟧¦]*)⟧")
