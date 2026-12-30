@@ -117,6 +117,50 @@ final class SplitTmuxTests: SplitTestCase {
         try await wait("inserted") { ((try? self.run(tmux, "capture-pane", "-p", "-t", "work")) ?? "").contains("\nsrc/main.rs:3") }
     }
 
+    /// One terminal shows both, one after the other. Only the first has asked to be told of light and dark.
+    func testTheNextPaneIsNotToldOfColoursThatItDidNotAskFor() async throws {
+        let (rig, tmux) = try await start("cat")
+        let folder = URL(filePath: tmux).deletingLastPathComponent()
+        func file(_ name: String) -> String { (try? String(contentsOf: folder.appending(path: name), encoding: .utf8)) ?? "" }
+        func open(_ name: String) throws -> AgentItem {
+            let ids = try run(tmux, "new-window", "-d", "-t", "work", "-n", name, "-P", "-F", "#{pane_id} #{window_id}",
+                              "stty raw -echo; exec cat > \(folder.path)/\(name)").split(whereSeparator: \.isWhitespace).map(String.init)
+            return AgentItem(
+                key: "local:\(ids[0])",
+                pane: PaneInfo(hostID: "local", hostLabel: "split", local: true, tmuxBin: tmux, paneID: ids[0], session: "work", windowIndex: 1, windowName: name, paneIndex: 0, fgCommand: "cat", cwd: "/tmp", windowID: ids[1]),
+                provider: .shell, state: .idle, displayName: name
+            )
+        }
+        let first = try open("first"), second = try open("second"), controller = rig.factory.shells.controller
+        func show(_ item: AgentItem) async throws -> TmuxCCSlot {
+            rig.stage.previewTmuxItem(item)
+            let slot = try XCTUnwrap(rig.main.tabPool.previewSlotsByHost["local"] as? TmuxCCSlot)
+            try await wait("\(item.displayName) is there") { slot.target.key == item.key && !slot.isLoading }
+            try await Task.sleep(for: .milliseconds(500))
+            return slot
+        }
+        func turn(_ isDark: Bool) { controller.setColorScheme(isDark ? .dark : .light) }
+        turn(false)
+        let slot = try await show(first)
+        // As if the program had written it.
+        let tty = try run(tmux, "display-message", "-p", "-t", first.pane.paneID, "#{pane_tty}").trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try run("/bin/sh", "-c", "printf '\\033[?2031h' > \(tty)")
+        try await Task.sleep(for: .milliseconds(500))
+        turn(true)
+        try await wait("the first is told") { file("first").contains("\u{1B}[?997;") }
+        let same = try await show(second)
+        XCTAssertTrue(same === slot)
+        turn(false)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(file("second"), "")
+
+        _ = try await show(first)
+        let before = file("first").count
+        turn(true)
+        try await wait("the first is told again") { file("first").count > before }
+        XCTAssertEqual(file("second"), "")
+    }
+
     func testQuiet() async throws { try check(await reveals("cat")) }
     func testSteadyOutput() async throws {
         try check(await reveals("while :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; sleep 0.01; done"))

@@ -8,10 +8,14 @@ import Foundation
 public final class TabThemes {
     private struct State {
         var theme: ThemeSelection?
+        /// Also those of the window that its host has not told of lately.
         var panes: Set<String>
+        /// Those that the user has put side by side here. They are of this tab only as long as they are in it.
+        var docked: Set<String> = []
     }
 
-    private static let local = "local:"
+    /// Of the shells of Nekox itself. No host is named like this, while the tmux of this machine is "local".
+    private static let local = "/shell:"
 
     private let fileURL: URL?
     /// By the key of the pane.
@@ -21,6 +25,8 @@ public final class TabThemes {
     private(set) var preview: (tabID: UUID, theme: ThemeSelection?)?
     /// The keys of all panes in the window of this one, also of those that have no terminal here yet.
     var panesOfWindow: (AgentItem) -> [String] = { [$0.key] }
+    /// Whether its host says that this pane is in another window than the item. A host that is offline does not say so.
+    var isInAnotherWindow: (_ pane: String, _ item: AgentItem) -> Bool = { _, _ in false }
 
     /// A missing or damaged file means that no tab has its own theme.
     public init(fileURL: URL? = nil) {
@@ -43,7 +49,7 @@ public final class TabThemes {
         preview = nil
         follow(tabs)
         let panes = states[tab.id]?.panes ?? []
-        states[tab.id] = State(theme: theme, panes: panes)
+        states[tab.id, default: State(panes: panes)].theme = theme
         var next = saved
         for pane in panes { next[pane] = theme?.configValue }
         save(next)
@@ -55,26 +61,28 @@ public final class TabThemes {
     /// Panes come and go. One that comes into a tab gets the theme of the tab, and one that leaves it for another does not take it along.
     func follow(_ tabs: [ManagedTab]) {
         let shown = tabs.map { Set(terminals(of: $0)) }
-        let panes = tabs.indices.map { index in
-            // The rest of the window can be in another tab.
-            let elsewhere = shown.indices.reduce(into: Set<String>()) { if $1 != index { $0.formUnion(shown[$1]) } }
-            return keys(of: tabs[index]).filter { shown[index].contains($0) || !elsewhere.contains($0) }
-        }
+        // The rest of the window can be in another tab.
+        let elsewhere = shown.indices.map { index in shown.indices.reduce(into: Set<String>()) { if $1 != index { $0.formUnion(shown[$1]) } } }
+        let panes = tabs.indices.map { index in keys(of: tabs[index]).filter { shown[index].contains($0) || !elsewhere[index].contains($0) } }
         var next = saved
         for (id, state) in states where !tabs.contains(where: { $0.id == id }) {
             for pane in state.panes where pane.hasPrefix(Self.local) { next[pane] = nil }
             states[id] = nil
         }
-        // Those that left go first, because another tab may have them now.
-        for (tab, panes) in zip(tabs, panes) {
-            guard let state = states[tab.id], isSame(state, as: panes) else { continue }
-            for pane in state.panes.subtracting(panes) { next[pane] = nil }
+        // Those that left go first, because another tab may have them now. The others that are missing only have a host that is away.
+        for (index, tab) in tabs.enumerated() {
+            guard let state = states[tab.id], isSame(state, as: panes[index]) else { continue }
+            for pane in state.panes.subtracting(panes[index]) {
+                guard pane.hasPrefix(Self.local) || state.docked.contains(pane) || elsewhere[index].contains(pane) || tab.item.map({ isInAnotherWindow(pane, $0) }) == true else { continue }
+                next[pane] = nil
+                states[tab.id]?.panes.remove(pane)
+            }
         }
-        for (tab, panes) in zip(tabs, panes) where !panes.isEmpty {
-            let state = states[tab.id]
-            let theme = if let state, isSame(state, as: panes) { state.theme } else { panes.lazy.compactMap { next[$0] }.first.map(ThemeRegistry.resolveSelection) }
-            for pane in panes where state?.panes.contains(pane) != true { next[pane] = theme?.configValue }
-            states[tab.id] = State(theme: theme, panes: Set(panes))
+        for (index, tab) in tabs.enumerated() where !panes[index].isEmpty {
+            let state = states[tab.id].flatMap { isSame($0, as: panes[index]) ? $0 : nil }
+            let theme = if let state { state.theme } else { panes[index].lazy.compactMap { next[$0] }.first.map(ThemeRegistry.resolveSelection) }
+            for pane in panes[index] where state?.panes.contains(pane) != true { next[pane] = theme?.configValue }
+            states[tab.id] = State(theme: theme, panes: (state?.panes ?? []).union(panes[index]), docked: tab.isDockedComposite ? shown[index] : [])
         }
         save(next)
     }
@@ -136,6 +144,13 @@ extension ManagedTab {
 extension ThemeRegistry {
     func palette(for tab: ManagedTab?) -> NekoxThemePalette {
         guard let tab, let theme = tabThemes.shownTheme(of: tab) else { return activePalette }
-        return Self.palette(for: theme, systemIsDark: systemIsDark).applyingOverrides(customOverrides)
+        return palette(theme)
+    }
+
+    /// The own one of a pane that is in no tab. Nil: it looks like all others.
+    func ownPalette(ofPane key: String) -> NekoxThemePalette? { tabThemes.saved[key].map { palette(Self.resolveSelection(from: $0)) } }
+
+    private func palette(_ theme: ThemeSelection) -> NekoxThemePalette {
+        Self.palette(for: theme, systemIsDark: systemIsDark).applyingOverrides(customOverrides)
     }
 }

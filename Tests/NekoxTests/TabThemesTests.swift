@@ -8,9 +8,13 @@ import XCTest
 final class TabThemesTests: SplitTestCase {
     private let dark = ThemeSelection.preset("github-dark"), light = ThemeSelection.preset("github-light")
 
-    private func item(_ id: String, window: String? = nil) -> AgentItem {
+    private func item(_ id: String, host: String = "h", window: String? = nil, command: String = "") -> AgentItem {
         AgentItem(
-            key: "h:\(id)", pane: PaneInfo(hostID: "h", hostLabel: "h", paneID: id, session: "main", windowName: id, backendKind: .native, windowID: window ?? "w-\(id)"),
+            key: "\(host):\(id)",
+            pane: PaneInfo(
+                hostID: host, hostLabel: host, paneID: id, session: "main", windowName: id, fgCommand: command,
+                backendKind: id.hasPrefix("%") ? .tmux : .native, windowID: window ?? "w-\(id)"
+            ),
             provider: .shell, state: .idle, displayName: id
         )
     }
@@ -105,6 +109,68 @@ final class TabThemesTests: SplitTestCase {
         XCTAssertFalse(themes.isInUse)
     }
 
+    /// Axon names the panes of tmux after its own name of the host, and a tmux of this machine is "local".
+    func testAHostAnswersOnlyForThePanesThatItKnows() {
+        var config = NekoxConfig.defaults()
+        let local = HostConfig(id: "local", label: "mac-box", local: true), axon = HostConfig(id: "mac-box", label: "mac-box")
+        config.hosts = [local]
+        let state = AppState(config: config, hiddenStore: HiddenStore(fileURL: nil))
+        state.applyTmuxSnapshotsForTesting([HostSnapshot(host: local, online: true, items: [item("%5", host: "local")])])
+        XCTAssertFalse(state.isClosed("mac-box:%6"), "Axon has not said anything yet")
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: axon, online: true, items: [item("%6", host: "mac-box")])], windows: [:])
+        XCTAssertFalse(state.isClosed("mac-box:%6"))
+        XCTAssertFalse(state.isClosed("local:%5"))
+        XCTAssertTrue(state.isClosed("mac-box:%7"))
+        XCTAssertTrue(state.isClosed("local:%7"))
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: axon, online: false, items: [])], windows: [:])
+        XCTAssertFalse(state.isClosed("mac-box:%7"))
+    }
+
+    /// The command that lists the panes can fail, and then the host seems to have none.
+    func testAHostWithoutAnyPaneSaysNothing() {
+        let state = AppState(config: .defaults(), hiddenStore: HiddenStore(fileURL: nil)), host = HostConfig(id: "h", label: "h")
+        state.applyTmuxSnapshotsForTesting([HostSnapshot(host: host, online: true, items: [])])
+        XCTAssertFalse(state.isClosed("h:%1"))
+        state.applyAxonUpdate(snapshots: [HostSnapshot(host: host, online: true, items: [])], windows: [:])
+        XCTAssertFalse(state.isClosed("h:p-1"))
+    }
+
+    func testTheRestOfTheWindowKeepsItsThemeWhenTheHostIsAway() {
+        let themes = TabThemes(), tab = ManagedTab(kind: .committedTmux, title: "", item: item("%1", window: "w"))
+        themes.panesOfWindow = { [$0.key, "h:%2"] }
+        themes.set(dark, for: tab, among: [tab])
+        XCTAssertEqual(themes.saved.keys.sorted(), ["h:%1", "h:%2"])
+        themes.panesOfWindow = { [$0.key] }
+        themes.follow([tab])
+        XCTAssertEqual(themes.saved.keys.sorted(), ["h:%1", "h:%2"])
+        themes.set(nil, for: tab, among: [tab])
+        XCTAssertFalse(themes.isInUse, "and it goes with the others")
+
+        themes.set(dark, for: tab, among: [tab])
+        themes.isInAnotherWindow = { pane, _ in pane == "h:%2" }
+        themes.follow([tab])
+        XCTAssertEqual(themes.saved.keys.sorted(), ["h:%1"], "its host says that it has moved")
+    }
+
+    func testAPaneThatMovesIsKnownOnlyFromItsHost() {
+        let state = AppState(config: .defaults(), hiddenStore: HiddenStore(fileURL: nil)), host = HostConfig(id: "h", label: "h"), first = item("%1", window: "w")
+        XCTAssertFalse(state.isInAnotherWindow("h:%2", than: first))
+        state.applyTmuxSnapshotsForTesting([HostSnapshot(host: host, online: true, items: [first, item("%2", window: "w")])])
+        XCTAssertFalse(state.isInAnotherWindow("h:%2", than: first))
+        state.applyTmuxSnapshotsForTesting([HostSnapshot(host: host, online: true, items: [first, item("%2", window: "v")])])
+        XCTAssertTrue(state.isInAnotherWindow("h:%2", than: first))
+    }
+
+    func testAPaneOfTheTmuxOfThisMachineIsNoShellOfNekox() {
+        let file = FileManager.default.temporaryDirectory.appending(path: "nx-\(UUID().uuidString.prefix(8)).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let themes = TabThemes(fileURL: file), tab = ManagedTab(kind: .committedTmux, title: "", item: item("%6", host: "local"))
+        themes.set(dark, for: tab, among: [tab])
+        XCTAssertEqual(TabThemes(fileURL: file).saved, ["local:%6": "github-dark"])
+        themes.follow([])
+        XCTAssertEqual(themes.saved, ["local:%6": "github-dark"])
+    }
+
     func testAPaneTakesTheThemeOfItsTab() async throws {
         let rig = try rig(item: item("p-1")), pool = rig.main.tabPool, themes = rig.main.themeRegistry.tabThemes
         let first = try XCTUnwrap(pool.activeTab)
@@ -132,18 +198,18 @@ final class TabThemesTests: SplitTestCase {
         plain.switchScope()
         XCTAssertEqual(plain.scope, .all, "without a tab there is no choice")
 
-        let follows = ThemePickerModel(originalSelection: light, tab: (UUID(), nil), systemIsDark: false)
+        let follows = ThemePickerModel(originalSelection: light, tab: .init(id: UUID(), theme: nil), systemIsDark: false)
         XCTAssertEqual(follows.scope, .all)
         follows.switchScope()
         XCTAssertTrue(follows.followsAll)
 
-        let own = ThemePickerModel(originalSelection: light, tab: (UUID(), dark), systemIsDark: false)
+        let own = ThemePickerModel(originalSelection: light, tab: .init(id: UUID(), theme: dark), systemIsDark: false)
         XCTAssertEqual(own.scope, .tab)
         XCTAssertEqual(own.currentSelection, dark)
         XCTAssertEqual(own.present, dark)
 
         let listed = own.communityThemes[7].name
-        let long = ThemePickerModel(originalSelection: light, tab: (UUID(), .ghostty(listed)), systemIsDark: false)
+        let long = ThemePickerModel(originalSelection: light, tab: .init(id: UUID(), theme: .ghostty(listed)), systemIsDark: false)
         XCTAssertTrue(long.isSearching, "its theme is only in the long list")
         XCTAssertEqual(long.currentSelection, .ghostty(listed))
         long.switchScope()
@@ -152,7 +218,7 @@ final class TabThemesTests: SplitTestCase {
     }
 
     func testTheKeysReachTheRowAboveTheThemes() {
-        let model = ThemePickerModel(originalSelection: light, tab: (UUID(), nil), systemIsDark: false)
+        let model = ThemePickerModel(originalSelection: light, tab: .init(id: UUID(), theme: nil), systemIsDark: false)
         var shown: [ThemeSelection?] = []
         model.onPreviewTab = { shown.append($0) }
         model.onPreviewSelection = { _ in XCTFail("nothing for all tabs") }
@@ -194,7 +260,192 @@ final class TabThemesTests: SplitTestCase {
         XCTAssertTrue(terminals(in: rig.main.window?.contentView).allSatisfy { $0.ownPalette == nil })
     }
 
+    /// The preview belongs to the tab in front, for as long as the picker is there.
+    private func previewDark(in rig: Rig) throws -> TabThemes {
+        rig.main.openThemePicker()
+        let model = try XCTUnwrap(rig.main.themePicker), themes = rig.main.themeRegistry.tabThemes
+        rig.main.handleFocusAction(.overlayThemeSwitchScope)
+        model.selectPreset(at: try XCTUnwrap(model.presets.firstIndex { $0.id == "github-dark" }))
+        XCTAssertNotNil(themes.preview)
+        return themes
+    }
+
+    func testThePreviewEndsWhenItsTabIsClosed() throws {
+        let rig = try rig(command: "sleep 300"), first = try XCTUnwrap(rig.main.tabPool.activeTab)
+        rig.main.openNewTab()
+        let themes = try previewDark(in: rig)
+        rig.stage.closeTab(id: try XCTUnwrap(rig.main.tabPool.activeTab).id)
+        XCTAssertEqual(rig.main.tabPool.activeTab?.id, first.id)
+        XCTAssertNil(themes.preview)
+        rig.main.handleFocusAction(.overlayConfirm)
+        XCTAssertFalse(themes.isInUse, "the other tab gets nothing by it")
+        XCTAssertNil(rig.main.themePicker)
+    }
+
+    func testThePreviewEndsWhenTheLastTabIsClosed() throws {
+        let rig = try rig(command: "sleep 300"), themes = try previewDark(in: rig)
+        rig.stage.closeTab(id: try XCTUnwrap(rig.main.tabPool.activeTab).id)
+        XCTAssertNil(rig.main.tabPool.activeTab)
+        XCTAssertNil(themes.preview)
+        rig.main.handleFocusAction(.overlayConfirm)
+        XCTAssertFalse(themes.isInUse)
+        XCTAssertEqual(rig.main.themeRegistry.selection, light)
+    }
+
+    func testThePreviewEndsWhenAnotherTabComesToTheFront() throws {
+        let rig = try rig(command: "sleep 300"), first = try XCTUnwrap(rig.main.tabPool.activeTab)
+        rig.main.openNewTab()
+        let second = try XCTUnwrap(rig.main.tabPool.activeTab), themes = try previewDark(in: rig)
+        rig.stage.selectPreviousTab()
+        XCTAssertEqual(rig.main.tabPool.activeTab?.id, first.id)
+        XCTAssertNil(themes.preview)
+        XCTAssertTrue(rig.main.tabPool.activeSlot(for: second)?.nsView.map { self.terminals(in: $0) }?.allSatisfy { $0.ownPalette == nil } == true)
+        // From here on the picker is about the tab in front.
+        rig.main.handleFocusAction(.overlayConfirm)
+        XCTAssertFalse(themes.isInUse)
+    }
+
+    func testThePreviewEndsWhenTheTabShowsAnotherPane() throws {
+        let rig = try rig(item: item("p-0"))
+        rig.stage.previewTmuxItem(item("p-1"))
+        let themes = try previewDark(in: rig)
+        rig.stage.previewTmuxItem(item("p-2"))
+        XCTAssertNil(themes.preview)
+        rig.main.handleFocusAction(.overlayConfirm)
+        XCTAssertFalse(themes.isInUse)
+    }
+
+    func testThePreviewEndsWhenSomethingElseIsOpened() throws {
+        let rig = try rig(command: "sleep 300"), themes = try previewDark(in: rig)
+        rig.main.toggleAttentionQueue()
+        XCTAssertNil(rig.main.themePicker)
+        XCTAssertNil(themes.preview)
+        XCTAssertTrue(terminals(in: rig.main.window?.contentView).allSatisfy { $0.ownPalette == nil })
+        rig.main.dismissOverlay()
+
+        rig.main.openThemePicker()
+        let model = try XCTUnwrap(rig.main.themePicker)
+        model.selectPreset(at: try XCTUnwrap(model.presets.firstIndex { $0.id == "github-dark" }))
+        rig.main.toggleAttentionQueue()
+        XCTAssertFalse(rig.main.themeRegistry.isPreviewing, "also one for all tabs")
+        XCTAssertEqual(rig.main.themeRegistry.selection, light)
+    }
+
+    func testThePreviewIsTakenBackOnce() throws {
+        let rig = try rig(command: "sleep 300")
+        _ = try previewDark(in: rig)
+        var count = 0
+        rig.main.onPaletteDidChange = { _ in count += 1 }
+        rig.main.handleFocusAction(.overlayDismiss)
+        XCTAssertEqual(count, 1)
+        XCTAssertNil(rig.main.themePicker)
+    }
+
+    // MARK: A preview goes from pane to pane with the same terminal
+
+    private static let subscribe = "\u{1B}[?2031h", told = "\u{1B}[?997;"
+
+    /// Returns once the program in the pane can be typed to.
+    private func preview(_ item: AgentItem, in rig: Rig) async throws -> LinkTerminalView {
+        rig.stage.previewTmuxItem(item)
+        let slot = try XCTUnwrap(rig.main.tabPool.previewSlotsByHost["\(item.pane.hostID):axon"] as? AxonTerminalSlot)
+        try await wait("\(item.key) is there") { slot.target.key == item.key && !slot.isLoading && slot.leaseMachine.canSendInteractive }
+        try await Task.sleep(for: .milliseconds(150))
+        return try XCTUnwrap(slot.terminalView as? LinkTerminalView)
+    }
+
+    private func give(_ theme: ThemeSelection?, to tab: ManagedTab?, in rig: Rig) throws {
+        rig.main.themeRegistry.tabThemes.set(theme, for: try XCTUnwrap(tab), among: rig.main.tabPool.tabs)
+        rig.main.applyThemeSelection(rig.main.themeRegistry.selection, isPreview: false)
+    }
+
+    func testTheNextPaneIsNotToldOfColoursThatItDidNotAskFor() async throws {
+        let rig = try rig(item: item("p-0")), hosts = rig.factory.hosts
+        _ = try await preview(item("p-1", command: "nvim"), in: rig)
+        hosts.write(Self.subscribe, in: "h:p-1")
+        try await Task.sleep(for: .milliseconds(200))
+        rig.main.applyThemeSelection(dark, isPreview: false)
+        try await wait("the first is told") { hosts.typed["h:p-1"]?.contains(Self.told) == true }
+        _ = try await preview(item("p-2", command: "zsh"), in: rig)
+        rig.main.applyThemeSelection(light, isPreview: false)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(hosts.typed["h:p-2"] ?? "", "")
+
+        // It is still told when it is there again.
+        _ = try await preview(item("p-1", command: "nvim"), in: rig)
+        let before = hosts.typed["h:p-1"]?.count ?? 0
+        rig.main.applyThemeSelection(dark, isPreview: false)
+        try await wait("the first is told again") { hosts.typed["h:p-1"]?.count ?? 0 > before }
+        XCTAssertEqual(hosts.typed["h:p-2"] ?? "", "")
+    }
+
+    func testThePaneThatIsLeftIsNotToldOfTheColoursOfTheNext() async throws {
+        let rig = try rig(item: item("p-0")), hosts = rig.factory.hosts
+        let view = try await preview(item("p-1", command: "nvim"), in: rig)
+        hosts.write(Self.subscribe, in: "h:p-1")
+        try await Task.sleep(for: .milliseconds(200))
+        try give(dark, to: rig.main.tabPool.activeTab, in: rig)
+        try await wait("told") { hosts.typed["h:p-1"]?.hasSuffix("\(Self.told)1n") == true }
+        try await wait("dark") { self.shows("0D1117", view) }
+        let before = hosts.typed["h:p-1"]
+        let same = try await preview(item("p-2", command: "zsh"), in: rig)
+        XCTAssertTrue(same === view)
+        try await wait("as all others") { self.shows("FFFFFF", view) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(hosts.typed["h:p-1"], before)
+        XCTAssertEqual(hosts.typed["h:p-2"] ?? "", "")
+        _ = try await preview(item("p-1", command: "nvim"), in: rig)
+        try await wait("dark again") { self.shows("0D1117", view) }
+    }
+
+    func testToTellOfColoursIsNoUseOfThePane() async throws {
+        let rig = try rig(item: item("p-0")), pane = try XCTUnwrap(rig.factory.panes["h:p-0"]), hosts = rig.factory.hosts
+        let slot = try XCTUnwrap(rig.main.tabPool.activeTab?.tmuxSlot as? AxonTerminalSlot)
+        try await wait("there") { !slot.isLoading && slot.leaseMachine.canSendInteractive }
+        hosts.write(Self.subscribe, in: "h:p-0")
+        try await Task.sleep(for: .milliseconds(300))
+        pane.phoneTakes([50, 20])
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(pane.size, [50, 20])
+        // Only the colours. The window also gives the keyboard to its terminal once more, which takes the size back in any case.
+        rig.main.terminalController.setTheme(ThemeRegistry(themeName: "github-dark").terminalTheme)
+        try await wait("told") { hosts.typed["h:p-0"]?.contains(Self.told) == true }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(pane.size, [50, 20], "the phone still has its size")
+    }
+
+    /// The terminal of another host waits behind the preview, with the colours of a pane that has none of its own any more.
+    func testATerminalThatWaitsDoesNotKeepOldColours() async throws {
+        let rig = try rig(item: item("p-0")), registry = rig.main.themeRegistry, controller = rig.main.terminalController
+        rig.main.applyThemeSelection(.auto, isPreview: false)
+        let other = registry.activePalette.isDark ? light : dark
+        let view = try await preview(item("p-1"), in: rig)
+        try give(other, to: rig.main.tabPool.activeTab, in: rig)
+        XCTAssertEqual(view.ownPalette?.isDark, !registry.activePalette.isDark)
+        _ = try await preview(item("p-9", host: "k"), in: rig)
+        registry.tabThemes.forget { $0 == "h:p-1" }
+        XCTAssertFalse(registry.tabThemes.isInUse)
+        rig.main.applyThemeSelection(.auto, isPreview: false)
+        let again = try await preview(item("p-2"), in: rig)
+        XCTAssertTrue(again === view)
+        XCTAssertNil(view.ownPalette)
+        XCTAssertNil(view.appearance)
+        XCTAssertEqual(controller.effectiveColorScheme, registry.effectiveColorScheme, "all others would have turned with it")
+        try await wait("as all others") { self.shows(registry.activePalette.bgTerminal.rawValue, view) }
+    }
+
     // MARK: The terminals
+
+    /// The system empties the folder for temporary files now and then.
+    func testTheColoursStillChangeWhenTheTemporaryFilesAreGone() async throws {
+        let rig = try rig(command: "sleep 300"), view = try XCTUnwrap(terminals(in: rig.main.window?.contentView).first)
+        try pick("github-dark", in: rig)
+        try await wait("dark") { self.shows("0D1117", view) }
+        try pick(nil, in: rig)
+        try FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appending(path: "nekox-themes-\(ProcessInfo.processInfo.processIdentifier)"))
+        try pick("nord", in: rig)
+        try await wait("nord") { self.shows("2E3440", view) }
+    }
 
     func testOnlyTheTerminalsOfTheTabChangeAndTheRestIsAsBefore() async throws {
         let rig = try rig(command: "sleep 300"), registry = rig.main.themeRegistry, pool = rig.main.tabPool

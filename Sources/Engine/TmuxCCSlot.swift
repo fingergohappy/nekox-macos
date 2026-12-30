@@ -250,6 +250,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
     private var scrollbar: TerminalScrollbar?
     public var onConnectionStateChange: ((CCConnectionState) -> Void)?
     public var onViewportSizeChange: ((_ paneID: String, _ columns: Int, _ rows: Int) -> Void)?
+    var onPaneShown: (() -> Void)?
     public var onConnected: ((_ connection: TmuxCCConnection, _ windowID: String?, _ paneID: String) -> Void)?
 
     public var managesWindowSize: Bool = true
@@ -394,6 +395,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
 
         switchEpoch &+= 1
         let expectedEpoch = switchEpoch
+        // From here on input waits for the next pane.
+        output?.leavePane()
         let bridgeEpoch = ioBridge.beginNewTarget()
         ioBridge.resetFilter()
 
@@ -425,7 +428,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                     return
                 }
             }
-            output?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+            output?.begin(item, reset: AxonTerminalSlot.paneSwitchModeResetBytes)
+            onPaneShown?()
             if retained {
                 await subscribe(on: conn, key: targetKey, item: item, expectedEpoch: expectedEpoch, bridgeEpoch: bridgeEpoch, ownsAcquireHold: true)
             } else {
@@ -443,7 +447,8 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
                 await sessionManager.releaseSubscriber(for: oldKey, token: oldToken)
                 guard !didTerminate, switchEpoch == expectedEpoch else { return }
             }
-            output?.receive(AxonTerminalSlot.paneSwitchModeResetBytes)
+            output?.begin(item, reset: AxonTerminalSlot.paneSwitchModeResetBytes)
+            onPaneShown?()
             await attachControlMode(to: item, expectedEpoch: expectedEpoch, bridgeEpoch: bridgeEpoch)
         }
     }
@@ -453,6 +458,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         let wasAgent = target.provider.isAgent
         let newTitle = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         target = item
+        if sameKey { output?.follow(item) }
         if sameKey && wasAgent && !item.provider.isAgent {
             output?.receive(AxonTerminalSlot.keyboardProtocolResetBytes)
         }
@@ -756,6 +762,7 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
             return
         }
         let output = output
+        output?.follow(item)
         let paneID = item.pane.paneID
         guard ioBridge.bindTargetAndFlushPending(connection: conn, paneID: paneID, expectedEpoch: bridgeEpoch) else {
             if ownsAcquireHold {

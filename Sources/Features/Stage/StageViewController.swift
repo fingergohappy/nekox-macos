@@ -751,6 +751,8 @@ public final class StageViewController: NSViewController {
     public var onCycleAppearance: (() -> Void)?
     public var onOpenThemePicker: (() -> Void)?
     public var onActiveTabChanged: ((ManagedTab?) -> Void)?
+    /// Before anything of the tab is shown, also when it is the same one with another pane.
+    var onTabInFront: (() -> Void)?
     public var onNewTab: (() -> Void)?
     public var onNotificationToastClicked: ((String) -> Void)?
 
@@ -862,6 +864,7 @@ public final class StageViewController: NSViewController {
             self?.noteOpenedItemSoon()
             self?.refreshUI()
         }
+        pool.onPaneShown = { [weak self] in self?.colorTerminals() }
         pool.onHoverLinkChange = { [weak self] url in
             guard let self else { return }
             self.currentHoverURL = url
@@ -1427,17 +1430,29 @@ public final class StageViewController: NSViewController {
         guard themes.isInUse || !ownPalettes.isEmpty else { return }
         themes.follow(pool.tabs)
         ownPalettes.removeAll()
-        func color(_ view: NSView, _ palette: NekoxThemePalette, isOwn: Bool) {
-            if let terminal = view as? LinkTerminalView { return terminal.setColors(palette, isOwn: isOwn) }
-            view.subviews.forEach { color($0, palette, isOwn: isOwn) }
+        func terminals(in view: NSView) -> [LinkTerminalView] { (view as? LinkTerminalView).map { [$0] } ?? view.subviews.flatMap { terminals(in: $0) } }
+        func color(_ slot: any SurfaceSlotHandle, _ own: NekoxThemePalette?) {
+            ownPalettes[slot.id] = own
+            slot.nsView.map { terminals(in: $0) }?.forEach { $0.setColors(own ?? themeRegistry.activePalette, isOwn: own != nil) }
+            (slot as? AxonTerminalSlot)?.copyModeView?.refreshTheme()
         }
+        var colored: Set<UUID> = []
         for tab in pool.tabs {
-            let palette = themeRegistry.palette(for: tab), isOwn = themes.shownTheme(of: tab) != nil
-            // A preview shows a terminal of the pool.
-            for slot in tab.themedSlots + (tab.kind == .preview ? [pool.activeSlot(for: tab)].compactMap(\.self) : []) {
-                if isOwn { ownPalettes[slot.id] = palette }
-                if let view = slot.nsView { color(view, palette, isOwn: isOwn) }
-                (slot as? AxonTerminalSlot)?.copyModeView?.refreshTheme()
+            let own = themes.shownTheme(of: tab).map { _ in themeRegistry.palette(for: tab) }
+            for slot in tab.themedSlots {
+                color(slot, own)
+                colored.insert(slot.id)
+            }
+        }
+        // The terminals of the preview, also those that wait for the next one. Until such a terminal has left a pane, it has the
+        // colours of that one: the program there would be told of others.
+        let preview = pool.tabs.first { $0.kind == .preview }
+        for slot in pool.previewSlotsByHost.values where !colored.contains(slot.id) {
+            let pane = slot.nsView.map { terminals(in: $0) }?.first?.output?.pane ?? slot.target.key
+            if let preview, pane == preview.itemKey {
+                color(slot, themes.shownTheme(of: preview).map { _ in themeRegistry.palette(for: preview) })
+            } else {
+                color(slot, themeRegistry.ownPalette(ofPane: pane))
             }
         }
     }
@@ -1552,7 +1567,7 @@ public final class StageViewController: NSViewController {
             }
         )
 
-        tabBar.previewedTabTheme = themeRegistry.tabThemes.preview.map { _ in tabPalette.name }
+        tabBar.previewedTabTheme = themeRegistry.tabThemes.preview.flatMap { $0.tabID == pool.activeTab?.id ? tabPalette.name : nil }
         tabBar.imageCount = paneImages?.images.count ?? 0
         tabBar.isImagesPanelOpen = paneImages?.isOpen ?? false
         tabBar.onToggleImages = { [weak self] in self?.paneImages?.toggle() }
@@ -1655,6 +1670,7 @@ public final class StageViewController: NSViewController {
 
     private func renderActiveTab(focusTerminal: Bool) {
         guard isViewLoaded else { return }
+        onTabInFront?()
         colorTerminals()
 
         CATransaction.begin()

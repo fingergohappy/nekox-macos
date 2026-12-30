@@ -298,6 +298,7 @@ class LinkTerminalView: TerminalView {
     private func color() {
         guard let ownPalette, let base = controller?.renderedConfig, let surface else { return }
         if let applied, applied == (ownPalette, base) { return }
+        output?.waitForNewPane()
         guard TerminalColors.set(ownPalette, over: base, on: surface) else { return }
         applied = (ownPalette, base)
         // The package tells Ghostty light or dark by this, and would take back what was set.

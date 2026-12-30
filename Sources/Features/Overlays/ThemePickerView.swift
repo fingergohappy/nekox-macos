@@ -16,8 +16,15 @@ public final class ThemePickerModel {
     /// The row above the presets, only for a tab.
     static let followsAllIndex = -1
 
+    struct Tab {
+        var id: UUID
+        /// Only in a preview, where another one can come into the same tab.
+        var window: String?
+        var theme: ThemeSelection?
+    }
+
     /// The tab in front, with its own theme if it has one. Nil without a tab.
-    let tab: (id: UUID, theme: ThemeSelection?)?
+    private(set) var tab: Tab?
     public private(set) var scope: Scope = .all
     private var hasMoved = false
     private let systemIsDark: Bool
@@ -50,7 +57,7 @@ public final class ThemePickerModel {
 
     init(
         originalSelection: ThemeSelection,
-        tab: (id: UUID, theme: ThemeSelection?)?,
+        tab: Tab?,
         systemIsDark: Bool = ThemeRegistry.detectSystemIsDark(),
         presets: [NekoxThemePalette] = ThemePresets.allPresets,
         communityThemes: [GhosttyThemeDefinition] = GhosttyThemeCatalog.allThemes
@@ -120,13 +127,25 @@ public final class ThemePickerModel {
         let keepsTheme = hasMoved && !followsAll
         onRestore?()
         scope = scope == .all ? .tab : .all
-        if keepsTheme {
-            emitPreview()
-        } else {
-            hasMoved = false
-            select(present)
-            isSearching = isListed(present)
-        }
+        if keepsTheme { emitPreview() } else { showPresent() }
+    }
+
+    /// Another tab has come to the front, or none. What was tried for all tabs stays, because it is there as well.
+    func follow(_ next: Tab?) {
+        tab = next
+        guard scope == .tab else { return }
+        if hasMoved { onRestore?() }
+        if next == nil { scope = .all }
+        showPresent()
+    }
+
+    private func showPresent() {
+        hasMoved = false
+        // The list may be only a part of all themes.
+        searchQuery = ""
+        recomputeCommunityFilter()
+        select(present)
+        isSearching = isListed(present)
     }
 
     public var currentSelection: ThemeSelection {

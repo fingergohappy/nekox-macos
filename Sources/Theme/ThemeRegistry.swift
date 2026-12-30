@@ -196,7 +196,9 @@ public final class ThemeRegistry {
     public private(set) var customOverrides: [String: String]
     public private(set) var isPreviewing: Bool = false
     public private(set) var systemIsDark: Bool
-    @ObservationIgnored var tabThemes = TabThemes()
+    @ObservationIgnored var tabThemes = TabThemes() { didSet { hadTabThemes = tabThemes.isInUse } }
+    /// Whether the terminals have the same colours for light and dark because of them.
+    @ObservationIgnored private var hadTabThemes = false
 
     public init(
         mode: ThemeAppearanceMode = .auto,
@@ -392,6 +394,9 @@ public final class ThemeRegistry {
     }
 
     public func apply(to controller: TerminalController) {
+        // The last terminal with its own theme can have left the controller on the wrong side. That would show for a moment.
+        if hadTabThemes, !tabThemes.isInUse { controller.setColorScheme(effectiveColorScheme) }
+        hadTabThemes = tabThemes.isInUse
         controller.setTheme(terminalTheme)
         controller.setColorScheme(effectiveColorScheme)
     }

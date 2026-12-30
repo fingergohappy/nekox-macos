@@ -9,6 +9,10 @@ final class TerminalOutput: @unchecked Sendable {
     private let session: InMemoryTerminalSession
     private let lock = NSLock()
     private var cursor = CursorFilter()
+    private var _pane: AgentItem?
+    private var hasLeft = false, isNewPaneUnread = false
+    /// By pane: the program that has asked to be told of light and dark. The hosts do not tell of it when a terminal comes back.
+    private var readers: [String: String] = [:]
 
     private var _lastReceived: ContinuousClock.Instant?
 
@@ -33,6 +37,47 @@ final class TerminalOutput: @unchecked Sendable {
         }
     }
 
+    // MARK: The pane
+
+    /// The one that wrote what is here. The terminal of a preview goes from one to another, and that takes a moment.
+    var pane: String? { lock.withLock { _pane?.key } }
+
+    /// The first pane, or news of the one that is here.
+    func follow(_ item: AgentItem) {
+        lock.withLock { if _pane == nil || !hasLeft && _pane?.key == item.key { _pane = item } }
+    }
+
+    /// Nothing is said to the program any more that the terminal has to say of light and dark, and the next one has not asked for it.
+    func leavePane() {
+        lock.withLock {
+            guard !hasLeft, let pane = _pane else { return }
+            hasLeft = true
+            readers[pane.key] = cursor.wantsScheme && !TerminalPaging.isShell(pane.pane.fgCommand) ? pane.pane.fgCommand : nil
+            session.receive(cursor.filter(CursorFilter.noScheme))
+        }
+    }
+
+    /// `reset` clears what the program of the pane before has set. One that asked for light and dark, and still runs, is told again.
+    func begin(_ item: AgentItem, reset: Data) {
+        leavePane()
+        lock.withLock {
+            session.receive(cursor.filter(reset))
+            if let reader = readers[item.key], reader == item.pane.fgCommand { session.receive(cursor.filter(CursorFilter.scheme)) }
+            _pane = item
+            hasLeft = false
+            isNewPaneUnread = true
+        }
+    }
+
+    /// The terminal reads on another thread. Before it gets other colours it has to know that the pane is another one.
+    func waitForNewPane() {
+        let isUnread = lock.withLock {
+            defer { isNewPaneUnread = false }
+            return isNewPaneUnread
+        }
+        if isUnread { session.waitForPendingOutput() }
+    }
+
     /// A new terminal starts with a cursor. What it was told before can be lost, because only the last megabyte waits for it.
     func terminalIsNew() {
         lock.withLock {
@@ -41,7 +86,8 @@ final class TerminalOutput: @unchecked Sendable {
     }
 }
 
-/// Follows what a program does with the cursor, and adds to it whether the cursor may be seen at all.
+/// Follows what a program does with the cursor, and adds to it whether the cursor may be seen at all. Also notes whether it wants to be
+/// told of light and dark.
 struct CursorFilter {
     private enum State { case text, escape, escapeIntermediate, control, deviceString, command, otherString }
 
@@ -50,9 +96,10 @@ struct CursorFilter {
         /// What comes before the numbers.
         private(set) var mark: UInt8 = 0
         private(set) var isValid = true
-        private var isEmpty = true, number = 0, separators = 0, hadCursor = false
+        private var isEmpty = true, number = 0, separators = 0, hadCursor = false, hadScheme = false
 
         var isCursor: Bool { hadCursor || number == 25 }
+        var isScheme: Bool { hadScheme || number == 2031 }
 
         mutating func take(_ byte: UInt8) {
             defer { isEmpty = false }
@@ -62,6 +109,7 @@ struct CursorFilter {
             case UInt8(ascii: "0") ... UInt8(ascii: "9"): number = min(number * 10 + Int(byte - UInt8(ascii: "0")), 0xFFFF)
             case UInt8(ascii: ";"):
                 hadCursor = isCursor
+                hadScheme = isScheme
                 number = 0
                 separators += 1
                 if separators == 24 { isValid = false }
@@ -71,12 +119,14 @@ struct CursorFilter {
     }
 
     static let on = Data("\u{1B}[?25h".utf8), off = Data("\u{1B}[?25l".utf8)
+    static let scheme = Data("\u{1B}[?2031h".utf8), noScheme = Data("\u{1B}[?2031l".utf8)
 
     private var state = State.text
     /// Bytes of a character that are still to come.
     private var restOfCharacter = 0
     private var sequence = Control()
 
+    private(set) var wantsScheme = false
     private var isShown = true
     /// What the program wants, and what it saved with XTSAVE.
     private var isWanted = true, savedWanted = true
@@ -236,7 +286,9 @@ struct CursorFilter {
         guard sequence.isValid else { return false }
         // DECSTR
         if final == UInt8(ascii: "p"), sequence.mark == UInt8(ascii: "!") { return reset(forgetsSaved: false) }
-        guard sequence.mark == UInt8(ascii: "?"), sequence.isCursor, "hlsr".utf8.contains(final) else { return false }
+        guard sequence.mark == UInt8(ascii: "?"), "hlsr".utf8.contains(final) else { return false }
+        if sequence.isScheme, "hl".utf8.contains(final) { wantsScheme = final == UInt8(ascii: "h") }
+        guard sequence.isCursor else { return false }
         switch final {
         case UInt8(ascii: "h"): isWanted = true
         case UInt8(ascii: "l"): isWanted = false
@@ -253,7 +305,10 @@ struct CursorFilter {
 
     private mutating func reset(forgetsSaved: Bool) -> Bool {
         isWanted = true
-        if forgetsSaved { savedWanted = true }
+        if forgetsSaved {
+            savedWanted = true
+            wantsScheme = false
+        }
         return !isShown
     }
 }

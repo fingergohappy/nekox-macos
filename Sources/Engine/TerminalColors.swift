@@ -14,22 +14,23 @@ enum TerminalColors {
     }
 
     /// Ghostty tells programs "dark" (mode 2031) only if the config has one theme for light and another for dark. These two set
-    /// nothing that the lines after them do not set again.
-    private static let themes: (light: URL, dark: URL)? = {
+    /// nothing that the lines after them do not set again. The system can delete them while Nekox runs, so they are looked for each time.
+    private static func themes() -> (light: URL, dark: URL)? {
         let folder = FileManager.default.temporaryDirectory.appending(path: "nekox-themes-\(ProcessInfo.processInfo.processIdentifier)")
         let (light, dark) = (folder.appending(path: "light"), folder.appending(path: "dark"))
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data("background = ffffff\n".utf8).write(to: light)
-            try Data("background = 000000\n".utf8).write(to: dark)
+            for (file, color) in [(light, "ffffff"), (dark, "000000")] where !FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Data("background = \(color)\n".utf8).write(to: file)
+            }
         } catch { return nil }
         return (light, dark)
-    }()
+    }
 
     /// `base` is the config of all terminals. Returns whether the terminal has the colours now.
     @discardableResult
     static func set(_ palette: NekoxThemePalette, over base: String, on terminal: TerminalSurface) -> Bool {
-        guard let surface = surface(of: terminal), let themes, let config = ghostty_config_new() else { return false }
+        guard let surface = surface(of: terminal), let themes = themes(), let config = ghostty_config_new() else { return false }
         defer { ghostty_config_free(config) }
         let file = FileManager.default.temporaryDirectory.appending(path: "nekox-colors-\(UUID().uuidString).conf")
         defer { try? FileManager.default.removeItem(at: file) }
