@@ -15,8 +15,13 @@ enum TerminalPaging {
     /// A shell without history gets nothing, because zsh prints `~` for an unbound Page Up.
     static func target(hasHistory: Bool, foreground: String) -> Target {
         if hasHistory { return .history }
+        return isShell(foreground) ? .nothing : .program
+    }
+
+    /// Also when nobody knows what runs there.
+    static func isShell(_ foreground: String) -> Bool {
         let name = (foreground as NSString).lastPathComponent.lowercased()
-        return shells.contains(name.hasPrefix("-") ? String(name.dropFirst()) : name) ? .nothing : .program
+        return shells.contains(name.hasPrefix("-") ? String(name.dropFirst()) : name)
     }
 
     @MainActor

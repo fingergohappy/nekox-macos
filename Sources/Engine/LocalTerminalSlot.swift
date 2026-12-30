@@ -89,7 +89,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
         self.typeAhead = typeAhead
         (terminalView as? LinkTerminalView)?.holdsPaste = { typeAhead?.hold(paste: $0) == true }
 
-        let memorySession = InMemoryTerminalSession(
+        let output = TerminalOutput(
             write: { data in
                 if typeAhead?.hold(data) != true { processBox.get()?.write(data) }
             },
@@ -112,7 +112,7 @@ public final class LocalTerminalSlot: NSObject, TerminalBackendProtocol, Surface
             }
         )
 
-        let output = TerminalOutput(memorySession)
+        let memorySession = output.session
         (terminalView as? LinkTerminalView)?.output = output
 
         let process = PTYProcess(

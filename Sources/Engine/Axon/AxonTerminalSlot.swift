@@ -376,6 +376,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var streamPaneKey: String?
     /// It shows another pane from now on.
     var onSwitch: (() -> Void)?
+    var onPaneShown: (() -> Void)?
     /// Files for a pane that Axon had not told of yet did not get there.
     var onUnsentFiles: (() -> Void)?
     /// Nobody sees it any more, so nobody can be asked there.
@@ -597,7 +598,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         if !sameKey {
             discardHeldOutput()
-            interactiveTerminalView.output?.receive(Self.paneSwitchModeResetBytes)
+            interactiveTerminalView.output?.begin(item, reset: Self.paneSwitchModeResetBytes)
+            onPaneShown?()
         }
 
         setLoading(true)
@@ -624,6 +626,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let sameKey = (target.key == item.key)
         let wasAgent = target.provider.isAgent
         target = item
+        if sameKey { interactiveTerminalView.output?.follow(item) }
         if sameKey && wasAgent && !item.provider.isAgent {
             receiveInOrder(Self.keyboardProtocolResetBytes)
         }
@@ -859,13 +862,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         sender.enqueue(AxonTermFrame(streamID: streamID, payload: .input(data)), completion: done)
     }
 
-    /// Whether this is only the mouse passing by with no button down, or the news that the keyboard went elsewhere.
+    /// Whether this is only the mouse passing by with no button down, or the news that the keyboard went elsewhere, or that the colours
+    /// are light or dark now.
     /// Someone at another device can be using the pane, and it has their size.
     static func isFromNobody(_ data: Data) -> Bool {
         guard data.starts(with: [0x1B, 0x5B]), let text = String(data: data, encoding: .isoLatin1) else { return false }
         // The button is 3, "none", with 32 for a move and any of 4, 8 and 16 for the keys. The older ways to write it add 32.
         let sgr = "<(35|39|43|47|51|55|59|63);[0-9]+;[0-9]+M", urxvt = "(67|71|75|79|83|87|91|95);[0-9]+;[0-9]+M", x10 = "M[CGKOSW\\[_][^\\x1B]{2,4}"
-        return text.range(of: "^(\\x1B\\[(\(sgr)|\(urxvt)|\(x10)|O))+$", options: .regularExpression) != nil
+        return text.range(of: "^(\\x1B\\[(\(sgr)|\(urxvt)|\(x10)|O|\\?997;[12]n))+$", options: .regularExpression) != nil
     }
 
     /// Uploads pasted files to the pane's host and pastes the remote paths.
@@ -988,19 +992,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     private func configureInMemorySession() {
         guard memorySession == nil else { return }
-        let session = InMemoryTerminalSession(
+        let output = TerminalOutput(
+            writesOnMain: true,
             write: { [weak self] data in
-                if Thread.isMainThread {
-                    MainActor.assumeIsolated {
-                        self?.sendInput(data)
-                    }
-                } else {
-                    DispatchQueue.main.async { [weak self] in
-                        MainActor.assumeIsolated {
-                            self?.sendInput(data)
-                        }
-                    }
-                }
+                MainActor.assumeIsolated { self?.sendInput(data) }
             },
             resize: { [weak self] viewport in
                 let rawCols = Int(viewport.columns)
@@ -1025,8 +1020,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
             }
         )
+        let session = output.session
         self.memorySession = session
-        interactiveTerminalView.output = TerminalOutput(session)
+        interactiveTerminalView.output = output
         terminalView.configuration = TerminalSurfaceOptions(
             backend: .inMemory(session),
             workingDirectory: nil,
@@ -1187,6 +1183,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         sizesOnTheirWay = [size]
         lastSizeSentAt = .now
         streamPaneKey = item.key
+        interactiveTerminalView.output?.follow(item)
         leaseMachine.beginSubscription(streamID: streamID)
         let sub = AxonSubscribePayload(
             paneKey: item.key,

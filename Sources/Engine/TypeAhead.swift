@@ -312,6 +312,7 @@ final class TypeAhead: @unchecked Sendable {
 
     /// A prompt that asks where the cursor is gets "row 1, column 2" in the same words as Shift and F3.
     private func isAnswer(_ data: Data) -> Bool {
+        guard TerminalOutput.isDark(saidBy: data) == nil else { return true }
         guard TmuxCCParser.stripTerminalQueryResponses(data).isEmpty else { return false }
         guard data.count > 5, data.starts(with: Data("\u{1B}[1;".utf8)), data.last == UInt8(ascii: "R") else { return true }
         defer { isCursorAskedFor = false }

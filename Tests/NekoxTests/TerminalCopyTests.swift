@@ -115,10 +115,10 @@ final class TerminalCopyTests: TerminalMouseTestCase {
     }
 
     func testWhatComesFromTheMouseAlone() {
-        for text in ["[<35;4;1M", "[<35;4;1M\u{1B}[<47;200;55M", "[67;4;1M", "[MC$!", "[O"] {
+        for text in ["[<35;4;1M", "[<35;4;1M\u{1B}[<47;200;55M", "[67;4;1M", "[MC$!", "[O", "[?997;1n", "[?997;1n\u{1B}[?997;2n"] {
             XCTAssertTrue(AxonTerminalSlot.isFromNobody(Data("\u{1B}\(text)".utf8)), text)
         }
-        for text in ["[<0;4;1M", "[<0;4;1m", "[<32;4;1M", "[<64;4;1M", "[<35;4;1Mx", "[<35;4;1M\u{1B}[<0;4;1M", "[M $!", "[M`$!", "[A", "[I", "OM"] {
+        for text in ["[<0;4;1M", "[<0;4;1m", "[<32;4;1M", "[<64;4;1M", "[<35;4;1Mx", "[<35;4;1M\u{1B}[<0;4;1M", "[M $!", "[M`$!", "[A", "[I", "OM", "[?997;1nx", "[997;1n"] {
             XCTAssertFalse(AxonTerminalSlot.isFromNobody(Data("\u{1B}\(text)".utf8)), text)
         }
         XCTAssertFalse(AxonTerminalSlot.isFromNobody(Data("a".utf8)))

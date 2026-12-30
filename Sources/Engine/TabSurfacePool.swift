@@ -367,6 +367,8 @@ public final class TabSurfacePool {
     var onDoubtfulInput: ((Int) -> Void)?
     /// Files for a pane did not get there.
     var onUnsentFiles: (() -> Void)?
+    /// The terminal of a preview has left one pane for another.
+    var onPaneShown: (() -> Void)?
 
     @ObservationIgnored
     private let slotFactory: any TabSurfaceSlotFactory
@@ -2584,7 +2586,9 @@ public final class TabSurfacePool {
             guard self.activeSurfaceSlots().contains(where: { $0.id == slot.id }) else { return }
             self.onHoverLinkChange?(url)
         }
+        (slot as? TmuxCCSlot)?.onPaneShown = { [weak self] in self?.onPaneShown?() }
         if let slot = slot as? AxonTerminalSlot {
+            slot.onPaneShown = { [weak self] in self?.onPaneShown?() }
             slot.onUnsentInput = { [weak self] count in if let self, !isEnding { onUnsentInput?(count) } }
             slot.onDoubtfulInput = { [weak self] count in if let self, !isEnding { onDoubtfulInput?(count) } }
             slot.onUnsentFiles = { [weak self] in if let self, !isEnding { onUnsentFiles?() } }

@@ -11,6 +11,24 @@ public final class ThemePickerModel {
     public let communityThemes: [GhosttyThemeDefinition]
     public let originalSelection: ThemeSelection
 
+    public enum Scope: Int, Sendable { case all, tab }
+
+    /// The row above the presets, only for a tab.
+    static let followsAllIndex = -1
+
+    struct Tab {
+        var id: UUID
+        /// Only in a preview, where another one can come into the same tab.
+        var window: String?
+        var theme: ThemeSelection?
+    }
+
+    /// The tab in front, with its own theme if it has one. Nil without a tab.
+    private(set) var tab: Tab?
+    public private(set) var scope: Scope = .all
+    private var hasMoved = false
+    private let systemIsDark: Bool
+
     public var selectedPresetIndex: Int
     public var isSearching: Bool = false
     public var searchQuery: String = ""
@@ -21,9 +39,25 @@ public final class ThemePickerModel {
 
     @ObservationIgnored
     public var onPreviewSelection: ((ThemeSelection) -> Void)?
+    /// Nil: the tab looks like all others.
+    @ObservationIgnored
+    var onPreviewTab: ((ThemeSelection?) -> Void)?
+    /// Takes back what was previewed.
+    @ObservationIgnored
+    var onRestore: (() -> Void)?
 
-    public init(
+    public convenience init(
         originalSelection: ThemeSelection,
+        systemIsDark: Bool = ThemeRegistry.detectSystemIsDark(),
+        presets: [NekoxThemePalette] = ThemePresets.allPresets,
+        communityThemes: [GhosttyThemeDefinition] = GhosttyThemeCatalog.allThemes
+    ) {
+        self.init(originalSelection: originalSelection, tab: nil, systemIsDark: systemIsDark, presets: presets, communityThemes: communityThemes)
+    }
+
+    init(
+        originalSelection: ThemeSelection,
+        tab: Tab?,
         systemIsDark: Bool = ThemeRegistry.detectSystemIsDark(),
         presets: [NekoxThemePalette] = ThemePresets.allPresets,
         communityThemes: [GhosttyThemeDefinition] = GhosttyThemeCatalog.allThemes
@@ -31,10 +65,35 @@ public final class ThemePickerModel {
         self.presets = presets
         self.communityThemes = communityThemes
         self.originalSelection = originalSelection
+        self.tab = tab
+        self.systemIsDark = systemIsDark
         self.filteredCommunity = communityThemes
+        self.selectedPresetIndex = 0
+        scope = tab?.theme == nil ? .all : .tab
+        select(present)
+        isSearching = isListed(present)
+    }
 
-        let initialIndex: Int = {
-            switch originalSelection {
+    /// Whether the theme of the tab is only in the long list, so that this has to be open to show it.
+    private func isListed(_ theme: ThemeSelection?) -> Bool {
+        guard scope == .tab, case let .ghostty(name) = theme else { return false }
+        return communityThemes.contains { $0.name == name }
+    }
+
+    /// What the scope has now. Nil: the tab follows all others.
+    var present: ThemeSelection? { scope == .tab ? tab?.theme : originalSelection }
+
+    var followsAll: Bool { scope == .tab && !isSearching && selectedPresetIndex == Self.followsAllIndex }
+
+    var allTabsPalette: NekoxThemePalette { ThemeRegistry.palette(for: originalSelection, systemIsDark: systemIsDark) }
+
+    private func select(_ selection: ThemeSelection?) {
+        guard let selection else {
+            selectedPresetIndex = Self.followsAllIndex
+            return
+        }
+        let index: Int = {
+            switch selection {
             case let .preset(id):
                 return presets.firstIndex { $0.id == id } ?? 0
             case .auto:
@@ -44,7 +103,7 @@ public final class ThemePickerModel {
                 let resolved = ThemeRegistry.palette(for: .adaptive(id), systemIsDark: systemIsDark)
                 return presets.firstIndex { $0.id == resolved.id } ?? 0
             case .customAdaptive:
-                let resolved = ThemeRegistry.palette(for: originalSelection, systemIsDark: systemIsDark)
+                let resolved = ThemeRegistry.palette(for: selection, systemIsDark: systemIsDark)
                 return presets.firstIndex { $0.id == resolved.id } ?? 0
             case let .ghostty(name):
                 if let idx = communityThemes.firstIndex(where: { $0.name == name }) {
@@ -53,13 +112,40 @@ public final class ThemePickerModel {
                 return 0
             }
         }()
-        self.selectedPresetIndex = presets.isEmpty ? 0 : min(max(initialIndex, 0), presets.count - 1)
+        selectedPresetIndex = presets.isEmpty ? 0 : min(max(index, 0), presets.count - 1)
 
-        if case let .ghostty(name) = originalSelection,
+        if case let .ghostty(name) = selection,
            let idx = communityThemes.firstIndex(where: { $0.name == name })
         {
-            self.selectedCommunityIndex = idx
+            selectedCommunityIndex = idx
         }
+    }
+
+    /// A theme that the user has picked meanwhile goes along to the other scope.
+    func switchScope() {
+        guard tab != nil else { return }
+        let keepsTheme = hasMoved && !followsAll
+        onRestore?()
+        scope = scope == .all ? .tab : .all
+        if keepsTheme { emitPreview() } else { showPresent() }
+    }
+
+    /// Another tab has come to the front, or none. What was tried for all tabs stays, because it is there as well.
+    func follow(_ next: Tab?) {
+        tab = next
+        guard scope == .tab else { return }
+        if hasMoved { onRestore?() }
+        if next == nil { scope = .all }
+        showPresent()
+    }
+
+    private func showPresent() {
+        hasMoved = false
+        // The list may be only a part of all themes.
+        searchQuery = ""
+        recomputeCommunityFilter()
+        select(present)
+        isSearching = isListed(present)
     }
 
     public var currentSelection: ThemeSelection {
@@ -79,7 +165,7 @@ public final class ThemePickerModel {
 
     public func moveLeft() {
         if isSearching { return }
-        guard !presets.isEmpty else { return }
+        guard !presets.isEmpty, selectedPresetIndex != Self.followsAllIndex else { return }
         if selectedPresetIndex % 2 == 1 {
             selectedPresetIndex -= 1
             emitPreview()
@@ -106,8 +192,12 @@ public final class ThemePickerModel {
             return
         }
         guard !presets.isEmpty else { return }
-        if selectedPresetIndex + 2 < presets.count {
+        if selectedPresetIndex == Self.followsAllIndex {
+            selectedPresetIndex = 0
+        } else if selectedPresetIndex + 2 < presets.count {
             selectedPresetIndex += 2
+        } else if scope == .tab {
+            selectedPresetIndex = Self.followsAllIndex
         } else {
             selectedPresetIndex = selectedPresetIndex % 2
         }
@@ -124,8 +214,10 @@ public final class ThemePickerModel {
         guard !presets.isEmpty else { return }
         if selectedPresetIndex - 2 >= 0 {
             selectedPresetIndex -= 2
+        } else if scope == .tab, selectedPresetIndex != Self.followsAllIndex {
+            selectedPresetIndex = Self.followsAllIndex
         } else {
-            let column = selectedPresetIndex % 2
+            let column = max(0, selectedPresetIndex) % 2
             let lastRowSameColumn = (presets.count - 1) - ((presets.count - 1 - column) % 2)
             selectedPresetIndex = max(0, min(lastRowSameColumn, presets.count - 1))
         }
@@ -136,6 +228,13 @@ public final class ThemePickerModel {
         guard index >= 0, index < presets.count else { return }
         isSearching = false
         selectedPresetIndex = index
+        emitPreview()
+    }
+
+    func selectFollowsAll() {
+        guard scope == .tab else { return }
+        isSearching = false
+        selectedPresetIndex = Self.followsAllIndex
         emitPreview()
     }
 
@@ -182,7 +281,11 @@ public final class ThemePickerModel {
     }
 
     private func emitPreview() {
-        onPreviewSelection?(currentSelection)
+        hasMoved = true
+        switch scope {
+        case .all: onPreviewSelection?(currentSelection)
+        case .tab: onPreviewTab?(followsAll ? nil : currentSelection)
+        }
     }
 
     // MARK: - Apply & Cancel
@@ -210,6 +313,7 @@ public final class ThemePickerModel {
         restoring registry: ThemeRegistry,
         controller: TerminalController? = nil
     ) {
+        registry.tabThemes.endPreview()
         registry.setSelection(originalSelection, isPreview: false, applyingTo: controller)
     }
 }
@@ -217,6 +321,8 @@ public final class ThemePickerModel {
 public struct ThemePickerView: View {
     @Bindable public var model: ThemePickerModel
     public let palette: NekoxThemePalette
+    public let onSwitchScope: () -> Void
+    public let onSelectFollowsAll: () -> Void
     public let onSelectPreset: (Int) -> Void
     public let onSelectCommunity: (Int) -> Void
     public let onToggleSearch: () -> Void
@@ -233,6 +339,8 @@ public struct ThemePickerView: View {
     public init(
         model: ThemePickerModel,
         palette: NekoxThemePalette,
+        onSwitchScope: @escaping () -> Void = {},
+        onSelectFollowsAll: @escaping () -> Void = {},
         onSelectPreset: @escaping (Int) -> Void,
         onSelectCommunity: @escaping (Int) -> Void,
         onToggleSearch: @escaping () -> Void,
@@ -241,6 +349,8 @@ public struct ThemePickerView: View {
     ) {
         self.model = model
         self.palette = palette
+        self.onSwitchScope = onSwitchScope
+        self.onSelectFollowsAll = onSelectFollowsAll
         self.onSelectPreset = onSelectPreset
         self.onSelectCommunity = onSelectCommunity
         self.onToggleSearch = onToggleSearch
@@ -289,6 +399,14 @@ public struct ThemePickerView: View {
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
 
             Spacer(minLength: 0)
+
+            if model.tab != nil {
+                OverlayChoice(
+                    titles: [L10n.s("全部标签页", "All Tabs"), L10n.s("仅此标签页", "This Tab")],
+                    selected: model.scope.rawValue, inset: 10, palette: palette
+                ) { if $0 != model.scope.rawValue { onSwitchScope() } }
+                    .fixedSize()
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -303,6 +421,8 @@ public struct ThemePickerView: View {
                     .onChange(of: model.selectedPresetIndex, initial: true) {
                         if model.presets.indices.contains(model.selectedPresetIndex) {
                             proxy.scrollTo(model.presets[model.selectedPresetIndex].id)
+                        } else {
+                            proxy.scrollTo(ThemePickerModel.followsAllIndex)
                         }
                     }
             }
@@ -310,10 +430,45 @@ public struct ThemePickerView: View {
     }
 
     private var presetCards: some View {
+        VStack(spacing: 10) {
+            if model.scope == .tab { followsAllCard.id(ThemePickerModel.followsAllIndex) }
+            presetRows
+        }
+        .padding(14)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+    }
+
+    private var followsAllCard: some View {
+        let isSelected = model.followsAll, theme = model.allTabsPalette
+        return HStack(spacing: 5) {
+            if model.present == nil { checkmark(isSelected: isSelected) }
+            Text(L10n.s("跟随全局", "Same as All Tabs"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
+            Text(theme.name)
+                .font(.system(size: 10.5))
+                .foregroundStyle((isSelected ? palette.borderFocusSidebar : palette.textSecondary).swiftUIColor)
+                .padding(.leading, 4)
+            Spacer(minLength: 12)
+            swatchStrip(theme.swatches)
+        }
+        .lineLimit(1)
+        .modifier(ThemeCardFrame(isSelected: isSelected, palette: palette))
+        .onTapGesture { if isSelected { onApply() } else { onSelectFollowsAll() } }
+    }
+
+    /// Only for the theme that is in use. The one that is looked at has the frame.
+    private func checkmark(isSelected: Bool) -> some View {
+        Image(systemName: "checkmark")
+            .font(.system(size: 10.5, weight: .bold))
+            .foregroundStyle((isSelected ? palette.borderFocusSidebar : palette.textSecondary).swiftUIColor)
+    }
+
+    private var presetRows: some View {
         LazyVGrid(columns: gridColumns, spacing: 10) {
             ForEach(Array(model.presets.enumerated()), id: \.element.id) { index, preset in
                 let isSelected = index == model.selectedPresetIndex
-                let isOriginal = model.originalSelection == .preset(preset.id)
+                let isOriginal = model.present == .preset(preset.id)
                 presetCard(
                     preset: preset,
                     isSelected: isSelected,
@@ -328,8 +483,6 @@ public struct ThemePickerView: View {
                 )
             }
         }
-        .padding(14)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
     }
 
     private func presetCard(
@@ -342,15 +495,7 @@ public struct ThemePickerView: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: isNarrow ? 7 : 3) {
                 HStack(spacing: 5) {
-                    if isSelected || isOriginal {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(
-                                isSelected
-                                    ? palette.borderFocusSidebar.swiftUIColor
-                                    : palette.textSecondary.swiftUIColor
-                            )
-                    }
+                    if isOriginal { checkmark(isSelected: isSelected) }
                     Text(preset.name)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.textPrimary.swiftUIColor)
@@ -375,26 +520,7 @@ public struct ThemePickerView: View {
 
             if !isNarrow { swatchStrip(preset.swatches) }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(
-                    isSelected
-                        ? palette.bgSelected.swiftUIColor
-                        : palette.bgElevated.swiftUIColor.opacity(palette.isDark ? 0.36 : 0.48)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : palette.borderSubtle.swiftUIColor,
-                    lineWidth: isSelected ? 1.5 : 1
-                )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .modifier(ThemeCardFrame(isSelected: isSelected, palette: palette))
         .onTapGesture(perform: onTap)
     }
 
@@ -433,7 +559,7 @@ public struct ThemePickerView: View {
                         ForEach(Array(model.filteredCommunity.enumerated()), id: \.element.id) { index, definition in
                             let derived = NekoxThemePalette.fromGhosttyTheme(definition)
                             let isSelected = index == model.selectedCommunityIndex
-                            let isOriginal = model.originalSelection == .ghostty(definition.name)
+                            let isOriginal = model.present == .ghostty(definition.name)
                             communityRow(
                                 definition: definition,
                                 derived: derived,
@@ -454,7 +580,7 @@ public struct ThemePickerView: View {
                 }
             }
             .frame(minHeight: 120, maxHeight: 360)
-            .onChange(of: model.selectedCommunityIndex) {
+            .onChange(of: model.selectedCommunityIndex, initial: true) {
                 guard model.selectedCommunityIndex >= 0,
                       model.selectedCommunityIndex < model.filteredCommunity.count
                 else { return }
@@ -473,7 +599,7 @@ public struct ThemePickerView: View {
         onTap: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 10) {
-            if isSelected || isOriginal {
+            if isOriginal {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(
@@ -528,6 +654,36 @@ public struct ThemePickerView: View {
             .init("↵", L10n.s("应用", "Apply")),
             .init("h/j/k/l", L10n.s("预览", "Preview")),
             .init("/", L10n.s("搜索更多主题", "Search More Themes"), action: onToggleSearch),
-        ], palette: palette)
+        ] + (model.tab == nil ? [] : [
+            .init("s", model.scope == .all ? L10n.s("仅此标签页", "This Tab") : L10n.s("全部标签页", "All Tabs"), action: onSwitchScope),
+        ]), palette: palette)
+    }
+}
+
+private struct ThemeCardFrame: ViewModifier {
+    let isSelected: Bool
+    let palette: NekoxThemePalette
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        content
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(
+                shape.fill(
+                    isSelected
+                        ? palette.bgSelected.swiftUIColor
+                        : palette.bgElevated.swiftUIColor.opacity(palette.isDark ? 0.36 : 0.48)
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isSelected
+                        ? palette.borderFocusSidebar.swiftUIColor
+                        : palette.borderSubtle.swiftUIColor,
+                    lineWidth: isSelected ? 1.5 : 1
+                )
+            )
+            .contentShape(shape)
     }
 }

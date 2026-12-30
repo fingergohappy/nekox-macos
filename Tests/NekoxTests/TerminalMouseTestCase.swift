@@ -13,7 +13,7 @@ class TerminalMouseTestCase: XCTestCase {
     }
 
     final class ShellFactory: TabSurfaceSlotFactory {
-        let controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
+        var controller = TerminalController(configuration: ThemePresets.baseGhosttyConfiguration)
 
         func makeLocalSlot(workingDirectory _: String?, initialTitle: String) -> any SurfaceSlotHandle { shell("sleep 30", title: initialTitle) }
         func makeTmuxSlot(item _: AgentItem, deckID _: String) -> any TmuxSlotHandle { fatalError("not in these tests") }

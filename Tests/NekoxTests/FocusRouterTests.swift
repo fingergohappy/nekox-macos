@@ -327,6 +327,8 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_KeypadEnter), zone: .overlay(.themePicker)), .overlayConfirm)
         XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.themePicker)), .overlayDismiss)
         XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_X, chars: "我"), zone: .overlay(.themePicker)))
+        XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_S, chars: "我"), zone: .overlay(.themePicker)), .overlayThemeSwitchScope)
+        XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_S, chars: "s"), zone: .overlay(.themePickerSearch)))
 
         // themePickerSearch (text-input safe with IME marked-text guard)
         XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_J, chars: "j"), zone: .overlay(.themePickerSearch)))

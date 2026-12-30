@@ -144,6 +144,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
     var isShowingOverlay: Bool { activeOverlay != nil }
+    var themePicker: ThemePickerModel? { if case let .themePicker(model) = activeOverlay { model } else { nil } }
     /// By host in Axon, so the launcher has its numbers at once. Every opening asks again.
     private var templatesByHost: [String: [AgentTemplate]] = [:]
     /// The latest request for the templates of a host. The answers to earlier ones do not count.
@@ -274,6 +275,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         L10n.shared.language = AppLanguage(rawValue: config.language) ?? .system
         let nav = SidebarNavigationModel()
         let registry = ThemeRegistry(themeName: config.theme, customOverrides: config.themeCustom)
+        registry.tabThemes = TabThemes(fileURL: hiddenStore.fileURL?.deletingLastPathComponent().appendingPathComponent("tab-themes.json"))
+        registry.tabThemes.panesOfWindow = { [weak state] item in state?.keysInWindow(of: item) ?? [item.key] }
+        registry.tabThemes.isInAnotherWindow = { [weak state] in state?.isInAnotherWindow($0, than: $1) == true }
         let chromeState = SidebarChromeState(
             palette: registry.activePalette,
             focusZone: .sidebar,
@@ -436,6 +440,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             // Only looked at from the sidebar. Read, it would leave the to-do list between two clicks.
             if self.focusZone != .sidebar { self.markActiveTabReadIfNeeded() }
         }
+        stage.onTabInFront = { [weak self] in self?.followTabInThemePicker() }
         stage.onNewTab = { [weak self] in
             self?.openNewTab()
         }
@@ -505,6 +510,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let inView = self.window?.isKeyWindow == true ? self.tabPool.focusedItemKey : nil
             let endedNvim = self.nvimWindows.takeEnded(in: snapshots).first { $0.paneKey == inView }
             let closedDeadTabs = self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
+            self.themeRegistry.tabThemes.forget(where: self.appState.isClosed)
             let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
             self.syncSidebarRows()
             self.syncActiveOverlayData()
@@ -1007,7 +1013,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                       let tab = self.tabPool.activeTab, self.tabPool.activeSlot(for: tab)?.id == slot.id
                 else { return }
                 let themeRegistry = self.themeRegistry
-                slot.beginCopyMode(ansi: text) { themeRegistry.activePalette }
+                slot.beginCopyMode(ansi: text) { [weak tab] in themeRegistry.palette(for: tab) }
             } catch {
                 self?.showNote(
                     title: L10n.s("无法进入复制模式", "Copy mode is not available"),
@@ -1771,11 +1777,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         syncWindowAndChromeTheme()
     }
 
+    /// The theme of the tab in front, or its preview, has changed. Nothing around it has.
+    private func applyTabTheme() {
+        themeRegistry.apply(to: terminalController)
+        stageViewController.applyTheme()
+        renderActiveOverlay()
+    }
+
     private func syncWindowAndChromeTheme() {
         window?.appearance = themeRegistry.preferredNSAppearance
         window?.backgroundColor = themeRegistry.activePalette.bgHeader.nsColor
-        terminalController.setTheme(themeRegistry.terminalTheme)
-        terminalController.setColorScheme(themeRegistry.effectiveColorScheme)
+        themeRegistry.apply(to: terminalController)
         stageViewController.applyTheme()
         loadedQuickTerminal?.applyTheme()
         loadedDocuments?.applyTheme()
@@ -2395,12 +2407,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         let model = ThemePickerModel(
             originalSelection: themeRegistry.selection,
+            tab: tabInFrontForThemePicker,
             systemIsDark: themeRegistry.systemIsDark
         )
         model.onPreviewSelection = { [weak self] selection in
             self?.applyThemeSelection(selection, isPreview: true)
         }
+        model.onPreviewTab = { [weak self] theme in
+            guard let self, let tab = tabPool.activeTab else { return }
+            themeRegistry.tabThemes.showPreview(theme, for: tab)
+            applyTabTheme()
+        }
+        model.onRestore = { [weak self, weak model] in
+            guard let self, let model else { return }
+            model.cancel(restoring: themeRegistry, controller: terminalController)
+            syncWindowAndChromeTheme()
+        }
         presentOverlay(.themePicker(model))
+    }
+
+    private var tabInFrontForThemePicker: ThemePickerModel.Tab? {
+        guard let tab = tabPool.activeTab else { return nil }
+        // The preview shows one window after another in the same tab.
+        let window = tab.kind == .preview ? tab.item.map { $0.pane.windowKey ?? $0.key } : nil
+        return .init(id: tab.id, window: window, theme: themeRegistry.tabThemes.theme(of: tab))
+    }
+
+    /// The picker stays about the tab in front. What was tried in another one is taken back.
+    private func followTabInThemePicker() {
+        guard case let .themePicker(model) = activeOverlay else { return }
+        let tab = tabInFrontForThemePicker
+        guard tab?.id != model.tab?.id || tab?.window != model.tab?.window else { return }
+        themeRegistry.tabThemes.follow(tabPool.tabs)
+        model.follow(tabInFrontForThemePicker)
+        syncOverlayFocusZone()
     }
 
     public func openSettings(initialTab: SettingsTab = .appearance) {
@@ -2604,11 +2644,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     public func dismissOverlay() {
-        guard let current = activeOverlay else { return }
-        if case let .themePicker(model) = current {
-            model.cancel(restoring: themeRegistry, controller: terminalController)
-            syncWindowAndChromeTheme()
-        }
+        guard activeOverlay != nil else { return }
         let restoreZone = previousFocusZone
         clearOverlayState()
         switch restoreZone {
@@ -2636,7 +2672,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if case let .workerSteps(model) = activeOverlay { model.stop() }
         if case let .pickText(model) = activeOverlay { model.stop() }
         if case let .imageViewer(model) = activeOverlay { model.isViewing = false }
+        let replaced = activeOverlay
         activeOverlay = overlay
+        if case let .themePicker(model) = replaced {
+            model.cancel(restoring: themeRegistry, controller: terminalController)
+            syncWindowAndChromeTheme()
+        }
 
         let zone: FocusZone = .overlay(overlay.kind)
         focusZone = zone
@@ -3011,6 +3052,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 ThemePickerView(
                     model: model,
                     palette: palette,
+                    onSwitchScope: { [weak self] in self?.switchThemeScope(model) },
+                    onSelectFollowsAll: { model.selectFollowsAll() },
                     onSelectPreset: { index in
                         model.selectPreset(at: index)
                     },
@@ -3078,14 +3121,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         refreshSidebar()
     }
 
+    private func switchThemeScope(_ model: ThemePickerModel) {
+        model.switchScope()
+        syncOverlayFocusZone()
+        renderActiveOverlay()
+        refreshSidebar()
+    }
+
     private func applyThemePicker(_ model: ThemePickerModel) {
         do {
-            _ = try model.apply(
-                to: themeRegistry,
-                config: &appState.config,
-                controller: terminalController,
-                persist: true
-            )
+            if model.scope == .tab {
+                if let tab = tabPool.activeTab, tab.id == model.tab?.id {
+                    themeRegistry.tabThemes.set(model.followsAll ? nil : model.currentSelection, for: tab, among: tabPool.tabs)
+                } else {
+                    themeRegistry.tabThemes.endPreview()
+                }
+            } else {
+                _ = try model.apply(
+                    to: themeRegistry,
+                    config: &appState.config,
+                    controller: terminalController,
+                    persist: true
+                )
+            }
             let restoreZone = previousFocusZone
             clearOverlayState(restoreThemePreview: false)
             syncWindowAndChromeTheme()
@@ -4337,6 +4395,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .themePicker(model) = activeOverlay {
                 toggleThemePickerSearch(model)
             }
+        case .overlayThemeSwitchScope:
+            if case let .themePicker(model) = activeOverlay { switchThemeScope(model) }
         case .overlayToggleProcesses:
             if case let .killConfirm(model) = activeOverlay { model.toggleProcesses() }
         case .overlayToggleSessionBackend:
@@ -4836,8 +4896,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func observeEffectiveAppearance(on window: NSWindow) {
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self, weak window] _, _ in
             Task { @MainActor [weak self, weak window] in
-                guard let self, self.themeRegistry.selection.isAdaptive else { return }
-                let appearance = window?.effectiveAppearance ?? NSApp.effectiveAppearance
+                guard let self, self.themeRegistry.selection.isAdaptive || self.themeRegistry.tabThemes.isInUse else { return }
+                // A window with a fixed theme does not follow the system, but a tab in it can.
+                let appearance = (self.themeRegistry.selection.isAdaptive ? window?.effectiveAppearance : nil) ?? NSApp.effectiveAppearance
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 self.themeRegistry.updateSystemIsDark(isDark, applyingTo: self.terminalController)
                 window?.backgroundColor = self.themeRegistry.activePalette.bgHeader.nsColor

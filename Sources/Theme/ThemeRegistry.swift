@@ -196,6 +196,9 @@ public final class ThemeRegistry {
     public private(set) var customOverrides: [String: String]
     public private(set) var isPreviewing: Bool = false
     public private(set) var systemIsDark: Bool
+    @ObservationIgnored var tabThemes = TabThemes() { didSet { hadTabThemes = tabThemes.isInUse } }
+    /// Whether the terminals have the same colours for light and dark because of them.
+    @ObservationIgnored private var hadTabThemes = false
 
     public init(
         mode: ThemeAppearanceMode = .auto,
@@ -292,6 +295,11 @@ public final class ThemeRegistry {
     }
 
     public var terminalTheme: TerminalTheme {
+        // A terminal with its own theme says light or dark for itself, and the package takes that for all of them.
+        if tabThemes.isInUse {
+            let config = activePalette.toGhosttyTerminalConfiguration()
+            return TerminalTheme(light: config, dark: config)
+        }
         switch selection {
         case .auto:
             let light = ThemePresets.crispLight.applyingOverrides(customOverrides).toGhosttyTerminalConfiguration()
@@ -386,6 +394,10 @@ public final class ThemeRegistry {
     }
 
     public func apply(to controller: TerminalController) {
+        TerminalColors.setIsDark(activePalette.isDark, isFixed: tabThemes.isInUse, for: controller)
+        // The last terminal with its own theme can have left the controller on the wrong side. That would show for a moment.
+        if hadTabThemes, !tabThemes.isInUse { controller.setColorScheme(effectiveColorScheme) }
+        hadTabThemes = tabThemes.isInUse
         controller.setTheme(terminalTheme)
         controller.setColorScheme(effectiveColorScheme)
     }

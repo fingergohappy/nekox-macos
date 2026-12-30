@@ -844,6 +844,27 @@ public final class AppState {
         return rawHostID
     }
 
+    /// The keys of all panes that share the window of this one, itself first.
+    func keysInWindow(of item: AgentItem) -> [String] {
+        guard let window = item.pane.windowKey else { return [item.key] }
+        return [item.key] + snapshots.lazy.flatMap(\.items).filter { $0.pane.windowKey == window && $0.key != item.key }.map(\.key)
+    }
+
+    /// Only if its host says so. One that is offline, or was not asked yet, says nothing.
+    func isClosed(_ paneKey: String) -> Bool {
+        let hostID = String(paneKey.prefix { $0 != ":" }), isTmux = paneKey.contains(":%")
+        // Axon can have the panes of tmux too, with its own name for this machine.
+        let tmux = isTmux ? tmuxSnapshots.filter { $0.host.id == hostID } : [], axon = axonSnapshots.filter { $0.host.id == hostID }
+        /// A list without any such pane says nothing either: the command for it may have failed, and Axon does not always have tmux.
+        func isList(_ host: HostSnapshot) -> Bool { host.items.contains { $0.key.contains(":%") == isTmux } }
+        guard (tmux + axon).allSatisfy(\.online), tmux.allSatisfy(isList), (tmux + axon).contains(where: isList) else { return false }
+        return !(tmux + axon).contains { $0.items.contains { $0.key == paneKey } }
+    }
+
+    func isInAnotherWindow(_ paneKey: String, than item: AgentItem) -> Bool {
+        snapshots.lazy.flatMap(\.items).first { $0.key == paneKey }.map { $0.pane.windowKey != item.pane.windowKey } ?? false
+    }
+
     public func isAxonHost(_ hostID: String) -> Bool {
         axonSnapshots.contains(where: { $0.host.id == hostID || canonicalHostID(for: $0.host.id) == hostID })
     }

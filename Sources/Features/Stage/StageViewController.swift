@@ -710,6 +710,8 @@ enum PaneMotion {
 public final class StageViewController: NSViewController {
     public let pool: TabSurfacePool
     public let themeRegistry: ThemeRegistry
+    /// By slot, for the tabs that have their own theme.
+    private var ownPalettes: [UUID: NekoxThemePalette] = [:]
     private var willNoteOpenedItem = false
     /// With nil when the focus leaves the terminal, or goes to a local one.
     var onItemOpened: ((String?) -> Void)?
@@ -749,6 +751,8 @@ public final class StageViewController: NSViewController {
     public var onCycleAppearance: (() -> Void)?
     public var onOpenThemePicker: (() -> Void)?
     public var onActiveTabChanged: ((ManagedTab?) -> Void)?
+    /// Before anything of the tab is shown, also when it is the same one with another pane.
+    var onTabInFront: (() -> Void)?
     public var onNewTab: (() -> Void)?
     public var onNotificationToastClicked: ((String) -> Void)?
 
@@ -860,11 +864,12 @@ public final class StageViewController: NSViewController {
             self?.noteOpenedItemSoon()
             self?.refreshUI()
         }
+        pool.onPaneShown = { [weak self] in self?.colorTerminals() }
         pool.onHoverLinkChange = { [weak self] url in
             guard let self else { return }
             self.currentHoverURL = url
             guard self.isViewLoaded else { return }
-            self.hoverLinkPill.configure(url: url, palette: self.themeRegistry.activePalette)
+            self.hoverLinkPill.configure(url: url, palette: self.tabPalette)
         }
     }
 
@@ -1147,12 +1152,13 @@ public final class StageViewController: NSViewController {
     }
 
     public func applyTheme() {
+        colorTerminals()
         let palette = themeRegistry.activePalette
         view.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         headerContainer.layer?.backgroundColor = palette.bgHeader.nsColor.cgColor
         stageHost.layer?.backgroundColor = NSColor.clear.cgColor
         emptyPlaceholder.applyPalette(palette)
-        hoverLinkPill.configure(url: currentHoverURL, palette: palette)
+        hoverLinkPill.configure(url: currentHoverURL, palette: tabPalette)
         notificationToast.applyTheme(palette: palette)
         for case let slot as AxonTerminalSlot in pool.activeSurfaceSlots() {
             slot.copyModeView?.refreshTheme()
@@ -1326,7 +1332,7 @@ public final class StageViewController: NSViewController {
     /// A card is about to get another size. The user sees the picture from before, until the terminal is painted for the new one.
     private func hold(_ card: PaneCard) {
         guard !card.isHiddenOrHasHiddenAncestor else { return }
-        card.holdPicture(background: themeRegistry.activePalette.bgTerminal.nsColor)
+        card.holdPicture(background: tabPalette.bgTerminal.nsColor)
         card.awaitsSize()
         heldCards.add(card)
         guard !willSettle else { return }
@@ -1415,6 +1421,42 @@ public final class StageViewController: NSViewController {
         updateLoadingOverlay()
     }
 
+    /// The colours of what is in the tab. The tabs themselves and what is around them have those of the app.
+    private var tabPalette: NekoxThemePalette { themeRegistry.palette(for: pool.activeTab) }
+
+    /// Also in tabs that are not in front: programs there can ask for the colours at any time.
+    private func colorTerminals() {
+        let themes = themeRegistry.tabThemes
+        guard themes.isInUse || !ownPalettes.isEmpty else { return }
+        themes.follow(pool.tabs)
+        ownPalettes.removeAll()
+        func terminals(in view: NSView) -> [LinkTerminalView] { (view as? LinkTerminalView).map { [$0] } ?? view.subviews.flatMap { terminals(in: $0) } }
+        func color(_ slot: any SurfaceSlotHandle, _ own: NekoxThemePalette?) {
+            ownPalettes[slot.id] = own
+            slot.nsView.map { terminals(in: $0) }?.forEach { $0.setColors(own ?? themeRegistry.activePalette, isOwn: own != nil) }
+            (slot as? AxonTerminalSlot)?.copyModeView?.refreshTheme()
+        }
+        var colored: Set<UUID> = []
+        for tab in pool.tabs {
+            let own = themes.shownTheme(of: tab).map { _ in themeRegistry.palette(for: tab) }
+            for slot in tab.themedSlots {
+                color(slot, own)
+                colored.insert(slot.id)
+            }
+        }
+        // The terminals of the preview, also those that wait for the next one. Until such a terminal has left a pane, it has the
+        // colours of that one: the program there would be told of others.
+        let preview = pool.tabs.first { $0.kind == .preview }
+        for slot in pool.previewSlotsByHost.values where !colored.contains(slot.id) {
+            let pane = slot.nsView.map { terminals(in: $0) }?.first?.output?.pane ?? slot.target.key
+            if let preview, pane == preview.itemKey {
+                color(slot, themes.shownTheme(of: preview).map { _ in themeRegistry.palette(for: preview) })
+            } else {
+                color(slot, themeRegistry.ownPalette(ofPane: pane))
+            }
+        }
+    }
+
     private func refreshImagesPanel() {
         guard let model = paneImages, model.isOpen, !model.isViewing, !model.images.isEmpty else {
             imagesPanelHost?.removeFromSuperview()
@@ -1422,7 +1464,7 @@ public final class StageViewController: NSViewController {
             return
         }
         let swipe = imagesPanelHost?.rootView.swipe ?? PictureSwipe(model)
-        let panel = PaneImagesPanel(model: model, palette: themeRegistry.activePalette, swipe: swipe) { [weak self] in self?.onEnlargeImage?() }
+        let panel = PaneImagesPanel(model: model, palette: tabPalette, swipe: swipe) { [weak self] in self?.onEnlargeImage?() }
         if let host = imagesPanelHost {
             if host.rootView.palette != panel.palette { host.rootView = panel }
             return
@@ -1525,6 +1567,7 @@ public final class StageViewController: NSViewController {
             }
         )
 
+        tabBar.previewedTabTheme = themeRegistry.tabThemes.preview.flatMap { $0.tabID == pool.activeTab?.id ? tabPalette.name : nil }
         tabBar.imageCount = paneImages?.images.count ?? 0
         tabBar.isImagesPanelOpen = paneImages?.isOpen ?? false
         tabBar.onToggleImages = { [weak self] in self?.paneImages?.toggle() }
@@ -1627,6 +1670,8 @@ public final class StageViewController: NSViewController {
 
     private func renderActiveTab(focusTerminal: Bool) {
         guard isViewLoaded else { return }
+        onTabInFront?()
+        colorTerminals()
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1657,7 +1702,7 @@ public final class StageViewController: NSViewController {
             loadingOverlay.hideImmediately()
             reconnectingPill.isHidden = true
             currentHoverURL = nil
-            hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
+            hoverLinkPill.configure(url: nil, palette: tabPalette)
             return
         }
 
@@ -1666,7 +1711,7 @@ public final class StageViewController: NSViewController {
         if didChangeTab {
             lastFittedStageSize = .zero
             currentHoverURL = nil
-            hoverLinkPill.configure(url: nil, palette: themeRegistry.activePalette)
+            hoverLinkPill.configure(url: nil, palette: tabPalette)
         }
 
         emptyPlaceholder.isHidden = true
@@ -2476,7 +2521,7 @@ public final class StageViewController: NSViewController {
     private func updateLoadingOverlay() {
         guard isViewLoaded else { return }
         completePendingRevealIfReady()
-        let palette = themeRegistry.activePalette
+        let palette = tabPalette
         guard let tab = pool.activeTab, (tab.kind != .localNative || tab.isDockedComposite) else {
             loadingDelayTask?.cancel()
             loadingDelayTask = nil
@@ -2509,7 +2554,7 @@ public final class StageViewController: NSViewController {
                     let label = activeTab.hostLabel.isEmpty ? "tmux" : activeTab.hostLabel
                     self.loadingOverlay.configure(
                         text: L10n.s("正在连接 \(label)…", "Connecting to \(label)…"),
-                        palette: self.themeRegistry.activePalette,
+                        palette: self.tabPalette,
                         visible: true
                     )
                 }
@@ -2544,7 +2589,7 @@ public final class StageViewController: NSViewController {
                     guard let activeTab = self.pool.activeTab, (activeTab.kind != .localNative || activeTab.isDockedComposite) else { return }
                     let activeSlot = self.pool.activeSlot(for: activeTab)
                     guard (activeSlot as? any ConnectionStateReporting)?.connectionState == .reconnecting else { return }
-                    self.reconnectingPill.configure(palette: self.themeRegistry.activePalette, visible: true)
+                    self.reconnectingPill.configure(palette: self.tabPalette, visible: true)
                 }
             } else if !reconnectingPill.isHidden {
                 reconnectingPill.configure(palette: palette, visible: true)
@@ -2595,8 +2640,6 @@ public final class StageViewController: NSViewController {
     }
 
     private func updateActivePaneStyles() {
-        let palette = themeRegistry.activePalette
-        let accentColor = resolvedTerminalFocusAccent(for: palette)
         let layout = pool.activeTab.flatMap(paneLayout)
         let showsOne = layout.map { $0.zoomed != nil || $0.root.paneIDs.count == 1 } ?? true
         for (id, card) in cards {
@@ -2605,7 +2648,8 @@ public final class StageViewController: NSViewController {
             } else {
                 focusZone == .terminal
             }
-            card.applyStyle(isFocused: isFocused, glowEnabled: terminalFocusGlowEnabled, accentColor: accentColor, palette: palette)
+            let palette = ownPalettes[id] ?? themeRegistry.activePalette
+            card.applyStyle(isFocused: isFocused, glowEnabled: terminalFocusGlowEnabled, accentColor: resolvedTerminalFocusAccent(for: palette), palette: palette)
         }
         syncSplitSurfaceCursors()
     }
