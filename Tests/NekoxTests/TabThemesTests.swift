@@ -509,6 +509,47 @@ final class TabThemesTests: SplitTestCase {
         XCTAssertEqual(hosts.typed["h:p-2"] ?? "", "")
     }
 
+    /// Editors and shells ask for light or dark, then for the attributes of the terminal, and read no further than the answer to that.
+    func testTheAnswerComesBeforeThatOfTheNextQuestion() async throws {
+        let answer = FileManager.default.temporaryDirectory.appending(path: "nx-\(UUID().uuidString.prefix(8))"), go = answer.appendingPathExtension("go")
+        defer { [answer, go].forEach { try? FileManager.default.removeItem(at: $0) } }
+        // Of this machine: it writes from another thread than the main one.
+        let local = try rig(command: "stty raw -echo; (while :; do if [ -e '\(go.path)' ]; then rm '\(go.path)'; printf '\\033[?996n\\033[c'; fi; sleep 0.05; done) & exec cat > '\(answer.path)'")
+        func isAnswered(_ text: String, _ side: Int, _ note: String) throws {
+            let start = "\(Self.told)\(side)n\u{1B}[?"
+            XCTAssertTrue(text.hasPrefix(start) && text.hasSuffix("c"), "\(note): \(text.debugDescription)")
+            XCTAssertFalse(text.dropFirst(start.count).contains("\u{1B}"), "\(note): \(text.debugDescription)")
+        }
+        func ask(_ side: Int, _ note: String) async throws {
+            try Data().write(to: answer)
+            try Data().write(to: go)
+            func got() throws -> String { try String(contentsOf: answer, encoding: .utf8).filter { $0 != "\0" } }
+            try await wait("\(note): the second answer") { (try? got())?.hasSuffix("c") == true }
+            try await Task.sleep(for: .milliseconds(200))
+            try isAnswered(try got(), side, note)
+        }
+        try await wait("it runs") { FileManager.default.fileExists(atPath: answer.path) }
+        for _ in 0 ..< 5 { try await ask(2, "all are light") }
+        local.main.applyThemeSelection(dark, isPreview: false)
+        for _ in 0 ..< 5 { try await ask(1, "all are dark") }
+        try pick("github-light", in: local)
+        for _ in 0 ..< 5 { try await ask(2, "its own is light") }
+        try pick(nil, in: local)
+        try await ask(1, "as all others")
+
+        // Of another machine.
+        let remote = try rig(item: item("p-0")), hosts = remote.factory.hosts
+        _ = try await preview(item("p-1", command: "nvim"), in: remote)
+        for (side, theme) in [(2, nil), (1, dark), (2, nil)] as [(Int, ThemeSelection?)] {
+            try give(theme, to: remote.main.tabPool.activeTab, in: remote)
+            let before = hosts.typed["h:p-1"]?.count ?? 0
+            hosts.write("\u{1B}[?996n\u{1B}[c", in: "h:p-1")
+            try await wait("both answers") { hosts.typed["h:p-1"]?.count ?? 0 > before && hosts.typed["h:p-1"]?.hasSuffix("c") == true }
+            try await Task.sleep(for: .milliseconds(200))
+            try isAnswered(String((hosts.typed["h:p-1"] ?? "").dropFirst(before)), side, "another machine")
+        }
+    }
+
     func testToTellOfColoursIsNoUseOfThePane() async throws {
         let rig = try rig(item: item("p-0")), pane = try XCTUnwrap(rig.factory.panes["h:p-0"]), hosts = rig.factory.hosts
         let slot = try XCTUnwrap(rig.main.tabPool.activeTab?.tmuxSlot as? AxonTerminalSlot)

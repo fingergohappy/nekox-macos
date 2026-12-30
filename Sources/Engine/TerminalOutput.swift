@@ -22,6 +22,8 @@ final class TerminalOutput: @unchecked Sendable {
     /// How often the program has asked which one it is, without an answer yet.
     private var questions = 0
     private var isTelling = false, isNewsOwed = false
+    /// Nobody leaves the pane while an answer is on its way out.
+    private let leaving = NSLock()
     /// Of the panes that were here before, by their keys. The last one comes last.
     private var readers: [(key: String, reader: Reader)] = []
 
@@ -29,10 +31,12 @@ final class TerminalOutput: @unchecked Sendable {
 
     /// Whether the terminal is dark. The view knows it.
     @MainActor var isDark: (() -> Bool?)?
+    /// The same for any thread. Set once, before there is a terminal.
+    var shade: Shade?
 
     /// `write` gets what the terminal has for the program, and `resize` its size.
-    init(write: @escaping @Sendable (Data) -> Void, resize: @escaping @Sendable (InMemoryTerminalViewport) -> Void) {
-        let input = Input(write)
+    init(writesOnMain: Bool = false, write: @escaping @Sendable (Data) -> Void, resize: @escaping @Sendable (InMemoryTerminalViewport) -> Void) {
+        let input = Input(isOnMain: writesOnMain, write)
         self.input = input
         session = InMemoryTerminalSession(write: { input.send($0) }, resize: resize)
         input.output = self
@@ -86,7 +90,7 @@ final class TerminalOutput: @unchecked Sendable {
                 reader?.see(item)
                 return false
             }
-            if reader?.place(in: item) == .ended { reader = nil }
+            meetReader(in: item)
             guard isNewsOwed, isReaderThere else { return false }
             isNewsOwed = false
             return true
@@ -95,7 +99,7 @@ final class TerminalOutput: @unchecked Sendable {
     }
 
     /// Nothing that the terminal says of light and dark is for this pane any more.
-    func leavePane() { lock.withLock { hasLeft = _pane != nil } }
+    func leavePane() { leaving.withLock { lock.withLock { hasLeft = _pane != nil } } }
 
     /// `reset` clears what the program of the pane before has set.
     func begin(_ item: AgentItem, reset: Data) {
@@ -111,7 +115,7 @@ final class TerminalOutput: @unchecked Sendable {
             isReaderOfBefore = true
             reader = readers.last { $0.key == item.key }?.reader
             readers.removeAll { $0.key == item.key }
-            if reader?.place(in: item) == .ended { reader = nil }
+            meetReader(in: item)
             session.receive(cursor.filter(CursorFilter.noScheme + reset + (reader == nil ? Data() : CursorFilter.scheme)))
             _ = cursor.takeSchemeNews()
         }
@@ -135,12 +139,18 @@ final class TerminalOutput: @unchecked Sendable {
             if !Self.isPrompt(item) { programs.insert(item.pane.fgCommand) }
         }
 
+        /// It asked before the host had told its name.
+        mutating func learnName(_ item: AgentItem) {
+            if isNameless { see(item) }
+        }
+
         private var isNameless: Bool { programs.isEmpty && agent == nil }
         private var isNew: Bool { .now - start < Self.delay }
         /// Whether it can be found again.
         var isKnown: Bool { !isNameless || isNew }
 
         func place(in item: AgentItem) -> Place {
+            if isNameless, item.provider.isAgent { return .front }
             if item.provider == agent || programs.contains(item.pane.fgCommand) { return .front }
             if item.pane.fgCommand.isEmpty { return .behind }
             if Self.isPrompt(item) { return isNameless && isNew ? .behind : .ended }
@@ -153,16 +163,38 @@ final class TerminalOutput: @unchecked Sendable {
         }
     }
 
+    /// The one that asked when the pane was here before.
+    private func meetReader(in item: AgentItem) {
+        switch reader?.place(in: item) {
+        case .front: reader?.learnName(item)
+        case .ended: reader = nil
+        case .behind, nil: break
+        }
+    }
+
     private var isReaderThere: Bool {
         guard let reader, !hasLeft else { return false }
         guard isReaderOfBefore, let _pane else { return true }
         return reader.place(in: _pane) == .front
     }
 
-    private static func news(_ isDark: Bool) -> Data { Data("\u{1B}[?997;\(isDark ? 1 : 2)n".utf8) }
+    private static func news(_ isDark: Bool) -> Data { isDark ? dark : light }
+    private static let light = Data("\u{1B}[?997;2n".utf8), dark = Data("\u{1B}[?997;1n".utf8)
 
-    /// Ghostty has said that the terminal is light or dark: its colours have changed, or a program has asked. It says so a little later,
-    /// when another pane can be here, and for one change it says first what was. So this is only the sign to look what is now.
+    /// What the terminal says of itself. Ghostty writes this always alone. Within other text it is from the user, and nil here.
+    static func isDark(saidBy data: Data) -> Bool? {
+        guard data.count == dark.count else { return nil }
+        return data == dark ? true : data == light ? false : nil
+    }
+
+    /// Ghostty has said that the terminal is light or dark.
+    ///
+    /// If a program has asked, the answer keeps its place among all that Ghostty writes: programs ask something else right after it, and
+    /// do not wait for this one once they have that answer. Only the value can be another. Ghostty knows it only for terminals with their
+    /// own colours, and says "light" for all others.
+    ///
+    /// Otherwise its colours have changed. It says so a little later, when another pane can be here, and for one change it says first
+    /// what was. So that is only the sign to look what is now.
     fileprivate func ghosttySays(_ isDark: Bool) {
         let next: (visit: Int, isAnswer: Bool)? = lock.withLock {
             if !hasLeft, questions > 0 {
@@ -174,17 +206,26 @@ final class TerminalOutput: @unchecked Sendable {
             return (visit, false)
         }
         guard let next else { return }
+        if next.isAnswer {
+            let answer = Self.news(shade?.isDark ?? isDark)
+            return input.inOrder { write in
+                self.leaving.withLock {
+                    if self.isHere(next.visit) { write(answer) }
+                }
+            }
+        }
         // All changes of colours are made on the main thread, so this one is complete then.
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { self.tell(self.isDark?() ?? isDark, on: next.visit, isAnswer: next.isAnswer) }
+            MainActor.assumeIsolated { self.tell(self.isDark?() ?? isDark, on: next.visit) }
         }
     }
 
+    private func isHere(_ visit: Int) -> Bool { lock.withLock { visit == self.visit && !hasLeft } }
+
     @MainActor
-    private func tell(_ isDark: Bool, on visit: Int, isAnswer: Bool) {
+    private func tell(_ isDark: Bool, on visit: Int) {
         let isWanted = lock.withLock {
             guard visit == self.visit, !hasLeft else { return false }
-            if isAnswer { return true }
             isTelling = false
             isNewsOwed = !isReaderThere
             return !isNewsOwed
@@ -195,31 +236,38 @@ final class TerminalOutput: @unchecked Sendable {
     /// What Ghostty writes for the program: keys, text, and answers.
     private final class Input: @unchecked Sendable {
         let write: @Sendable (Data) -> Void
+        private let isOnMain: Bool
         /// Set once, before there is a terminal.
         weak var output: TerminalOutput?
-        private static let start = Data("\u{1B}[?997;".utf8)
 
-        init(_ write: @escaping @Sendable (Data) -> Void) { self.write = write }
+        init(isOnMain: Bool, _ write: @escaping @Sendable (Data) -> Void) {
+            self.isOnMain = isOnMain
+            self.write = write
+        }
+
+        /// `body` writes, on the main thread if that is needed. What comes first is written first.
+        func inOrder(_ body: @escaping @Sendable (@Sendable (Data) -> Void) -> Void) {
+            if isOnMain, !Thread.isMainThread { DispatchQueue.main.async { body(self.write) } } else { body(write) }
+        }
 
         func send(_ data: Data) {
-            guard let output, var found = data.range(of: Self.start) else { return write(data) }
-            var rest = Data(), news: [Bool] = [], taken = data.startIndex, from = data.startIndex
-            while true {
-                let end = found.upperBound
-                from = end
-                if data.endIndex - end >= 2, data[end] == UInt8(ascii: "1") || data[end] == UInt8(ascii: "2"), data[end + 1] == UInt8(ascii: "n") {
-                    rest += data[taken ..< found.lowerBound]
-                    news.append(data[end] == UInt8(ascii: "1"))
-                    taken = end + 2
-                    from = taken
-                }
-                guard let next = data.range(of: Self.start, in: from ..< data.endIndex) else { break }
-                found = next
-            }
-            rest += data[taken...]
-            if !rest.isEmpty { write(rest) }
-            news.forEach(output.ghosttySays)
+            if let output, let isDark = TerminalOutput.isDark(saidBy: data) { output.ghosttySays(isDark) } else { inOrder { $0(data) } }
         }
+    }
+}
+
+/// Light or dark, for threads that cannot ask a view.
+final class Shade: @unchecked Sendable {
+    private let lock = NSLock()
+    private var own: Bool?
+    private let other: Shade?
+
+    /// `other` counts as long as there is no own one.
+    init(_ isDark: Bool?, else other: Shade? = nil) { (own, self.other) = (isDark, other) }
+
+    var isDark: Bool? {
+        get { lock.withLock { own } ?? other?.isDark }
+        set { lock.withLock { own = newValue } }
     }
 }
 

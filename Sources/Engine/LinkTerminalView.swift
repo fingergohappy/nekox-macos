@@ -275,11 +275,19 @@ class LinkTerminalView: TerminalView {
     // MARK: Colours
 
     /// Those of its tab. Nil: Ghostty gives it the colours of all terminals.
-    private(set) var ownPalette: NekoxThemePalette?
+    private(set) var ownPalette: NekoxThemePalette? {
+        didSet { output?.shade?.isDark = ownPalette?.isDark }
+    }
     /// What Ghostty has been told.
     private var applied: (palette: NekoxThemePalette, base: String)?
 
-    private var isDark: Bool? { ownPalette?.isDark ?? controller.map { TerminalColors.isDark($0) } }
+    private var isDark: Bool? { ownPalette?.isDark ?? controller.flatMap { TerminalColors.shade(of: $0).isDark } }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // The package has told the controller.
+        if let controller { TerminalColors.shade(of: controller) }
+    }
 
     /// A change for all terminals takes the own colours away, so this has to be called after each one.
     func setColors(_ palette: NekoxThemePalette, isOwn: Bool) {
@@ -313,6 +321,7 @@ class LinkTerminalView: TerminalView {
         didSet {
             output?.showCursor(showsCursor)
             output?.isDark = { [weak self] in self?.isDark }
+            output?.shade = Shade(ownPalette?.isDark, else: controller.map { TerminalColors.shade(of: $0) })
         }
     }
 
@@ -358,6 +367,7 @@ class LinkTerminalView: TerminalView {
     override func viewDidMoveToWindow() {
         // This takes away all observers of the window that the view has, so ours come after it.
         super.viewDidMoveToWindow()
+        if let controller { TerminalColors.shade(of: controller) }
         NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
         updateCursor()
         guard let window else { return }

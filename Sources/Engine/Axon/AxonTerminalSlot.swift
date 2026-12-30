@@ -993,18 +993,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func configureInMemorySession() {
         guard memorySession == nil else { return }
         let output = TerminalOutput(
+            writesOnMain: true,
             write: { [weak self] data in
-                if Thread.isMainThread {
-                    MainActor.assumeIsolated {
-                        self?.sendInput(data)
-                    }
-                } else {
-                    DispatchQueue.main.async { [weak self] in
-                        MainActor.assumeIsolated {
-                            self?.sendInput(data)
-                        }
-                    }
-                }
+                MainActor.assumeIsolated { self?.sendInput(data) }
             },
             resize: { [weak self] viewport in
                 let rawCols = Int(viewport.columns)

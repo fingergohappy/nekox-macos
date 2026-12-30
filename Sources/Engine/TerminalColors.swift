@@ -27,17 +27,38 @@ enum TerminalColors {
         return (light, dark)
     }
 
-    /// Only while a tab has its own theme. Its terminal tells the controller light or dark then, which is not for all the others.
-    @MainActor private static let forAll = NSMapTable<TerminalController, NSNumber>.weakToStrongObjects()
+    /// Light or dark for the terminals without colours of their own.
+    private final class ForAll {
+        let shade: Shade
+        /// A terminal with its own colours tells the controller light or dark, which is not for all the others.
+        var isFixed = false
 
-    @MainActor
-    static func setIsDark(_ isDark: Bool?, for controller: TerminalController) {
-        if let isDark { forAll.setObject(isDark as NSNumber, forKey: controller) } else { forAll.removeObject(forKey: controller) }
+        init(isDark: Bool) { shade = Shade(isDark) }
     }
 
-    /// Of the terminals without colours of their own.
-    @MainActor
-    static func isDark(_ controller: TerminalController) -> Bool { forAll.object(forKey: controller)?.boolValue ?? (controller.effectiveColorScheme == .dark) }
+    private static let forAll = NSMapTable<TerminalController, ForAll>.weakToStrongObjects()
+
+    private static func forAll(of controller: TerminalController) -> ForAll {
+        if let known = forAll.object(forKey: controller) { return known }
+        let new = ForAll(isDark: controller.effectiveColorScheme == .dark)
+        forAll.setObject(new, forKey: controller)
+        return new
+    }
+
+    /// Before the controller changes. `isFixed`: a tab has its own theme.
+    static func setIsDark(_ isDark: Bool, isFixed: Bool, for controller: TerminalController) {
+        let all = forAll(of: controller)
+        all.isFixed = isFixed
+        all.shade.isDark = isDark
+    }
+
+    /// Follows the controller, which the package also changes itself.
+    @discardableResult
+    static func shade(of controller: TerminalController) -> Shade {
+        let all = forAll(of: controller)
+        if !all.isFixed { all.shade.isDark = controller.effectiveColorScheme == .dark }
+        return all.shade
+    }
 
     /// `base` is the config of all terminals. Returns whether the terminal has the colours now.
     @discardableResult
