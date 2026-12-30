@@ -1,16 +1,22 @@
 import Foundation
+import os
+import TOMLKit
 
 /// What is missing on this Mac before Axon answers.
 public enum AxonNotice: Equatable, Sendable {
     case notInstalled
     /// With the path of the program that is there. `hasService` if there is a service that starts it.
     case notRunning(program: String, hasService: Bool = false)
+    /// It answers, but not with the token that Nekox has, or without one.
+    case refused
 
     static let installCommand = "curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh"
 
-    /// What the user runs in a terminal to get on.
-    func command(home: String = NSHomeDirectory()) -> String {
+    /// What the user runs in a terminal to get on. Nil if that is of no help.
+    func command(home: String = NSHomeDirectory()) -> String? {
         switch self {
+        case .refused:
+            return nil
         case .notInstalled:
             return Self.installCommand
         case let .notRunning(program, hasService):
@@ -39,17 +45,70 @@ struct LocalAxon: Sendable {
     var searchPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
     var systemFolders = ["/opt/homebrew/bin", "/usr/local/bin"]
 
-    /// Nil when it answers, and when that cannot be told.
-    func notice(socket: String) -> AxonNotice? {
+    /// The one that the connections ask for a token. Tests have a home of their own, and never read that of the user.
+    static let own = OSAllocatedUnfairLock(initialState: LocalAxon(
+        home: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? NSHomeDirectory() : "/var/empty"
+    ))
+
+    /// Nil when it lets Nekox in, and when that cannot be told.
+    func notice(socket: String, token: String = "") -> AxonNotice? {
         do {
-            try AxonRawFD.connectUnix(path: socket).close()
-            return nil
+            // Its health is for everybody, so that says nothing.
+            let answer = try AxonRawFD.performUnixHTTP(
+                socketPath: socket, method: "GET", pathAndQuery: "/v1/topology", headers: headers(socket: socket, token: token), timeoutSeconds: 2
+            )
+            return answer.statusCode == 401 ? .refused : nil
         } catch let AxonTransportError.connectFailed(code, _) where code == ENOENT || code == ECONNREFUSED {
             if let program = serviceProgram() { return .notRunning(program: program, hasService: true) }
             return program().map { .notRunning(program: $0) } ?? .notInstalled
         } catch {
             return nil
         }
+    }
+
+    /// What goes with a request to a socket of this Mac. `token` is what the user has entered, and goes before that of Axon itself.
+    /// Made anew for each request, because `axon pair` can change the token at any time. It is kept nowhere.
+    func headers(socket: String, token: String) -> [String: String] {
+        let token = token.isEmpty ? self.token(socket: socket) ?? "" : token
+        return token.isEmpty ? [:] : ["Authorization": "Bearer \(token)"]
+    }
+
+    /// The one in the config of Axon, only for its usual socket. What is wrong with the config stays here: an error would quote it.
+    private func token(socket: String) -> String? {
+        let usual = "\(home)/\(AxonEndpoint.defaultSocketRelativePath)"
+        guard socket == usual,
+              let text = try? String(contentsOfFile: configPath, encoding: .utf8), let config = try? TOMLTable(string: text),
+              // With another socket it is the config of another Axon.
+              config["unix_socket"].map({ $0.string.map { isSameFile(expand($0), usual) } ?? false }) ?? true,
+              let token = config["auth_token"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              // It becomes a line of the request.
+              !token.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+        else { return nil }
+        return token
+    }
+
+    private func isSameFile(_ one: String, _ other: String) -> Bool {
+        one == other || URL(filePath: one).resolvingSymlinksInPath() == URL(filePath: other).resolvingSymlinksInPath()
+    }
+
+    private func expand(_ path: String) -> String { path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : path }
+
+    /// As Axon finds it: what the service says, or the usual place.
+    private var configPath: String {
+        let arguments = (service?["ProgramArguments"] as? [String] ?? []).dropFirst()
+        let named = arguments.firstIndex { $0 == "--config" || $0.hasPrefix("--config=") }.flatMap { at in
+            arguments[at] == "--config" ? arguments[(at + 1)...].first : String(arguments[at].dropFirst("--config=".count))
+        }
+        let ofEnvironment = (service?["EnvironmentVariables"] as? [String: String])?["AXON_CONFIG"]
+        return expand(named ?? ofEnvironment.flatMap { $0.isEmpty ? nil : $0 } ?? "~/.config/axon/config.toml")
+    }
+
+    private var service: [String: Any]? {
+        guard let data = try? Data(contentsOf: URL(filePath: "\(home)/Library/LaunchAgents/com.axon.daemon.plist")),
+              let agent = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              agent["Label"] as? String == "com.axon.daemon"
+        else { return nil }
+        return agent
     }
 
     func program() -> String? {
@@ -66,11 +125,7 @@ struct LocalAxon: Sendable {
 
     /// The one that the service starts, wherever it is. The user is asked to run it, so its path has to be what it looks like.
     private func serviceProgram() -> String? {
-        let file = URL(filePath: "\(home)/Library/LaunchAgents/com.axon.daemon.plist")
-        guard let data = try? Data(contentsOf: file),
-              let agent = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              agent["Label"] as? String == "com.axon.daemon",
-              let program = (agent["ProgramArguments"] as? [String])?.first, (program as NSString).lastPathComponent == "axon",
+        guard let program = (service?["ProgramArguments"] as? [String])?.first, (program as NSString).lastPathComponent == "axon",
               program.hasPrefix("/"),
               !program.unicodeScalars.contains(where: { [Unicode.GeneralCategory.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }),
               canRun(program)

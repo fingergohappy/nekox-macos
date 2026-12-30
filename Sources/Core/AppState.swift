@@ -741,25 +741,25 @@ public final class AppState {
     private var worksWithoutAxon: Bool { snapshots.contains { !$0.items.isEmpty } || config.hosts.contains { !$0.local } }
 
     /// The socket of the Axon of this Mac. Any other address leads to one that is not here, and an empty one means that Axon is off.
-    private var watchedSocket: String? {
-        guard case let .unixSocket(path, _) = AxonEndpoint.fromConfig(config),
+    private var watchedSocket: (path: String, token: String)? {
+        guard case let .unixSocket(path, token) = AxonEndpoint.fromConfig(config),
               path == AxonEndpoint.expandTilde(NekoxConfig.defaultAxonSocketPath) || path == testedSocket
         else { return nil }
-        return path
+        return (path, token)
     }
 
     /// Set by tests, which must not look for the Axon of the user.
     @ObservationIgnored var testedSocket: String?
 
     func lookForAxon() async {
-        guard axonSnapshots.isEmpty, let socket = watchedSocket else { return }
+        guard axonSnapshots.isEmpty, let watched = watchedSocket else { return }
         let local = localAxon
-        let found = await Task.detached(priority: .utility) { local.notice(socket: socket) }.value
+        let found = await Task.detached(priority: .utility) { local.notice(socket: watched.path, token: watched.token) }.value
         // Meanwhile Axon can have answered, or the user can have changed the address.
-        guard !Task.isCancelled, axonSnapshots.isEmpty, watchedSocket == socket else { return }
+        guard !Task.isCancelled, axonSnapshots.isEmpty, let now = watchedSocket, now == watched else { return }
         axonLooks = (found, found == axonLooks.found ? axonLooks.count + 1 : 1)
         // Axon takes some seconds to start or to restart. After 8 of them it is not on its way.
-        let isCertain = axonLooks.count >= (found == .notInstalled ? 2 : 5)
+        let isCertain = axonLooks.count >= (found == .notInstalled || found == .refused ? 2 : 5)
         // What the user reads already stays while it is counted anew.
         if isCertain || found != missingAxon { missingAxon = isCertain ? found : nil }
     }

@@ -188,13 +188,13 @@ struct AxonDesktopSocket: AxonDesktopLink, Equatable {
         (self.path, token) = (path, "")
     }
 
-    private var headers: [String: String] { token.isEmpty ? [:] : ["Authorization": "Bearer \(token)"] }
+    private var headers: [String: String] { LocalAxon.own.withLock { $0 }.headers(socket: path, token: token) }
 
     func isSupported() async throws -> Bool {
         struct Health: Decodable {
             var adapterCapabilities: [String]?
         }
-        return try await background { [path, headers] in
+        return try await background { [self] in
             let (status, body) = try AxonRawFD.performUnixHTTP(
                 socketPath: path, method: "GET", pathAndQuery: "/v1/health", headers: headers, timeoutSeconds: 5
             )
@@ -204,7 +204,7 @@ struct AxonDesktopSocket: AxonDesktopLink, Equatable {
     }
 
     func connect() async throws -> any AxonDesktopConnection {
-        try await background { [path, headers] in
+        try await background { [self] in
             let socket = try AxonRawFD.connectUnix(path: path)
             do {
                 socket.applyTimeouts(seconds: 5)

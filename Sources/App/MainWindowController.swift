@@ -148,7 +148,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var templatesByHost: [String: [AgentTemplate]] = [:]
     /// The latest request for the templates of a host. The answers to earlier ones do not count.
     private var templateLoads: [String: UUID] = [:]
-    private var settingsViewModel: SettingsViewModel?
+    private(set) var settingsViewModel: SettingsViewModel?
     private var settingsWindowController: SettingsWindowController?
     private var previousFocusZone: FocusZone = .sidebar
     private var killPreviewTask: Task<Void, Never>?
@@ -499,6 +499,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stageViewController.onItemOpened = { [weak self] key in self?.noteOpened(key) }
 
         appState.onAxonNoticeChanged = { [weak self] in self?.refreshAllChrome() }
+        stageViewController.onOpenAxonSettings = { [weak self] in self?.openSettings(initialTab: .hosts) }
         appState.onSnapshotsUpdated = { [weak self] snapshots in
             guard let self else { return }
             // Not if the user has gone elsewhere since.
