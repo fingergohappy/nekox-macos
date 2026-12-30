@@ -53,9 +53,9 @@ struct LocalAxon: Sendable {
     /// Nil when it lets Nekox in, and when that cannot be told.
     func notice(socket: String, token: String = "") -> AxonNotice? {
         do {
-            // Its health is for everybody, so that says nothing.
             let answer = try AxonRawFD.performUnixHTTP(
-                socketPath: socket, method: "GET", pathAndQuery: "/v1/topology", headers: headers(socket: socket, token: token), timeoutSeconds: 2
+                socketPath: socket, method: "GET", pathAndQuery: AxonControlClient.tokenCheck,
+                headers: headers(socket: socket, token: token), timeoutSeconds: 2
             )
             return answer.statusCode == 401 ? .refused : nil
         } catch let AxonTransportError.connectFailed(code, _) where code == ENOENT || code == ECONNREFUSED {
@@ -76,7 +76,7 @@ struct LocalAxon: Sendable {
     /// The one in the config of Axon, only for its usual socket. What is wrong with the config stays here: an error would quote it.
     private func token(socket: String) -> String? {
         let usual = "\(home)/\(AxonEndpoint.defaultSocketRelativePath)"
-        guard socket == usual,
+        guard socket == usual, isOwnSocket(usual),
               let text = try? String(contentsOfFile: configPath, encoding: .utf8), let config = try? TOMLTable(string: text),
               // With another socket it is the config of another Axon.
               config["unix_socket"].map({ $0.string.map { isSameFile(expand($0), usual) } ?? false }) ?? true,
@@ -87,6 +87,12 @@ struct LocalAxon: Sendable {
         return token
     }
 
+    /// Not a link, which can lead to an Axon elsewhere, and not from another user.
+    private func isOwnSocket(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK && info.st_uid == geteuid()
+    }
+
     private func isSameFile(_ one: String, _ other: String) -> Bool {
         one == other || URL(filePath: one).resolvingSymlinksInPath() == URL(filePath: other).resolvingSymlinksInPath()
     }
@@ -95,12 +101,14 @@ struct LocalAxon: Sendable {
 
     /// As Axon finds it: what the service says, or the usual place.
     private var configPath: String {
+        let service = service
         let arguments = (service?["ProgramArguments"] as? [String] ?? []).dropFirst()
         let named = arguments.firstIndex { $0 == "--config" || $0.hasPrefix("--config=") }.flatMap { at in
             arguments[at] == "--config" ? arguments[(at + 1)...].first : String(arguments[at].dropFirst("--config=".count))
         }
-        let ofEnvironment = (service?["EnvironmentVariables"] as? [String: String])?["AXON_CONFIG"]
-        return expand(named ?? ofEnvironment.flatMap { $0.isEmpty ? nil : $0 } ?? "~/.config/axon/config.toml")
+        if let named { return expand(named) }
+        let ofEnvironment = (service?["EnvironmentVariables"] as? [String: String])?["AXON_CONFIG"] ?? ""
+        return expand(ofEnvironment.isEmpty ? "~/.config/axon/config.toml" : ofEnvironment)
     }
 
     private var service: [String: Any]? {

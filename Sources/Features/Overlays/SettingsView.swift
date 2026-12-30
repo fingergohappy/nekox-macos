@@ -249,8 +249,7 @@ public final class SettingsViewModel {
         health: @MainActor (AxonEndpoint) async throws -> String = { endpoint in
             let client = AxonControlClient(endpoint: endpoint)
             let health = try await client.health()
-            // That is for everybody. This is only for who has the token.
-            _ = try await client.fetchTopology()
+            try await client.checkToken()
             return "v\(health.version) · seq=\(health.latestSeq)"
         }
     ) async {

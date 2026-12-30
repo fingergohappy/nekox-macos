@@ -203,6 +203,52 @@ final class LocalTokenTests: XCTestCase {
         XCTAssertEqual(Remote.seen.withLock { $0 }, [nil, nil, nil])
     }
 
+    /// Somebody can have put something else in the place of the socket.
+    func testOnlyASocketOfTheUserGetsIt() async throws {
+        try write("auth_token = \"\(first)\"")
+        let local = LocalAxon.own.withLock { $0 }
+        XCTAssertEqual(local.headers(socket: socket, token: ""), [:], "nothing there")
+
+        let elsewhere = "\(home)/elsewhere.sock"
+        let server = try serve("", at: elsewhere)
+        try FileManager.default.createSymbolicLink(atPath: socket, withDestinationPath: elsewhere)
+        let isIn = await isLetIn(try client(try config()))
+        XCTAssertTrue(isIn)
+        _ = try await AxonDesktopSocket(path: socket).isSupported()
+        XCTAssertNil(local.notice(socket: socket))
+        XCTAssertEqual(server.seen.map(\.token), ["", "", ""], "a link")
+        XCTAssertEqual(local.headers(socket: socket, token: users), ["Authorization": "Bearer \(users)"], "what the user has entered is not held back")
+
+        try FileManager.default.removeItem(atPath: socket)
+        try write("", to: socket)
+        XCTAssertEqual(local.headers(socket: socket, token: ""), [:], "a plain file")
+
+        try FileManager.default.removeItem(atPath: socket)
+        _ = try serve(first)
+        XCTAssertEqual(local.headers(socket: socket, token: ""), ["Authorization": "Bearer \(first)"], "to be sure that the rest would do")
+    }
+
+    /// Axon waits 3 seconds for a host that sleeps, if it is asked for all of them.
+    func testNobodyWaitsForTheOtherHosts() async throws {
+        let server = try serve(first)
+        server.hasSleepingPeer = true
+        try write("auth_token = \"\(first)\"")
+        let local = LocalAxon.own.withLock { $0 }, clock = ContinuousClock()
+        var start = clock.now
+        XCTAssertNil(local.notice(socket: socket))
+        XCTAssertLessThan(clock.now - start, .seconds(1), "the notice")
+        let model = SettingsViewModel(config: try config())
+        start = clock.now
+        await model.testAxon()
+        XCTAssertLessThan(clock.now - start, .seconds(1), "the settings")
+        XCTAssertEqual(model.axonTestStatus, .connected("v9.9.9 · seq=1"))
+        // It is still the token that decides.
+        server.token = second
+        XCTAssertEqual(local.notice(socket: socket), .refused)
+        await model.testAxon()
+        guard case .failed = model.axonTestStatus else { return XCTFail("\(model.axonTestStatus)") }
+    }
+
     func testDesktopControlHasItToo() async throws {
         let server = try serve(first)
         try write("auth_token = \"\(first)\"")
@@ -325,6 +371,7 @@ private final class Doorman: @unchecked Sendable {
     private struct State {
         var token = ""
         var seen: [(path: String, token: String)] = []
+        var hasSleepingPeer = false
         var isStopped = false
     }
 
@@ -335,6 +382,10 @@ private final class Doorman: @unchecked Sendable {
     var token: String {
         get { state.withLock { $0.token } }
         set { state.withLock { $0.token = newValue } }
+    }
+    var hasSleepingPeer: Bool {
+        get { state.withLock { $0.hasSleepingPeer } }
+        set { state.withLock { $0.hasSleepingPeer = newValue } }
     }
     /// What was asked for, and with which token.
     var seen: [(path: String, token: String)] { state.withLock { $0.seen } }
@@ -350,9 +401,11 @@ private final class Doorman: @unchecked Sendable {
         }
         guard fd >= 0, isBound == 0, listen(fd, 16) == 0 else { throw POSIXError(.EIO) }
         let topology = AxonTopologyResponse(latestSeq: 1, hosts: [AxonHostSummary(id: "macbook", online: true, snapshotComplete: true)])
+        let hosts = String(decoding: try JSONEncoder().encode(topology), as: UTF8.self)
         let answers = [
             "/v1/health": #"{"ok":true,"version":"9.9.9","protocolVersion":1,"latestSeq":1}"#,
-            "/v1/topology": String(decoding: try JSONEncoder().encode(topology), as: UTF8.self),
+            "/v1/topology": hosts,
+            "/v1/topology?local=1": hosts,
             "/v1/voice/config": #"{"geminiLiveModel":"made-up-model"}"#,
         ]
         let (fd, state, isOver) = (fd, state, isOver)
@@ -376,6 +429,7 @@ private final class Doorman: @unchecked Sendable {
                         state.seen.append((path, given))
                         return state.token.isEmpty || state.token == given
                     }
+                    if isIn, path == "/v1/topology", state.withLock({ $0.hasSleepingPeer }) { sleep(3) }
                     let (status, body) = path != "/v1/health" && !isIn
                         ? ("401 Unauthorized", #"{"error":{"code":"unauthorized","message":"unauthorized"}}"#)
                         : answers[path].map { ("200 OK", $0) } ?? ("404 Not Found", "")

@@ -538,6 +538,13 @@ public actor AxonControlClient {
         try await getJSON(AxonHealthResponse.self, pathAndQuery: "/v1/health", timeoutSeconds: Self.pollingTimeoutSeconds)
     }
 
+    /// Needs the token, unlike the health, which is for everybody. Without `local` Axon first waits for the hosts that sleep.
+    static let tokenCheck = "/v1/topology?local=1"
+
+    public func checkToken() async throws {
+        _ = try await getJSON(AxonTopologyResponse.self, pathAndQuery: Self.tokenCheck, timeoutSeconds: Self.pollingTimeoutSeconds)
+    }
+
     public func fetchTopology() async throws -> AxonTopologyResponse {
         let topology = try await getJSON(AxonTopologyResponse.self, pathAndQuery: "/v1/topology", timeoutSeconds: Self.pollingTimeoutSeconds)
         projector.replace(with: topology)
