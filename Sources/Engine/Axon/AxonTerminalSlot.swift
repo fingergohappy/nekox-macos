@@ -353,6 +353,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private static let gridLog = Logger(subsystem: "Nekox", category: "grid")
     /// Somebody at another device has given the pane its size, and nobody has done anything here since.
     private var isSizeOfAnother = false
+    /// The sizes that this terminal has given the pane and whose snapshots can still come, however late. There can be fewer snapshots than
+    /// sizes, so this is not for anything that waits.
+    private var sizesFromHere: [(columns: Int, rows: Int)] = []
     /// The user did something here before the size of the pane was known. The next snapshot settles it once.
     private var actedBeforeSize: ContinuousClock.Instant?
     /// After more than this the user can be at another device by now.
@@ -725,13 +728,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     /// Everything that gives the server the size of the view goes through here. When somebody at another device has given it theirs
-    /// since, it stays with that, unless the user here does something: `takingOver`.
+    /// since, it stays with that, unless the user here does something: `takingOver`. Before the first snapshot nobody knows, so that
+    /// comes first.
     private func sendSize(takingOver: Bool) {
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
         let size = lastViewportSize
         guard !didTerminate, leaseMachine.canSendInteractive, let sender = outboundSender, size.columns >= 2, size.rows >= 2,
-              takingOver || !isSizeOfAnother else { return }
+              takingOver || (serverViewportSize != nil && !isSizeOfAnother) else { return }
         // Each size makes the program paint once more, so one that is on its way is not sent again.
         if let sizeOnItsWay, sizeOnItsWay == size { return }
         if let requested = lastRequestedServerSize, requested == size {
@@ -741,6 +745,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             send(server, on: sender)
         }
         send(size, on: sender)
+        sizesFromHere.append(size)
         // This takes the size over already.
         isSizeOfAnother = false
         actedBeforeSize = nil
@@ -1200,6 +1205,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let size = (columns: Int(cols), rows: Int(rows))
         lastRequestedServerSize = size
         sizesOnTheirWay = [size]
+        sizesFromHere = [size]
         lastSizeSentAt = .now
         streamPaneKey = item.key
         leaseMachine.beginSubscription(streamID: streamID)
@@ -1497,13 +1503,25 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         takeSize()
     }
 
+    /// Whether this snapshot is for a size that this terminal has given the pane. They come in the order of the sizes.
+    private func isFromHere(_ size: (columns: Int, rows: Int)) -> Bool {
+        if let first = sizesFromHere.firstIndex(where: { $0 == size }) {
+            sizesFromHere.removeFirst(first + 1)
+            return true
+        }
+        if let lastRequestedServerSize, lastRequestedServerSize == size { return true }
+        sizesFromHere = []
+        return false
+    }
+
     /// Not while the mouse is down: the snapshot that follows would replace the text the user is selecting.
     private func takeSize() {
         guard let server = serverViewportSize else {
             actedBeforeSize = .now
             return
         }
-        guard !interactiveTerminalView.isMouseDown, server != lastViewportSize else { return }
+        // Also when it is the same by chance: from now on it changes with the room here.
+        guard !interactiveTerminalView.isMouseDown, server != lastViewportSize || isSizeOfAnother else { return }
         sendSize(takingOver: true)
     }
 
@@ -1573,11 +1591,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             // Render strictly at server dimensions (leaving blank margin on mismatch) and NEVER echo Resize,
             // except once for a focus that came before this snapshot.
             let size = (columns: Int(cols), rows: Int(rows))
+            let isFirst = serverViewportSize == nil
+            // The same picture can come twice. That says nothing new about the size.
+            if serverViewportSize.map({ $0 == size }) != true { isSizeOfAnother = !isFromHere(size) }
             serverViewportSize = size
-            isSizeOfAnother = !sizesOnTheirWay.contains { $0 == size } && lastRequestedServerSize.map { $0 == size } != true
             // Several sizes can have one snapshot, for the last of them. If this one is not ours, somebody else has the size now, and none
             // is on its way any more.
-            sizesOnTheirWay.removeFirst(sizesOnTheirWay.lastIndex { $0 == size }.map { $0 + 1 } ?? sizesOnTheirWay.count)
+            if let last = sizesOnTheirWay.lastIndex(where: { $0 == size }) { sizesOnTheirWay.removeFirst(last + 1) } else if isSizeOfAnother { sizesOnTheirWay = [] }
             applyTerminalViewportLayout()
             checkGridAfterSnapshot()
             let hasActed = actedBeforeSize.map { $0.duration(to: .now) < Self.actCounts } == true
@@ -1585,6 +1605,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 actedBeforeSize = nil
                 takeSize()
             }
+            // The room can have changed since the subscription.
+            if isFirst { syncViewportToServerIfNeeded() }
             // A snapshot repaints everything, so it replaces whatever is still held.
             heldOutput = HeldOutput(snapshot: rawBytes)
             flushHeldOutputSoon()

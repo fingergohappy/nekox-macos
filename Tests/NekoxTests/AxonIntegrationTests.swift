@@ -3401,6 +3401,8 @@ final class AxonIntegrationTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(slot.leaseMachine.canSendInteractive)
+        // As from the real one. No size is sent before it.
+        conn0.enqueue(AxonTermFrame(streamID: s1, payload: .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: 80, rows: 24, rawBytes: Data())))
         // Wait for initial resize from lease grant to flush, then clear for Sub-test A.
         try? await Task.sleep(for: .milliseconds(50))
         conn0.clearSent()

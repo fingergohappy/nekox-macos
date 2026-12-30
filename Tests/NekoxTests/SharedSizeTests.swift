@@ -117,6 +117,15 @@ final class SharedSizeTests: SplitTestCase {
         XCTAssertEqual(pane.size, [50, 20], "\(pane.sizes)")
     }
 
+    /// At another device.
+    private func split(_ rig: Rig, at ratio: Double = 0.5) {
+        rig.main.tabPool.syncAxonWindowLayouts(["host-p-1:w-p-1": AxonWindowSummary(
+            hostId: "host-p-1", sessionId: "s", windowId: "w-p-1", windowIndex: 0, windowName: "win",
+            splitTree: AxonSplitTree(root: .split(axis: .horizontal, ratio: ratio, first: .leaf(paneId: "p-1"), second: .leaf(paneId: "p-2")), focusedPaneId: "p-1"),
+            activePaneId: "p-1"
+        )], allItemsByKey: [:])
+    }
+
     /// Somebody splits the window at another device, and the room for the pane is smaller here too.
     func testANewLayoutFromElsewhereDoesNotTakeTheSize() async throws {
         let rig = try Rig(plan: .init()), pane = rig.pane("p-1")
@@ -126,11 +135,7 @@ final class SharedSizeTests: SplitTestCase {
         pane.phoneTakes([50, 20])
         try await wait("the size of the phone") { rig.slot("p-1").serverViewportSize?.columns == 50 }
         let room = rig.size("p-1")
-        rig.main.tabPool.syncAxonWindowLayouts(["host-p-1:w-p-1": AxonWindowSummary(
-            hostId: "host-p-1", sessionId: "s", windowId: "w-p-1", windowIndex: 0, windowName: "win",
-            splitTree: AxonSplitTree(root: .split(axis: .horizontal, ratio: 0.5, first: .leaf(paneId: "p-1"), second: .leaf(paneId: "p-2")), focusedPaneId: "p-1"),
-            activePaneId: "p-1"
-        )], allItemsByKey: [:])
+        split(rig)
         try await wait("the split") { rig.size("p-1")[0] < room[0] }
         // The layout settles, and then the terminal has a moment. There is no new size to wait for.
         try await sleep(500)
@@ -140,6 +145,133 @@ final class SharedSizeTests: SplitTestCase {
         rig.nudge()
         try await sleep(500)
         XCTAssertEqual(pane.size, rig.size("p-1"), "the user moves something here")
+    }
+
+    /// Somebody splits the window at another device and moves the divider, and the new pane has a size already. On a slow connection its
+    /// room here changes before the first picture.
+    func testANewPaneFromElsewhereKeepsItsSize() async throws {
+        for phone in [[50, 20], nil] {
+            let rig = try Rig(plan: .init())
+            addTeardownBlock { @MainActor in rig.end() }
+            try await waitUntilFinished(rig)
+            try await sleep(1200)
+            rig.factory.plan.phone = phone
+            rig.factory.plan.firstLate = 900
+            split(rig)
+            try await wait("the new pane") { rig.slots.contains { $0.target.key == "host-p-1:p-2" && $0.connectionState == .connected } }
+            let pane = try XCTUnwrap(rig.factory.panes["host-p-1:p-2"]), slot = try XCTUnwrap(rig.slots.first { $0.target.key == "host-p-1:p-2" })
+            let begun = slot.lastViewportSize
+            split(rig, at: 0.7)
+            try await wait("the divider") { slot.lastViewportSize != begun }
+            XCTAssertNil(slot.serverViewportSize)
+            try await sleep(1800)
+            XCTAssertNotNil(slot.serverViewportSize)
+            let room = [slot.lastViewportSize.columns, slot.lastViewportSize.rows]
+            if let phone { XCTAssertEqual(pane.sizes, [phone]) } else { XCTAssertEqual(pane.size, room, "nobody else has it") }
+            rig.end()
+        }
+    }
+
+    /// There is another room for the pane while the connection is made again. Until its first picture nothing is known of the others.
+    func testANewConnectionDoesNotTakeTheSize() async throws {
+        let (pane, a, b) = try await twoMacs(.init())
+        for isOfAnother in [true, false] {
+            try press("z", 6, in: isOfAnother ? a : b)
+            try await sleep(1200)
+            let before = pane.sizes
+            XCTAssertEqual(pane.size, isOfAnother ? a.size : b.size)
+            pane.plan.firstLate = 400
+            pane.disconnect()
+            try await wait("the end of the old one") { b.slot.connectionState != .connected }
+            try await wait("the new one") { b.slot.connectionState == .connected }
+            XCTAssertNil(b.slot.serverViewportSize)
+            b.window.setContentSize(isOfAnother ? NSSize(width: 520, height: 340) : NSSize(width: 440, height: 280))
+            try await sleep(1200)
+            XCTAssertNotNil(b.slot.serverViewportSize)
+            XCTAssertNotEqual(b.size, before.last)
+            if isOfAnother { XCTAssertEqual(pane.sizes, before) } else { XCTAssertEqual(pane.sizes, before + [b.size]) }
+        }
+    }
+
+    // MARK: - The sizes from here
+
+    /// The user moves the edge of the window to and fro, and the pictures for that come late.
+    func testAnEarlierSizeFromHereIsNotThatOfAnother() async throws {
+        typealias Size = [Int]
+        let first = NSSize(width: 560, height: 360), second = NSSize(width: 480, height: 300), last = NSSize(width: 600, height: 380)
+        func sent(_ pane: Pane) -> [Size] { pane.transport.sent.compactMap { if case let .resize(cols, rows) = $0.payload { [Int(cols), Int(rows)] } else { nil } } }
+        func give(_ room: NSSize, in pane: Pane) async throws -> Size {
+            pane.window.setContentSize(room)
+            pane.slot.syncViewportNow()
+            try await sleep(30)
+            return [pane.slot.lastViewportSize.columns, pane.slot.lastViewportSize.rows]
+        }
+        func hear(_ payload: AxonTermPayload, in pane: Pane) async throws {
+            pane.transport.enqueue(AxonTermFrame(streamID: pane.stream, payload: payload))
+            try await sleep(30)
+        }
+        func picture(_ size: Size) -> AxonTermPayload { .hydrateSnapshot(cursorX: 0, cursorY: 0, cols: UInt16(size[0]), rows: UInt16(size[1]), rawBytes: Data("$ ".utf8)) }
+        let cases: [(String, Bool, @MainActor (Pane) async throws -> Void)] = [
+            ("to and fro", true, { pane in
+                let one = try await give(first, in: pane), other = try await give(second, in: pane)
+                _ = try await give(first, in: pane)
+                XCTAssertEqual(sent(pane).suffix(3), [one, other, one])
+                try await hear(picture(one), in: pane)
+                try await hear(picture(other), in: pane)
+            }),
+            ("a slow connection", true, { pane in
+                let one = try await give(first, in: pane)
+                try await self.sleep(650)
+                _ = try await give(second, in: pane)
+                try await hear(picture(one), in: pane)
+            }),
+            // As after more output than Axon keeps.
+            ("a picture that comes twice", true, { pane in
+                let one = try await give(first, in: pane)
+                try await hear(picture(one), in: pane)
+                _ = try await give(second, in: pane)
+                try await hear(picture(one), in: pane)
+            }),
+            ("a size that is refused", true, { pane in
+                let one = try await give(first, in: pane)
+                _ = try await give(second, in: pane)
+                try await hear(.error(AxonStreamError(code: "lease_required", message: "refused")), in: pane)
+                try await hear(picture(one), in: pane)
+                try await hear(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: true, leaseGen: 2)), in: pane)
+            }),
+            ("another device", false, { pane in
+                let one = try await give(first, in: pane), other = try await give(second, in: pane)
+                try await hear(picture(one), in: pane)
+                try await hear(picture(other), in: pane)
+                try await hear(picture([50, 12]), in: pane)
+            }),
+        ]
+        for (name, isOurs, act) in cases {
+            UserActivity.forget()
+            let pane = try await makePane("$ ")
+            try await act(pane)
+            let count = sent(pane).count, size = try await give(last, in: pane)
+            if isOurs { XCTAssertEqual(sent(pane).last, size, name) } else { XCTAssertEqual(sent(pane).count, count, name) }
+            pane.slot.terminate()
+        }
+    }
+
+    /// Somebody else has it, but the room here is just as large by now. Whoever writes here has it from then on.
+    func testAKeyTakesASizeThatIsTheSame() async throws {
+        let (pane, a, b) = try await twoMacs(.init())
+        try press("z", 6, in: a)
+        try await sleep(1200)
+        let before = pane.sizes
+        b.window.setContentSize(NSSize(width: 640, height: 400))
+        try await sleep(500)
+        XCTAssertEqual(b.size, a.size)
+        try press("k", 40, in: b)
+        try await sleep(1200)
+        XCTAssertEqual(pane.sizes, before)
+        // As large as it was here before the other one took it.
+        b.window.setContentSize(NSSize(width: 480, height: 300))
+        try await sleep(700)
+        XCTAssertEqual(pane.sizes, before + [b.size])
     }
 
     /// The window of the other one is larger. The text here is as it is there, and what there is no room for is cut off above and on the right.
