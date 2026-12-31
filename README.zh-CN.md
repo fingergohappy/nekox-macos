@@ -68,6 +68,8 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 
 打开 `.dmg`，将 **Nekox.app** 拖入 **Applications（应用程序）** 即可。
 
+Nekox 每天向 GitHub 查询一次自己和 Axon 有没有新版本，有的话在侧边栏底部显示一个图标。你点击之前，它不会下载，也不会安装。在「设置 → 更新」里可以关掉每天的检查，也可以更新 Nekox 和每台机器上的 Axon。自己编译的 Nekox 不会更新自己。
+
 ### 2. 安装并启动 Axon 后端（推荐）
 
 [**Axon**](https://github.com/fingergohappy/axon)（MIT 开源，Rust 编写）是去中心化对等守护进程与单 pane `axon-shim` PTY 宿主，负责多主机实时同步、Agent 状态检测、跨节点全局搜索/历史续聊、无头 Worker 以及 iOS 客户端直连。Nekox 启动后会自动连接本机 `~/.local/state/axon/axon.sock`。*（只使用传统 SSH `tmux -C` 主机时也可以不装 Axon。）*
@@ -78,7 +80,7 @@ Nekox 是一款原生 macOS 工作台，用于在单个毛玻璃窗口中统一�
 curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh
 ```
 
-[脚本](./site/axon.sh)会下载最新版本，用 `SHA256SUMS.txt` 校验，安装到 `~/.local/bin/axon` 并启动服务。再运行一次即可更新。通过安装包装的 Axon，请用包管理器更新。
+[脚本](./site/axon.sh)会下载最新版本，用 `SHA256SUMS.txt` 校验，安装到 `~/.local/bin/axon` 并启动服务。以后可以在 Nekox 的设置里更新，或运行 `axon update`。
 
 #### 方式 A：下载预编译包
 
@@ -248,12 +250,12 @@ control_mode = true
 
 ## 发布 Release
 
-Release 在装有 Xcode 26 的 Mac 上构建，不使用 GitHub Actions。脚本会构建 Apple Silicon 与 Intel 两个 DMG，并连同 `SHA256SUMS.txt` 一起发布：
+Release 在装有 Xcode 26 的 Mac 上构建，不使用 GitHub Actions。脚本会构建 Apple Silicon 与 Intel 两个 DMG，并连同 `SHA256SUMS.txt` 一起发布。每个 DMG 还有一份带签名的清单 `appcast-*.xml`，Nekox 从这里得知有没有更新。签名需要 [Sparkle](https://github.com/sparkle-project/Sparkle/releases) 的工具和钥匙串里的钥匙，缺了就不会发布：
 
 ```bash
 git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
-./scripts/release.sh --publish v0.2.0
+SPARKLE_BIN=<Sparkle 的目录>/bin ./scripts/release.sh --publish v0.2.0
 ```
 
 官网的下载按钮指向 `site/build.py` 里 `RELEASE` 写的版本。发布后改掉它，运行 `python3 site/build.py` 并提交。`site/publish.sh` 把已提交的网站发布到 GitHub Pages。
