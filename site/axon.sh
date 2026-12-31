@@ -48,9 +48,8 @@ main() {
   if [ "$system" = apple-darwin ]; then
     echo "Axon $version is running. Open Nekox."
   else
-    echo "Axon $version is running. To see its terminals:"
-    echo "  on your Mac: install Nekox and Axon there, then connect the machines, $repo#4-connect-several-machines"
-    echo "  on your iPhone: run $bin/axon pair"
+    echo "Axon $version is running. To see its terminals, install Nekox and Axon on your Mac, then connect the machines:"
+    echo "  $repo#4-connect-several-machines"
   fi
   case :$PATH: in
     *:"$bin":*) ;;
