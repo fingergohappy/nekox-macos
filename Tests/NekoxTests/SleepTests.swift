@@ -303,13 +303,13 @@ final class SleepTests: XCTestCase {
 
     func testWhatIsTypedAfterAFileWaitsForIt() async throws {
         let file = "\u{1B}[200~/m/a.png\u{1B}[201~"
-        for (fails, all) in [(false, "a" + file + "b\r"), (true, "ab\r")] {
+        for (fails, all) in [(false, "a" + file + "b\u{3}c\r"), (true, "ab\u{3}c\r")] {
             let uploads = Uploads(), rig = try makeRig(.asleep, uploader: uploads.take)
             uploads.fails = fails
             rig.slot.onUploadError = { _ in }
             type("a", rig)
             withPicture { XCTAssertTrue(rig.slot.uploadFiles(from: $0, isDrop: false)) }
-            for key in ["b", "\r"] { type(key, rig) }
+            for key in ["b", "\u{3}", "c", "\r"] { type(key, rig) }
             rig.slot.updateMetadata(from: item(.waking))
             try await wait("what comes before it") { rig.pane.typed == "a" }
             rig.slot.updateMetadata(from: item(nil))
@@ -322,6 +322,26 @@ final class SleepTests: XCTestCase {
             type("c", rig)
             try await wait("and what follows") { rig.pane.typed == all + "c" }
         }
+    }
+
+    func testAFileDoesNotComeAloneWhenTheRestIsInDoubt() async {
+        final class Fate: @unchecked Sendable { var next = Delivery.unknown, sent = Data() }
+        let fate = Fate(), ahead = TypeAhead.agent("h:p-1")
+        ahead.move(ask: { $1(true) }, doubt: { _ in }, send: { data, done in
+            fate.sent.append(data)
+            done(fate.next)
+        })
+        _ = ahead.hold(Data("a".utf8))
+        let number = ahead.expectFiles()
+        _ = ahead.hold(Data("b\r".utf8))
+        ahead.paneIsOpen(true)
+        XCTAssertEqual(fate.sent, Data("a".utf8))
+        fate.next = .sent
+        ahead.paneIsOpen(false)
+        ahead.paneIsOpen(true)
+        ahead.filesCame("/m/a.png", for: number ?? 0)
+        XCTAssertEqual(fate.sent, Data("a".utf8), "its line is gone")
+        XCTAssertFalse(ahead.isHolding)
     }
 
     private final class Drag: NSObject, NSDraggingInfo {

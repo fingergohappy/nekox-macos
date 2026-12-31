@@ -103,6 +103,8 @@ final class TypeAhead: @unchecked Sendable {
     private var files = 0
     /// Their paths go where they were put, and not to the end.
     private var keepsPlaceOfFiles = false
+    /// What was around these is gone, and their paths go with it.
+    private var filesInDoubt: Set<Int> = []
     /// The end of the last output, in which a word can have begun.
     private var tail = Data()
     private var line = LineEnd()
@@ -224,9 +226,10 @@ final class TypeAhead: @unchecked Sendable {
     func hold(_ data: Data) -> Bool {
         let isHeld = lock.withLock {
             guard !isOver, !isAnswer(data) else { return false }
-            if data.count == 1, Self.stops.contains(data[data.startIndex]) {
-                // It does not wait, and what was typed before goes first. A paste that could run would not be stopped by it, nor files.
-                let end = held.firstIndex { isRunningLines($0) || isFiles($0) } ?? held.count
+            // An agent that wakes up has nothing yet that could be stopped. All goes in its order there.
+            if !keepsPlaceOfFiles, data.count == 1, Self.stops.contains(data[data.startIndex]) {
+                // It does not wait, and what was typed before goes first. A paste that could run would not be stopped by it.
+                let end = held.firstIndex { isRunningLines($0) } ?? held.count
                 for index in 0 ..< end { held[index].isDue = true }
                 held.insert(Item(.keys(data), isDue: true), at: end)
             } else {
@@ -269,7 +272,7 @@ final class TypeAhead: @unchecked Sendable {
                 let place = held.firstIndex { $0.number == number }
                 switch (paths.flatMap { $0.isEmpty ? nil : Content.paste($0, isAllowed: false) }, place) {
                 case let (content?, place?): held[place].content = content
-                case let (content?, nil): held.append(Item(content))
+                case let (content?, nil): if filesInDoubt.remove(number) == nil { held.append(Item(content)) }
                 case let (nil, place?): held.remove(at: place)
                 case (nil, nil): break
                 }
@@ -403,6 +406,7 @@ final class TypeAhead: @unchecked Sendable {
             // Nothing is there if it was given up meanwhile. The user has heard of it then.
             case .delivery(.unknown) where held.contains { numbers.contains($0.number) }:
                 let count = Self.characters(of: held)
+                filesInDoubt.formUnion(held.filter(isFiles).map(\.number))
                 held = []
                 if isOpen, connection == self.connection {
                     isBreaking = true
