@@ -63,4 +63,79 @@ final class SteadyListTests: XCTestCase {
         await state.refreshNow()
         XCTAssertEqual(updates, 5)
     }
+
+    // MARK: The lists of the sidebar
+
+    /// After everything that can change them, the kept lists are the ones that would be made now.
+    func testTheListsAreMadeOncePerChange() async throws {
+        let state = makeState()
+        func check(_ what: String, atMost: Int = 2, _ change: () async throws -> Void) async rethrows {
+            _ = (state.projection, state.tabItems)
+            let before = state.listsCount
+            try await change()
+            for _ in 0 ..< 10 { _ = (state.projection, state.tabItems) }
+            XCTAssertLessThanOrEqual(state.listsCount - before, atMost, what)
+            XCTAssertEqual(state.projection, state.freshProjection, what)
+            XCTAssertEqual(state.tabItems.todo, state.freshTabItems.todo, what)
+            XCTAssertEqual(state.tabItems.working, state.freshTabItems.working, what)
+        }
+        var waiting = item("far:p-1", .waiting)
+        waiting.summary = "may I?"
+        let all = [item("mac:p-1", .running), item("mac:p-2", .done, parent: "mac:p-1"), waiting, item("far:p-2", provider: .shell, session: "b")]
+        await check("agents", atMost: 1) { state.applyAxonUpdate(snapshots: list(all), windows: [:]) }
+        XCTAssertEqual(state.projection.allItems.count, 4)
+        await check("nothing", atMost: 0) { state.applyAxonUpdate(snapshots: list(all), windows: [:]) }
+        await check("another tab", atMost: 1) { state.filter = .todo }
+        XCTAssertEqual(state.projection.visibleItems, state.tabItems.todo)
+        await check("the third one", atMost: 1) { state.filter = .working }
+        await check("a list by state") { (state.filter, state.groupingMode) = (.all, .byStatus) }
+        await check("the tree", atMost: 1) { state.groupingMode = .byHost }
+        await check("a search") { state.searchQuery = "p-1" }
+        await check("more of it", atMost: 1) { state.searchQuery = "p-2" }
+        await check("no search", atMost: 1) { state.searchQuery = "" }
+        await check("a host") { state.hostFilter = "far" }
+        await check("all hosts") { state.hostFilter = "" }
+        await check("no shells") { state.showBareShells = false }
+        await check("all of Axon") { state.backendFilter = .axon }
+        await check("everything") { (state.backendFilter, state.showBareShells) = (.all, true) }
+        await check("children") { state.showChildAgents.toggle() }
+        await check("folded children") { state.showChildAgents.toggle() }
+        await check("one that is unfolded") { state.toggleChildren(of: "mac:p-1") }
+        await check("a hidden one") { state.hiddenStore.addRule(.pane, value: "mac:p-1") }
+        await check("hidden ones") { state.peekHidden = true }
+        await check("without them") { state.peekHidden = false }
+        await check("a closed host") { _ = try? state.toggleHostCollapsed(hostID: "far", persist: false) }
+        await check("a worker") { state.applyAxonWorkers([AxonWorker(workerKey: "mac:w-1", name: "review", parentPaneKey: "mac:p-1")]) }
+        XCTAssertTrue(state.projection.allItems.contains { $0.key == "mac:w-1" })
+        await check("one that is read") { await state.markRead(key: "mac:p-2") }
+        state.groupingMode = .byStatus
+        await check("one that is opened") { _ = state.noteOpened("far:p-1", inPassing: false) }
+        await check("the next one") { _ = state.noteOpened("mac:p-2", inPassing: false) }
+        state.groupingMode = .byHost
+        let tmux = AgentItem(key: "far:%1", pane: PaneInfo(hostID: "far", hostLabel: "far", paneID: "%1", session: "t"), provider: .claude, state: .idle, displayName: "old")
+        await check("tmux") { state.applyTmuxSnapshotsForTesting([HostSnapshot(host: self.hosts[1], online: true, items: [tmux])]) }
+        await check("a name from the phone") { state.updateSiliGoMatches(["far:%1": SiliGoMatchedSession(sessionID: "x", shortTitle: "phone", attached: true)]) }
+        XCTAssertTrue(state.projection.allItems.contains { $0.displayName == "phone" })
+        await check("the settings") { state.config.hosts.swapAt(0, 1) }
+        await check("a pause") { state.applyAxonUpdate(snapshots: list([item("mac:p-1")]), windows: [:]) }
+        XCTAssertEqual(state.tabItems.working.count, state.freshTabItems.working.count)
+        try? await Task.sleep(for: .milliseconds(400))
+        await check("the end of the pause", atMost: 1) {}
+        XCTAssertEqual(state.tabItems.working, [])
+    }
+
+    /// A view that got lists which were there already is told of the next change too.
+    func testWhoeverReadsKeptListsHearsOfAChange() {
+        let state = makeState()
+        state.applyAxonUpdate(snapshots: list([item("mac:p-1", .running)]), windows: [:])
+        _ = (state.projection, state.tabItems)
+        for round in 1 ... 3 {
+            let told = OSAllocatedUnfairLock(initialState: [false, false])
+            withObservationTracking { _ = state.projection } onChange: { told.withLock { $0[0] = true } }
+            withObservationTracking { _ = state.tabItems } onChange: { told.withLock { $0[1] = true } }
+            XCTAssertEqual(told.withLock { $0 }, [false, false])
+            state.applyAxonUpdate(snapshots: list([item("mac:p-1", round.isMultiple(of: 2) ? .running : .waiting)]), windows: [:])
+            XCTAssertEqual(told.withLock { $0 }, [true, true], "round \(round)")
+        }
+    }
 }

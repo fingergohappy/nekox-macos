@@ -1198,15 +1198,55 @@ public final class AppState {
         .map(\.entry)
     }
 
-    public var projection: SidebarProjection { projection(filter: filter, searchQuery: searchQuery) }
+    public var projection: SidebarProjection { lists(.open).projection }
 
     /// What the other two tabs list, whatever tab is open now.
-    var tabItems: (todo: [ProjectedItem], working: [ProjectedItem]) {
-        let projection = projection(filter: .todo, searchQuery: "")
-        return (projection.todoItems, projection.workingItems)
+    var tabItems: TabItems { lists(.open).tabs ?? lists(.tabs).tabs ?? ([], []) }
+
+    typealias TabItems = (todo: [ProjectedItem], working: [ProjectedItem])
+
+    private struct Lists {
+        var projection: SidebarProjection
+        /// Nil when what is open is not made of the same rows.
+        var tabs: TabItems?
     }
 
-    private func projection(filter: SidebarFilter, searchQuery: String) -> SidebarProjection {
+    private enum ListsKind { case open, tabs }
+
+    @ObservationIgnored
+    private var madeLists: [ListsKind: (id: Int, lists: Lists)] = [:]
+    /// How often the lists were made.
+    @ObservationIgnored
+    private(set) var listsCount = 0
+    /// Whoever got lists that were there already does not touch what they are made of. This tells them of a change.
+    private var listsRevision = 0
+
+    /// Made once for all who ask, until something that they are made of changes.
+    private func lists(_ kind: ListsKind) -> Lists {
+        _ = listsRevision
+        if let made = madeLists[kind] { return made.lists }
+        listsCount += 1
+        let id = listsCount
+        let lists = withObservationTracking {
+            kind == .open ? makeLists(filter: filter, searchQuery: searchQuery) : makeLists(filter: .todo, searchQuery: "")
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated { self?.forgetLists(kind, id: id) }
+        }
+        madeLists[kind] = (id, lists)
+        return lists
+    }
+
+    private func forgetLists(_ kind: ListsKind, id: Int) {
+        guard madeLists[kind]?.id == id else { return }
+        madeLists[kind] = nil
+        listsRevision += 1
+    }
+
+    /// The projection as it would be made now, for tests.
+    var freshProjection: SidebarProjection { makeLists(filter: filter, searchQuery: searchQuery).projection }
+    var freshTabItems: TabItems { makeLists(filter: .todo, searchQuery: "").tabs ?? ([], []) }
+
+    private func makeLists(filter: SidebarFilter, searchQuery: String) -> Lists {
         var allItems: [AgentItem] = []
         for snapshot in snapshots {
             for var item in snapshot.items {
@@ -1227,6 +1267,12 @@ public final class AppState {
             config.hosts.enumerated().map { ($1.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        // The lists are sorted by it, so each host is looked up only once.
+        let canonicalHostIDs = Dictionary(
+            Set(allItems.map(\.pane.hostID)).map { ($0, self.canonicalHostID(for: $0)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        func canonicalHostID(for id: String) -> String { canonicalHostIDs[id] ?? self.canonicalHostID(for: id) }
 
         var parentKeys = Self.openers(of: allItems)
         // The graph and the search still have them.
@@ -1440,7 +1486,7 @@ public final class AppState {
                 groups.append(StatusGroup(state: state, items: currentItems))
             }
 
-            return SidebarProjection(
+            return Lists(projection: SidebarProjection(
                 allItems: allItems,
                 filteredItems: allFiltered,
                 visibleItems: visible,
@@ -1453,7 +1499,7 @@ public final class AppState {
                 childSummaries: childSummaries,
                 parentKeys: parentKeys,
                 finishedWorkerKeys: finishedWorkerKeys
-            )
+            ))
         }
 
         // GroupingMode.byHost: keep pinned and unread items in place inside WORKSPACES so the tree never jumps.
@@ -1572,26 +1618,29 @@ public final class AppState {
             ))
         }
 
-        var todoItems: [ProjectedItem] = []
-        var workingItems: [ProjectedItem] = []
-        if hasOwnList {
+        var tabs: TabItems?
+        if listedFilter == .all, !isSearching {
             let treeItems = hostGroups.flatMap(\.sessions).flatMap(\.items)
-            todoItems = Self.todoItems(in: treeItems, parents: parentKeys, known: Set(allItems.map(\.key)))
-            workingItems = Self.workingItems(in: treeItems, paused: pausedKeys)
+            tabs = (
+                Self.todoItems(in: treeItems, parents: parentKeys, known: Set(allItems.map(\.key))),
+                Self.workingItems(in: treeItems, paused: pausedKeys)
+            )
+        }
+        if hasOwnList, let tabs {
             pinnedItems = []
-            visible = filter == .todo ? todoItems : workingItems
+            visible = filter == .todo ? tabs.todo : tabs.working
             hostGroups = []
         }
 
-        return SidebarProjection(
+        return Lists(projection: SidebarProjection(
             allItems: allItems,
             filteredItems: allFiltered,
             visibleItems: visible,
             pinnedItems: pinnedItems,
             unreadItems: unreadItems,
             activeItems: hasOwnList ? visible : [],
-            todoItems: todoItems,
-            workingItems: workingItems,
+            todoItems: hasOwnList ? tabs?.todo ?? [] : [],
+            workingItems: hasOwnList ? tabs?.working ?? [] : [],
             hostGroups: hostGroups,
             statusGroups: [],
             hasWaitingUnread: hasWaitingUnread,
@@ -1599,7 +1648,7 @@ public final class AppState {
             childSummaries: childSummaries,
             parentKeys: parentKeys,
             finishedWorkerKeys: finishedWorkerKeys
-        )
+        ), tabs: tabs)
     }
 
     /// Pulls the latest in-memory Axon projection onto `@MainActor` without any network/SSH I/O
