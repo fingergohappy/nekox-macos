@@ -331,6 +331,40 @@ final class TabThemesTests: SplitTestCase {
         XCTAssertEqual(rig.main.themeRegistry.selection, light)
     }
 
+    /// The field of the search tells its text once more when it loses the focus, and that is after the picker has gone.
+    func testTheSearchPreviewsNothingOnceThePickerHasGone() async throws {
+        for scope in [ThemePickerModel.Scope.all, .tab] {
+            for (action, isComposing) in [(FocusAction.overlayDismiss, false), (.overlayDismiss, true), (.overlayConfirm, false)] {
+                // That would be written into the config of whoever runs this. `ThemePresetsTests` has it, with a file of its own.
+                if scope == .all, action == .overlayConfirm { continue }
+                let what = "\(scope) \(action) \(isComposing)"
+                let rig = try rig(command: "sleep 300"), registry = rig.main.themeRegistry, tab = try XCTUnwrap(rig.main.tabPool.activeTab)
+                try await Task.sleep(for: .milliseconds(300))
+                rig.main.openThemePicker()
+                let model = try XCTUnwrap(rig.main.themePicker)
+                if scope == .tab { rig.main.handleFocusAction(.overlayThemeSwitchScope) }
+                XCTAssertEqual(model.scope, scope)
+                rig.main.handleFocusAction(.overlayThemeToggleSearch)
+                try await wait("field") { (rig.main.window?.firstResponder as? NSTextView)?.isFieldEditor == true }
+                let editor = try XCTUnwrap(rig.main.window?.firstResponder as? NSTextView)
+                editor.insertText("tokyo", replacementRange: NSRange(location: NSNotFound, length: 0))
+                XCTAssertEqual(model.searchQuery, "tokyo", what)
+                XCTAssertGreaterThan(model.filteredCommunity.count, 1)
+                rig.main.handleFocusAction(.overlayMoveDown)
+                let chosen = model.currentSelection
+                XCTAssertNotEqual(chosen, .ghostty(model.filteredCommunity[0].name))
+                if isComposing { editor.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+                rig.main.handleFocusAction(action)
+                XCTAssertNil(rig.main.themePicker, what)
+                try await Task.sleep(for: .milliseconds(300))
+                XCTAssertEqual(registry.selection, light, what)
+                XCTAssertFalse(registry.isPreviewing, what)
+                XCTAssertNil(registry.tabThemes.preview, what)
+                XCTAssertEqual(registry.tabThemes.theme(of: tab), action == .overlayConfirm ? chosen : nil, what)
+            }
+        }
+    }
+
     func testThePreviewIsTakenBackOnce() throws {
         let rig = try rig(command: "sleep 300")
         _ = try previewDark(in: rig)

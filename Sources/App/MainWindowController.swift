@@ -2682,6 +2682,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let replaced = activeOverlay
         activeOverlay = overlay
         if case let .themePicker(model) = replaced {
+            model.stop()
             model.cancel(restoring: themeRegistry, controller: terminalController)
             syncWindowAndChromeTheme()
         }
@@ -2695,6 +2696,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func clearOverlayState(restoreThemePreview: Bool = true) {
+        if case let .themePicker(model) = activeOverlay { model.stop() }
         if restoreThemePreview, case let .themePicker(model) = activeOverlay {
             model.cancel(restoring: themeRegistry, controller: terminalController)
             activeOverlay = nil
