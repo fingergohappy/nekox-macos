@@ -121,11 +121,12 @@ final class PickPaneTests: TerminalMouseTestCase {
         for width in stride(from: CGFloat(200), through: 3000, by: 140) {
             for height in stride(from: CGFloat(200), through: 2200, by: 95) {
                 for pane in [nil, CGRect(x: width / 2, y: 43, width: width / 2, height: height - 43), CGRect(x: 0, y: height / 2, width: width, height: height / 2)] {
-                    let place = place(width, height, pane), what = "\(width) \(height) \(place)"
+                    // As it is after the sidebar has been dragged.
+                    let width = width + 0.5, place = place(width, height, pane), what = "\(width) \(height) \(place)"
                     XCTAssertGreaterThanOrEqual(place.x, 16, what)
                     XCTAssertGreaterThanOrEqual(place.y, 16, what)
                     XCTAssertLessThanOrEqual(place.x + place.width, width - 16, what)
-                    XCTAssertLessThanOrEqual(place.y + PickPlace.header + 37 + PickList.height(of: place.rows), height - 16, what)
+                    XCTAssertLessThanOrEqual(place.y + ListHeader.height + 37 + PickList.height(of: place.rows), height - 16, what)
                     if height >= 600 { XCTAssertGreaterThanOrEqual(place.rows, 15, what) }
                 }
             }
@@ -161,6 +162,17 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(place(list).width, 424, accuracy: 0.6)
         XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(list)))
         XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(field)))
+        // The smallest window with the widest sidebar.
+        for language in [AppLanguage.en, .zhHans] {
+            let old = L10n.shared.language
+            defer { L10n.shared.language = old }
+            L10n.shared.language = language
+            window.setContentSize(NSSize(width: 360, height: 437))
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertGreaterThan(place(field).width, 200)
+            XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(field)))
+            XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(list)))
+        }
     }
 
     func testTheList() async throws {

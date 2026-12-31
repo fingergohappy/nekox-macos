@@ -230,6 +230,15 @@ final class PickTextTests: XCTestCase {
         XCTAssertLessThanOrEqual(short.utf8.count, 406)
     }
 
+    /// A letter in the middle goes as a whole, and never stays with a "…" in it that stands for nothing.
+    func testAnAddressThatIsOnlyJustTooLong() {
+        for (letter, start, end) in [("中", 199, 199), ("中", 198, 200), ("中", 200, 198), ("😀", 199, 198), ("😀", 198, 200), ("é", 199, 200)] {
+            let head = String(repeating: "a", count: start), tail = String(repeating: "b", count: end), whole = head + letter + tail
+            let short = PickText(whole).short(PickItem(start: 0, length: UInt32(whole.utf8.count), kind: .path, isRepeated: false))
+            XCTAssertEqual(short, head.prefix(200) + "…" + tail.suffix(200), "\(letter) \(start)")
+        }
+    }
+
     // MARK: Search
 
     func testEveryWordHasToBeThere() {

@@ -26,9 +26,8 @@ extension PickKind {
 
 /// Where the card is: over the pane that it reads, and all of it on the screen. As large as the window allows, whatever is in the list.
 struct PickPlace: Equatable {
-    static let header: CGFloat = 48
     /// Everything but the list.
-    private static let frame = header + 37
+    private static let frame = ListHeader.height + 37
 
     let x: CGFloat
     let y: CGFloat
@@ -39,7 +38,7 @@ struct PickPlace: Equatable {
 
     init(over pane: CGRect, in stage: CGSize) {
         let margin = OverlayMetrics.bottom
-        width = max(0, min(stage.width - 2 * margin, max(560, min(stage.width * 0.7, 960)))).rounded()
+        width = max(0, min(stage.width - 2 * margin, max(560, min(stage.width * 0.7, 960)))).rounded(.down)
         rows = min(PickList.rows(in: stage.height - 2 * margin - Self.frame), max(15, PickList.rows(in: stage.height * 0.6)))
         x = min(max(pane.midX - width / 2, margin), max(margin, stage.width - margin - width))
         y = max(margin, min(pane.minY + OverlayMetrics.top, stage.height - margin - Self.frame - PickList.height(of: rows)))
@@ -61,16 +60,11 @@ struct PickView: View {
                 let place = PickPlace(over: pane() ?? CGRect(origin: .zero, size: stage.size), in: stage.size)
                 OverlayGlassCard(palette: palette, grows: false) {
                     VStack(spacing: 0) {
-                        HStack(spacing: 9) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(palette.textMuted.swiftUIColor)
+                        ListHeader {
                             PickField(model: model, palette: palette)
                             PickCategories(model: model, palette: palette)
+                                .layoutValue(key: ListHeader.Part.self, value: .choice)
                         }
-                        .padding(.leading, 14)
-                        .padding(.trailing, 10)
-                        .frame(height: PickPlace.header)
                         OverlayDivider(palette: palette)
                         PickRows(model: model, palette: palette, rows: place.rows, onAction: onAction)
                         PickFooter(model: model, palette: palette, onAction: onAction)
@@ -89,9 +83,14 @@ private struct PickField: View {
     let palette: NekoxThemePalette
 
     var body: some View {
-        OverlayTextField(text: Binding { model.typed } set: { model.typed = $0 }, placeholder: "", palette: palette, font: .systemFont(ofSize: 14, weight: .medium))
-            .frame(height: 22)
-            .accessibilityLabel(L10n.s("筛选", "Filter"))
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(palette.textMuted.swiftUIColor)
+            OverlayTextField(text: Binding { model.typed } set: { model.typed = $0 }, placeholder: "", palette: palette, font: .systemFont(ofSize: 14, weight: .medium))
+                .frame(height: 22)
+                .accessibilityLabel(L10n.s("筛选", "Filter"))
+        }
     }
 }
 
@@ -103,7 +102,6 @@ private struct PickCategories: View {
         OverlayChoice(titles: PickCategory.allCases.map(\.title), selected: model.category.rawValue, inset: 9, palette: palette) {
             if let category = PickCategory(rawValue: $0) { model.show(category) }
         }
-        .fixedSize()
     }
 }
 

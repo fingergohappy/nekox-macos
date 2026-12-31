@@ -55,13 +55,14 @@ final class PickText: Sendable {
         guard item.length > limit else { return self[item] }
         let start = Int(item.start), end = start + Int(item.length)
         func string(_ from: Int, _ to: Int) -> String { String(decoding: bytes[from ..< to], as: UTF8.self) }
-        func letter(at place: Int) -> Int {
+        /// The first place from there on, by such steps, where a letter begins.
+        func letter(at place: Int, by step: Int = -1) -> Int {
             var place = place
-            while place > start, place < end, bytes[place] & 0xC0 == 0x80 { place -= 1 }
+            while place > start, place < end, bytes[place] & 0xC0 == 0x80 { place += step }
             return place
         }
         guard item.kind.isKnownByItsEnd else { return string(start, letter(at: start + limit)) + "…" }
-        return string(start, letter(at: start + limit / 2)) + "…" + string(letter(at: end - limit / 2), end)
+        return string(start, letter(at: start + limit / 2)) + "…" + string(letter(at: end - limit / 2, by: 1), end)
     }
 
     /// Control characters, and those that turn the direction of the text or cannot be seen, become spaces.
