@@ -8,6 +8,9 @@ public final class SidebarChromeState {
     public var focusZone: FocusZone
     public var sidebarWidth: CGFloat
 
+    /// Nil until Nekox looks for updates.
+    var updates: Updates?
+
     public init(
         palette: NekoxThemePalette,
         focusZone: FocusZone = .sidebar,
@@ -76,6 +79,7 @@ public struct SidebarView: View {
     public let onCycleHostFilter: () -> Void
     public let onTogglePeekHidden: () -> Void
     public let onToggleMute: () -> Void
+    let onOpenUpdates: () -> Void
     public let onOpenHelp: () -> Void
     public let onOpenSearch: () -> Void
     public let onNewSessionForHost: (HostConfig) -> Void
@@ -105,6 +109,7 @@ public struct SidebarView: View {
         onCycleHostFilter: @escaping () -> Void,
         onTogglePeekHidden: @escaping () -> Void = {},
         onToggleMute: @escaping () -> Void = {},
+        onOpenUpdates: @escaping () -> Void = {},
         onOpenHelp: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void = {},
         onNewSessionForHost: @escaping (HostConfig) -> Void = { _ in },
@@ -129,6 +134,7 @@ public struct SidebarView: View {
         self.onCycleHostFilter = onCycleHostFilter
         self.onTogglePeekHidden = onTogglePeekHidden
         self.onToggleMute = onToggleMute
+        self.onOpenUpdates = onOpenUpdates
         self.onOpenHelp = onOpenHelp
         self.onOpenSearch = onOpenSearch
         self.onNewSessionForHost = onNewSessionForHost
@@ -222,6 +228,8 @@ public struct SidebarView: View {
                 offlineHosts: hosts.filter { !$0.online }.map(\.host.effectiveLabel),
                 // The same as in the tab above.
                 workingCount: tabItems.working.count,
+                updates: chromeState.updates,
+                onOpenUpdates: onOpenUpdates,
                 onOpenHelp: onOpenHelp
             )
         }

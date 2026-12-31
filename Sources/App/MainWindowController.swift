@@ -902,6 +902,61 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         desktopCenter?.apply(appState.config)
     }
 
+    /// Nil in tests that do not need it.
+    private(set) var updates: Updates?
+
+    func use(_ updates: Updates) {
+        self.updates = updates
+        settingsViewModel?.updates = updates
+        sidebarChromeState.updates = updates
+    }
+
+    func watchForUpdates() {
+        let updates = Updates(parts: updateParts(), app: NekoxUpdater())
+        use(updates)
+        updates.start { [weak self] in self?.appState.config.checksForUpdates == true }
+    }
+
+    func updateParts() -> Updates.Parts {
+        let client = { [weak self] () throws -> AxonControlClient in
+            guard let client = self?.appState.axonClient else { throw UpdateFailure(.network) }
+            return client
+        }
+        return Updates.Parts(
+            machines: { [weak self] in self?.appState.axonSnapshots.map { .init(host: $0.host, isOnline: $0.online) } ?? [] },
+            versions: { [weak self] in
+                guard let client = try? client() else { return [:] }
+                var versions = await (try? client.peerVersions()) ?? [:]
+                // An Axon without updates tells its version all the same.
+                if let own = self?.appState.resolveLocalAxonHostID(), let health = try? await client.health() { versions[own] = health.version }
+                return versions
+            },
+            install: { try await client().install(hostID: $0) },
+            start: { try await client().startUpdate(hostID: $0) },
+            newestAxon: { try await AxonReleases.newest() }
+        )
+    }
+
+    func checkForUpdates() {
+        openSettings(initialTab: .updates)
+        Task { [updates] in await updates?.check() }
+    }
+
+    /// Runs `command` in a new window of `host`, and leaves a shell there: it asks for a password, and its last words count.
+    private func openTerminal(on host: HostConfig, running command: String) {
+        guard let client = appState.axonClient else { return }
+        Task { [weak self] in
+            do {
+                let created = try await client.createSession(hostID: host.id, name: "axon", windowName: command, command: "\(command); exec \"${SHELL:-/bin/sh}\" -l")
+                guard let self else { return }
+                await self.appState.syncAxonProjectionFromClient()
+                self.activateAndSelectItem(key: created.paneKey)
+            } catch {
+                self?.settingsViewModel?.errorMessage = AxonControlClient.extractServerErrorMessage(from: error)
+            }
+        }
+    }
+
     private func startVoice() {
         use(VoiceCoordinator(
             appState: appState, theme: themeRegistry,
@@ -1885,6 +1940,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard !didShutdown else { return }
         didShutdown = true
 
+        updates?.stop()
         activeFocusRouter?.stop()
         focusRouter.stop()
         killPreviewTask?.cancel()
@@ -2465,6 +2521,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.voice = voice
             model.desktop = desktopCenter?.control
             model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }
+            model.updates = updates
+            model.onOpenTerminal = { [weak self] in self?.openTerminal(on: $0, running: $1) }
             let controller = SettingsWindowController(
                 model: model,
                 onSelectTheme: { [weak self, weak model] selection in
@@ -4667,6 +4725,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.appState.toggleNotificationsMuted()
                 self.refreshSidebar()
             },
+            onOpenUpdates: { [weak self] in self?.openSettings(initialTab: .updates) },
             onOpenHelp: { [weak self] in
                 guard let self else { return }
                 self.presentOverlay(.help)

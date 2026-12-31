@@ -5,6 +5,8 @@ struct SidebarFooter: View {
     let hostCount: Int
     let offlineHosts: [String]
     let workingCount: Int
+    var updates: Updates?
+    var onOpenUpdates: () -> Void = {}
     let onOpenHelp: () -> Void
 
     /// What the numbers stand for.
@@ -32,6 +34,8 @@ struct SidebarFooter: View {
             entry("bolt", Text("\(workingCount)"), label: L10n.s("\(workingCount) 个工作中", "\(workingCount) working"), color: palette.textSecondary)
 
             Spacer(minLength: 4)
+
+            UpdatesFoot(updates: updates, palette: palette, onOpen: onOpenUpdates).padding(.trailing, -10)
 
             Button(action: onOpenHelp) {
                 Image(systemName: "questionmark.circle")

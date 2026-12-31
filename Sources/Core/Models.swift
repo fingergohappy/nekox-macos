@@ -204,6 +204,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var language: String
     /// Whether agents may look at this Mac and operate it.
     public var desktopControl = false
+    /// Once a day. Nothing is loaded or installed by that.
+    public var checksForUpdates = true
 
     mutating func implyAxonSocket() {
         axonSocketPath = Self.defaultAxonSocketPath

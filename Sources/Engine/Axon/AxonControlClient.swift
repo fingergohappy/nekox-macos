@@ -538,6 +538,27 @@ public actor AxonControlClient {
         try await getJSON(AxonHealthResponse.self, pathAndQuery: "/v1/health", timeoutSeconds: Self.pollingTimeoutSeconds)
     }
 
+    // MARK: Updates
+
+    private static func updatePath(_ hostID: String) -> String { "/v1/machines/\(escapePathSegment(hostID))/update" }
+
+    func install(hostID: String) async throws -> AxonInstall {
+        try await getJSON(AxonInstall.self, pathAndQuery: Self.updatePath(hostID))
+    }
+
+    /// Axon takes no version and no address: it installs the newest one, or nothing.
+    func startUpdate(hostID: String) async throws -> AxonInstall {
+        let answer = try await sendJSON(method: "POST", pathAndQuery: Self.updatePath(hostID), body: [String: String]())
+        return try JSONDecoder().decode(AxonInstall.self, from: answer)
+    }
+
+    /// The last one that each machine has told, also if it is away. Older ones do not say.
+    func peerVersions() async throws -> [String: String] {
+        struct Peer: Decodable { var id: String; var version: String? }
+        let peers = try await getJSON([Peer].self, pathAndQuery: "/v1/peers", timeoutSeconds: Self.pollingTimeoutSeconds)
+        return Dictionary(peers.compactMap { peer in peer.version.map { (peer.id, $0) } }) { $1 }
+    }
+
     /// Needs the token, unlike the health, which is for everybody. Without `local` Axon first waits for the hosts that sleep.
     static let tokenCheck = "/v1/topology?local=1"
 
