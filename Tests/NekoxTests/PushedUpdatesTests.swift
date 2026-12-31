@@ -726,6 +726,28 @@ final class PushedUpdatesTests: XCTestCase {
         XCTAssertEqual(projector.windowsByKey["far:w-p-4"]?.sessionId, "s-1", "the pane came back")
     }
 
+    /// A new session is told without a window, and how many it has is never told.
+    func testTheWindowsOfASessionAreCounted() throws {
+        var projector = AxonTopologyProjector()
+        projector.replace(with: Self.topology([Self.pane("mac:p-1"), Self.pane("far:p-1")]))
+        func count(_ name: String) -> UInt32? { projector.sessionsByKey["mac:\(name)"]?.windowCount }
+        func add(_ key: String, session: String, at seq: Int64) throws {
+            let panes = try JSONSerialization.jsonObject(with: JSONEncoder().encode([Self.pane(key, session: session)]))
+            projector.take(try event(seq, "topology.delta", ["upsertedPanes": panes, "removedPaneKeys": [] as [String], "reason": "x"]))
+        }
+        projector.take(try event(11, "session.created", ["hostId": "mac", "sessionId": "s-2", "name": "new"]))
+        try add("mac:p-2", session: "new", at: 12)
+        XCTAssertEqual(count("new"), 1)
+        try add("mac:p-3", session: "new", at: 13)
+        try add("mac:p-3", session: "new", at: 14)
+        XCTAssertEqual([count("new"), count("work")], [2, 1])
+        projector.take(try event(15, "pane.exited", ["paneKey": "mac:p-2", "reason": "x"]))
+        XCTAssertEqual(count("new"), 1)
+        projector.take(try event(16, "pane.exited", ["paneKey": "mac:p-3", "reason": "x"]))
+        XCTAssertNil(count("new"))
+        XCTAssertEqual([count("work"), projector.sessionsByKey["far:work"]?.windowCount], [1, 1])
+    }
+
     /// All of its panes are told to be gone, one by one, and nothing of the window itself.
     func testAWindowWithSeveralPanesIsClosed() throws {
         var projector = AxonTopologyProjector()
