@@ -28,6 +28,11 @@ public final class GlobalSearchModel {
 
     public private(set) var isSearching: Bool = false
     public private(set) var hasSearched: Bool = false
+    /// The hits are those of another search than the user has asked for by now.
+    private(set) var isStale = false
+    /// What the arrow keys did meanwhile. It counts in the new list.
+    @ObservationIgnored
+    private var steps = 0
     public internal(set) var hits: [AxonSearchHit] = []
     public private(set) var hostStatuses: [AxonSearchHostStatus] = []
     public private(set) var truncated: Bool = false
@@ -120,15 +125,29 @@ public final class GlobalSearchModel {
     }
 
     public func moveDown() {
-        guard !hits.isEmpty else { return }
-        selectedIndex = (selectedIndex + 1) % hits.count
-        noticeMessage = nil
+        move(by: 1)
     }
 
     public func moveUp() {
-        guard !hits.isEmpty else { return }
-        selectedIndex = (selectedIndex - 1 + hits.count) % hits.count
+        move(by: -1)
+    }
+
+    private func move(by offset: Int) {
         noticeMessage = nil
+        if isStale {
+            steps += offset
+        } else if !hits.isEmpty {
+            // With none selected they begin at either end.
+            selectedIndex = (max(selectedIndex, offset < 0 ? 0 : -1) + offset + hits.count) % hits.count
+        }
+    }
+
+    /// For what a key does with it. While the list is an old one the key does nothing, and says so: the search can take seconds, and
+    /// nobody has seen yet what it will bring.
+    func hitForKey() -> AxonSearchHit? {
+        guard isStale else { return selectedHit() }
+        if isSearching { noticeMessage = L10n.s("还在搜索，结果到了再按", "Still searching. Press it again when the results are in.") }
+        return nil
     }
 
     public func selectedHit() -> AxonSearchHit? {
@@ -144,11 +163,22 @@ public final class GlobalSearchModel {
         preview.stop()
     }
 
+    /// The hits of the search before are still there. The user can go on with them, but has to select one first.
+    private func fail(_ message: String) {
+        isSearching = false
+        errorMessage = message
+        noticeMessage = nil
+        isStale = false
+        selectedIndex = -1
+    }
+
     private func scheduleSearch(immediate: Bool) {
         searchGeneration &+= 1
         let gen = searchGeneration
         searchTask?.cancel()
         searchTask = nil
+        isStale = true
+        steps = 0
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -158,6 +188,7 @@ public final class GlobalSearchModel {
             hostStatuses = []
             truncated = false
             errorMessage = nil
+            isStale = false
             selectedIndex = 0
             return
         }
@@ -172,13 +203,11 @@ public final class GlobalSearchModel {
         }
 
         if trimmed.count > 256 {
-            isSearching = false
-            errorMessage = L10n.s("搜索词不能超过 256 个字符", "Query must be 256 characters or fewer")
+            fail(L10n.s("搜索词不能超过 256 个字符", "Query must be 256 characters or fewer"))
             return
         }
         if trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            isSearching = false
-            errorMessage = L10n.s("搜索词不能包含控制字符", "Query cannot contain control characters")
+            fail(L10n.s("搜索词不能包含控制字符", "Query cannot contain control characters"))
             return
         }
 
@@ -216,14 +245,16 @@ public final class GlobalSearchModel {
                 self.hasSearched = true
                 self.isSearching = false
                 self.errorMessage = nil
+                self.noticeMessage = nil
+                self.isStale = false
                 self.preview.reset()
-                self.selectedIndex = 0
+                let count = max(1, response.hits.count)
+                self.selectedIndex = (self.steps % count + count) % count
                 self.mergeHostOptions(from: response.hosts)
             } catch {
                 guard !Task.isCancelled, self.searchGeneration == gen else { return }
-                self.isSearching = false
                 self.hasSearched = true
-                self.errorMessage = AxonControlClient.extractServerErrorMessage(from: error)
+                self.fail(AxonControlClient.extractServerErrorMessage(from: error))
             }
         }
     }
@@ -251,20 +282,20 @@ public final class GlobalSearchModel {
 public struct GlobalSearchOverlayView: View {
     @Bindable public var model: GlobalSearchModel
     public let palette: NekoxThemePalette
-    private let copyKey: String
+    private let copyKey: String?
     public let onSelectHit: (AxonSearchHit) -> Void
     public let onDismiss: () -> Void
 
     public init(
         model: GlobalSearchModel,
         palette: NekoxThemePalette,
-        copyKey: String? = nil,
+        copyKey: String? = "⌘Y",
         onSelectHit: @escaping (AxonSearchHit) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.model = model
         self.palette = palette
-        self.copyKey = copyKey ?? "⌘Y"
+        self.copyKey = copyKey
         self.onSelectHit = onSelectHit
         self.onDismiss = onDismiss
     }
@@ -478,23 +509,14 @@ public struct GlobalSearchOverlayView: View {
     private var statusBanners: some View {
         let offlineHosts = model.hostStatuses.filter { !$0.online }
         if !model.isAxonAvailable {
-            banner(
-                icon: "exclamationmark.triangle.fill",
-                color: palette.stateWaiting.swiftUIColor,
-                text: L10n.s("未连接 Axon 后台服务，无法执行跨节点全局搜索", "Axon daemon is not connected; cluster search is unavailable")
+            OverlayBanner(
+                L10n.s("未连接 Axon 后台服务，无法执行跨节点全局搜索", "Axon daemon is not connected; cluster search is unavailable"),
+                icon: "exclamationmark.triangle.fill", tint: palette.stateWaiting, palette: palette
             )
         } else if let error = model.errorMessage, !error.isEmpty {
-            banner(
-                icon: "xmark.octagon.fill",
-                color: palette.stateDanger.swiftUIColor,
-                text: error
-            )
+            OverlayBanner(error, icon: "xmark.octagon.fill", tint: palette.stateDanger, palette: palette)
         } else if let notice = model.noticeMessage, !notice.isEmpty {
-            banner(
-                icon: "info.circle.fill",
-                color: palette.borderFocusSidebar.swiftUIColor,
-                text: notice
-            )
+            OverlayBanner(notice, palette: palette)
         }
 
         if !offlineHosts.isEmpty || model.truncated {
@@ -524,22 +546,6 @@ public struct GlobalSearchOverlayView: View {
             .padding(.vertical, 5)
             .background(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.12 : 0.08))
         }
-    }
-
-    private func banner(icon: String, color: Color, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(color)
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(color.opacity(palette.isDark ? 0.14 : 0.09))
     }
 
     private var resultsList: some View {
@@ -595,7 +601,7 @@ public struct GlobalSearchOverlayView: View {
     }
 
     private func hitRow(index: Int, hit: AxonSearchHit) -> some View {
-        let isSelected = index == model.selectedIndex
+        let isSelected = index == model.selectedIndex && !model.isStale
         let kindColor = badgeColor(for: hit.kind)
         let location = hit.location
 
@@ -752,7 +758,7 @@ public struct GlobalSearchOverlayView: View {
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
             }
             OverlayHint("⌘↵", L10n.s("填入 ID", "Insert ID"), palette: palette)
-            OverlayHint(copyKey, L10n.s("复制 ID", "Copy ID"), palette: palette)
+            if let copyKey { OverlayHint(copyKey, L10n.s("复制 ID", "Copy ID"), palette: palette) }
             if hasPreview {
                 HStack(spacing: 4) {
                     OverlayKeycap("⌃D/⌃U", palette: palette)

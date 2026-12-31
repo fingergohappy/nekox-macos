@@ -327,8 +327,12 @@ public final class FocusRouter {
                 if global == .closeCurrentPaneOrTab {
                     return .overlayDismiss
                 }
-                // Here it copies what is selected, and that changes as soon as the input method is done.
-                if global == .copyActivePaneID, kind.isTextInput, snapshot.hasMarkedText { return nil }
+                if global == .copyActivePaneID, kind.isTextInput {
+                    // The user can have given it a key that the overlay has for itself.
+                    if let own = matchOverlayAction(snapshot, kind: kind) { return own }
+                    // Here it copies what is selected, and that changes as soon as the input method is done.
+                    if snapshot.hasMarkedText { return nil }
+                }
                 return global
             }
             return matchOverlayAction(snapshot, kind: kind)
@@ -344,6 +348,13 @@ public final class FocusRouter {
         case .sidebar:
             return matchSidebarAction(snapshot)
         }
+    }
+
+    /// The key that copies the ID of what is selected in the overlay. Nil if it does something else there.
+    nonisolated static func copyIDKey(in kind: OverlayKind, shortcuts: ShortcutRegistry) -> String? {
+        let key = shortcuts.binding(for: .copyPaneID)
+        let pressed = KeyEventSnapshot(keyCode: key.keyCode, modifierFlags: key.modifierFlags)
+        return route(pressed, zone: .overlay(kind), shortcuts: shortcuts) == .copyActivePaneID ? key.displayString : nil
     }
 
     public nonisolated static func matchGlobalShortcut(

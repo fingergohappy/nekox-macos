@@ -2827,7 +2827,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     onSelectItem: { [weak self] item in
                         self?.commitSearchItem(item)
                     },
-                    copyKey: activeFocusRouter?.shortcutRegistry.binding(for: .copyPaneID).displayString,
+                    copyKey: FocusRouter.copyIDKey(in: .search, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty),
                     onInsertID: { [weak self] in self?.insertIDInSearch() },
                     onCopyID: { [weak self] in self?.copyIDInSearch() },
                     onOpenGlobalSearch: appState.axonClient != nil ? { [weak self] in
@@ -2846,7 +2846,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 GlobalSearchOverlayView(
                     model: model,
                     palette: palette,
-                    copyKey: activeFocusRouter?.shortcutRegistry.binding(for: .copyPaneID).displayString,
+                    copyKey: FocusRouter.copyIDKey(in: .globalSearch, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty),
                     onSelectHit: { [weak self] hit in
                         self?.commitGlobalSearchHit(hit, model: model)
                     },
@@ -3187,8 +3187,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private var itemInSearch: AgentItem? {
         switch activeOverlay {
-        case let .search(model): model.selectedItem()
-        case let .globalSearch(model): model.selectedHit().flatMap(item(of:))
+        case let .search(model): model.itemForKey()
+        case let .globalSearch(model): model.hitForKey().flatMap(item(of:))
         default: nil
         }
     }
@@ -3199,11 +3199,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return appState.snapshots.lazy.flatMap(\.items).first { $0.key == key }
     }
 
-    /// Into the terminal in front.
+    /// Into the terminal that is on the stage, also if it is only a preview from the sidebar. The user goes on typing there.
     private func insertIDInSearch() {
-        guard let item = itemInSearch, let tab = tabPool.activeTab, let slot = tabPool.activeSlot(for: tab),
-              LinkTerminalView.insert(item.fullPaneID, into: slot) else { return }
-        dismissOverlay()
+        guard let item = itemInSearch else { return }
+        let slot = tabPool.activeTab.flatMap { tabPool.activeSlot(for: $0) }
+        guard let slot, LinkTerminalView.insert(item.fullPaneID, into: slot) else {
+            let notice = slot == nil ? L10n.s("没有打开的终端", "No terminal is open") : LinkTerminalView.notInserted
+            switch activeOverlay {
+            case let .search(model): model.noticeMessage = notice
+            case let .globalSearch(model): model.noticeMessage = notice
+            default: break
+            }
+            return
+        }
+        focusTerminal()
     }
 
     private func copyIDInSearch() {
@@ -4232,11 +4241,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let activeOverlay else { break }
             switch activeOverlay {
             case let .search(model):
-                if let item = model.selectedItem() {
+                if let item = model.itemForKey() {
                     commitSearchItem(item)
                 }
             case let .globalSearch(model):
-                if let hit = model.selectedHit() {
+                if let hit = model.hitForKey() {
                     commitGlobalSearchHit(hit, model: model)
                 }
             case let .sessionHistory(model):

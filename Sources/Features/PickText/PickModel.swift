@@ -16,6 +16,7 @@ final class PickModel {
             if query != self.query {
                 self.query = query
                 waiting = nil
+                forgetNotice()
                 // The letter is on the screen first. Both in one turn of the main thread take too long.
                 start(after: .milliseconds(5))
             }
@@ -42,8 +43,10 @@ final class PickModel {
     @ObservationIgnored var onDone: (() -> Void)?
 
     @ObservationIgnored private(set) weak var terminal: LinkTerminalView?
-    /// Before anything goes into the terminal.
-    @ObservationIgnored private var showTerminal: (() -> Void)?
+    /// Where something can be put in.
+    @ObservationIgnored private weak var slot: (any SurfaceSlotHandle)?
+    /// What the user has to know, until they do something else.
+    private(set) var notice: String?
     @ObservationIgnored private var text: PickText?
     @ObservationIgnored private var items: [PickItem] = []
     @ObservationIgnored private var filled: Set<PickCategory> = []
@@ -61,9 +64,8 @@ final class PickModel {
     convenience init?(slot: any SurfaceSlotHandle) {
         guard let terminal = LinkTerminalView.of(slot) else { return nil }
         self.init(terminal: terminal)
-        // Copy mode lies over the terminal, and the user would not see what has been inserted.
-        showTerminal = { [weak slot = slot as? AxonTerminalSlot] in slot?.endCopyMode() }
-        // Nor does the picture that is there while a pane takes its new size.
+        self.slot = slot
+        // The picture that is there while a pane takes its new size is not what it shows.
         terminal.onUse?()
     }
 
@@ -173,8 +175,13 @@ final class PickModel {
 
     // MARK: What the user does
 
+    private func forgetNotice() {
+        if notice != nil { notice = nil }
+    }
+
     func show(_ category: PickCategory) {
         isCategoryOpen = false
+        forgetNotice()
         guard category != self.category else { return }
         self.category = category
         waiting = nil
@@ -225,14 +232,16 @@ final class PickModel {
 
     /// The user presses Return, or goes on typing. What is picked never has a line break.
     func insert() -> Bool {
-        guard let selected, let terminal, terminal.window != nil else { return false }
-        showTerminal?()
-        return terminal.pasteWithProtection(text: selected)
+        guard let selected else { return false }
+        if let slot, LinkTerminalView.insert(selected, into: slot) { return true }
+        notice = LinkTerminalView.notInserted
+        return false
     }
 
     /// What a key does in the overlay. Returns whether it closes.
     func perform(_ action: FocusAction) -> Bool {
         waiting = nil
+        forgetNotice()
         if [.overlayConfirm, .overlayPickInsert].contains(action), !isSettled {
             waiting = action
             return false

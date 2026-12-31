@@ -159,6 +159,34 @@ final class AgentIDTests: SplitTestCase {
         XCTAssertEqual(rig.main.focusZone, .terminal)
     }
 
+    // MARK: Where the user goes on
+
+    /// Also when they came from the sidebar.
+    func testTheUserGoesOnTypingWhereItWentTo() async throws {
+        let rig = try Rig()
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(700))
+        rig.main.focusSidebar()
+        _ = try search("ffl", rig)
+        rig.main.handleFocusAction(.overlayPickInsert)
+        XCTAssertEqual(rig.main.focusZone, .terminal)
+        try await wait("focus") { rig.main.window?.firstResponder === rig.slot("p-1").terminalView }
+        try await wait("typed") { rig.pane("p-1").typed == self.agent }
+
+        // The sidebar shows another one, without going there. That is the one that the user sees.
+        _ = rig.stage.previewTmuxItem(rig.item("p-3"))
+        rig.main.focusSidebar()
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(rig.main.tabPool.activeTab?.kind, .preview)
+        _ = try search("mini", rig)
+        rig.main.handleFocusAction(.overlayPickInsert)
+        XCTAssertEqual(rig.main.focusZone, .terminal)
+        try await wait("focus there") { rig.main.window?.firstResponder === rig.slot("p-3").terminalView }
+        try await wait("typed there") { rig.pane("p-3").typed == self.shell }
+        XCTAssertEqual(rig.pane("p-1").typed, agent)
+    }
+
     /// It is still in the window while it fades out, and its field would take the focus with it.
     func testAnOverlayThatClosesDoesNotTakeTheFocus() async throws {
         let rig = try Rig(command: "cat")
@@ -174,6 +202,214 @@ final class AgentIDTests: SplitTestCase {
             try await Task.sleep(for: .milliseconds(260))
             XCTAssertTrue(rig.main.window?.firstResponder === slot.terminalView, "\(turn): \(String(describing: rig.main.window?.firstResponder))")
         }
+    }
+
+    /// Before the field of the first one has the focus, or while that one fades out. Whoever types means the overlay that is there now.
+    func testTheFieldOfTheOverlayThatIsThereHasTheFocus() async throws {
+        let rig = try Rig(command: "cat")
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(500))
+        for turn in 0 ..< 24 {
+            rig.main.openSearchPalette()
+            for _ in 0 ..< turn % 4 { await Task.yield() }
+            if turn % 8 > 3 { rig.main.dismissOverlay() }
+            if turn % 3 == 2 {
+                // It has no field.
+                rig.main.openDispatchGraph()
+                try await Task.sleep(for: .milliseconds(260))
+                XCTAssertFalse(rig.main.window?.firstResponder is NSTextView, "\(turn)")
+            } else {
+                rig.main.openGlobalSearch()
+                let model = try model(GlobalSearchModel.self, rig)
+                try await Task.sleep(for: .milliseconds(260))
+                let editor = rig.main.window?.firstResponder as? NSTextView
+                XCTAssertEqual(editor?.isFieldEditor, true, "\(turn): \(String(describing: rig.main.window?.firstResponder))")
+                editor?.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+                XCTAssertEqual(model.query, "x", "\(turn)")
+            }
+            rig.main.dismissOverlay()
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    func testWithoutATerminalTheUserHearsWhy() throws {
+        let rig = try Rig(command: "cat")
+        defer { rig.end() }
+        start(rig)
+        rig.main.tabPool.tabs.forEach { rig.main.tabPool.closeTab(id: $0.id) }
+        XCTAssertNil(rig.main.tabPool.activeTab)
+        let model = try search("ffl", rig)
+        rig.main.handleFocusAction(.overlayPickInsert)
+        XCTAssertEqual(rig.main.focusZone, .overlay(.search))
+        XCTAssertNotNil(model.noticeMessage)
+    }
+
+    func testNothingIsLostInATerminalThatTakesNoInput() async throws {
+        // Somebody else has the keyboard of the pane.
+        var plan = PretendAxon.Plan()
+        plan.isReadOnly = true
+        let rig = try Rig(plan: plan)
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertFalse(rig.slot("p-1").takesInput)
+        let search = try search("ffl", rig)
+        rig.main.handleFocusAction(.overlayPickInsert)
+        XCTAssertEqual(rig.main.focusZone, .overlay(.search))
+        XCTAssertNotNil(search.noticeMessage)
+        rig.main.handleFocusAction(.overlayMoveDown)
+        XCTAssertNil(search.noticeMessage)
+        rig.main.dismissOverlay()
+
+        rig.main.openGlobalSearch()
+        let global = try model(GlobalSearchModel.self, rig)
+        global.hits = [AxonSearchHit(kind: .screen, hostId: "ffl", paneKey: agent)]
+        rig.main.handleFocusAction(.overlayPickInsert)
+        XCTAssertEqual(rig.main.focusZone, .overlay(.globalSearch))
+        XCTAssertNotNil(global.noticeMessage)
+        // It can still be copied.
+        rig.main.handleFocusAction(.copyActivePaneID)
+        XCTAssertEqual(copied, agent)
+        XCTAssertEqual(rig.pane("p-1").typed, "")
+    }
+
+    // MARK: Never that of another agent
+
+    private static let keys: [FocusAction] = [.overlayConfirm, .overlayPickInsert, .copyActivePaneID]
+
+    func testAnAgentThatHasGoneIsNotReplaced() async throws {
+        let rig = try Rig(command: "cat")
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(500))
+        let model = try search("", rig), all = rig.main.appState.snapshots
+        XCTAssertEqual(model.results.map(\.projected.item.key), [agent, shell, old])
+        func update(_ snapshots: [HostSnapshot]) {
+            rig.main.appState.snapshots = snapshots
+            rig.main.appState.onSnapshotsUpdated?(snapshots)
+        }
+        for (steps, next, before) in [(1, old, agent), (2, agent, shell), (0, shell, old)] {
+            for (action, target) in [(FocusAction.overlayMoveDown, next), (.overlayMoveUp, before)] {
+                model.select(0)
+                for _ in 0 ..< steps { rig.main.handleFocusAction(.overlayMoveDown) }
+                let selected = try XCTUnwrap(model.selectedItem()?.key)
+                update(all.filter { !$0.items.contains { $0.key == selected } })
+                XCTAssertEqual(model.results.count, 2)
+                for key in Self.keys {
+                    rig.main.handleFocusAction(key)
+                    XCTAssertEqual(rig.main.focusZone, .overlay(.search), "\(steps) \(key)")
+                    XCTAssertNotNil(model.noticeMessage)
+                }
+                XCTAssertNil(model.selectedRow)
+                XCTAssertNil(copied)
+                // An input method has given up, or the field has lost the focus.
+                model.updateQuery(model.query)
+                XCTAssertNil(model.selectedItem())
+                XCTAssertNotNil(model.noticeMessage)
+                // It is back.
+                update(all)
+                XCTAssertEqual(model.selectedItem()?.key, selected)
+                XCTAssertNil(model.noticeMessage)
+                update(all.filter { !$0.items.contains { $0.key == selected } })
+                rig.main.handleFocusAction(action)
+                XCTAssertEqual(model.selectedItem()?.key, target, "\(steps) \(action)")
+                update(all)
+            }
+        }
+        update(all.filter { !$0.items.contains { $0.key == old } })
+        model.select(0)
+        rig.main.handleFocusAction(.copyActivePaneID)
+        XCTAssertEqual(copied, agent)
+        XCTAssertEqual(rig.main.tabPool.tabs.count, 1)
+    }
+
+    func testTypingSelectsTheBestMatch() {
+        let items = [("a:1", "the beta"), ("a:2", "beta")].map { key, name in
+            ProjectedItem(item: AgentItem(key: key, pane: PaneInfo(hostID: "a", hostLabel: "a", paneID: key, session: "s"), provider: .claude, state: .idle, displayName: name), hiddenReason: nil)
+        }
+        let model = SearchPaletteModel(items: items, includeHidden: false, showBareShells: true)
+        XCTAssertEqual(model.selectedItem()?.key, "a:1")
+        model.updateQuery("beta")
+        XCTAssertEqual(model.results.map(\.projected.item.key), ["a:2", "a:1"])
+        XCTAssertEqual(model.selectedItem()?.key, "a:2")
+    }
+
+    private actor Answers {
+        private var waiting: [String: CheckedContinuation<[AxonSearchHit], Error>] = [:]
+        func hits(for query: String) async throws -> [AxonSearchHit] { try await withCheckedThrowingContinuation { waiting[query] = $0 } }
+        /// False as long as nobody has asked.
+        func answer(_ query: String, _ result: Result<[AxonSearchHit], Error>) -> Bool {
+            waiting.removeValue(forKey: query)?.resume(with: result) != nil
+        }
+    }
+
+    func testTheHitsOfTheLastSearchAreNoAnswer() async throws {
+        let answers = Answers()
+        let model = GlobalSearchModel(debounceNanoseconds: 20_000_000) { query in AxonSearchResponse(query: query.q, hits: try await answers.hits(for: query.q)) }
+        func hits(_ names: String...) -> [AxonSearchHit] { names.map { AxonSearchHit(kind: .screen, hostId: "ffl", paneKey: "ffl:p-\($0)") } }
+        func answer(_ query: String, _ result: Result<[AxonSearchHit], Error>) async throws {
+            for _ in 0 ..< 200 {
+                if await answers.answer(query, result) { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await wait(query) { !model.isSearching }
+        }
+        model.updateQuery("foo")
+        XCTAssertNil(model.hitForKey())
+        try await answer("foo", .success(hits("a", "b", "c")))
+        model.moveDown()
+        XCTAssertEqual(model.hitForKey()?.paneKey, "ffl:p-b")
+        XCTAssertNil(model.noticeMessage)
+
+        for change in [{ model.updateQuery("bar") }, { model.moveScope(by: 1) }] {
+            change()
+            XCTAssertNil(model.hitForKey())
+            XCTAssertNotNil(model.noticeMessage, "the user hears why")
+            model.moveDown()
+            XCTAssertNil(model.noticeMessage)
+            XCTAssertNil(model.hitForKey())
+            // What was pressed too early is not done later.
+            try await answer("bar", .success(hits("d", "e", "f")))
+            XCTAssertNil(model.noticeMessage)
+            XCTAssertEqual(model.hitForKey()?.paneKey, "ffl:p-e", "the arrow key counts in the new list")
+        }
+
+        model.updateQuery("baz")
+        try await answer("baz", .failure(CocoaError(.fileNoSuchFile)))
+        XCTAssertNotNil(model.errorMessage)
+        // Those are still the hits of the search before. None is selected until the user does it.
+        XCTAssertNil(model.hitForKey())
+        model.moveDown()
+        XCTAssertEqual(model.hitForKey()?.paneKey, "ffl:p-d")
+        for query in [String(repeating: "x", count: 257), "a\u{7}b"] {
+            model.updateQuery(query)
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertFalse(model.isSearching)
+            XCTAssertNil(model.hitForKey())
+            model.moveUp()
+            XCTAssertEqual(model.hitForKey()?.paneKey, "ffl:p-f")
+        }
+        model.updateQuery("")
+        XCTAssertNil(model.hitForKey())
+    }
+
+    func testNoKeyUsesAnOldHit() async throws {
+        let rig = try Rig(command: "cat")
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(500))
+        rig.main.openGlobalSearch()
+        let model = try model(GlobalSearchModel.self, rig)
+        // Without Axon there is no answer to this.
+        model.updateQuery("foo")
+        model.hits = [AxonSearchHit(kind: .screen, hostId: "ffl", paneKey: agent)]
+        for key in Self.keys {
+            rig.main.handleFocusAction(key)
+            XCTAssertEqual(rig.main.focusZone, .overlay(.globalSearch), "\(key)")
+        }
+        XCTAssertNil(copied)
+        XCTAssertEqual(rig.main.tabPool.tabs.count, 1)
     }
 
     // MARK: The pane in front

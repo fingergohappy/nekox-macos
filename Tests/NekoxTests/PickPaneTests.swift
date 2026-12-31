@@ -19,7 +19,7 @@ final class PickPaneTests: TerminalMouseTestCase {
     }
 
     private func read(_ slot: any SurfaceSlotHandle) async throws -> PickModel {
-        let model = PickModel(terminal: try XCTUnwrap(LinkTerminalView.of(slot)))
+        let model = try XCTUnwrap(PickModel(slot: slot))
         model.read()
         try await wait("read") { model.isComplete }
         return model
@@ -271,6 +271,67 @@ final class PickPaneTests: TerminalMouseTestCase {
         try await wait("inserted") { isDone && !pane.transport.input.isEmpty }
         XCTAssertEqual(pane.transport.input, "src/main.rs")
         XCTAssertFalse(pane.slot.isInCopyMode)
+    }
+
+    func testNothingIsLostWhileThePaneTakesNoInput() async throws {
+        let pane = try await makePane("src/main.rs\r\n")
+        let model = try await read(pane.slot)
+        pane.slot.beginCopyMode(ansi: "one two") { ThemePresets.crispDark }
+        func state(_ state: AxonStreamStatus, isMine: Bool) async throws {
+            pane.transport.enqueue(AxonTermFrame(streamID: pane.stream, payload: .streamState(
+                AxonStreamState(state: state, paneKey: "alpha:p-1", leaseGranted: isMine, leaseGen: isMine ? 2 : nil)
+            )))
+            try await wait("\(state)") { pane.slot.leaseMachine.canSendInteractive == isMine }
+        }
+        for status in [AxonStreamStatus.connected, .reconnecting] {
+            try await state(status, isMine: false)
+            XCTAssertFalse(model.perform(.overlayPickInsert), "\(status)")
+            XCTAssertNotNil(model.notice)
+            XCTAssertTrue(pane.slot.isInCopyMode)
+            _ = model.perform(.overlayMoveDown)
+            XCTAssertNil(model.notice)
+            // With the mouse too.
+            XCTAssertFalse(model.perform(.overlayPickInsert))
+            model.show(model.category)
+            XCTAssertNil(model.notice)
+        }
+        XCTAssertEqual(pane.transport.input, "")
+        try await state(.connected, isMine: true)
+        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertNil(model.notice)
+        XCTAssertFalse(pane.slot.isInCopyMode)
+        try await wait("inserted") { pane.transport.input == "src/main.rs" }
+    }
+
+    func testAProgramThatHasEndedTakesNothing() async throws {
+        let slot = ShellFactory().shell("exit 0")
+        _ = show(slot.terminalView)
+        addTeardownBlock { @MainActor in slot.terminate() }
+        slot.setVisible(true)
+        try slot.start()
+        try await wait("end") { !slot.isRunning }
+        try await Task.sleep(for: .milliseconds(200))
+        let model = try await read(slot)
+        XCTAssertNotNil(model.selected)
+        XCTAssertFalse(model.perform(.overlayPickInsert))
+        XCTAssertNotNil(model.notice)
+    }
+
+    /// Until the shell reads, a paste waits for it. The terminal cannot tell yet whether it has to mark it.
+    func testItGoesInAsAPaste() async throws {
+        let pane = try await makePane("src/main.rs\r\n"), terminal = try XCTUnwrap(LinkTerminalView.of(pane.slot))
+        var held: [String] = [], acts = 0
+        let onAct = terminal.onAct
+        terminal.onAct = { acts += 1; onAct?() }
+        terminal.holdsPaste = { held.append($0); return true }
+        XCTAssertTrue(LinkTerminalView.insert("ffl:p-1", into: pane.slot))
+        XCTAssertEqual(held, ["ffl:p-1"])
+        XCTAssertEqual(acts, 1)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(pane.transport.input, "")
+        terminal.holdsPaste = { _ in false }
+        XCTAssertTrue(LinkTerminalView.insert("ffl:p-1", into: pane.slot))
+        try await wait("inserted") { pane.transport.input == "ffl:p-1" }
     }
 
     func testAProgramThatFillsTheScreen() async throws {

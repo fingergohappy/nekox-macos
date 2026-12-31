@@ -364,6 +364,18 @@ final class FocusRouterTests: XCTestCase {
             XCTAssertNil(FocusRouter.route(copy, zone: .overlay(kind), shortcuts: changed))
         }
         XCTAssertNil(FocusRouter.route(snap(kVK_Return, mods: [.command]), zone: .overlay(.documents)))
+        // The user can give the copy a key that these overlays have for themselves. There it is theirs, and nobody is told otherwise.
+        let taken = ShortcutRegistry(configMap: ["copy_pane_id": "cmd+return"]), arrow = ShortcutRegistry(configMap: ["copy_pane_id": "cmd+left"])
+        let enter = snap(kVK_Return, mods: [.command])
+        XCTAssertEqual(FocusRouter.route(enter, zone: .terminal, shortcuts: taken), .copyActivePaneID)
+        for kind in [OverlayKind.search, .globalSearch, .pickText] {
+            XCTAssertEqual(FocusRouter.route(enter, zone: .overlay(kind), shortcuts: taken), .overlayPickInsert)
+            XCTAssertNil(FocusRouter.route(snap(kVK_LeftArrow, mods: [.command]), zone: .overlay(kind), shortcuts: arrow))
+            XCTAssertEqual(FocusRouter.copyIDKey(in: kind, shortcuts: .empty), "⌘Y")
+            XCTAssertEqual(FocusRouter.copyIDKey(in: kind, shortcuts: changed), "⇧⌘J")
+            for shortcuts in [taken, arrow] { XCTAssertNil(FocusRouter.copyIDKey(in: kind, shortcuts: shortcuts)) }
+        }
+        XCTAssertEqual(FocusRouter.route(enter, zone: .overlay(.sessionHistory), shortcuts: taken), .overlayJumpActive)
 
         // pickText overlay: Tab changes the category, as in the global search, and so does Ctrl+F. Cmd+Return inserts.
         for (key, action) in [

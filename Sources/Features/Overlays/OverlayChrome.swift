@@ -407,6 +407,38 @@ struct OverlayChoice: View {
     }
 }
 
+/// What the user has to know just now, in the card itself.
+struct OverlayBanner: View {
+    let text: String
+    var icon: String
+    var tint: ThemeColorHex?
+    let palette: NekoxThemePalette
+
+    init(_ text: String, icon: String = "info.circle.fill", tint: ThemeColorHex? = nil, palette: NekoxThemePalette) {
+        self.text = text
+        self.icon = icon
+        self.tint = tint
+        self.palette = palette
+    }
+
+    var body: some View {
+        let color = (tint ?? palette.borderFocusSidebar).swiftUIColor
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(color)
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.textPrimary.swiftUIColor)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(color.opacity(palette.isDark ? 0.14 : 0.09))
+    }
+}
+
 /// A short fact beside a title, such as how many there are.
 struct OverlayBadge: View {
     let text: String

@@ -65,6 +65,7 @@ struct PickView: View {
                             PickCategories(model: model, palette: palette)
                                 .layoutValue(key: ListHeader.Part.self, value: .choice)
                         }
+                        PickNotice(model: model, palette: palette)
                         OverlayDivider(palette: palette)
                         PickRows(model: model, palette: palette, rows: place.rows, onAction: onAction)
                         PickFooter(model: model, palette: palette, onAction: onAction)
@@ -91,6 +92,15 @@ private struct PickField: View {
                 .frame(height: 22)
                 .accessibilityLabel(L10n.s("筛选", "Filter"))
         }
+    }
+}
+
+private struct PickNotice: View {
+    let model: PickModel
+    let palette: NekoxThemePalette
+
+    var body: some View {
+        if let notice = model.notice { OverlayBanner(notice, palette: palette) }
     }
 }
 

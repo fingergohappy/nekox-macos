@@ -25,6 +25,15 @@ final class HelpOverlayTests: XCTestCase {
         let copy = HelpOverlayView.overlaySection(shortcuts: ShortcutRegistry(configMap: ["copy_pane_id": "cmd+shift+j"])).rows.flatMap(\.keys)
         XCTAssertTrue(copy.contains("⇧⌘J"))
         XCTAssertFalse(copy.contains("⌘Y"))
+        let taken = HelpOverlayView.overlaySection(shortcuts: ShortcutRegistry(configMap: ["copy_pane_id": "cmd+left"])).rows.flatMap(\.keys)
+        XCTAssertFalse(taken.contains("⌘←"))
+        // The global search scrolls with it.
+        let old = L10n.shared.language
+        defer { L10n.shared.language = old }
+        L10n.shared.language = .en
+        let half = HelpOverlayView.overlaySection(shortcuts: ShortcutRegistry(configMap: ["copy_pane_id": "ctrl+d"])).rows.map(\.text)
+        XCTAssertTrue(half.contains("Quick Jump: Copy the ID"))
+        XCTAssertTrue(HelpOverlayView.overlaySection(shortcuts: .empty).rows.map(\.text).contains("Quick Jump, Global Search: Copy the ID"))
         XCTAssertFalse(changed.contains(action.defaultBinding.displayString))
     }
 
