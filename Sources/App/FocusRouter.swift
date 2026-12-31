@@ -174,6 +174,7 @@ public enum FocusAction: Equatable, Sendable {
     case overlayPreviousField
     case overlayPickInsert
     case overlayPickCategory
+    case overlayPickPreviousCategory
     case overlayPullSplit
     case overlayRefresh
     case overlayCopyImage
@@ -326,6 +327,12 @@ public final class FocusRouter {
                 if global == .closeCurrentPaneOrTab {
                     return .overlayDismiss
                 }
+                if global == .copyActivePaneID, kind.isTextInput {
+                    // The user can have given it a key that the overlay has for itself.
+                    if let own = matchOverlayAction(snapshot, kind: kind) { return own }
+                    // Here it copies what is selected, and that changes as soon as the input method is done.
+                    if snapshot.hasMarkedText { return nil }
+                }
                 return global
             }
             return matchOverlayAction(snapshot, kind: kind)
@@ -341,6 +348,13 @@ public final class FocusRouter {
         case .sidebar:
             return matchSidebarAction(snapshot)
         }
+    }
+
+    /// The key that copies the ID of what is selected in the overlay. Nil if it does something else there.
+    nonisolated static func copyIDKey(in kind: OverlayKind, shortcuts: ShortcutRegistry) -> String? {
+        let key = shortcuts.binding(for: .copyPaneID)
+        let pressed = KeyEventSnapshot(keyCode: key.keyCode, modifierFlags: key.modifierFlags)
+        return route(pressed, zone: .overlay(kind), shortcuts: shortcuts) == .copyActivePaneID ? key.displayString : nil
     }
 
     public nonisolated static func matchGlobalShortcut(
@@ -490,7 +504,7 @@ public final class FocusRouter {
                 case kVK_Tab where kind == .globalSearch:
                     return .overlayNextScope
                 case kVK_Tab where kind == .pickText:
-                    return .overlayPickInsert
+                    return .overlayPickCategory
                 case kVK_Tab where kind == .pullPane:
                     return .overlayCycleDirection
                 case kVK_Tab where kind == .themePickerSearch:
@@ -521,7 +535,13 @@ public final class FocusRouter {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
-            if kind == .pickText, mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
+            if kind == .pickText {
+                if mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
+                if mods == [.shift], keyCode == kVK_Tab { return .overlayPickPreviousCategory }
+            }
+            if [.pickText, .search, .globalSearch].contains(kind), mods == [.command], keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter {
+                return .overlayPickInsert
+            }
             if kind == .globalSearch, mods == [.shift], keyCode == kVK_Tab { return .overlayPreviousScope }
             if kind == .globalSearch && mods == [.control] {
                 if keyCode == kVK_ANSI_D { return .overlayPreviewDown }

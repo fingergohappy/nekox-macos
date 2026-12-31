@@ -207,6 +207,24 @@ final class PickModelTests: XCTestCase {
         }
     }
 
+    /// The field is in no window yet when it asks for the focus, about every fourth time. So once says nothing.
+    func testTheFieldGetsTheFocusEachTime() async throws {
+        for turn in 0 ..< 30 {
+            let model = model("https://a.dev/quick\n")
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.contentView = NSHostingView(rootView: PickView(model: model, palette: ThemePresets.crispDark, pane: { nil }, onAction: { _ in }))
+            window.orderFrontRegardless()
+            for _ in 0 ..< 200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(5)) }
+            let isThere = window.firstResponder is NSTextView
+            window.orderOut(nil)
+            model.stop()
+            guard isThere else { return XCTFail("not the \(turn + 1)th time") }
+        }
+    }
+
     /// How many points of it are not clear.
     private func ink(_ layer: CALayer) -> Int {
         let width = Int(layer.bounds.width), height = Int(layer.bounds.height)

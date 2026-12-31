@@ -783,6 +783,30 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(activeTab.itemKey, "mini:p-9")
     }
 
+    /// tmux moves the focus to a new pane also while another one is zoomed.
+    @MainActor
+    func testTheIDIsThatOfThePaneOnTheScreen() {
+        func slot(_ id: String) -> MockSurfaceSlot {
+            MockSurfaceSlot(kind: .remoteTmux, title: id, workingDirectory: nil, target: makeItem(hostID: "linux", paneID: id))
+        }
+        let tab = ManagedTab(kind: .committedTmux, title: "tab", item: makeItem(hostID: "linux", paneID: "%1"))
+        XCTAssertEqual(tab.activePaneIDInfo?.fullID, "%1")
+        tab.tmuxSplitTree = SplitTree(rootPaneID: "%1").splittingFocused(axis: .horizontal, newPaneID: "%4")
+        XCTAssertEqual(tab.activePaneIDInfo?.fullID, "%4", "also without a terminal, as in a tab that is put away")
+        tab.tmuxPaneSlots = ["%1": slot("%1"), "%4": slot("%4")]
+        XCTAssertEqual(tab.activePaneIDInfo?.fullID, "%4")
+        tab.zoomedRemotePaneID = "%1"
+        XCTAssertEqual(tab.activePaneIDInfo?.fullID, "%1")
+        XCTAssertTrue(tab.slotInFront === tab.tmuxPaneSlots["%1"])
+
+        tab.zoomedRemotePaneID = nil
+        tab.tmuxPaneSlots = [:]
+        tab.tmuxSplitTree = SplitTree(rootPaneID: " ")
+        XCTAssertNil(tab.activePaneIDInfo?.fullID)
+        tab.item = nil
+        XCTAssertNil(tab.activePaneIDInfo?.fullID)
+    }
+
     @MainActor
     func testPullPaneModelFiltersAndCyclesDirection() {
         let a = ProjectedItem(item: makeItem(hostID: "linux", paneID: "%1", title: "alpha-agent"))

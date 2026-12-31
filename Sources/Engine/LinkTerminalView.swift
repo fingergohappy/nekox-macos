@@ -51,6 +51,19 @@ class LinkTerminalView: TerminalView {
         (slot as? any TerminalLinkDelegate)?.terminalView as? LinkTerminalView
     }
 
+    /// Something that the user has picked, as if they had pasted it. They press Return, or go on typing. False if nobody would get it.
+    static func insert(_ text: String, into slot: any SurfaceSlotHandle) -> Bool {
+        guard slot.takesInput, let terminal = of(slot), terminal.window != nil else { return false }
+        // The picture of a pane that takes its new size may not lie over it, nor may copy mode.
+        terminal.onUse?()
+        terminal.onAct?()
+        guard terminal.holdsPaste?(text) == true || terminal.pasteWithProtection(text: text) else { return false }
+        (slot as? AxonTerminalSlot)?.endCopyMode()
+        return true
+    }
+
+    static var notInserted: String { L10n.s("没有填进去：这个终端现在不接收输入", "Not inserted: this terminal takes no input now") }
+
     /// Tests have no real mouse.
     static var pressedMouseButtons: () -> Int = { NSEvent.pressedMouseButtons }
     static var mouseLocation: (NSWindow) -> NSPoint = { $0.mouseLocationOutsideOfEventStream }

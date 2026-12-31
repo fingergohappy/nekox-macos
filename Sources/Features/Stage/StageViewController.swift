@@ -802,7 +802,7 @@ public final class StageViewController: NSViewController {
         get { emptyPlaceholder.onOpenAxonSettings }
         set { emptyPlaceholder.onOpenAxonSettings = newValue }
     }
-    private let overlayHostView = NSView()
+    private let overlayHostView = OverlayHostView()
     private var overlayHostingView: NSHostingView<AnyView>?
     private var overlayAnimationGeneration: UInt64 = 0
 
@@ -1012,6 +1012,8 @@ public final class StageViewController: NSViewController {
 
     public func setOverlayView(_ overlay: AnyView?) {
         guard isViewLoaded else { return }
+        let wasLeaving = overlayHostView.isLeaving
+        overlayHostView.isLeaving = overlay == nil
         guard let overlay else {
             guard !overlayHostView.isHidden else {
                 overlayHostingView?.removeFromSuperview()
@@ -1045,6 +1047,13 @@ public final class StageViewController: NSViewController {
 
         let wasHidden = overlayHostView.isHidden
         overlayAnimationGeneration &+= 1
+        if wasLeaving {
+            // One of the same kind would get the old field, which does not ask for the focus again. What is typed would go to the terminal.
+            overlayHostingView?.removeFromSuperview()
+            overlayHostingView = nil
+            // It would go on fading out.
+            overlayHostView.layer?.removeAllAnimations()
+        }
         if let hosting = overlayHostingView {
             hosting.rootView = overlay
         } else {
@@ -1523,7 +1532,7 @@ public final class StageViewController: NSViewController {
             attentionCount: attentionCount,
             showCommandBadges: isCommandBadgesVisible,
             activePaneFullID: paneInfo?.fullID,
-            activePaneDisplayID: paneInfo.map { AgentRowView.displayPaneID(for: $0.fullID) },
+            activePaneDisplayID: paneInfo.map { AgentRowView.displayPaneID(for: $0.id) },
             activePaneIsAxon: paneInfo?.isAxon ?? false,
             onCopyPaneID: { [weak self] fullID in
                 NSPasteboard.general.clearContents()

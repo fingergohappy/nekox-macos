@@ -2885,6 +2885,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     onSelectItem: { [weak self] item in
                         self?.commitSearchItem(item)
                     },
+                    copyKey: FocusRouter.copyIDKey(in: .search, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty),
+                    onInsertID: { [weak self] in self?.insertIDInSearch() },
+                    onCopyID: { [weak self] in self?.copyIDInSearch() },
                     onOpenGlobalSearch: appState.axonClient != nil ? { [weak self] in
                         self?.openGlobalSearch()
                     } : nil,
@@ -2901,6 +2904,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 GlobalSearchOverlayView(
                     model: model,
                     palette: palette,
+                    copyKey: FocusRouter.copyIDKey(in: .globalSearch, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty),
                     onSelectHit: { [weak self] hit in
                         self?.commitGlobalSearchHit(hit, model: model)
                     },
@@ -3230,14 +3234,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         handleSidebarCommand(.commitAndFocus(item))
     }
 
-    private func commitGlobalSearchHit(_ hit: AxonSearchHit, model: GlobalSearchModel) {
-        if hit.active, let paneKey = hit.paneKey, !paneKey.isEmpty {
-            for snap in appState.snapshots {
-                if let item = snap.items.first(where: { $0.key == paneKey }) {
-                    commitSearchItem(item)
-                    return
-                }
+    // MARK: The ID of an agent, without going there
+
+    private var isInSearch: Bool {
+        switch activeOverlay {
+        case .search, .globalSearch: true
+        default: false
+        }
+    }
+
+    private var itemInSearch: AgentItem? {
+        switch activeOverlay {
+        case let .search(model): model.itemForKey()
+        case let .globalSearch(model): model.hitForKey().flatMap(item(of:))
+        default: nil
+        }
+    }
+
+    /// Nil if the pane is closed.
+    private func item(of hit: AxonSearchHit) -> AgentItem? {
+        guard hit.active, let key = hit.paneKey, !key.isEmpty else { return nil }
+        return appState.snapshots.lazy.flatMap(\.items).first { $0.key == key }
+    }
+
+    /// Into the terminal that is on the stage, also if it is only a preview from the sidebar. The user goes on typing there.
+    private func insertIDInSearch() {
+        guard let item = itemInSearch else { return }
+        let slot = tabPool.activeTab.flatMap { tabPool.activeSlot(for: $0) }
+        guard let slot, LinkTerminalView.insert(item.fullPaneID, into: slot) else {
+            let notice = slot == nil ? L10n.s("没有打开的终端", "No terminal is open") : LinkTerminalView.notInserted
+            switch activeOverlay {
+            case let .search(model): model.noticeMessage = notice
+            case let .globalSearch(model): model.noticeMessage = notice
+            default: break
             }
+            return
+        }
+        focusTerminal()
+    }
+
+    private func copyIDInSearch() {
+        guard let item = itemInSearch else { return }
+        copyIDToPasteboard(id: item.fullPaneID, label: appState.resolvedDisplayName(for: item))
+        dismissOverlay()
+    }
+
+    private func commitGlobalSearchHit(_ hit: AxonSearchHit, model: GlobalSearchModel) {
+        if let item = item(of: hit) { return commitSearchItem(item) }
+        if hit.active, let paneKey = hit.paneKey, !paneKey.isEmpty {
             model.noticeMessage = L10n.s(
                 "该 Pane（\(paneKey)）当前不在在线拓扑中",
                 "Pane \(paneKey) is no longer in the live topology"
@@ -4133,7 +4177,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             enterCopyMode()
         case .pickText:
             pickText()
-        case .overlayPickInsert, .overlayPickCategory:
+        case .overlayPickInsert where isInSearch:
+            insertIDInSearch()
+        case .overlayPickInsert, .overlayPickCategory, .overlayPickPreviousCategory:
             performInPicker(action)
         case .toggleQuickTerminal:
             quickTerminal.toggle()
@@ -4253,11 +4299,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let activeOverlay else { break }
             switch activeOverlay {
             case let .search(model):
-                if let item = model.selectedItem() {
+                if let item = model.itemForKey() {
                     commitSearchItem(item)
                 }
             case let .globalSearch(model):
-                if let hit = model.selectedHit() {
+                if let hit = model.hitForKey() {
                     commitGlobalSearchHit(hit, model: model)
                 }
             case let .sessionHistory(model):
@@ -4781,7 +4827,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 },
                 onCopyItemID: { [weak self] item in
                     guard let self else { return }
-                    let id = AgentRowView.copyablePaneID(for: item)
+                    let id = item.fullPaneID
                     let label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
                     self.copyIDToPasteboard(id: id, label: label)
                 },
@@ -4922,6 +4968,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func copyActiveOrSelectedPaneID() {
+        if isInSearch { return copyIDInSearch() }
         if focusZone == .sidebar {
             copySelectedSidebarID()
             return
@@ -4931,7 +4978,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyIDToPasteboard(id: info.fullID, label: label)
             return
         }
-        if sidebarNav.selectedItem != nil {
+        // Not while the pane in front has no ID yet: the user would get that of another one.
+        if tabPool.activeTab.map({ $0.kind == .localNative && !$0.isDockedComposite }) ?? true, sidebarNav.selectedItem != nil {
             copySelectedSidebarID()
         }
     }
@@ -4940,7 +4988,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let id: String
         let label: String
         if let item = sidebarNav.selectedItem {
-            id = AgentRowView.copyablePaneID(for: item)
+            id = item.fullPaneID
             label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         } else if case let .session(group) = sidebarNav.selectedRow {
             let sid = group.items.first?.item.pane.sessionID.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

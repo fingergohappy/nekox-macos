@@ -275,6 +275,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public var terminalView: TerminalView { interactiveTerminalView }
     public var nsView: NSView? { viewportContainerView }
     public var isRunning: Bool { !didTerminate }
+    public var takesInput: Bool {
+        guard !didTerminate, leaseMachine.streamStatus != .exited else { return false }
+        return typeAhead?.takesInput == true || leaseMachine.canSendInteractive && outboundSender != nil
+    }
 
     public var onTitleChange: ((String) -> Void)?
     public var onWorkingDirectoryChange: ((String) -> Void)?

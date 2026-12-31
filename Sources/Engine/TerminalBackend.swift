@@ -15,6 +15,8 @@ public protocol SurfaceSlotHandle: AnyObject {
     var title: String { get }
     var workingDirectory: String? { get }
     var isRunning: Bool { get }
+    /// Whether what is typed now gets to the program, at once or as soon as that reads.
+    var takesInput: Bool { get }
     var isLoading: Bool { get }
     var nsView: NSView? { get }
 
@@ -35,6 +37,7 @@ public protocol SurfaceSlotHandle: AnyObject {
 }
 
 public extension SurfaceSlotHandle {
+    var takesInput: Bool { isRunning }
     func scrollPage(up _: Bool) {}
 }
 
