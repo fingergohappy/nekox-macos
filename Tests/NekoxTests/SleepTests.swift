@@ -346,7 +346,7 @@ final class SleepTests: XCTestCase {
 
     private final class Drag: NSObject, NSDraggingInfo {
         let draggingPasteboard: NSPasteboard
-        init(_ pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
+        @MainActor init(_ pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
         var draggingDestinationWindow: NSWindow? { nil }
         var draggingSourceOperationMask: NSDragOperation { .copy }
         var draggingLocation: NSPoint { .zero }
