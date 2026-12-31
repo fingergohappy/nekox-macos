@@ -201,7 +201,7 @@ final class PickModel {
     func item(at row: Int) -> (text: String, kind: PickKind)? {
         guard let text, results.indices.contains(row) else { return nil }
         let item = items[Int(results[row])]
-        return (text.start(of: item), item.kind)
+        return (text.short(item), item.kind)
     }
 
     /// Whether the list is the one that the user has asked for.

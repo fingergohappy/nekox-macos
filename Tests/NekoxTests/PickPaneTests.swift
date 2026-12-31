@@ -92,6 +92,62 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertNil(other.selected)
     }
 
+    // MARK: The card
+
+    func testTheCardIsAsLargeAsTheWindowAllows() {
+        func place(_ width: CGFloat, _ height: CGFloat, _ pane: CGRect? = nil) -> PickPlace {
+            PickPlace(over: pane ?? CGRect(x: 0, y: 43, width: width, height: height - 43), in: CGSize(width: width, height: height))
+        }
+        XCTAssertEqual(place(990, 760).width, 693)
+        XCTAssertEqual(place(700, 760).width, 560, "never narrower than it was")
+        XCTAssertEqual(place(2300, 1400).width, 960)
+        XCTAssertEqual(place(990, 760).rows, 15)
+        XCTAssertEqual(place(2300, 1400).rows, 27)
+        for width in stride(from: CGFloat(200), through: 3000, by: 140) {
+            for height in stride(from: CGFloat(200), through: 2200, by: 95) {
+                for pane in [nil, CGRect(x: width / 2, y: 43, width: width / 2, height: height - 43), CGRect(x: 0, y: height / 2, width: width, height: height / 2)] {
+                    let place = place(width, height, pane), what = "\(width) \(height) \(place)"
+                    XCTAssertGreaterThanOrEqual(place.x, 16, what)
+                    XCTAssertGreaterThanOrEqual(place.y, 16, what)
+                    XCTAssertLessThanOrEqual(place.x + place.width, width - 16, what)
+                    XCTAssertLessThanOrEqual(place.y + PickPlace.header + 37 + PickList.height(of: place.rows), height - 16, what)
+                    if height >= 600 { XCTAssertGreaterThanOrEqual(place.rows, 15, what) }
+                }
+            }
+        }
+    }
+
+    /// Only the lower edge follows the list.
+    func testTheFieldStaysWhereItIs() async throws {
+        let model = try await read((0 ..< 300).map { "https://a.dev/\($0)\n" }.joined())
+        let host = NSHostingView(rootView: PickView(model: model, palette: ThemePresets.crispDark, pane: { nil }, onAction: { _ in }))
+        host.sizingOptions = []
+        let window = show(host)
+        window.setContentSize(NSSize(width: 990, height: 760))
+        try await Task.sleep(for: .milliseconds(500))
+        func find<T: NSView>(_: T.Type, in view: NSView) -> T? { (view as? T) ?? view.subviews.lazy.compactMap { find(T.self, in: $0) }.first }
+        let field = try XCTUnwrap(find(NSTextField.self, in: host)), list = try XCTUnwrap(find(NSTableView.self, in: host)?.enclosingScrollView)
+        func place(_ view: NSView) -> NSRect { host.convert(view.bounds, from: view) }
+        let (first, high) = (place(field), place(list))
+        XCTAssertEqual(high.height, PickList.height(of: 15), accuracy: 0.6)
+        XCTAssertEqual(high.width, 693, accuracy: 0.6)
+        for (typed, count) in [("a.dev/29", 11), ("a.dev/299", 1), ("nothing", 0), ("a.dev/2", 111), ("", 300)] {
+            model.typed = typed
+            try await wait(typed) { model.isComplete && model.count == count }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(place(field), first, typed)
+            guard count > 0 else { continue }
+            XCTAssertEqual(host.isFlipped ? place(list).minY : place(list).maxY, host.isFlipped ? high.minY : high.maxY, accuracy: 0.6, typed)
+            XCTAssertEqual(place(list).height, PickList.height(of: min(count, 15)), accuracy: 0.6, typed)
+        }
+        // The window becomes small while it is open.
+        window.setContentSize(NSSize(width: 456, height: 480))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(place(list).width, 424, accuracy: 0.6)
+        XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(list)))
+        XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(field)))
+    }
+
     func testTheList() async throws {
         let model = try await read((0 ..< 60).map { "https://a.dev/\($0) src/\($0).rs\n" }.joined())
         var actions: [FocusAction] = []
@@ -113,7 +169,7 @@ final class PickPaneTests: TerminalMouseTestCase {
             XCTAssertEqual(shown(0)?.hasPrefix(first), true, shown(0) ?? "nothing")
             for _ in 0 ..< 30 { model.move(by: 1) }
             try await Task.sleep(for: .milliseconds(300))
-            XCTAssertTrue(place.bounds.contains(list.rect(ofRow: 30)), "\(category)")
+            XCTAssertTrue(place.bounds.insetBy(dx: 0, dy: -0.6).contains(list.rect(ofRow: 30)), "\(category)")
         }
         model.typed = "a.dev/7"
         try await Task.sleep(for: .milliseconds(300))

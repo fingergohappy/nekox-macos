@@ -4,16 +4,19 @@ import SwiftUI
 /// The rows. A table draws them within the time of a key press; views of SwiftUI take a millisecond for each row.
 struct PickList: NSViewRepresentable {
     static let rowHeight: CGFloat = 28, spacing: CGFloat = 2, inset: CGFloat = 8
-    /// More rows than this do not make the card higher.
-    static let limit = 12
+    /// More rows than this do not make the card higher, however large the window is.
+    static let limit = 50
 
     let model: PickModel
     let palette: NekoxThemePalette
     let onClick: () -> Void
 
     static func height(of count: Int) -> CGFloat {
-        count == 0 ? 0 : min(CGFloat(count) * (rowHeight + spacing) - spacing + 2 * inset, 340)
+        count == 0 ? 0 : CGFloat(count) * (rowHeight + spacing) - spacing + 2 * inset
     }
+
+    /// Those that can be seen whole.
+    static func rows(in height: CGFloat) -> Int { max(1, min(Int((height - 2 * inset + spacing) / (rowHeight + spacing)), limit)) }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -169,7 +172,7 @@ private final class PickCell: NSView {
         let query: PickQuery
         let match, selected, border: NSColor
         let text: [NSAttributedString.Key: Any]
-        /// At the end of a line that is too long.
+        /// Where something is left out.
         let more: CTLine
         /// From the top of a row. The same for all, also for those with characters of another font.
         let baseline: CGFloat
@@ -196,6 +199,8 @@ private final class PickCell: NSView {
 
     private var line: CTLine?
     private var kind: CTLine?
+    /// The end of an address or a path says as much as its start.
+    private var cut = CTLineTruncationType.end
     private var style: Style?
     var isSelected = false {
         didSet {
@@ -222,6 +227,7 @@ private final class PickCell: NSView {
         for range in style.query.ranges(in: string) { text.addAttribute(.foregroundColor, value: style.match, range: NSRange(range, in: string)) }
         line = CTLineCreateWithAttributedString(text)
         self.kind = style.kinds?[kind]
+        cut = kind.isKnownByItsEnd ? .middle : .end
         self.style = style
         self.isSelected = isSelected
         setAccessibilityValue(style.kinds == nil ? string : "\(string), \(kind.title)")
@@ -248,6 +254,6 @@ private final class PickCell: NSView {
         }
         context.textPosition = CGPoint(x: place.minX, y: style.baseline)
         let isLong = width(line) > place.width
-        CTLineDraw(isLong ? CTLineCreateTruncatedLine(line, place.width, .end, style.more) ?? line : line, context)
+        CTLineDraw(isLong ? CTLineCreateTruncatedLine(line, place.width, cut, style.more) ?? line : line, context)
     }
 }

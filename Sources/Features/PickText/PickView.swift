@@ -24,18 +24,25 @@ extension PickKind {
     }
 }
 
-/// Where the card is: over the pane that it reads, and all of it on the screen.
+/// Where the card is: over the pane that it reads, and all of it on the screen. As large as the window allows, whatever is in the list.
 struct PickPlace: Equatable {
+    static let header: CGFloat = 48
+    /// Everything but the list.
+    private static let frame = header + 37
+
     let x: CGFloat
     let y: CGFloat
     let width: CGFloat
     let height: CGFloat
+    /// The list can show, if it has them.
+    let rows: Int
 
     init(over pane: CGRect, in stage: CGSize) {
         let margin = OverlayMetrics.bottom
-        width = max(0, min(560, stage.width - 2 * margin, max(pane.width - 2 * margin, 440)))
+        width = max(0, min(stage.width - 2 * margin, max(560, min(stage.width * 0.7, 960)))).rounded()
+        rows = min(PickList.rows(in: stage.height - 2 * margin - Self.frame), max(15, PickList.rows(in: stage.height * 0.6)))
         x = min(max(pane.midX - width / 2, margin), max(margin, stage.width - margin - width))
-        y = max(margin, min(pane.minY + OverlayMetrics.top, stage.height - margin - 300))
+        y = max(margin, min(pane.minY + OverlayMetrics.top, stage.height - margin - Self.frame - PickList.height(of: rows)))
         height = max(0, stage.height - margin - y)
     }
 }
@@ -63,9 +70,9 @@ struct PickView: View {
                         }
                         .padding(.leading, 14)
                         .padding(.trailing, 10)
-                        .padding(.vertical, 8)
+                        .frame(height: PickPlace.header)
                         OverlayDivider(palette: palette)
-                        PickRows(model: model, palette: palette, onAction: onAction)
+                        PickRows(model: model, palette: palette, rows: place.rows, onAction: onAction)
                         PickFooter(model: model, palette: palette, onAction: onAction)
                     }
                 }
@@ -103,6 +110,7 @@ private struct PickCategories: View {
 private struct PickRows: View {
     let model: PickModel
     let palette: NekoxThemePalette
+    let rows: Int
     let onAction: (FocusAction) -> Void
 
     var body: some View {
@@ -113,7 +121,7 @@ private struct PickRows: View {
             }
             // Stays, because a new table takes longer than a key press may.
             PickList(model: model, palette: palette) { onAction(.overlayConfirm) }
-                .frame(maxHeight: PickList.height(of: model.countInCard))
+                .frame(maxHeight: PickList.height(of: min(model.countInCard, rows)))
         }
     }
 }
