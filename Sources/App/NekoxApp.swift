@@ -121,6 +121,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         controller.registerQuickTerminalHotKey()
         controller.onVoice = { [weak statusBar] in statusBar?.setVoice($0) }
         controller.applySwitches()
+        controller.watchForUpdates()
 
         if NSClassFromString("XCTestCase") == nil, (configLoadError != nil || hiddenLoadError != nil) {
             var details: [String] = []
@@ -248,6 +249,10 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.openSettings()
     }
 
+    @objc private func checkForUpdatesAction(_: Any?) {
+        mainWindowController?.checkForUpdates()
+    }
+
     @objc private func setAppearanceModeAction(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = ThemeAppearanceMode(rawValue: raw)
@@ -273,6 +278,7 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         )
         settingsItem.target = self
         shortcutMenuItems[.openSettings] = settingsItem
+        appMenu.addItem(withTitle: L10n.s("检查更新…", "Check for Updates…"), action: #selector(checkForUpdatesAction(_:)), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Hide \(appName)",

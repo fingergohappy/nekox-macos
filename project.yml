@@ -12,6 +12,9 @@ packages:
   TOMLKit:
     url: https://github.com/LebJe/TOMLKit.git
     from: 0.6.0
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle.git
+    exactVersion: 2.11.2
 
 configFiles:
   Debug: Signing.xcconfig
@@ -58,6 +61,16 @@ targets:
         NSHighResolutionCapable: true
         NSMicrophoneUsageDescription: Nekox listens while a voice conversation is open.
         NSSupportsAutomaticGraphicsSwitching: true
+        # Nekox decides when to look, and never loads anything by itself. Every package and the list of them are signed with the
+        # key to this one, which only the settings of the build can change.
+        SUFeedURL: "https://github.com/fingergohappy/nekox-macos/releases/latest/download/appcast-$(ARCHS).xml"
+        SUPublicEDKey: JNtOWJYxZgzUyYikGT+YkQ9GC1i4DwKx+h2fe9DdRBA=
+        SUEnableAutomaticChecks: false
+        SUAllowsAutomaticUpdates: false
+        SUEnableSystemProfiling: false
+        SUVerifyUpdateBeforeExtraction: true
+        SURequireSignedFeed: true
+        SURequireFeedBundleIdentifier: true
         NSAppleEventsUsageDescription: "Agents that you allow run AppleScript to operate other apps."
     dependencies:
       - package: libghostty-spm
@@ -68,6 +81,8 @@ targets:
         product: GhosttyTheme
       - package: TOMLKit
         product: TOMLKit
+      - package: Sparkle
+        product: Sparkle
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nekox.app

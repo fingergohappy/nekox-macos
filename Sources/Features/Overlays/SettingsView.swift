@@ -13,6 +13,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case phone
     case voice
     case desktop
+    case updates
 
     public var id: String { rawValue }
 
@@ -27,6 +28,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .phone: L10n.s("手机", "Phone")
         case .voice: L10n.s("语音", "Voice")
         case .desktop: L10n.s("桌面控制", "Desktop Control")
+        case .updates: L10n.s("更新", "Updates")
         }
     }
 
@@ -40,6 +42,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .phone: "iphone"
         case .voice: "waveform"
         case .desktop: "cursorarrow.rays"
+        case .updates: "arrow.down.circle"
         }
     }
 }
@@ -143,6 +146,9 @@ public final class SettingsViewModel {
     var desktop: DesktopControl?
     /// Its page needs desktop control also while that is off.
     var onDesktopPage: () -> Void = {}
+    var updates: Updates?
+    /// Runs a command on a host, in a window of its own.
+    var onOpenTerminal: (HostConfig, String) -> Void = { _, _ in }
 
     private let allCommunityThemes: [GhosttyThemeDefinition]
 
@@ -404,7 +410,7 @@ private struct SettingsVisualEffectView: NSViewRepresentable {
 }
 
 /// `.borderedProminent` drops its fill while the window is inactive, which leaves text made for the accent colour unreadable.
-private struct SettingsAccentButtonStyle: ButtonStyle {
+struct SettingsAccentButtonStyle: ButtonStyle {
     let palette: NekoxThemePalette
     @Environment(\.isEnabled) private var isEnabled
 
@@ -731,6 +737,11 @@ public struct SettingsView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(model.activePreviewPalette.textPrimary.swiftUIColor)
                 .padding(.leading, 20)
+            if model.selectedTab == .updates, let updates = model.updates, updates.canUpdateAll {
+                Button(L10n.s("全部更新", "Update All")) { updates.updateAll() }
+                    .buttonStyle(SettingsAccentButtonStyle(palette: chrome)).font(.system(size: 12, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 20)
+            }
         }
         .frame(height: 38)
     }
@@ -758,6 +769,10 @@ public struct SettingsView: View {
                     onUpdateConfig { $0.desktopControl = isOn }
                 }
                 .onAppear { model.onDesktopPage() }
+            case .updates:
+                UpdatesSettingsSections(updates: model.updates, isAutomatic: model.config.checksForUpdates, palette: chrome) { isOn in
+                    onUpdateConfig { $0.checksForUpdates = isOn }
+                } onOpenTerminal: { model.onOpenTerminal($0, $1) }
             }
         }
         .formStyle(.grouped)

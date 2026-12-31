@@ -34,5 +34,21 @@
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUEnableSystemProfiling</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/fingergohappy/nekox-macos/releases/latest/download/appcast-$(ARCHS).xml</string>
+	<key>SUPublicEDKey</key>
+	<string>JNtOWJYxZgzUyYikGT+YkQ9GC1i4DwKx+h2fe9DdRBA=</string>
+	<key>SURequireFeedBundleIdentifier</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 </dict>
 </plist>
