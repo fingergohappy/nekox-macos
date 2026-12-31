@@ -192,6 +192,7 @@ final class TypeAhead: @unchecked Sendable {
                 files += other.files
                 knowsPastes = knowsPastes || other.knowsPastes
                 keepsPlaceOfFiles = keepsPlaceOfFiles || other.keepsPlaceOfFiles
+                filesInDoubt.formUnion(other.filesInDoubt)
                 isReading = isReading || other.isReading
                 isWaiting = isWaiting && other.isWaiting
                 if let last = held.lastIndex(where: \.isDue) {
