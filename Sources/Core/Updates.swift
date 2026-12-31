@@ -17,10 +17,10 @@ struct ReleaseVersion: Comparable {
 
     static func isNewer(_ new: String?, than running: String) -> Bool {
         guard let new = new.flatMap(ReleaseVersion.init) else { return false }
+        let end = running.firstIndex { "-+".contains($0) } ?? running.endIndex
+        guard let numbers = ReleaseVersion(String(running[..<end])) else { return false }
         // A test version comes before the version that it tests.
-        let parts = running.split(separator: "-", maxSplits: 1)
-        guard let numbers = parts.first.flatMap({ ReleaseVersion(String($0)) }) else { return false }
-        return parts.count > 1 ? new >= numbers : new > numbers
+        return running[end...].hasPrefix("-") ? new >= numbers : new > numbers
     }
 }
 
@@ -94,6 +94,8 @@ final class Updates {
     static let day: TimeInterval = 24 * 60 * 60
     /// An Axon that has restarted needs a moment until it answers, above all behind another one.
     static let patience: TimeInterval = 180
+    /// A slow line may take its time, but the others wait as well.
+    static let limit: TimeInterval = 30 * 60
 
     private(set) var isChecking = false
     private(set) var lastCheck: Date?
@@ -126,6 +128,9 @@ final class Updates {
     }
 
     // MARK: What there is
+
+    /// Of those that can answer now.
+    var online: Set<String> { Set(parts.machines().filter(\.isOnline).map(\.host.id)) }
 
     var rows: [Row] {
         _ = outside
@@ -307,9 +312,11 @@ final class Updates {
     private func run(_ id: String) async {
         works[id] = .downloading
         do {
+            let begin = parts.now()
             var now = try await parts.start(id)
             var lastWord = parts.now()
             while true {
+                if parts.now().timeIntervalSince(begin) > Self.limit { throw UpdateFailure(.interrupted) }
                 installs[id] = now
                 switch now.update.flatMap({ AxonInstall.Stage(rawValue: $0.stage) }) {
                 case .downloading: works[id] = .downloading

@@ -80,7 +80,8 @@ final class UpdatesTests: XCTestCase {
     func testOnlyAHigherVersionIsNewer() {
         XCTAssertTrue(ReleaseVersion.isNewer("0.10.0", than: "0.9.9"))
         XCTAssertTrue(ReleaseVersion.isNewer("0.5.0", than: "0.5.0-rc1"))
-        for running in ["0.5.0", "0.5.1", "1.0.0", "0.6.0-rc1", "", "what"] { XCTAssertFalse(ReleaseVersion.isNewer("0.5.0", than: running), running) }
+        XCTAssertTrue(ReleaseVersion.isNewer("0.5.1", than: "0.5.0+own"))
+        for running in ["0.5.0", "0.5.0+own", "0.5.1", "1.0.0", "0.6.0-rc1", "", "what"] { XCTAssertFalse(ReleaseVersion.isNewer("0.5.0", than: running), running) }
         for text in [nil, "", "9", "9.9", "9.9.x", "9.9.9.9", "9.9.+9"] { XCTAssertFalse(ReleaseVersion.isNewer(text, than: "0.5.0"), text ?? "nil") }
     }
 
@@ -173,6 +174,24 @@ final class UpdatesTests: XCTestCase {
         XCTAssertGreaterThan(world.now.timeIntervalSince(start), Updates.patience)
     }
 
+    func testAnUpdateThatNeverEndsDoesNotKeepTheOthers() async throws {
+        let world = world()
+        world.add("studio", local: true)
+        world.add("server")
+        let updates = world.updates()
+        await updates.check()
+        world.answers["server"] = [install("0.5.0", "downloading")]
+        world.answers["studio"] = [install("0.5.0", "installing"), install("0.6.0", "done")]
+        updates.updateAll()
+        try await eventually("the next one is done") { updates.rows[1].state == .latest }
+        XCTAssertEqual(updates.rows[2].state, .failed(.init(.interrupted)))
+    }
+
+    func testThePackageOfTheOtherProcessorIsRefused() {
+        let own = [true, false].map { NekoxUpdater.isForThisMac("Nekox-v1.0.0-macos-\($0 ? "arm64" : "x86_64").dmg") }
+        XCTAssertEqual(own.filter { $0 }.count, 1)
+    }
+
     func testOnceADayAndOnlyIfTheUserWants() async {
         let world = world()
         world.add("studio", local: true)
@@ -257,7 +276,7 @@ final class UpdatesTests: XCTestCase {
         XCTAssertEqual(info["SUPublicEDKey"] as? String, "JNtOWJYxZgzUyYikGT+YkQ9GC1i4DwKx+h2fe9DdRBA=")
         let feed = try XCTUnwrap(info["SUFeedURL"] as? String)
         XCTAssertNotNil(feed.wholeMatch(of: /https:\/\/github\.com\/fingergohappy\/nekox-macos\/releases\/latest\/download\/appcast-(arm64|x86_64)\.xml/), feed)
-        for key in ["SUVerifyUpdateBeforeExtraction", "SURequireSignedFeed"] { XCTAssertEqual(info[key] as? Bool, true, key) }
+        for key in ["SUVerifyUpdateBeforeExtraction", "SURequireSignedFeed", "SURequireFeedBundleIdentifier"] { XCTAssertEqual(info[key] as? Bool, true, key) }
         for key in ["SUEnableAutomaticChecks", "SUAllowsAutomaticUpdates", "SUEnableSystemProfiling"] { XCTAssertEqual(info[key] as? Bool, false, key) }
     }
 }

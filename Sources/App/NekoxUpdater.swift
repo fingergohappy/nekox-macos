@@ -14,6 +14,8 @@ final class NekoxUpdater: NSObject, AppUpdating {
     private lazy var updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: self, delegate: self)
     private var hasStarted = false
     private var asked: CheckedContinuation<AppRelease?, any Error>?
+    /// The user has clicked while it was still looking.
+    private var isWanted = false
     private var found: AppRelease?
     private var expected: UInt64 = 0
     private var loaded: UInt64 = 0
@@ -52,6 +54,11 @@ final class NekoxUpdater: NSObject, AppUpdating {
     func install() {
         do { try begin() } catch {
             phase = .failed(Self.failure(error))
+            return
+        }
+        guard asked == nil else {
+            isWanted = true
+            phase = .downloading(0)
             return
         }
         guard !updater.sessionInProgress else { return }
@@ -100,7 +107,28 @@ extension NekoxUpdater: SPUUpdaterDelegate {
         self.asked = nil
         let error = error as NSError?
         let isNothingNew = error?.domain == SUSparkleErrorDomain && error?.code == Int(SUError.noUpdateError.rawValue)
-        if let error, !isNothingNew, found == nil { asked.resume(throwing: error) } else { asked.resume(returning: found) }
+        if let error, !isNothingNew, found == nil { asked.resume(throwing: error) } else {
+            // It can be tried again, and a newer version may do better.
+            if case .failed = phase { phase = .idle }
+            asked.resume(returning: found)
+        }
+        guard isWanted else { return }
+        isWanted = false
+        Task {
+            // Sparkle takes nothing new before it has put this one away.
+            for _ in 0 ..< 100 where updater.sessionInProgress { try? await Task.sleep(for: .milliseconds(50)) }
+            phase = .idle
+            install()
+        }
+    }
+
+    /// Both lists have the same key, so one could be in the place of the other. A package for the other processor may not even start.
+    static func isForThisMac(_ package: String) -> Bool {
+        #if arch(arm64)
+            !package.hasSuffix("-x86_64.dmg")
+        #else
+            !package.hasSuffix("-arm64.dmg")
+        #endif
     }
 }
 
@@ -113,8 +141,8 @@ extension NekoxUpdater: SPUUserDriver {
 
     /// The user has clicked already.
     func showUpdateFound(with item: SUAppcastItem, state _: SPUUserUpdateState) async -> SPUUserUpdateChoice {
-        guard !item.isInformationOnlyUpdate else {
-            phase = .failed(UpdateFailure(.other))
+        guard !item.isInformationOnlyUpdate, let package = item.fileURL?.lastPathComponent, Self.isForThisMac(package) else {
+            phase = .failed(UpdateFailure(.other, detail: item.fileURL?.lastPathComponent ?? ""))
             return .dismiss
         }
         return .install

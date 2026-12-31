@@ -18,7 +18,7 @@ struct UpdatesSettingsSections: View {
             Toggle(L10n.s("自动检查更新", "Check for updates automatically"), isOn: Binding(get: { isAutomatic }, set: { onAutomatic($0) }))
             if let updates { lastCheck(updates) }
         }
-        .task { await updates?.look() }
+        .task(id: updates?.online) { await updates?.look() }
     }
 
     private func lastCheck(_ updates: Updates) -> some View {

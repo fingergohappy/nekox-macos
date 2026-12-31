@@ -7,6 +7,7 @@ app=$1 identity=$2
 shift 2
 framework=$app/Contents/Frameworks/Sparkle.framework
 inside=$framework/Versions/Current
+real=$(cd "$inside" && pwd -P)
 
 parts=("$inside/XPCServices/Installer.xpc" "$inside/XPCServices/Downloader.xpc" "$inside/Autoupdate" "$inside/Updater.app")
 for part in "${parts[@]}"; do
@@ -16,11 +17,11 @@ done
 # A program that a later Sparkle brings must not go out with the signature that it came with.
 while IFS= read -r -d '' file; do
   [[ $(file -b "$file") == *Mach-O* ]] || continue
-  known=
-  for part in "${parts[@]}" "$inside/Sparkle"; do
-    if [[ $file == "$(cd "$inside" && pwd -P)${part#"$inside"}"* ]]; then known=1; fi
-  done
-  [[ $known ]] || { echo "Sparkle has a program that is not known here: ${file#"$app/"}" >&2; exit 1; }
+  case ${file#"$real/"} in
+    Sparkle | Autoupdate | Updater.app/Contents/MacOS/Updater) ;;
+    XPCServices/Installer.xpc/Contents/MacOS/Installer | XPCServices/Downloader.xpc/Contents/MacOS/Downloader) ;;
+    *) echo "Sparkle has a program that is not known here: $file" >&2; exit 1 ;;
+  esac
 done < <(find "$(cd "$framework" && pwd -P)" -type f -print0)
 codesign --force --sign "$identity" --options runtime "$@" "$framework"
 codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags,runtime "$@" "$app"

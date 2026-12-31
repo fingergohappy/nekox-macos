@@ -41,6 +41,10 @@ fi
 tools=${SPARKLE_BIN:-}
 account=${NEKOX_ACCOUNT:-nekox}
 # Better now than after the build.
+if [[ $publish && ! $team ]]; then
+  echo "NEKOX_TEAM is not set. macOS would not open $ref, and forget what the user has allowed" >&2
+  exit 1
+fi
 if [[ $publish && ! $tools ]]; then
   echo "SPARKLE_BIN is not set, so nobody could update to $ref" >&2
   exit 1
@@ -147,25 +151,18 @@ if [[ $publish ]]; then
 | Apple Silicon | \`Nekox-$ref-macos-arm64.dmg\` |
 | Intel | \`Nekox-$ref-macos-x86_64.dmg\` |
 EOF
-  if [[ ! $team ]]; then
-    cat >> "$work/notes.md" <<'EOF'
-
-The app is not notarized by Apple, so macOS refuses to open it the first time. Then go to **System Settings → Privacy & Security** and click **Open Anyway**, or run:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Nekox.app
-```
-EOF
-  fi
   # One after the other: gh sends a file again after a network error, and that ends a parallel upload.
   gh release create "$ref" --repo "$repo" --draft --verify-tag --title "Nekox $ref" \
     --notes-file "$work/notes.md" --generate-notes
   for file in "${files[@]}" SHA256SUMS.txt; do
     gh release upload "$ref" "$file" --repo "$repo" --clobber
   done
-  there=$(gh release view "$ref" --repo "$repo" --json assets --jq '.assets[].name' | sort)
-  if [[ $there != "$(printf '%s\n' "${files[@]}" SHA256SUMS.txt | sort)" ]]; then
-    echo "the draft does not have all files, so it stays one" >&2
+  # What the others will get, and nothing else.
+  mkdir "$work/there"
+  gh release download "$ref" --repo "$repo" --dir "$work/there"
+  if ! { cmp SHA256SUMS.txt "$work/there/SHA256SUMS.txt" && (cd "$work/there" && shasum -a 256 -c SHA256SUMS.txt) &&
+    [[ $(ls -A "$work/there" | sort) == "$(printf '%s\n' "${files[@]}" SHA256SUMS.txt | sort)" ]]; }; then
+    echo "the files of the draft are not those that were made here, so it stays a draft" >&2
     exit 1
   fi
   gh release edit "$ref" --repo "$repo" --draft=false

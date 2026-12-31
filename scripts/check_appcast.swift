@@ -24,5 +24,8 @@ guard value("url") == arguments[3] else { fail("another address: \(value("url") 
 guard value("length") == String(dmg.count) else { fail("another length") }
 guard let signature = value("sparkle:edSignature").flatMap({ Data(base64Encoded: $0) }) else { fail("there is no signature") }
 guard key.isValidSignature(signature, for: dmg) else { fail("the signature is wrong") }
+// Nekox refuses a list without this, and older tools of Sparkle do not write it.
+let bundle = (try? appcast.nodes(forXPath: "/rss/channel/*[name()='sparkle:bundleIdentifier']"))?.first?.stringValue
+guard let bundle, bundle == info["CFBundleIdentifier"] as? String else { fail("the list is not for this app") }
 let version = (items[0] as? XMLElement)?.elements(forName: "sparkle:version").first?.stringValue ?? value("sparkle:version")
 guard let version, version == info["CFBundleVersion"] as? String, (Int(version) ?? 0) > 1 else { fail("another version") }
