@@ -94,6 +94,7 @@ struct PaneImagesPanel: View {
                         model: model, swipe: swipe, look: .card(palette),
                         onHover: { isOnArrow = $0 }, onStep: { heldHeight = swipe.area.height }, onLeave: { heldHeight = 0 }
                     )
+                    .id(model.paneKey)
                 }
 
                 HStack(spacing: 6) {
@@ -130,6 +131,7 @@ struct PaneImagesPanel: View {
         .overlay(shape.strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 0.8))
         .padding(Self.margins)
         .coordinateSpace(.named(Self.space))
+        .onChange(of: model.paneKey) { (heldHeight, isOnArrow) = (0, false) }
         .animation(nil, value: model.selectedID)
     }
 

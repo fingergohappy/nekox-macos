@@ -47,6 +47,8 @@ final class PictureArrowsView: NSView {
     /// The pictures in the panel are not all as high. The arrow stays under the pointer.
     private var heldY: CGFloat?
     private var pressed: PictureArrow?
+    /// The one that was in view when the button went down.
+    private weak var picture: ImageZoomView?
     private var start = NSPoint.zero
     private var isPanning = false
     private var last: (step: Int, time: TimeInterval) = (0, 0)
@@ -61,6 +63,8 @@ final class PictureArrowsView: NSView {
         addTrackingArea(NSTrackingArea(
             rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self
         ))
+        // Nobody says when the pointer leaves while another app is in front.
+        NotificationCenter.default.addObserver(self, selector: #selector(leave), name: NSApplication.didResignActiveNotification, object: nil)
         refresh()
     }
 
@@ -79,7 +83,11 @@ final class PictureArrowsView: NSView {
             arrow.look = content.look
             arrow.isHidden = !content.steps.contains(arrow.step)
             let alpha: CGFloat = isShown ? 1 : 0
-            if arrow.alphaValue != alpha { arrow.animator().alphaValue = alpha }
+            if window == nil {
+                arrow.alphaValue = alpha
+            } else if arrow.alphaValue != alpha {
+                arrow.animator().alphaValue = alpha
+            }
         }
         needsLayout = true
         window?.invalidateCursorRects(for: self)
@@ -125,12 +133,13 @@ final class PictureArrowsView: NSView {
                 last.time = ProcessInfo.processInfo.systemUptime
             }
         }
-        content.swipe.view?.documentView?.mouseDown(with: event)
+        picture = content.swipe.view
+        picture?.documentView?.mouseDown(with: event)
     }
 
     /// An enlarged picture moves with the hand, wherever that began.
     override func mouseDragged(with event: NSEvent) {
-        guard let picture = content.swipe.view, !picture.showsWhole else { return }
+        guard let picture, !picture.showsWhole else { return }
         let point = event.locationInWindow
         guard isPanning || hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
         isPanning = true
@@ -138,7 +147,10 @@ final class PictureArrowsView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard !isPanning, let pressed, pressed.frame.contains(convert(event.locationInWindow, from: nil)) else { return }
+        // The keys can have brought another picture since.
+        guard !isPanning, let pressed, content.swipe.hasPicture(pressed.step),
+              pressed.frame.contains(convert(event.locationInWindow, from: nil))
+        else { return }
         move(by: pressed.step)
     }
 
@@ -149,6 +161,7 @@ final class PictureArrowsView: NSView {
             content.onStep()
         }
         content.model.move(by: step)
+        if !content.swipe.hasPicture(step) { hover(nil) }
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -174,7 +187,9 @@ final class PictureArrowsView: NSView {
     override func mouseEntered(with event: NSEvent) { follow(event) }
     override func mouseMoved(with event: NSEvent) { follow(event) }
 
-    override func mouseExited(with _: NSEvent) {
+    override func mouseExited(with _: NSEvent) { leave() }
+
+    @objc private func leave() {
         hover(nil)
         guard isOnPicture else { return }
         isOnPicture = false
@@ -189,7 +204,7 @@ final class PictureArrowsView: NSView {
             refresh()
         }
         let point = convert(event.locationInWindow, from: nil)
-        hover(arrows.first { $0.frame.contains(point) })
+        hover(arrows.first { content.swipe.hasPicture($0.step) && $0.frame.contains(point) })
     }
 
     private func hover(_ arrow: PictureArrow?) {

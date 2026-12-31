@@ -488,19 +488,35 @@ final class PictureSwipeTests: XCTestCase {
 
     // MARK: The arrows
 
-    private func mouse(_ type: NSEvent.EventType, _ point: NSPoint, in window: NSWindow) throws -> NSEvent {
+    /// The system says how far a drag went, `NSEvent.mouseEvent` cannot.
+    private final class Drag: NSEvent {
+        var point = NSPoint.zero, by = NSPoint.zero
+        override var type: NSEvent.EventType { .leftMouseDragged }
+        override var locationInWindow: NSPoint { point }
+        override var deltaX: CGFloat { by.x }
+        override var deltaY: CGFloat { by.y }
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ point: NSPoint, in window: NSWindow, count: Int = 1) throws -> NSEvent {
         try XCTUnwrap(NSEvent.mouseEvent(
             with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            context: nil, eventNumber: 0, clickCount: count, pressure: 1
         ))
     }
 
-    /// Goes to what a click of the user would go to.
-    private func click(_ point: NSPoint, in window: NSWindow, to end: NSPoint? = nil) throws {
+    /// By way of the window, as what SwiftUI draws gets no click otherwise.
+    private func click(_ point: NSPoint, in window: NSWindow, count: Int = 1, to path: NSPoint..., meanwhile: () -> Void = {}) throws {
         let target = try XCTUnwrap(window.contentView?.hitTest(point))
-        target.mouseDown(with: try mouse(.leftMouseDown, point, in: window))
-        if let end { target.mouseDragged(with: try mouse(.leftMouseDragged, end, in: window)) }
-        target.mouseUp(with: try mouse(.leftMouseUp, end ?? point, in: window))
+        window.sendEvent(try mouse(.leftMouseDown, point, in: window, count: count))
+        meanwhile()
+        var end = point
+        for next in path {
+            let drag = Drag()
+            (drag.point, drag.by) = (next, NSPoint(x: next.x - end.x, y: end.y - next.y))
+            target.mouseDragged(with: drag)
+            end = next
+        }
+        window.sendEvent(try mouse(.leftMouseUp, end, in: window, count: count))
     }
 
     private func arrows(in view: NSView) -> PictureArrowsView? {
@@ -510,6 +526,10 @@ final class PictureSwipeTests: XCTestCase {
     /// The names of the arrows that show.
     private func shown(in window: NSWindow) -> [String] {
         (window.contentView.flatMap(arrows)?.subviews ?? []).filter { !$0.isHidden && $0.alphaValue > 0.99 }.compactMap { $0.accessibilityLabel() }
+    }
+
+    private func hidden(in window: NSWindow) -> Bool {
+        window.contentView.flatMap(arrows)?.subviews.allSatisfy { $0.alphaValue < 0.01 } ?? false
     }
 
     private var previous: String { L10n.s("上一张", "Previous") }
@@ -535,11 +555,11 @@ final class PictureSwipeTests: XCTestCase {
         }
         try await wait { shown(in: window) == [previous] }
         // The last one is there, and the hand goes on.
-        for _ in 0 ..< 3 { try click(right, in: window) }
+        for count in 4 ... 6 { try click(right, in: window, count: count) }
         XCTAssertEqual(model.selectedID, "3")
         XCTAssertEqual(try zoom().magnification, try zoom().startMagnification, "that is no double click")
         try click(left, in: window)
-        try click(left, in: window)
+        try click(left, in: window, count: 2)
         XCTAssertEqual(model.selectedID, "1", "as many as there were clicks")
         try await wait { shown(in: window) == [previous, next] }
         try click(left, in: window)
@@ -576,8 +596,19 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertEqual(closed, 0)
         XCTAssertEqual(model.selectedID, "1", "nor does one that lets go somewhere else")
         XCTAssertEqual(try zoom().magnification, try zoom().startMagnification)
+        // Nor do those that come after the last picture, with the arrow gone and only the black there.
+        // The system counts from one again when the hand moves a little, and only then asks who is there.
+        let right = NSPoint(x: 814, y: y)
+        for count in [1, 2, 3, 1] { try click(right, in: window, count: count) }
+        try await wait { shown(in: window) == [previous] }
+        try click(right, in: window)
+        XCTAssertEqual(model.selectedID, "2")
+        XCTAssertEqual(closed, 0)
         try click(NSPoint(x: 90, y: y), in: window)
         XCTAssertEqual(closed, 1, "further away it closes")
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        try click(right, in: window)
+        XCTAssertEqual(closed, 2, "and later there too")
     }
 
     func testTheArrowsLeaveTheRestToAnEnlargedPicture() async throws {
@@ -594,9 +625,14 @@ final class PictureSwipeTests: XCTestCase {
         let size = view.magnification, start = view.contentView.bounds.origin
         XCTAssertFalse(view.showsWhole)
 
-        // A drag from the picture over the arrow, and one that begins on it.
-        try click(NSPoint(x: 600, y: right.y), in: window, to: right)
-        try click(right, in: window, to: NSPoint(x: 700, y: right.y))
+        // A drag from the picture over the arrow, and those that begin on it.
+        let beside = NSPoint(x: 700, y: right.y)
+        try click(beside, in: window, to: right)
+        XCTAssertLessThan(view.contentView.bounds.minX, start.x - 5)
+        try click(right, in: window, to: beside)
+        XCTAssertEqual(view.contentView.bounds.minX, start.x, accuracy: 1, "as far back")
+        try click(right, in: window, to: beside, NSPoint(x: right.x - 5, y: right.y))
+        XCTAssertGreaterThan(view.contentView.bounds.minX, start.x + 1, "it ends on the arrow, but is no click")
         XCTAssertEqual(model.selectedID, "0")
         XCTAssertEqual(view.magnification, size)
 
@@ -607,12 +643,44 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertEqual(model.selectedID, "0", "the fingers move the picture")
         try over().scrollWheel(with: try event(0, 3, isPrecise: false, after: 0.5, flags: .maskCommand))
         XCTAssertGreaterThan(view.magnification, size, "and Command makes it larger")
+        try over().smartMagnify(with: mouse(.leftMouseDown, right, in: window))
+        XCTAssertEqual(view.magnification, view.startMagnification, "two fingers that tap twice make it whole")
+        try over().smartMagnify(with: mouse(.leftMouseDown, right, in: window))
+        XCTAssertFalse(view.showsWhole)
 
         try click(right, in: window)
         XCTAssertEqual(model.selectedID, "1", "the arrow itself still works")
         try await wait { model.viewer !== view }
         try (fingers(-60) + momentum(-60)).forEach(try over().scrollWheel)
         XCTAssertEqual(model.selectedID, "2", "and a swipe over it brings one picture")
+    }
+
+    /// The button is down on an arrow, and a key brings another picture.
+    func testAKeyInTheMiddleOfAClick() async throws {
+        try skipIfTheScreenIsOff()
+        let wide = try png(1600, 1000), long = try png(700, 9000)
+        let model = try await makeModel(3) { $0 == "0" ? wide : long }
+        let (window, zoom) = try await open(model)
+        defer { window.close() }
+        try await wait { shown(in: window) == [next] }
+        let right = NSPoint(x: 814, y: try zoom().convert(try zoom().bounds, to: nil).midY)
+        let first = try zoom()
+        let content = try XCTUnwrap(window.contentView.flatMap(arrows))
+        content.mouseDown(with: try mouse(.leftMouseDown, right, in: window))
+        model.move(by: 1)
+        try await wait { model.viewer !== first && !((model.viewer as? ImageZoomView)?.showsWhole ?? true) }
+        let top = try zoom().contentView.bounds.minY
+        let drag = Drag()
+        (drag.point, drag.by) = (NSPoint(x: right.x, y: right.y + 80), NSPoint(x: 0, y: -80))
+        content.mouseDragged(with: drag)
+        XCTAssertEqual(try zoom().contentView.bounds.minY, top, "the hand holds the one before")
+        content.mouseUp(with: try mouse(.leftMouseUp, drag.point, in: window))
+        XCTAssertEqual(model.selectedID, "1")
+
+        // It is the last one when the button goes up. A click after that is no follow-up.
+        try click(right, in: window, meanwhile: { model.move(by: 1) })
+        XCTAssertEqual(model.selectedID, "2")
+        XCTAssertFalse(window.contentView?.hitTest(right) is PictureArrowsView)
     }
 
     func testOnePictureHasNoArrows() async throws {
@@ -668,7 +736,7 @@ final class PictureSwipeTests: XCTestCase {
         func isOnArrows(_ point: NSPoint) -> Bool { window.contentView?.hitTest(point) is PictureArrowsView }
 
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(shown(in: window), [], "nobody is there")
+        XCTAssertTrue(hidden(in: window), "nobody is there")
         XCTAssertFalse(isOnArrows(right), "a click there makes the picture large")
         try point(NSPoint(x: area.midX, y: area.midY), in: window)
         try await wait { shown(in: window) == [next] }
@@ -693,11 +761,63 @@ final class PictureSwipeTests: XCTestCase {
         XCTAssertEqual(model.selectedID, "3")
         try click(left, in: window)
         XCTAssertEqual(model.selectedID, "2")
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(enlarged, 0)
+        try click(NSPoint(x: area.midX, y: area.midY), in: window)
+        try await wait { enlarged == 1 }
 
         try XCTUnwrap(window.contentView.flatMap(arrows)).mouseExited(with: mouse(.mouseMoved, .zero, in: window))
-        try await wait { shown(in: window) == [] && swipe.area.height < 100 }
+        try await wait { hidden(in: window) && swipe.area.height < 100 }
         XCTAssertFalse(isOnArrows(host.convert(NSPoint(x: swipe.area.maxX - 28, y: swipe.area.midY), to: nil)))
+    }
+
+    func testTheArrowsOfThePanelForgetWhoIsGone() async throws {
+        let high = try png(1600, 1000), flat = try png(1600, 200)
+        let model = try await makeModel(3) { $0 == "0" ? high : flat }
+        let (window, host) = try await openPanel(model)
+        defer { window.close() }
+        let swipe = host.rootView.swipe
+        try await wait { swipe.area.height > 200 }
+        let area = host.convert(swipe.area, to: nil)
+        let right = NSPoint(x: area.maxX - 28, y: area.midY), left = NSPoint(x: area.minX + 28, y: area.midY)
+
+        // Another app comes to the front, and the pointer leaves unseen.
+        try point(right, in: window)
+        try click(right, in: window)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertGreaterThan(swipe.area.height, 200)
+        let first = try XCTUnwrap(window.contentView.flatMap(arrows))
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        try await wait { hidden(in: window) && swipe.area.height < 100 }
+
+        // The user goes to another terminal with a key.
+        model.move(by: -1)
+        try await wait { swipe.area.height > 200 }
+        try point(right, in: window)
+        try click(right, in: window)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertGreaterThan(swipe.area.height, 200)
+        model.focus(paneKey: "h1:b")
+        try await wait { model.images.count == 3 && window.contentView.flatMap(arrows).map { $0 !== first } ?? false }
+        model.move(by: 1)
+        try await wait { hidden(in: window) && swipe.area.height < 100 }
+
+        // Where no arrow is, the pointer is on none.
+        model.move(by: -1)
+        try await wait { swipe.area.height > 200 }
+        let view = try XCTUnwrap(window.contentView.flatMap(arrows))
+        var hovers: [Bool] = []
+        view.content.onHover = { hovers.append($0) }
+        try point(left, in: window)
+        XCTAssertEqual(hovers, [])
+        try point(right, in: window)
+        XCTAssertEqual(hovers, [true])
+        model.move(by: 1)
+        try await wait { shown(in: window) == [previous, next] && swipe.area.height < 100 }
+        view.content.onHover = { hovers.append($0) }
+        try click(NSPoint(x: right.x, y: host.convert(swipe.area, to: nil).midY), in: window)
+        XCTAssertEqual(model.selectedID, "2")
+        XCTAssertEqual(hovers, [true, false], "the arrow is gone from under it")
     }
 
     /// From a flat one to a high one, whose middle is further down.
