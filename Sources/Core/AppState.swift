@@ -343,6 +343,9 @@ public final class AppState {
     /// Somebody wants to know now, also about hosts that rest.
     @ObservationIgnored
     private var looksEverywhere = false
+    /// Also from Axon, which otherwise tells of changes by itself.
+    @ObservationIgnored
+    private var asksAxon = false
     @ObservationIgnored
     private var activation: (any NSObjectProtocol)?
     /// Whether the user can be looking at Nekox.
@@ -389,18 +392,24 @@ public final class AppState {
         }
         if let client = self.axonClient {
             Task { @MainActor [weak self, client] in
-                await client.setOnUpdate { [weak self] nextSnapshots, nextWindows in
-                    Task { @MainActor [weak self] in
-                        self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
-                    }
-                }
-                await client.setOnDispatchesUpdate { [weak self] edges in
-                    Task { @MainActor [weak self] in
-                        self?.applyAxonDispatches(edges)
-                    }
-                }
+                await self?.connectUpdates(client)
                 await self?.connectWorkers(client)
                 await self?.connectImages(client)
+            }
+        }
+    }
+
+    private func connectUpdates(_ client: AxonControlClient) async {
+        await client.setOnUpdate { [weak self, weak client] snapshots, windows in
+            Task { @MainActor [weak self, weak client] in
+                guard let self, let client, self.axonClient === client else { return }
+                self.applyAxonUpdate(snapshots: snapshots, windows: windows)
+            }
+        }
+        await client.setOnDispatchesUpdate { [weak self, weak client] edges in
+            Task { @MainActor [weak self, weak client] in
+                guard let self, let client, self.axonClient === client else { return }
+                self.applyAxonDispatches(edges)
             }
         }
     }
@@ -831,16 +840,7 @@ public final class AppState {
         let client = AxonControlClient(endpoint: endpoint)
         axonClient = client
         Task { @MainActor [weak self, client] in
-            await client.setOnUpdate { [weak self] nextSnapshots, nextWindows in
-                Task { @MainActor [weak self] in
-                    self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
-                }
-            }
-            await client.setOnDispatchesUpdate { [weak self] edges in
-                Task { @MainActor [weak self] in
-                    self?.applyAxonDispatches(edges)
-                }
-            }
+            await self?.connectUpdates(client)
             await self?.connectWorkers(client)
             await self?.connectImages(client)
             await client.startEventStream()
@@ -1664,7 +1664,12 @@ public final class AppState {
     // MARK: - Polling
 
     public func refreshNow() async {
+        asksAxon = true
         isUpdateOwed = true
+        await refreshTmux()
+    }
+
+    func refreshTmux() async {
         looksEverywhere = true
         await poll()
     }
@@ -1719,11 +1724,9 @@ public final class AppState {
             let client = axonClient
             let hosts = config.hosts
             let currentActiveKey = activeKey
-            async let axonRefresh: Void = {
-                if let client {
-                    _ = try? await client.fetchTopology()
-                }
-            }()
+            let isAsked = asksAxon
+            asksAxon = false
+            async let axonRefresh: Void = { await client?.refreshTopology(isAsked: isAsked) }()
             let resting = looksEverywhere ? [:] : restingHosts
             looksEverywhere = false
             async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey, resting: resting)

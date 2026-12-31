@@ -572,7 +572,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         Task { [weak state] in
             await ccManager.setOnStructureEvent { [weak state] in
                 Task { @MainActor [weak state] in
-                    await state?.refreshNow()
+                    await state?.refreshTmux()
                 }
             }
         }
