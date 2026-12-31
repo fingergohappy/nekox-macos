@@ -651,7 +651,8 @@ final class AxonIntegrationTests: XCTestCase {
 
         XCTAssertEqual(AgentRowView.displayPaneID(for: axonItem.pane.paneID), "238287")
         XCTAssertEqual(AgentRowView.displayPaneID(for: "p-1"), "1")
-        XCTAssertEqual(AgentRowView.copyablePaneID(for: axonItem), "p-238287dac5984357")
+        XCTAssertEqual(axonItem.fullPaneID, "alpha:p-238287dac5984357")
+        XCTAssertEqual(tmuxItem.fullPaneID, "%42")
         XCTAssertEqual(AgentRowView.displayPaneID(for: tmuxItem.pane.paneID), "%42")
 
         let axonTab = TabBarItemModel(id: UUID(), kind: .committedTmux, title: "hello", isActive: true, backendKind: .native)

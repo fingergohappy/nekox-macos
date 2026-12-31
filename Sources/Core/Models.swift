@@ -650,6 +650,12 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
         pane.backendKind != .tmux
     }
 
+    /// What is copied or put into a terminal. With the machine for a pane of Axon, as its commands take it on every one of them. Those of tmux have none.
+    public var fullPaneID: String {
+        let own = pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isAxonBacked || own.isEmpty ? key : own
+    }
+
     /// True when the agent is explicitly blocked waiting for user confirmation/input (Yes/No, permission, selection).
     public var isWaitingForConfirmation: Bool {
         state == .waiting

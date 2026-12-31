@@ -220,7 +220,23 @@ final class PickTextTests: XCTestCase {
         let text = PickText(string)
         var parser = PickParser(text)
         let line = parser.next(1).last
-        XCTAssertEqual(line.map { text.start(of: $0).count }, 401)
+        XCTAssertEqual(line.map { text.short($0).count }, 401)
+        // The end of an address says what it is.
+        let long = PickText("/Users/me/" + String(repeating: "中文/", count: 200) + "end.png")
+        var other = PickParser(long)
+        let short = other.next(1).first { $0.kind == .path }.map { long.short($0) } ?? ""
+        XCTAssertTrue(short.hasPrefix("/Users/me/中文/") && short.hasSuffix("中文/end.png"), short)
+        XCTAssertFalse(short.contains("\u{FFFD}"))
+        XCTAssertLessThanOrEqual(short.utf8.count, 406)
+    }
+
+    /// A letter in the middle goes as a whole, and never stays with a "…" in it that stands for nothing.
+    func testAnAddressThatIsOnlyJustTooLong() {
+        for (letter, start, end) in [("中", 199, 199), ("中", 198, 200), ("中", 200, 198), ("😀", 199, 198), ("😀", 198, 200), ("é", 199, 200)] {
+            let head = String(repeating: "a", count: start), tail = String(repeating: "b", count: end), whole = head + letter + tail
+            let short = PickText(whole).short(PickItem(start: 0, length: UInt32(whole.utf8.count), kind: .path, isRepeated: false))
+            XCTAssertEqual(short, head.prefix(200) + "…" + tail.suffix(200), "\(letter) \(start)")
+        }
     }
 
     // MARK: Search

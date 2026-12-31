@@ -292,6 +292,8 @@ final class TypeAhead: @unchecked Sendable {
         advance()
     }
 
+    /// What is typed now stays here until the shell can have it.
+    var takesInput: Bool { lock.withLock { !isOver } }
     /// Something is still here, also if it is only a key that is no character.
     var isHolding: Bool { lock.withLock { !held.isEmpty || files > 0 } }
     /// It goes no further before the user has said whether a paste may run, and nobody could be asked.

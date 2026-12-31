@@ -304,25 +304,42 @@ public final class ManagedTab: Identifiable {
         item?.key
     }
 
-    public var activePaneIDInfo: (fullID: String, isAxon: Bool)? {
-        if isDockedComposite, let slot = focusedDockedSlot as? any TmuxSlotHandle {
-            let id = slot.target.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return id.isEmpty ? nil : (id, slot.target.isAxonBacked)
+    /// The pane that the user works in, which is the zoomed one if there is one. Nil if its terminal is not here: the pool has that of a
+    /// single pane in a preview.
+    var slotInFront: (any SurfaceSlotHandle)? {
+        if let tree = dockedSplitTree, !dockedSlots.isEmpty {
+            if let zoomedDockedPaneID, tree.paneCount > 1, let slot = dockedSlots[zoomedDockedPaneID] { return slot }
+            return dockedSlots[tree.focusedPaneID]
         }
-        if let tree = tmuxSplitTree {
-            if let slot = tmuxPaneSlots[tree.focusedPaneID] {
-                if (slot as? AxonTerminalSlot)?.isAwaitingPane == true { return nil }
-                let id = slot.target.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
-                return id.isEmpty ? nil : (id, slot.target.isAxonBacked)
-            }
-            let id = tree.focusedPaneID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return id.isEmpty ? nil : (id, item?.isAxonBacked ?? false)
+        if kind == .localNative {
+            if let zoomedLocalPaneID, paneCount > 1, let slot = localSlots[zoomedLocalPaneID] { return slot }
+            return focusedLocalSlot
         }
-        if let item {
+        if let zoomedRemotePaneID, paneCount > 1, let slot = tmuxPaneSlots[zoomedRemotePaneID] { return slot }
+        if let tree = tmuxSplitTree, let slot = tmuxPaneSlots[tree.focusedPaneID] { return slot }
+        return kind == .preview ? nil : tmuxSlot
+    }
+
+    /// Of the pane in front. `id` is only for the screen. Nil for a local terminal, and as long as Axon has not made the pane.
+    public var activePaneIDInfo: (id: String, fullID: String, isAxon: Bool)? {
+        func info(_ item: AgentItem) -> (id: String, fullID: String, isAxon: Bool)? {
             let id = item.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return id.isEmpty ? nil : (id, item.isAxonBacked)
+            guard !id.isEmpty, !newAxonPanes.contains(where: { $0.id == id && $0.slot.isAwaitingPane }) else { return nil }
+            return (id, item.fullPaneID, item.isAxonBacked)
         }
-        return nil
+        var infoInFront: (id: String, fullID: String, isAxon: Bool)? {
+            guard let slot = slotInFront as? any TmuxSlotHandle, (slot as? AxonTerminalSlot)?.isAwaitingPane != true else { return nil }
+            return info(slot.target)
+        }
+        if isDockedComposite || kind == .localNative { return infoInFront }
+        // The terminals of a tab that is put away are gone, and its split is not.
+        if let tree = tmuxSplitTree, tmuxPaneSlots[tree.focusedPaneID] == nil, tmuxPaneSlots[zoomedRemotePaneID ?? ""] == nil {
+            guard var item, !item.pane.hostID.isEmpty else { return nil }
+            item.pane.paneID = tree.focusedPaneID
+            item.key = "\(item.pane.hostID):\(tree.focusedPaneID)"
+            return info(item)
+        }
+        return tmuxSplitTree == nil ? item.flatMap(info) : infoInFront
     }
 
     public var focusedLocalSlot: (any SurfaceSlotHandle)? {
@@ -1273,33 +1290,9 @@ public final class TabSurfacePool {
     // MARK: - Slot Lookup & Sync
 
     public func activeSlot(for tab: ManagedTab) -> (any SurfaceSlotHandle)? {
-        if let tree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
-            if let zoomed = tab.zoomedDockedPaneID, tree.paneCount > 1, let slot = tab.dockedSlots[zoomed] {
-                return slot
-            }
-            return tab.dockedSlots[tree.focusedPaneID]
-        }
-        switch tab.kind {
-        case .localNative:
-            if let zoomed = tab.zoomedLocalPaneID, tab.paneCount > 1, let slot = tab.localSlots[zoomed] {
-                return slot
-            }
-            return tab.focusedLocalSlot
-        case .committedTmux:
-            if let zoomed = tab.zoomedRemotePaneID, tab.paneCount > 1, let slot = tab.tmuxPaneSlots[zoomed] {
-                return slot
-            }
-            return tab.focusedTmuxSlot
-        case .preview:
-            if let zoomed = tab.zoomedRemotePaneID, tab.paneCount > 1, let slot = tab.tmuxPaneSlots[zoomed] {
-                return slot
-            }
-            if let tree = tab.tmuxSplitTree, let slot = tab.tmuxPaneSlots[tree.focusedPaneID] {
-                return slot
-            }
-            guard let item = tab.item else { return nil }
-            return previewSlotsByHost[Self.previewKey(for: item)]
-        }
+        if let slot = tab.slotInFront { return slot }
+        guard tab.kind == .preview, !tab.isDockedComposite, let item = tab.item else { return nil }
+        return previewSlotsByHost[Self.previewKey(for: item)]
     }
 
     /// The agent or shell that has the focus in the active tab. Nil for a local terminal.

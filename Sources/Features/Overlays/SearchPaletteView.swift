@@ -185,8 +185,12 @@ public final class SearchPaletteModel {
     public var showBareShells: Bool
     public private(set) var allCandidates: [ProjectedItem]
     public private(set) var results: [SearchMatchResult] = []
-    public var selectedIndex: Int = 0
+    public private(set) var selectedIndex: Int = 0
+    /// The one that was selected has gone from the list, and `place` is where it was. Nobody takes its place before the user moves or
+    /// types: a key pressed just now was meant for that one.
+    private var gone: (key: String, place: Int)?
     public var focusTrigger: Int = 0
+    var noticeMessage: String?
 
     public init(
         items: [ProjectedItem],
@@ -198,31 +202,43 @@ public final class SearchPaletteModel {
         self.includeHidden = includeHidden
         self.showBareShells = showBareShells
         self.query = initialQuery
-        recompute()
+        recompute(keeping: nil)
     }
 
     public func updateCandidates(_ items: [ProjectedItem], includeHidden: Bool, showBareShells: Bool) {
         self.allCandidates = items
         self.includeHidden = includeHidden
         self.showBareShells = showBareShells
-        recompute()
+        recompute(keeping: gone?.key ?? selectedItem()?.key)
     }
 
     public func updateQuery(_ newQuery: String) {
+        // The field also reports when an input method has given up, or when it loses the focus.
+        guard newQuery != query else { return }
         query = newQuery
+        noticeMessage = nil
         selectedIndex = 0
-        recompute()
+        recompute(keeping: nil)
     }
 
     public func moveDown() {
         guard !results.isEmpty else { return }
-        selectedIndex = (selectedIndex + 1) % results.count
+        select((gone?.place ?? selectedIndex + 1) % results.count)
     }
 
     public func moveUp() {
         guard !results.isEmpty else { return }
-        selectedIndex = (selectedIndex - 1 + results.count) % results.count
+        select(((gone?.place ?? selectedIndex) - 1 + results.count) % results.count)
     }
+
+    func select(_ index: Int) {
+        noticeMessage = nil
+        gone = nil
+        selectedIndex = index
+    }
+
+    /// The row to show as the selected one.
+    var selectedRow: Int? { gone == nil ? selectedIndex : nil }
 
     public func jumpNextAttention() {
         guard !results.isEmpty else { return }
@@ -235,30 +251,33 @@ public final class SearchPaletteModel {
             return
         }
         // From where the cursor is, also when that one is read by now.
-        selectedIndex = attentionIndices.first { $0 > selectedIndex } ?? attentionIndices[0]
+        select(attentionIndices.first { $0 >= gone?.place ?? selectedIndex + 1 } ?? attentionIndices[0])
     }
 
     public func selectedItem() -> AgentItem? {
-        guard selectedIndex >= 0, selectedIndex < results.count else { return nil }
+        guard gone == nil, selectedIndex >= 0, selectedIndex < results.count else { return nil }
         return results[selectedIndex].projected.item
     }
 
-    private func recompute() {
-        let previousKey = selectedItem()?.key
+    /// For what a key does with it. If it does nothing, the user hears why.
+    func itemForKey() -> AgentItem? {
+        if gone != nil { noticeMessage = L10n.s("刚才选中的已经不在列表里", "What was selected is no longer in the list") }
+        return selectedItem()
+    }
+
+    private func recompute(keeping key: String?) {
         let filtered = SearchMatcher.filter(
             items: allCandidates,
             query: query,
             includeHidden: includeHidden
         )
         results = filtered
-        if filtered.isEmpty {
-            selectedIndex = 0
-        } else if let previousKey,
-                  let restored = filtered.firstIndex(where: { $0.projected.item.key == previousKey })
-        {
+        if let restored = filtered.firstIndex(where: { $0.projected.item.key == key }) {
             selectedIndex = restored
-        } else if selectedIndex >= filtered.count {
-            selectedIndex = filtered.count - 1
+            if gone != nil { (gone, noticeMessage) = (nil, nil) }
+        } else {
+            gone = key.map { ($0, min(gone?.place ?? selectedIndex, filtered.count)) }
+            selectedIndex = max(0, min(selectedIndex, filtered.count - 1))
         }
     }
 }
@@ -266,7 +285,11 @@ public final class SearchPaletteModel {
 public struct SearchPaletteView: View {
     @Bindable public var model: SearchPaletteModel
     public let palette: NekoxThemePalette
+    /// Copies the ID, as it does everywhere else. Nil if it does something else here.
+    private let copyKey: String?
     public let onSelectItem: (AgentItem) -> Void
+    private let onInsertID: (() -> Void)?
+    private let onCopyID: (() -> Void)?
     public let onOpenGlobalSearch: (() -> Void)?
     public let onOpenSessionHistory: (() -> Void)?
     public let onDismiss: () -> Void
@@ -275,6 +298,9 @@ public struct SearchPaletteView: View {
         model: SearchPaletteModel,
         palette: NekoxThemePalette,
         onSelectItem: @escaping (AgentItem) -> Void,
+        copyKey: String? = "⌘Y",
+        onInsertID: (() -> Void)? = nil,
+        onCopyID: (() -> Void)? = nil,
         onOpenGlobalSearch: (() -> Void)? = nil,
         onOpenSessionHistory: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
@@ -282,6 +308,9 @@ public struct SearchPaletteView: View {
         self.model = model
         self.palette = palette
         self.onSelectItem = onSelectItem
+        self.copyKey = copyKey
+        self.onInsertID = onInsertID
+        self.onCopyID = onCopyID
         self.onOpenGlobalSearch = onOpenGlobalSearch
         self.onOpenSessionHistory = onOpenSessionHistory
         self.onDismiss = onDismiss
@@ -292,6 +321,7 @@ public struct SearchPaletteView: View {
             OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
                     inputBar
+                    if let notice = model.noticeMessage { OverlayBanner(notice, palette: palette) }
                     OverlayDivider(palette: palette)
                     resultsList
                     footerBar
@@ -360,7 +390,7 @@ public struct SearchPaletteView: View {
     private func resultRow(index: Int, result: SearchMatchResult) -> some View {
         let projected = result.projected
         let item = projected.item
-        let isSelected = index == model.selectedIndex
+        let isSelected = index == model.selectedRow
         let title = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         let subtitle = rowSubtitle(for: item, isHidden: projected.isHidden)
 
@@ -409,7 +439,7 @@ public struct SearchPaletteView: View {
         .padding(.vertical, 7)
         .overlayRow(isSelected: isSelected, palette: palette)
         .onTapGesture {
-            model.selectedIndex = index
+            model.select(index)
             onSelectItem(item)
         }
     }
@@ -445,6 +475,8 @@ public struct SearchPaletteView: View {
     private var footerBar: some View {
         OverlayFooter(hints: [
             .init("↵", L10n.s("打开", "Open")),
+            .init("⌘↵", L10n.s("填入 ID", "Insert ID"), action: onInsertID),
+            copyKey.map { .init($0, L10n.s("复制 ID", "Copy ID"), action: onCopyID) },
             .init("Tab", L10n.s("下一个待办", "Next To Do")),
             onOpenGlobalSearch.map { .init("⇧⌘F", L10n.s("全局搜索", "Global Search"), action: $0) },
             onOpenSessionHistory.map { .init("⇧⌘H", L10n.s("历史会话", "History"), action: $0) },

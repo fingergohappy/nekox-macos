@@ -300,6 +300,10 @@ public final class TmuxCCSlot: NSObject, TerminalBackendProtocol, TmuxSlotHandle
         return activeConnection != nil && connectionState != .disconnected
     }
 
+    public var takesInput: Bool {
+        fallbackSlot?.takesInput ?? (activeConnection != nil && connectionState == .connected)
+    }
+
     public var isUsingFallback: Bool {
         fallbackSlot != nil
     }
