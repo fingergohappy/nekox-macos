@@ -802,7 +802,7 @@ public final class StageViewController: NSViewController {
         get { emptyPlaceholder.onOpenAxonSettings }
         set { emptyPlaceholder.onOpenAxonSettings = newValue }
     }
-    private let overlayHostView = NSView()
+    private let overlayHostView = OverlayHostView()
     private var overlayHostingView: NSHostingView<AnyView>?
     private var overlayAnimationGeneration: UInt64 = 0
 
@@ -1012,6 +1012,7 @@ public final class StageViewController: NSViewController {
 
     public func setOverlayView(_ overlay: AnyView?) {
         guard isViewLoaded else { return }
+        overlayHostView.isLeaving = overlay == nil
         guard let overlay else {
             guard !overlayHostView.isHidden else {
                 overlayHostingView?.removeFromSuperview()

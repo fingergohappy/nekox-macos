@@ -507,6 +507,15 @@ private final class FocusReportingTextField: NSTextField {
     var onFocus: (() -> Void)?
     /// Whoever gives it the focus by code knows about it, and may be one field further already.
     var isFocusedByCode = false
+    /// What had to wait because it was in no window yet.
+    var onWindow: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let onWindow else { return }
+        self.onWindow = nil
+        onWindow()
+    }
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
@@ -518,6 +527,21 @@ private final class FocusReportingTextField: NSTextField {
             }
         }
         return accepted
+    }
+}
+
+/// Where an overlay is. It fades out when it closes, and is still in the window then.
+final class OverlayHostView: NSView {
+    /// Nothing in it may take the focus any more: that is with the terminal already, and would be nowhere once the overlay is gone.
+    var isLeaving = false
+
+    static func isLeaving(with view: NSView) -> Bool {
+        var view: NSView? = view
+        while let next = view {
+            if let host = next as? OverlayHostView { return host.isLeaving }
+            view = next.superview
+        }
+        return false
     }
 }
 
@@ -618,15 +642,23 @@ public struct OverlayTextField: NSViewRepresentable {
 
     private func scheduleFocus(on field: NSTextField, coordinator: Coordinator, selectAll: Bool) {
         DispatchQueue.main.async { [weak field, weak coordinator] in
-            guard let field, let window = field.window, coordinator?.parent.isFocused != false else { return }
+            guard let field, let coordinator, coordinator.parent.isFocused != false, !OverlayHostView.isLeaving(with: field) else { return }
             let reporting = field as? FocusReportingTextField
+            // SwiftUI can take longer than this turn to put a new field into the window.
+            guard let window = field.window else {
+                reporting?.onWindow = { [weak field, weak coordinator] in
+                    guard let field, let coordinator else { return }
+                    scheduleFocus(on: field, coordinator: coordinator, selectAll: selectAll)
+                }
+                return
+            }
             reporting?.isFocusedByCode = true
             defer { reporting?.isFocusedByCode = false }
             if !field.hasFocus {
                 window.makeFirstResponder(field)
             }
-            if selectAll && !(coordinator?.didInitialSelect ?? false) {
-                coordinator?.didInitialSelect = true
+            if selectAll && !coordinator.didInitialSelect {
+                coordinator.didInitialSelect = true
                 field.selectText(nil)
             }
         }

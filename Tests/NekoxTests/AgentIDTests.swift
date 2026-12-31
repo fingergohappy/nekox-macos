@@ -158,4 +158,21 @@ final class AgentIDTests: SplitTestCase {
         XCTAssertEqual(rig.pane("p-1").typed, agent)
         XCTAssertEqual(rig.main.focusZone, .terminal)
     }
+
+    /// It is still in the window while it fades out, and its field would take the focus with it.
+    func testAnOverlayThatClosesDoesNotTakeTheFocus() async throws {
+        let rig = try Rig(command: "cat")
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(500))
+        let tab = try XCTUnwrap(rig.main.tabPool.activeTab), slot = try XCTUnwrap(rig.main.tabPool.activeSlot(for: tab) as? LocalTerminalSlot)
+        for turn in 0 ..< 12 {
+            rig.main.openSearchPalette()
+            // As soon as the field is there, or not even then.
+            for _ in 0 ..< turn % 4 { await Task.yield() }
+            rig.main.dismissOverlay()
+            try await Task.sleep(for: .milliseconds(260))
+            XCTAssertTrue(rig.main.window?.firstResponder === slot.terminalView, "\(turn): \(String(describing: rig.main.window?.firstResponder))")
+        }
+    }
 }
