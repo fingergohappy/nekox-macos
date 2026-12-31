@@ -154,6 +154,8 @@ final class SleepTests: XCTestCase {
     /// The last screen has none. The terminal itself says whether it shows one.
     private func expectCursor(in rig: Rig, line: UInt = #line) async throws {
         try await wait("it runs", line: line) { rig.slot.leaseMachine.canSendInteractive }
+        // As if the user were in it. No other terminal shows one.
+        (rig.slot.terminalView as? LinkTerminalView)?.output?.showCursor(true)
         rig.pane.write("\u{1B}[?25$p")
         try await wait("a cursor", line: line) { rig.pane.typed.hasSuffix("\u{1B}[?25;1$y") }
     }
