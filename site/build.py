@@ -12,7 +12,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 # The release that the download buttons fetch. Change it with every release.
-RELEASE = "v0.3.0"
+RELEASE = "v0.4.0"
 # The day on which the privacy policy goes online, as 2026-12-31. Nothing is built without it.
 # Change it whenever src/privacy.zh.md and src/privacy.en.md change.
 POLICY_DATE = "2026-12-30"

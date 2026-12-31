@@ -45,7 +45,13 @@ main() {
   mv -f "$bin/.axon.new" "$bin/axon"
   "$bin/axon" service install
 
-  echo "Axon $version is running. Open Nekox."
+  if [ "$system" = apple-darwin ]; then
+    echo "Axon $version is running. Open Nekox."
+  else
+    echo "Axon $version is running. To see its terminals:"
+    echo "  on your Mac: install Nekox and Axon there, then connect the machines, $repo#4-connect-several-machines"
+    echo "  on your iPhone: run $bin/axon pair"
+  fi
   case :$PATH: in
     *:"$bin":*) ;;
     *) echo "To use the axon command in a terminal, add $bin to your PATH." ;;

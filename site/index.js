@@ -63,11 +63,11 @@ $("tabs2").onclick = e => {
 /* ---------- The app alone does nothing: after it, the engine ---------- */
 
 document.querySelectorAll(".gets a").forEach(a => a.addEventListener("click", () => $("engine").classList.add("next")));
-$("copy").onclick = async () => {
-  const b = $("copy"), c = $("cmd"), was = b.dataset.was ||= b.textContent;
+document.querySelectorAll(".shell button").forEach(b => b.onclick = async () => {
+  const c = b.previousElementSibling, was = b.dataset.was ||= b.textContent;
   try { await navigator.clipboard.writeText(c.textContent); } catch { getSelection().selectAllChildren(c); document.execCommand("copy"); } // no clipboard without https
   b.textContent = t("已复制", "Copied"); clearTimeout(b.wait); b.wait = setTimeout(() => { b.textContent = was; }, 2400);
-};
+});
 
 /* ---------- The film plays while its screen is shown ---------- */
 
