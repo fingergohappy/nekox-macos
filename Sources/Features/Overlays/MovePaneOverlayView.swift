@@ -108,90 +108,33 @@ public final class MovePaneModel {
     }
 }
 
-public struct MovePaneOverlayView: View {
-    @Bindable public var model: MovePaneModel
-    public let palette: NekoxThemePalette
-    public let onConfirm: (MovePaneDestination) -> Void
-    public let onDismiss: () -> Void
+struct MovePaneOverlayView: View {
+    let model: MovePaneModel
+    let palette: NekoxThemePalette
+    let onAction: (FocusAction) -> Void
 
-    public init(
-        model: MovePaneModel,
-        palette: NekoxThemePalette,
-        onConfirm: @escaping (MovePaneDestination) -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.model = model
-        self.palette = palette
-        self.onConfirm = onConfirm
-        self.onDismiss = onDismiss
-    }
-
-    public var body: some View {
-        OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette) {
-                VStack(spacing: 0) {
-                    inputBar
-                    OverlayDivider(palette: palette)
-                    resultsList
-                    footerBar
-                }
-            }
-            .frame(maxWidth: 480)
-            .padding(.horizontal, 24)
-            .padding(.top, OverlayMetrics.top)
-            .padding(.bottom, OverlayMetrics.bottom)
-        }
-    }
-
-    private var inputBar: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "macwindow.badge.plus")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-
-            OverlayTextField(
-                text: Binding(
-                    get: { model.query },
-                    set: { model.updateQuery($0) }
-                ),
+    var body: some View {
+        ListWindow(
+            palette: palette,
+            field: ListField(
+                icon: "macwindow.badge.plus",
+                text: Binding { model.query } set: { model.updateQuery($0) },
                 placeholder: L10n.s("将当前 Pane 移到…", "Move this pane to…"),
-                palette: palette,
-                font: .systemFont(ofSize: 14, weight: .medium),
-                focusTrigger: 0,
-                onTextChange: { model.updateQuery($0) }
-            )
-            .frame(height: 22)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var resultsList: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                if model.results.isEmpty {
-                    OverlayEmptyText(L10n.s("没有匹配项", "No Matches"), palette: palette)
-                } else {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(model.results.enumerated()), id: \.element.id) { index, destination in
-                            row(index: index, destination: destination)
-                                .id(destination.id)
-                        }
-                    }
-                    .padding(10)
-                }
-            }
-            .frame(maxHeight: 320)
-            .onChange(of: model.selectedIndex) {
-                guard let id = model.selectedDestination()?.id else { return }
-                proxy.scrollTo(id)
-            }
+                palette: palette
+            ),
+            hints: { _ in [.init("↵", L10n.s("移动", "Move"), action: { onAction(.overlayConfirm) })] },
+            count: { model.results.count },
+            onAction: onAction
+        ) { place in
+            ListRows(
+                elements: model.results, selected: { model.selectedIndex }, height: place.list,
+                empty: L10n.s("没有匹配项", "No Matches"), palette: palette
+            ) { row(index: $0, destination: $1) }
         }
     }
 
     private func row(index: Int, destination: MovePaneDestination) -> some View {
         let isNew = destination.item == nil
-        let isSelected = index == model.selectedIndex
         return HStack(spacing: 9) {
             Image(systemName: isNew ? "plus" : "macwindow")
                 .font(.system(size: 12, weight: .semibold))
@@ -213,17 +156,10 @@ public struct MovePaneOverlayView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .overlayRow(isSelected: isSelected, palette: palette)
+        .listRow(palette: palette) { index == model.selectedIndex }
         .onTapGesture {
             model.selectedIndex = index
-            onConfirm(destination)
+            onAction(.overlayConfirm)
         }
-    }
-
-    private var footerBar: some View {
-        OverlayFooter(hints: [
-            .init("↵", L10n.s("移动", "Move")),
-            .init("↑↓", L10n.s("选择", "Select")),
-        ], palette: palette)
     }
 }

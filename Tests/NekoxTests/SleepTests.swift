@@ -226,6 +226,23 @@ final class SleepTests: XCTestCase {
         try await wait("it is up") { rig.slot.cover == nil && rig.pane.typed == "a" }
     }
 
+    /// From a list of files or IDs. It is like a paste, and those wake it.
+    func testWhatTheUserPicksWakesItAndArrives() async throws {
+        let rig = try makeRig(nil)
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        rig.pane.fallAsleep()
+        try await wait("the cat") { rig.slot.cover?.stage == .asleep }
+        XCTAssertTrue(LinkTerminalView.insert("h:p-2", into: rig.slot))
+        try await wait("it is asked for") { rig.asked.wakes == 1 }
+        XCTAssertEqual(rig.slot.cover?.typed, "h:p-2")
+        rig.slot.updateMetadata(from: item(.waking))
+        rig.slot.updateMetadata(from: item(nil))
+        try await wait("it is up") { rig.slot.cover == nil && rig.pane.typed.contains("h:p-2") }
+        // Once its window is closed nobody gets it.
+        rig.slot.terminate()
+        XCTAssertFalse(LinkTerminalView.insert("h:p-3", into: rig.slot))
+    }
+
     /// As when the arrow keys go down the list.
     func testPassingByInTheListWakesNobody() async throws {
         let rig = try makeRig(nil)

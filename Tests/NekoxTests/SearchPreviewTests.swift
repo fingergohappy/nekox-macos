@@ -321,14 +321,12 @@ final class SearchPreviewTests: XCTestCase {
             )
             return FocusRouter.route(event, zone: .overlay(kind))
         }
-        XCTAssertEqual(route(), .overlayNextScope)
-        XCTAssertEqual(route(.shift), .overlayPreviousScope)
+        XCTAssertEqual(route(), .overlayNextChoice)
+        XCTAssertEqual(route(.shift), .overlayPreviousChoice)
         // An input method that is picking characters keeps the key.
         XCTAssertNil(route(marked: true))
         XCTAssertNil(route(.shift, marked: true))
         XCTAssertNil(route(.option))
-        XCTAssertNil(route(in: .sessionHistory))
-        XCTAssertEqual(route(in: .search), .overlaySearchNextAttention)
 
         let model = GlobalSearchModel()
         var seen: [AxonSearchScope] = []
@@ -371,7 +369,7 @@ final class SearchPreviewTests: XCTestCase {
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         editor.insertText("mesh 网格", replacementRange: NSRange(location: NSNotFound, length: 0))
         editor.setSelectedRange(NSRange(location: 2, length: 0))
-        for (action, scope) in [(FocusAction.overlayNextScope, AxonSearchScope.screen), (.overlayPreviousScope, .all), (.overlayPreviousScope, .meta)] {
+        for (action, scope) in [(FocusAction.overlayNextChoice, AxonSearchScope.screen), (.overlayPreviousChoice, .all), (.overlayPreviousChoice, .meta)] {
             rig.main.handleFocusAction(action)
             try await Task.sleep(for: .milliseconds(80))
             XCTAssertEqual(model.scope, scope)
@@ -391,7 +389,7 @@ final class SearchPreviewTests: XCTestCase {
             debounceNanoseconds: 0, previewLoader: SearchPreviewLoader(screen: { _ in text }, chat: { _ in [] })
         ) { _ in AxonSearchResponse(hits: [found]) }
         let view = GlobalSearchOverlayView(
-            model: model, palette: ThemeRegistry().activePalette, onSelectHit: { _ in }, onDismiss: {}
+            model: model, palette: ThemeRegistry().activePalette, onAction: { _ in }
         )
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 760), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

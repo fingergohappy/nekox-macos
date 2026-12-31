@@ -19,7 +19,7 @@ final class PickPaneTests: TerminalMouseTestCase {
     }
 
     private func read(_ slot: any SurfaceSlotHandle) async throws -> PickModel {
-        let model = PickModel(terminal: try XCTUnwrap(LinkTerminalView.of(slot)))
+        let model = try XCTUnwrap(PickModel(slot: slot))
         model.read()
         try await wait("read") { model.isComplete }
         return model
@@ -33,7 +33,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(texts(model), ["https://a.dev/x"])
         var all: [PickCategory: [String]] = [:]
         for _ in PickCategory.allCases {
-            XCTAssertFalse(model.perform(.overlayPickCategory))
+            XCTAssertFalse(model.perform(.overlayNextChoice))
             try await wait("category") { model.isComplete }
             all[model.category] = texts(model)
         }
@@ -92,6 +92,65 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertNil(other.selected)
     }
 
+    /// Tab goes on and Shift-Tab back, round and round.
+    func testTheCategoriesGoRound() async throws {
+        let model = try await read("one https://a.dev/x\nsrc/main.rs:3 ada94f7\n")
+        model.typed = "a"
+        var seen: [PickCategory] = []
+        for action in [FocusAction.overlayPreviousChoice, .overlayPreviousChoice, .overlayNextChoice, .overlayNextChoice, .overlayNextChoice] {
+            XCTAssertFalse(model.perform(action))
+            try await wait("category") { model.isComplete }
+            seen.append(model.category)
+            XCTAssertEqual(model.typed, "a")
+            XCTAssertTrue(texts(model).allSatisfy { $0.contains("a") })
+        }
+        XCTAssertEqual(seen, [.line, .word, .line, .url, .path])
+    }
+
+    // MARK: The card
+
+    /// Only the lower edge follows the list.
+    func testTheFieldStaysWhereItIs() async throws {
+        let model = try await read((0 ..< 300).map { "https://a.dev/\($0)\n" }.joined())
+        let host = NSHostingView(rootView: PickView(model: model, palette: ThemePresets.crispDark, pane: { nil }, onAction: { _ in }))
+        host.sizingOptions = []
+        let window = show(host)
+        window.setContentSize(NSSize(width: 990, height: 760))
+        try await Task.sleep(for: .milliseconds(500))
+        func find<T: NSView>(_: T.Type, in view: NSView) -> T? { (view as? T) ?? view.subviews.lazy.compactMap { find(T.self, in: $0) }.first }
+        let field = try XCTUnwrap(find(NSTextField.self, in: host)), list = try XCTUnwrap(find(NSTableView.self, in: host)?.enclosingScrollView)
+        func place(_ view: NSView) -> NSRect { host.convert(view.bounds, from: view) }
+        let (first, high) = (place(field), place(list))
+        XCTAssertEqual(high.height, PickList.height(of: 15), accuracy: 0.6)
+        XCTAssertEqual(high.width, 693, accuracy: 0.6)
+        for (typed, count) in [("a.dev/29", 11), ("a.dev/299", 1), ("nothing", 0), ("a.dev/2", 111), ("", 300)] {
+            model.typed = typed
+            try await wait(typed) { model.isComplete && model.count == count }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(place(field), first, typed)
+            guard count > 0 else { continue }
+            XCTAssertEqual(host.isFlipped ? place(list).minY : place(list).maxY, host.isFlipped ? high.minY : high.maxY, accuracy: 0.6, typed)
+            XCTAssertEqual(place(list).height, PickList.height(of: min(count, 15)), accuracy: 0.6, typed)
+        }
+        // The window becomes small while it is open.
+        window.setContentSize(NSSize(width: 456, height: 480))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(place(list).width, 424, accuracy: 0.6)
+        XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(list)))
+        XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(field)))
+        // The smallest window with the widest sidebar.
+        for language in [AppLanguage.en, .zhHans] {
+            let old = L10n.shared.language
+            defer { L10n.shared.language = old }
+            L10n.shared.language = language
+            window.setContentSize(NSSize(width: 360, height: 437))
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertGreaterThan(place(field).width, 200)
+            XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(field)))
+            XCTAssertTrue(host.bounds.insetBy(dx: 16, dy: 16).contains(place(list)))
+        }
+    }
+
     func testTheList() async throws {
         let model = try await read((0 ..< 60).map { "https://a.dev/\($0) src/\($0).rs\n" }.joined())
         var actions: [FocusAction] = []
@@ -113,7 +172,7 @@ final class PickPaneTests: TerminalMouseTestCase {
             XCTAssertEqual(shown(0)?.hasPrefix(first), true, shown(0) ?? "nothing")
             for _ in 0 ..< 30 { model.move(by: 1) }
             try await Task.sleep(for: .milliseconds(300))
-            XCTAssertTrue(place.bounds.contains(list.rect(ofRow: 30)), "\(category)")
+            XCTAssertTrue(place.bounds.insetBy(dx: 0, dy: -0.6).contains(list.rect(ofRow: 30)), "\(category)")
         }
         model.typed = "a.dev/7"
         try await Task.sleep(for: .milliseconds(300))
@@ -159,14 +218,14 @@ final class PickPaneTests: TerminalMouseTestCase {
         model.show(.path)
         try await wait("paths") { model.isComplete }
         XCTAssertEqual(texts(model), ["src/main.rs:12:5"])
-        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertTrue(model.perform(.overlayAlternative))
         try await wait("inserted") { !pane.transport.input.isEmpty }
         XCTAssertEqual(pane.transport.input, "src/main.rs:12:5")
 
         // The program wants to know what is pasted.
         pane.output("\u{1B}[?2004h")
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertTrue(model.perform(.overlayAlternative))
         try await wait("inserted again") { pane.transport.input.count > 20 }
         XCTAssertEqual(pane.transport.input, "src/main.rs:12:5\u{1B}[200~src/main.rs:12:5\u{1B}[201~")
     }
@@ -184,10 +243,71 @@ final class PickPaneTests: TerminalMouseTestCase {
         var isDone = false
         model.onDone = { isDone = true }
         model.typed = "main"
-        XCTAssertFalse(model.perform(.overlayPickInsert))
+        XCTAssertFalse(model.perform(.overlayAlternative))
         try await wait("inserted") { isDone && !pane.transport.input.isEmpty }
         XCTAssertEqual(pane.transport.input, "src/main.rs")
         XCTAssertFalse(pane.slot.isInCopyMode)
+    }
+
+    func testNothingIsLostWhileThePaneTakesNoInput() async throws {
+        let pane = try await makePane("src/main.rs\r\n")
+        let model = try await read(pane.slot)
+        pane.slot.beginCopyMode(ansi: "one two") { ThemePresets.crispDark }
+        func state(_ state: AxonStreamStatus, isMine: Bool) async throws {
+            pane.transport.enqueue(AxonTermFrame(streamID: pane.stream, payload: .streamState(
+                AxonStreamState(state: state, paneKey: "alpha:p-1", leaseGranted: isMine, leaseGen: isMine ? 2 : nil)
+            )))
+            try await wait("\(state)") { pane.slot.leaseMachine.canSendInteractive == isMine }
+        }
+        for status in [AxonStreamStatus.connected, .reconnecting] {
+            try await state(status, isMine: false)
+            XCTAssertFalse(model.perform(.overlayAlternative), "\(status)")
+            XCTAssertNotNil(model.notice)
+            XCTAssertTrue(pane.slot.isInCopyMode)
+            _ = model.perform(.overlayMoveDown)
+            XCTAssertNil(model.notice)
+            // With the mouse too.
+            XCTAssertFalse(model.perform(.overlayAlternative))
+            model.show(model.category)
+            XCTAssertNil(model.notice)
+        }
+        XCTAssertEqual(pane.transport.input, "")
+        try await state(.connected, isMine: true)
+        XCTAssertTrue(model.perform(.overlayAlternative))
+        XCTAssertNil(model.notice)
+        XCTAssertFalse(pane.slot.isInCopyMode)
+        try await wait("inserted") { pane.transport.input == "src/main.rs" }
+    }
+
+    func testAProgramThatHasEndedTakesNothing() async throws {
+        let slot = ShellFactory().shell("exit 0")
+        _ = show(slot.terminalView)
+        addTeardownBlock { @MainActor in slot.terminate() }
+        slot.setVisible(true)
+        try slot.start()
+        try await wait("end") { !slot.isRunning }
+        try await Task.sleep(for: .milliseconds(200))
+        let model = try await read(slot)
+        XCTAssertNotNil(model.selected)
+        XCTAssertFalse(model.perform(.overlayAlternative))
+        XCTAssertNotNil(model.notice)
+    }
+
+    /// Until the shell reads, a paste waits for it. The terminal cannot tell yet whether it has to mark it.
+    func testItGoesInAsAPaste() async throws {
+        let pane = try await makePane("src/main.rs\r\n"), terminal = try XCTUnwrap(LinkTerminalView.of(pane.slot))
+        var held: [String] = [], acts = 0
+        let onAct = terminal.onAct
+        terminal.onAct = { acts += 1; onAct?() }
+        terminal.holdsPaste = { held.append($0); return true }
+        XCTAssertTrue(LinkTerminalView.insert("ffl:p-1", into: pane.slot))
+        XCTAssertEqual(held, ["ffl:p-1"])
+        XCTAssertEqual(acts, 1)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(pane.transport.input, "")
+        terminal.holdsPaste = { _ in false }
+        XCTAssertTrue(LinkTerminalView.insert("ffl:p-1", into: pane.slot))
+        try await wait("inserted") { pane.transport.input == "ffl:p-1" }
     }
 
     func testAProgramThatFillsTheScreen() async throws {
@@ -211,7 +331,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         try await wait("lines") { model.isComplete }
         XCTAssertEqual(texts(model), [address, "second line", "hello wonderful world"])
         model.select(1)
-        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertTrue(model.perform(.overlayAlternative))
         func count() throws -> Int { try XCTUnwrap(LinkTerminalView.of(slot)?.surface?.readScreenText()).components(separatedBy: "second line").count }
         // What a new shell is given waits until it reads, and cat does not say that it does.
         for _ in 0 ..< 50 where try count() < 3 { try await Task.sleep(for: .milliseconds(100)) }
@@ -262,6 +382,22 @@ final class PickPaneTests: TerminalMouseTestCase {
             XCTAssertEqual(model.typed, typed)
         }
         try await wait("all") { model.isSettled && model.count == 7 }
+
+        // Another category takes nothing away from the field.
+        try field.undoStep { field.insertText("second 行", replacementRange: field.selectedRange()) }
+        field.setSelectedRange(NSRange(location: 2, length: 0))
+        for (action, category) in [(FocusAction.overlayNextChoice, PickCategory.word), (.overlayPreviousChoice, .all), (.overlayPreviousChoice, .path), (.overlayNextChoice, .all)] {
+            main.handleFocusAction(action)
+            try await Task.sleep(for: .milliseconds(80))
+            XCTAssertEqual(model.category, category)
+            XCTAssertEqual(model.typed, "second 行")
+            XCTAssertTrue(window.firstResponder === field)
+            XCTAssertEqual(field.string, "second 行")
+            XCTAssertEqual(field.selectedRange(), NSRange(location: 2, length: 0))
+        }
+        field.selectAll(nil)
+        try field.undoStep { field.deleteBackward(nil) }
+        try await wait("all again") { model.isSettled && model.count == 7 }
 
         main.handleFocusAction(.overlayMoveDown)
         main.handleFocusAction(.overlayConfirm)
@@ -317,7 +453,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         controller.place = { (NSRect(x: -30000, y: 0, width: 1000, height: 800), NSRect(x: -30000, y: 60, width: 1000, height: 715)) }
         func press(_ code: Int, _ flags: NSEvent.ModifierFlags = []) throws {
             // The text field knows these by their character.
-            let character = [kVK_LeftArrow: "\u{F702}", kVK_RightArrow: "\u{F703}", kVK_Delete: "\u{7F}"][code] ?? ""
+            let character = [kVK_Tab: flags == .shift ? "\u{19}" : "\t", kVK_LeftArrow: "\u{F702}", kVK_RightArrow: "\u{F703}", kVK_Delete: "\u{7F}"][code] ?? ""
             let event = try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
                 characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: UInt16(code)
@@ -332,16 +468,34 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(texts(model), ["https://a.dev/quick"])
         try press(kVK_ANSI_F, .control)
         XCTAssertEqual(model.category, .path)
+        try press(kVK_Tab)
+        XCTAssertEqual(model.category, .all)
+        try press(kVK_Tab, .shift)
+        try press(kVK_Tab, .shift)
+        XCTAssertEqual(model.category, .url)
+        try await Task.sleep(for: .milliseconds(300))
+        let typing = try XCTUnwrap(controller.panel.firstResponder as? NSTextView, "the field keeps the keyboard")
+        // An input method that is picking characters keeps the key.
+        typing.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        for flags in [[], .shift] as [NSEvent.ModifierFlags] {
+            let tab = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: UInt16(kVK_Tab)
+            ))
+            XCTAssertEqual(controller.panel.onKeyDown?(tab), false)
+        }
+        XCTAssertEqual(model.category, .url)
+        typing.unmarkText()
         try press(kVK_Escape)
         XCTAssertNil(controller.picker)
         XCTAssertTrue(controller.isShown, "only the overlay closes")
         XCTAssertTrue(controller.panel.firstResponder === slots[0].terminalView)
 
-        for key in [kVK_Return, kVK_Tab] {
+        for flags in [[], .command] as [NSEvent.ModifierFlags] {
             try press(kVK_ANSI_E, [.control, .option])
             let model = try XCTUnwrap(controller.picker)
             try await wait("read") { model.isComplete }
-            try press(key)
+            try press(kVK_Return, flags)
             XCTAssertNil(controller.picker)
             XCTAssertEqual(copied, "https://a.dev/quick")
         }

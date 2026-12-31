@@ -2690,6 +2690,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let replaced = activeOverlay
         activeOverlay = overlay
         if case let .themePicker(model) = replaced {
+            model.stop()
             model.cancel(restoring: themeRegistry, controller: terminalController)
             syncWindowAndChromeTheme()
         }
@@ -2703,6 +2704,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func clearOverlayState(restoreThemePreview: Bool = true) {
+        if case let .themePicker(model) = activeOverlay { model.stop() }
         if restoreThemePreview, case let .themePicker(model) = activeOverlay {
             model.cancel(restoring: themeRegistry, controller: terminalController)
             activeOverlay = nil
@@ -2826,77 +2828,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         let palette = themeRegistry.activePalette
+        let onAction: (FocusAction) -> Void = { [weak self] in self?.handleFocusAction($0) }
+        func copyKey(_ kind: OverlayKind) -> String? { FocusRouter.copyIDKey(in: kind, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty) }
         switch activeOverlay {
         case let .search(model):
-            stageViewController.setOverlayView(AnyView(
-                SearchPaletteView(
-                    model: model,
-                    palette: palette,
-                    onSelectItem: { [weak self] item in
-                        self?.commitSearchItem(item)
-                    },
-                    onOpenGlobalSearch: appState.axonClient != nil ? { [weak self] in
-                        self?.openGlobalSearch()
-                    } : nil,
-                    onOpenSessionHistory: appState.axonClient != nil ? { [weak self] in
-                        self?.openSessionHistory()
-                    } : nil,
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(SearchPaletteView(model: model, palette: palette, copyKey: copyKey(.search), hasAxon: appState.axonClient != nil, onAction: onAction)))
         case let .globalSearch(model):
-            stageViewController.setOverlayView(AnyView(
-                GlobalSearchOverlayView(
-                    model: model,
-                    palette: palette,
-                    onSelectHit: { [weak self] hit in
-                        self?.commitGlobalSearchHit(hit, model: model)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(GlobalSearchOverlayView(model: model, palette: palette, copyKey: copyKey(.globalSearch), onAction: onAction)))
         case let .sessionHistory(model):
-            stageViewController.setOverlayView(AnyView(
-                SessionHistoryOverlayView(
-                    model: model,
-                    palette: palette,
-                    onResume: { [weak self] session in
-                        self?.resumeHistorySession(session, model: model)
-                    },
-                    onJumpActive: { [weak self] session in
-                        self?.jumpToLiveHistorySession(session, model: model)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(SessionHistoryOverlayView(model: model, palette: palette, onAction: onAction)))
         case let .pullPane(model):
-            stageViewController.setOverlayView(AnyView(
-                PullPaneOverlayView(
-                    model: model,
-                    palette: palette,
-                    onConfirm: { [weak self] item, position in
-                        self?.confirmPullPane(item, position: position)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(PullPaneOverlayView(model: model, palette: palette, onAction: onAction)))
         case let .documents(model):
-            stageViewController.setOverlayView(AnyView(
-                DocumentPickerView(
-                    model: model,
-                    palette: palette,
-                    onOpen: { [weak self] in self?.open($0) },
-                    onDismiss: { [weak self] in self?.dismissOverlay() }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(DocumentPickerView(model: model, palette: palette, onAction: onAction)))
         case let .pickText(model):
             stageViewController.setOverlayView(AnyView(
                 PickView(
@@ -2907,18 +2851,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 )
             ))
         case let .movePane(model):
-            stageViewController.setOverlayView(AnyView(
-                MovePaneOverlayView(
-                    model: model,
-                    palette: palette,
-                    onConfirm: { [weak self] destination in
-                        self?.confirmMovePane(destination, source: model.source)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(MovePaneOverlayView(model: model, palette: palette, onAction: onAction)))
         case let .attentionQueue(model):
             stageViewController.setOverlayView(AnyView(
                 AttentionQueueView(
@@ -3180,14 +3113,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         handleSidebarCommand(.commitAndFocus(item))
     }
 
-    private func commitGlobalSearchHit(_ hit: AxonSearchHit, model: GlobalSearchModel) {
-        if hit.active, let paneKey = hit.paneKey, !paneKey.isEmpty {
-            for snap in appState.snapshots {
-                if let item = snap.items.first(where: { $0.key == paneKey }) {
-                    commitSearchItem(item)
-                    return
-                }
+    // MARK: The ID of an agent, without going there
+
+    private var isInSearch: Bool {
+        switch activeOverlay {
+        case .search, .globalSearch: true
+        default: false
+        }
+    }
+
+    private var itemInSearch: AgentItem? {
+        switch activeOverlay {
+        case let .search(model): model.itemForKey()
+        case let .globalSearch(model): model.hitForKey().flatMap(item(of:))
+        default: nil
+        }
+    }
+
+    /// Nil if the pane is closed.
+    private func item(of hit: AxonSearchHit) -> AgentItem? {
+        guard hit.active, let key = hit.paneKey, !key.isEmpty else { return nil }
+        return appState.snapshots.lazy.flatMap(\.items).first { $0.key == key }
+    }
+
+    /// Into the terminal that is on the stage, also if it is only a preview from the sidebar. The user goes on typing there.
+    private func insertIDInSearch() {
+        guard let item = itemInSearch else { return }
+        let slot = tabPool.activeTab.flatMap { tabPool.activeSlot(for: $0) }
+        guard let slot, LinkTerminalView.insert(item.fullPaneID, into: slot) else {
+            let notice = slot == nil ? L10n.s("没有打开的终端", "No terminal is open") : LinkTerminalView.notInserted
+            switch activeOverlay {
+            case let .search(model): model.noticeMessage = notice
+            case let .globalSearch(model): model.noticeMessage = notice
+            default: break
             }
+            return
+        }
+        focusTerminal()
+    }
+
+    private func copyIDInSearch() {
+        guard let item = itemInSearch else { return }
+        copyIDToPasteboard(id: item.fullPaneID, label: appState.resolvedDisplayName(for: item))
+        dismissOverlay()
+    }
+
+    private func commitGlobalSearchHit(_ hit: AxonSearchHit, model: GlobalSearchModel) {
+        if let item = item(of: hit) { return commitSearchItem(item) }
+        if hit.active, let paneKey = hit.paneKey, !paneKey.isEmpty {
             model.noticeMessage = L10n.s(
                 "该 Pane（\(paneKey)）当前不在在线拓扑中",
                 "Pane \(paneKey) is no longer in the live topology"
@@ -4083,8 +4056,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             enterCopyMode()
         case .pickText:
             pickText()
-        case .overlayPickInsert, .overlayPickCategory:
-            performInPicker(action)
         case .toggleQuickTerminal:
             quickTerminal.toggle()
         case .toggleVoice:
@@ -4193,29 +4164,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .templateForm(model): returnToLauncher(model.launcher)
             default: dismissOverlay()
             }
-        case .overlayJumpActive:
-            if case let .sessionHistory(model) = activeOverlay,
-               let session = model.selectedSession()
-            {
-                jumpToLiveHistorySession(session, model: model)
+        case .overlayAlternative:
+            switch activeOverlay {
+            case .search, .globalSearch: insertIDInSearch()
+            case .pickText: performInPicker(action)
+            case let .sessionHistory(model):
+                if let session = model.sessionForKey() { jumpToLiveHistorySession(session, model: model) }
+            default: break
+            }
+        case .overlayNextChoice, .overlayPreviousChoice:
+            let offset = action == .overlayNextChoice ? 1 : -1
+            switch activeOverlay {
+            case let .search(model): model.moveFilter(by: offset)
+            case let .globalSearch(model): model.moveScope(by: offset)
+            case let .sessionHistory(model): model.moveProvider(by: offset)
+            case let .pullPane(model): model.movePosition(by: offset)
+            case .pickText: performInPicker(action)
+            default: break
             }
         case .overlayConfirm:
             guard let activeOverlay else { break }
             switch activeOverlay {
             case let .search(model):
-                if let item = model.selectedItem() {
+                if let item = model.itemForKey() {
                     commitSearchItem(item)
                 }
             case let .globalSearch(model):
-                if let hit = model.selectedHit() {
+                if let hit = model.hitForKey() {
                     commitGlobalSearchHit(hit, model: model)
                 }
             case let .sessionHistory(model):
-                if let session = model.selectedSession() {
+                if let session = model.sessionForKey() {
                     resumeHistorySession(session, model: model)
                 }
             case let .pullPane(model):
-                if let item = model.selectedItem() {
+                if let item = model.itemForKey() {
                     confirmPullPane(item, position: model.position)
                 }
             case let .documents(model):
@@ -4358,10 +4341,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .globalSearch(model) = activeOverlay {
                 model.preview.scroller.moveHalfPage(action == .overlayPreviewDown ? 1 : -1)
             }
-        case .overlayNextScope, .overlayPreviousScope:
-            if case let .globalSearch(model) = activeOverlay {
-                model.moveScope(by: action == .overlayNextScope ? 1 : -1)
-            }
         case .overlayMoveLeft:
             if case let .themePicker(model) = activeOverlay {
                 model.moveLeft()
@@ -4418,19 +4397,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .textPrompt(model) = activeOverlay {
                 model.toggleBackend()
             }
-        case .overlayCycleDirection:
-            if case let .pullPane(model) = activeOverlay {
-                model.cyclePosition()
-            }
         case let .overlayDockDirection(position):
             if case let .pullPane(model) = activeOverlay,
-               let item = model.selectedItem()
+               let item = model.itemForKey()
             {
                 confirmPullPane(item, position: position)
-            }
-        case .overlaySearchNextAttention:
-            if case let .search(model) = activeOverlay {
-                model.jumpNextAttention()
             }
         case .overlayHiddenDelete:
             if case let .hiddenManager(model) = activeOverlay {
@@ -4734,7 +4705,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 },
                 onCopyItemID: { [weak self] item in
                     guard let self else { return }
-                    let id = AgentRowView.copyablePaneID(for: item)
+                    let id = item.fullPaneID
                     let label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
                     self.copyIDToPasteboard(id: id, label: label)
                 },
@@ -4905,6 +4876,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func copyActiveOrSelectedPaneID() {
+        if isInSearch { return copyIDInSearch() }
         if focusZone == .sidebar {
             copySelectedSidebarID()
             return
@@ -4914,7 +4886,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyIDToPasteboard(id: info.fullID, label: label)
             return
         }
-        if sidebarNav.selectedItem != nil {
+        // Not while the pane in front has no ID yet: the user would get that of another one.
+        if tabPool.activeTab.map({ $0.kind == .localNative && !$0.isDockedComposite }) ?? true, sidebarNav.selectedItem != nil {
             copySelectedSidebarID()
         }
     }
@@ -4923,7 +4896,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let id: String
         let label: String
         if let item = sidebarNav.selectedItem {
-            id = AgentRowView.copyablePaneID(for: item)
+            id = item.fullPaneID
             label = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         } else if case let .session(group) = sidebarNav.selectedRow {
             let sid = group.items.first?.item.pane.sessionID.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

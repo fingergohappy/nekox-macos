@@ -3,6 +3,8 @@ import Foundation
 /// What something in a terminal is. The first one that fits counts.
 enum PickKind: UInt8, CaseIterable, Sendable {
     case url, path, hash, word, line
+
+    var isKnownByItsEnd: Bool { self == .url || self == .path }
 }
 
 enum PickCategory: Int, CaseIterable, Sendable {
@@ -48,12 +50,19 @@ final class PickText: Sendable {
         String(decoding: bytes[Int(item.start) ..< Int(item.start + item.length)], as: UTF8.self)
     }
 
-    /// For the screen: of a line of a megabyte nobody sees more than the start.
-    func start(of item: PickItem, limit: Int = 400) -> String {
+    /// For the screen: of a line of a megabyte nobody sees more than the start, and of an address the end too.
+    func short(_ item: PickItem, limit: Int = 400) -> String {
         guard item.length > limit else { return self[item] }
-        var end = Int(item.start) + limit
-        while bytes[end] & 0xC0 == 0x80 { end -= 1 }
-        return String(decoding: bytes[Int(item.start) ..< end], as: UTF8.self) + "…"
+        let start = Int(item.start), end = start + Int(item.length)
+        func string(_ from: Int, _ to: Int) -> String { String(decoding: bytes[from ..< to], as: UTF8.self) }
+        /// The first place from there on, by such steps, where a letter begins.
+        func letter(at place: Int, by step: Int = -1) -> Int {
+            var place = place
+            while place > start, place < end, bytes[place] & 0xC0 == 0x80 { place += step }
+            return place
+        }
+        guard item.kind.isKnownByItsEnd else { return string(start, letter(at: start + limit)) + "…" }
+        return string(start, letter(at: start + limit / 2)) + "…" + string(letter(at: end - limit / 2, by: 1), end)
     }
 
     /// Control characters, and those that turn the direction of the text or cannot be seen, become spaces.

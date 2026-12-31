@@ -637,11 +637,6 @@ public struct AgentRowView: View {
         return String(trimmed.prefix(8))
     }
 
-    public static func copyablePaneID(for item: AgentItem) -> String {
-        let trimmed = item.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? item.key : trimmed
-    }
-
     /// How long an agent has been open, in as few letters as a number of minutes takes.
     static func openFor(since date: Date, now: Date) -> String {
         let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)

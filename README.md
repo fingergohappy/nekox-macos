@@ -198,7 +198,7 @@ control_mode = true
 | --- | --- |
 | `⌘J` / `⌘K` | Next / previous window in the sidebar, from the terminal too |
 | `⌃Tab` | Back to the agent you had open before this one; press again to return. Does nothing while you type in an overlay. Programs in the terminal don't get this key; you can change it in Settings |
-| `⌘F` | Quick jump fuzzy palette |
+| `⌘F` | Quick jump fuzzy palette. `⌘↵` puts the ID of the selected agent (`host:p-…`) into the terminal in front and `⌘Y` copies it, both without going there. The same in `⇧⌘F`. `⇥` goes through All / To Do / Working |
 | `⇧⌘F` | Axon cross-node global search, with the text around the selected result beside the list; `⌃D` / `⌃U` scroll it |
 | `⇧⌘H` | Session history search & resume |
 | `⌘G` | Agent Dispatch Graph overlay |
@@ -217,7 +217,7 @@ control_mode = true
 | `⌥Space` | Quick terminal on the host of the agent in view, one per host. Drops down from the top of the screen, as wide as the terminal area, from any app |
 | `⌥⇧Space` | Voice, from any app: press to start or end a conversation, hold to talk. Switch it on in the settings; needs a Gemini key in Axon |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
-| `⌃⌥E` | Pick a URL, path, word or line from any terminal, the quick terminal too: type to filter, `⌃F` next category, `↵` copy, `⇥` insert into the terminal |
+| `⌃⌥E` | Pick a URL, path, word or line from any terminal, the quick terminal too: type to filter, `⇥` / `⇧⇥` next / previous category, `↵` copy, `⌘↵` insert into the terminal |
 | `⌘Y` | Copy current pane ID |
 | `j` / `k` · `d` / `u` · `gg` / `G` · `]]` / `[[` | In the document window: next / previous paragraph · half a page down / up · start / end · next / previous heading. The bar beside the text shows the current paragraph, and `i` edits the document from there |
 | `⌘/` | In the document window: switch between reading and editing |

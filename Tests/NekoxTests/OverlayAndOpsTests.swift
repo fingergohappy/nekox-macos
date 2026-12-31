@@ -175,13 +175,21 @@ final class OverlayAndOpsTests: XCTestCase {
         let fuzzyEnglish = SearchMatcher.filter(items: candidates, query: "codex", includeHidden: false)
         XCTAssertEqual(fuzzyEnglish.map(\.id), ["linux:%14"])
 
-        // SearchPaletteModel jumpNextAttention cycles to waiting/done entries.
+        // The filters are those of the sidebar, round and round, and the selected one stays selected if it is still there.
         let model = SearchPaletteModel(items: candidates, includeHidden: false, showBareShells: true)
         XCTAssertEqual(model.selectedItem()?.key, "local:%1")
-        model.moveDown()
-        XCTAssertNotEqual(model.selectedItem()?.key, "local:%1")
-        model.jumpNextAttention()
+        let all = model.results.map(\.id)
+        model.moveFilter(by: 1)
+        XCTAssertEqual(model.filter, .todo)
         XCTAssertEqual(model.selectedItem()?.key, "local:%1")
+        XCTAssertTrue(!model.results.isEmpty && model.results.count < all.count)
+        XCTAssertTrue(model.results.allSatisfy { SidebarFilter.todo.matches($0.projected.item) })
+        model.moveFilter(by: 1)
+        XCTAssertTrue(model.results.allSatisfy { $0.projected.item.state == .running })
+        model.moveFilter(by: 1)
+        XCTAssertEqual(model.results.map(\.id), all)
+        model.moveFilter(by: -1)
+        XCTAssertEqual(model.filter, .working)
     }
 
     // MARK: - Sidebar Hide / Undo / Peek Hidden

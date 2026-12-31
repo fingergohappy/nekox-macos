@@ -273,6 +273,9 @@ final class ThemePresetsTests: XCTestCase {
             controller: controller,
             persist: true
         )
+        // The field of the search tells its text once more when it loses the focus.
+        model2.updateSearchQuery("tokyo")
+        XCTAssertFalse(registry.isPreviewing)
         XCTAssertEqual(applied, .ghostty(chosen))
         XCTAssertFalse(registry.isPreviewing)
         XCTAssertEqual(config.theme, chosen)

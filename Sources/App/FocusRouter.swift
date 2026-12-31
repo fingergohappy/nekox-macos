@@ -146,13 +146,10 @@ public enum FocusAction: Equatable, Sendable {
     // Overlay actions
     case overlayDismiss
     case overlayConfirm
-    case overlayJumpActive
     case overlayMoveUp
     case overlayMoveDown
     case overlayPreviewDown
     case overlayPreviewUp
-    case overlayNextScope
-    case overlayPreviousScope
     case overlayMoveLeft
     case overlayMoveRight
     case overlayThemeSearch
@@ -160,9 +157,12 @@ public enum FocusAction: Equatable, Sendable {
     case overlayThemeSwitchScope
     case overlayToggleSessionBackend
     case overlayToggleProcesses
-    case overlayCycleDirection
+    /// What a window with a list goes through, such as the categories.
+    case overlayNextChoice
+    case overlayPreviousChoice
+    /// The second thing that it can do with the selected row.
+    case overlayAlternative
     case overlayDockDirection(DockSplitPosition)
-    case overlaySearchNextAttention
     case overlayHiddenDelete
     case overlayHiddenAddRule(HiddenRuleKind)
     case overlayHiddenClearAll
@@ -172,8 +172,6 @@ public enum FocusAction: Equatable, Sendable {
     case overlayDeleteTemplate
     case overlayNextField
     case overlayPreviousField
-    case overlayPickInsert
-    case overlayPickCategory
     case overlayPullSplit
     case overlayRefresh
     case overlayCopyImage
@@ -326,6 +324,12 @@ public final class FocusRouter {
                 if global == .closeCurrentPaneOrTab {
                     return .overlayDismiss
                 }
+                if global == .copyActivePaneID, kind.isTextInput {
+                    // The user can have given it a key that the overlay has for itself.
+                    if let own = matchOverlayAction(snapshot, kind: kind) { return own }
+                    // Here it copies what is selected, and that changes as soon as the input method is done.
+                    if snapshot.hasMarkedText { return nil }
+                }
                 return global
             }
             return matchOverlayAction(snapshot, kind: kind)
@@ -341,6 +345,13 @@ public final class FocusRouter {
         case .sidebar:
             return matchSidebarAction(snapshot)
         }
+    }
+
+    /// The key that copies the ID of what is selected in the overlay. Nil if it does something else there.
+    nonisolated static func copyIDKey(in kind: OverlayKind, shortcuts: ShortcutRegistry) -> String? {
+        let key = shortcuts.binding(for: .copyPaneID)
+        let pressed = KeyEventSnapshot(keyCode: key.keyCode, modifierFlags: key.modifierFlags)
+        return route(pressed, zone: .overlay(kind), shortcuts: shortcuts) == .copyActivePaneID ? key.displayString : nil
     }
 
     public nonisolated static func matchGlobalShortcut(
@@ -485,14 +496,9 @@ public final class FocusRouter {
                     return .overlayMoveUp
                 case kVK_DownArrow where kind.isSearchList:
                     return .overlayMoveDown
-                case kVK_Tab where kind == .search:
-                    return .overlaySearchNextAttention
-                case kVK_Tab where kind == .globalSearch:
-                    return .overlayNextScope
-                case kVK_Tab where kind == .pickText:
-                    return .overlayPickInsert
-                case kVK_Tab where kind == .pullPane:
-                    return .overlayCycleDirection
+                // Also without a choice, or the focus would leave the field.
+                case kVK_Tab where kind.isSearchList:
+                    return .overlayNextChoice
                 case kVK_Tab where kind == .themePickerSearch:
                     return .overlayThemeToggleSearch
                 case kVK_Tab where kind == .newSession:
@@ -502,11 +508,8 @@ public final class FocusRouter {
                 case kVK_DownArrow where kind == .themePickerSearch:
                     return .overlayMoveDown
                 default:
-                    if kind == .search && lowerChar == "\t" {
-                        return .overlaySearchNextAttention
-                    }
-                    if kind == .pullPane && lowerChar == "\t" {
-                        return .overlayCycleDirection
+                    if kind.isSearchList && lowerChar == "\t" {
+                        return .overlayNextChoice
                     }
                     if kind == .themePickerSearch && lowerChar == "\t" {
                         return .overlayThemeToggleSearch
@@ -521,16 +524,14 @@ public final class FocusRouter {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
-            if kind == .pickText, mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
-            if kind == .globalSearch, mods == [.shift], keyCode == kVK_Tab { return .overlayPreviousScope }
+            if kind.isSearchList {
+                if mods == [.shift], keyCode == kVK_Tab { return .overlayPreviousChoice }
+                if mods == [.command], keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter { return .overlayAlternative }
+            }
+            if kind == .pickText, mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayNextChoice }
             if kind == .globalSearch && mods == [.control] {
                 if keyCode == kVK_ANSI_D { return .overlayPreviewDown }
                 if keyCode == kVK_ANSI_U { return .overlayPreviewUp }
-            }
-            if kind == .sessionHistory && mods == [.command] {
-                if keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter {
-                    return .overlayJumpActive
-                }
             }
             return nil
         }

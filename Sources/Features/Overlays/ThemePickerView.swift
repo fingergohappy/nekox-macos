@@ -260,6 +260,8 @@ public final class ThemePickerModel {
     }
 
     public func updateSearchQuery(_ newQuery: String) {
+        // The field also tells its text when it loses the focus.
+        guard newQuery != searchQuery else { return }
         searchQuery = newQuery
         selectedCommunityIndex = 0
         recomputeCommunityFilter()
@@ -289,6 +291,9 @@ public final class ThemePickerModel {
     }
 
     // MARK: - Apply & Cancel
+
+    /// The picker has gone. Its field can still tell what an input method has left in it, and nothing may be previewed by that.
+    func stop() { (onPreviewSelection, onPreviewTab, onRestore) = (nil, nil, nil) }
 
     @discardableResult
     public func apply(

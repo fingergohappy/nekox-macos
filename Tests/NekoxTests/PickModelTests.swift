@@ -44,7 +44,7 @@ final class PickModelTests: XCTestCase {
     func testReturnGetsWhatIsInTheCategory() async throws {
         let model = model(mixed)
         try await wait("read") { model.isComplete }
-        press(.overlayPickCategory, model)
+        press(.overlayNextChoice, model)
         press(.overlayConfirm, model)
         try await wait("copied") { self.done == 1 }
         XCTAssertEqual(copied, "src/2999.rs")
@@ -204,6 +204,24 @@ final class PickModelTests: XCTestCase {
             XCTAssertEqual(model.typed, typed, action)
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(model.count, count, action)
+        }
+    }
+
+    /// The field is in no window yet when it asks for the focus, about every fourth time. So once says nothing.
+    func testTheFieldGetsTheFocusEachTime() async throws {
+        for turn in 0 ..< 30 {
+            let model = model("https://a.dev/quick\n")
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.contentView = NSHostingView(rootView: PickView(model: model, palette: ThemePresets.crispDark, pane: { nil }, onAction: { _ in }))
+            window.orderFrontRegardless()
+            for _ in 0 ..< 200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(5)) }
+            let isThere = window.firstResponder is NSTextView
+            window.orderOut(nil)
+            model.stop()
+            guard isThere else { return XCTFail("not the \(turn + 1)th time") }
         }
     }
 

@@ -19,7 +19,7 @@ public final class SessionHistoryModel {
     public private(set) var truncated: Bool = false
     public var errorMessage: String? = nil
     public var noticeMessage: String? = nil
-    public var selectedIndex: Int = 0
+    private(set) var selection = ListSelection()
     public var focusTrigger: Int = 0
     public let isAxonAvailable: Bool
 
@@ -69,11 +69,19 @@ public final class SessionHistoryModel {
         scheduleLoad(immediate: isCleared)
     }
 
-    public func setProvider(_ provider: AxonHistoryProvider?) {
+    /// Nil: all of them.
+    static let providers = [nil] + AxonHistoryProvider.filterCases.map(Optional.some)
+
+    public func setProvider(_ provider: AxonHistoryProvider?) { setProvider(provider, immediate: true) }
+
+    /// Waits a little before it reads, as the key is often pressed a few times in a row.
+    func moveProvider(by offset: Int) { setProvider(Self.providers.next(after: selectedProvider, by: offset), immediate: false) }
+
+    private func setProvider(_ provider: AxonHistoryProvider?, immediate: Bool) {
         guard provider != selectedProvider else { return }
         selectedProvider = provider
         noticeMessage = nil
-        scheduleLoad(immediate: true)
+        scheduleLoad(immediate: immediate)
     }
 
     public func setHost(_ hostID: String?) {
@@ -84,27 +92,36 @@ public final class SessionHistoryModel {
         scheduleLoad(immediate: true)
     }
 
-    public func moveDown() {
-        guard !sessions.isEmpty else { return }
-        selectedIndex = (selectedIndex + 1) % sessions.count
-        noticeMessage = nil
-    }
+    public func moveDown() { move(by: 1) }
 
-    public func moveUp() {
-        guard !sessions.isEmpty else { return }
-        selectedIndex = (selectedIndex - 1 + sessions.count) % sessions.count
-        noticeMessage = nil
+    public func moveUp() { move(by: -1) }
+
+    private func move(by offset: Int) {
+        // Set only when it changes: all of the window follows it.
+        if noticeMessage != nil { noticeMessage = nil }
+        selection.move(by: offset, in: sessions.count)
     }
 
     public func select(index: Int) {
         guard index >= 0, index < sessions.count else { return }
-        selectedIndex = index
-        noticeMessage = nil
+        selection.select(index)
+        if noticeMessage != nil { noticeMessage = nil }
     }
 
+    /// Stays beside the list while the user waits for another one.
     public func selectedSession() -> AxonHistorySession? {
-        guard selectedIndex >= 0, selectedIndex < sessions.count else { return nil }
-        return sessions[selectedIndex]
+        guard selection.gone == nil, sessions.indices.contains(selection.index) else { return nil }
+        return sessions[selection.index]
+    }
+
+    /// For what a key does with it. Not one of the old list while the user waits for another one.
+    func sessionForKey() -> AxonHistorySession? {
+        guard selection.isStale else {
+            if selection.gone != nil { noticeMessage = ListSelection.goneNotice }
+            return selectedSession()
+        }
+        if isLoading { noticeMessage = L10n.s("还在读取，列表到了再按", "Still loading. Press it again when the list is in.") }
+        return nil
     }
 
     public func isLive(_ session: AxonHistorySession) -> Bool {
@@ -119,11 +136,20 @@ public final class SessionHistoryModel {
         isLoading = false
     }
 
+    /// The sessions from before are still there. The user can go on with them, but has to select one first.
+    private func fail(_ message: String) {
+        isLoading = false
+        errorMessage = message
+        noticeMessage = nil
+        selection.fail()
+    }
+
     private func scheduleLoad(immediate: Bool) {
         requestGeneration &+= 1
         let gen = requestGeneration
         loadTask?.cancel()
         loadTask = nil
+        selection.wait()
 
         guard isAxonAvailable, let loader = historyLoader else {
             isLoading = false
@@ -136,13 +162,11 @@ public final class SessionHistoryModel {
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.count > 256 {
-            isLoading = false
-            errorMessage = L10n.s("搜索词不能超过 256 个字符", "Query must be 256 characters or fewer")
+            fail(L10n.s("搜索词不能超过 256 个字符", "Query must be 256 characters or fewer"))
             return
         }
         if trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            isLoading = false
-            errorMessage = L10n.s("搜索词不能包含控制字符", "Query cannot contain control characters")
+            fail(L10n.s("搜索词不能包含控制字符", "Query cannot contain control characters"))
             return
         }
 
@@ -171,19 +195,20 @@ public final class SessionHistoryModel {
             do {
                 let response = try await loader(request)
                 guard !Task.isCancelled, self.requestGeneration == gen else { return }
+                let old = self.sessions.map(\.id)
                 self.sessions = response.sessions
                 self.hostStatuses = response.hosts
                 self.truncated = response.truncated
                 self.hasLoaded = true
                 self.isLoading = false
                 self.errorMessage = nil
-                self.selectedIndex = 0
+                self.noticeMessage = nil
+                self.selection.take(response.sessions.map(\.id), after: old)
                 self.mergeHostOptions(from: response.hosts)
             } catch {
                 guard !Task.isCancelled, self.requestGeneration == gen else { return }
-                self.isLoading = false
                 self.hasLoaded = true
-                self.errorMessage = AxonControlClient.extractServerErrorMessage(from: error)
+                self.fail(AxonControlClient.extractServerErrorMessage(from: error))
             }
         }
     }
@@ -208,119 +233,54 @@ public final class SessionHistoryModel {
     }
 }
 
-public struct SessionHistoryOverlayView: View {
-    @Bindable public var model: SessionHistoryModel
-    public let palette: NekoxThemePalette
-    public let onResume: (AxonHistorySession) -> Void
-    public let onJumpActive: (AxonHistorySession) -> Void
-    public let onDismiss: () -> Void
+struct SessionHistoryOverlayView: View {
+    let model: SessionHistoryModel
+    let palette: NekoxThemePalette
+    let onAction: (FocusAction) -> Void
 
-    public init(
-        model: SessionHistoryModel,
-        palette: NekoxThemePalette,
-        onResume: @escaping (AxonHistorySession) -> Void,
-        onJumpActive: @escaping (AxonHistorySession) -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.model = model
-        self.palette = palette
-        self.onResume = onResume
-        self.onJumpActive = onJumpActive
-        self.onDismiss = onDismiss
-    }
-
-    public var body: some View {
-        OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette) {
-                VStack(spacing: 0) {
-                    inputBar
-                    filterBar
-                    statusBanners
-                    OverlayDivider(palette: palette)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 0) {
-                            sessionList
-                                .frame(width: 356)
-                            palette.borderSubtle.swiftUIColor.frame(width: 0.5)
-                            detailPane
-                                .frame(minWidth: 260, idealWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                        sessionList
-                            .frame(idealWidth: 240)
-                    }
-                    .frame(minHeight: 160, maxHeight: 416)
-                    footerBar
-                }
-            }
-            .frame(maxWidth: 840)
-            .padding(.horizontal, 24)
-            .padding(.top, OverlayMetrics.top)
-            .padding(.bottom, OverlayMetrics.bottom)
-            .padding(.bottom, 24)
-        }
-    }
-
-    private var inputBar: some View {
-        HStack(spacing: 9) {
-            Group {
-                if model.isLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                }
-            }
-            .frame(width: 18, height: 18)
-
-            OverlayTextField(
-                text: Binding(
-                    get: { model.query },
-                    set: { model.updateQuery($0) }
-                ),
+    var body: some View {
+        ListWindow(
+            palette: palette,
+            field: ListField(
+                icon: "clock.arrow.circlepath",
+                isBusy: { model.isLoading },
+                text: Binding { model.query } set: { model.updateQuery($0) },
                 placeholder: L10n.s("搜索历史会话", "Search Session History"),
-                palette: palette,
-                font: .systemFont(ofSize: 14, weight: .medium),
-                focusTrigger: model.focusTrigger,
-                onTextChange: { model.updateQuery($0) }
-            )
-            .frame(height: 22)
-
-            if !model.query.isEmpty {
-                Button {
-                    model.updateQuery("")
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                }
-                .buttonStyle(.plain)
-            }
+                focusTrigger: { model.focusTrigger },
+                hasClear: true,
+                palette: palette
+            ),
+            choice: ListChoice(
+                titles: SessionHistoryModel.providers.map { $0?.displayName ?? L10n.s("全部", "All") },
+                selected: { SessionHistoryModel.providers.firstIndex(of: model.selectedProvider) ?? 0 }
+            ) { model.setProvider(SessionHistoryModel.providers[$0]) },
+            tools: AnyView(tools),
+            notes: AnyView(ListNotes(
+                isAxonAvailable: model.isAxonAvailable, error: model.errorMessage, notice: model.noticeMessage,
+                offline: model.hostStatuses.filter { !$0.online }.map(\.hostId),
+                truncated: model.truncated ? L10n.s("只显示最新的一部分", "Only the latest are shown") : nil,
+                palette: palette
+            )),
+            side: (616, { !model.sessions.isEmpty }, AnyView(SessionDetail(model: model, palette: palette, onAction: onAction))),
+            hints: { _ in [
+                .init("↵", L10n.s("继续对话", "Resume"), action: { onAction(.overlayConfirm) }),
+                .init("⌘↵", L10n.s("跳到窗口", "Go to Window"), action: { onAction(.overlayAlternative) }),
+            ] },
+            count: { model.sessions.count },
+            onAction: onAction
+        ) { place in
+            ListRows(
+                elements: model.sessions, selected: { model.selection.row }, height: place.list,
+                empty: model.isLoading ? L10n.s("正在读取…", "Loading…")
+                    : model.hasLoaded && model.errorMessage == nil ? L10n.s("没有历史会话", "No Sessions") : " ",
+                palette: palette
+            ) { sessionRow(index: $0, session: $1) }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
-    private var filterBar: some View {
+    private var tools: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 3) {
-                providerPill(title: L10n.s("全部", "All"), provider: nil)
-                ForEach(AxonHistoryProvider.filterCases) { provider in
-                    providerPill(title: provider.displayName, provider: provider)
-                }
-            }
-            .padding(2)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.bgElevated.swiftUIColor.opacity(palette.isDark ? 0.55 : 0.72))
-            )
-
-            Spacer(minLength: 8)
-
-            Button {
-                model.refreshNow()
-            } label: {
+            Button { model.refreshNow() } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
@@ -332,209 +292,18 @@ public struct SessionHistoryOverlayView: View {
             }
             .buttonStyle(.plain)
             .help(L10n.s("重新扫描历史会话", "Rescan session history"))
-
-            Menu {
-                Button {
-                    model.setHost(nil)
-                } label: {
-                    HStack {
-                        Text(L10n.s("全部节点", "All Nodes"))
-                        if model.selectedHostID == nil {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-                if !model.availableHosts.isEmpty {
-                    Divider()
-                    ForEach(model.availableHosts) { host in
-                        Button {
-                            model.setHost(host.id)
-                        } label: {
-                            HStack {
-                                Text(host.online ? host.label : "\(host.label) (\(L10n.s("离线", "offline")))")
-                                if model.selectedHostID == host.id {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(selectedHostDotColor)
-                        .frame(width: 6, height: 6)
-                    Text(selectedHostTitle)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(palette.textPrimary.swiftUIColor)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(palette.textMuted.swiftUIColor)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.bgElevated.swiftUIColor.opacity(palette.isDark ? 0.65 : 0.85))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle.swiftUIColor.opacity(0.6), lineWidth: 0.75)
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 9)
-    }
-
-    private func providerPill(title: String, provider: AxonHistoryProvider?) -> some View {
-        let isSelected = (model.selectedProvider == provider)
-        return Button {
-            model.setProvider(provider)
-        } label: {
-            Text(title)
-                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                .lineLimit(1)
-                .fixedSize()
-                .foregroundStyle(
-                    isSelected
-                        ? palette.borderFocusSidebar.swiftUIColor
-                        : palette.textSecondary.swiftUIColor
-                )
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            isSelected
-                                ? palette.borderFocusSidebar.swiftUIColor.opacity(palette.isDark ? 0.20 : 0.12)
-                                : Color.clear
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var selectedHostTitle: String {
-        guard let selected = model.selectedHostID else {
-            return L10n.s("全部节点", "All Nodes")
-        }
-        return model.availableHosts.first(where: { $0.id == selected })?.label ?? selected
-    }
-
-    private var selectedHostDotColor: Color {
-        guard let selected = model.selectedHostID else {
-            return palette.borderFocusSidebar.swiftUIColor
-        }
-        let online = model.availableHosts.first(where: { $0.id == selected })?.online ?? false
-        return online ? palette.stateRunning.swiftUIColor : palette.stateWaiting.swiftUIColor
-    }
-
-    @ViewBuilder
-    private var statusBanners: some View {
-        let offlineHosts = model.hostStatuses.filter { !$0.online }
-        if !model.isAxonAvailable {
-            banner(
-                icon: "exclamationmark.triangle.fill",
-                color: palette.stateWaiting.swiftUIColor,
-                text: L10n.s("未连接 Axon", "Axon Is Not Connected")
-            )
-        } else if let error = model.errorMessage, !error.isEmpty {
-            banner(icon: "xmark.octagon.fill", color: palette.stateDanger.swiftUIColor, text: error)
-        } else if let notice = model.noticeMessage, !notice.isEmpty {
-            banner(icon: "info.circle.fill", color: palette.borderFocusSidebar.swiftUIColor, text: notice)
-        }
-
-        if !offlineHosts.isEmpty || model.truncated {
-            HStack(spacing: 10) {
-                if !offlineHosts.isEmpty {
-                    let names = offlineHosts.map(\.hostId).joined(separator: ", ")
-                    HStack(spacing: 4) {
-                        Image(systemName: "wifi.slash")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text(L10n.s("离线节点：\(names)", "Offline: \(names)"))
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
-                }
-                if model.truncated {
-                    HStack(spacing: 4) {
-                        Image(systemName: "scissors")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text(L10n.s("只显示最新的一部分", "Only the latest are shown"))
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(palette.textSecondary.swiftUIColor)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 5)
-            .background(palette.stateWaiting.swiftUIColor.opacity(palette.isDark ? 0.12 : 0.08))
-        }
-    }
-
-    private func banner(icon: String, color: Color, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(color)
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textPrimary.swiftUIColor)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(color.opacity(palette.isDark ? 0.14 : 0.09))
-    }
-
-    private var sessionList: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                if model.sessions.isEmpty && model.isLoading {
-                    VStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(L10n.s("正在读取…", "Loading…"))
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(palette.textSecondary.swiftUIColor)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                } else if model.sessions.isEmpty && model.hasLoaded && model.errorMessage == nil {
-                    OverlayEmptyText(L10n.s("没有历史会话", "No Sessions"), palette: palette)
-                } else {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(model.sessions.enumerated()), id: \.offset) { index, session in
-                            sessionRow(index: index, session: session)
-                                .id(index)
-                        }
-                    }
-                    .padding(10)
-                }
-            }
-            .onChange(of: model.selectedIndex) {
-                guard model.selectedIndex >= 0, model.selectedIndex < model.sessions.count else { return }
-                withAnimation(.easeOut(duration: 0.10)) {
-                    proxy.scrollTo(model.selectedIndex)
-                }
-            }
+            ListHostMenu(hosts: model.availableHosts, selected: model.selectedHostID, palette: palette) { model.setHost($0) }
         }
     }
 
     private func sessionRow(index: Int, session: AxonHistorySession) -> some View {
-        let isSelected = index == model.selectedIndex
         let live = model.isLive(session)
         let dirBase = DiscoveryEngine.dirBasename(session.cwd)
         let metaText = [session.hostId, dirBase].filter { !$0.isEmpty }.joined(separator: " · ")
 
         return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 6) {
-                providerBadge(session.provider)
+                palette.historyBadge(session.provider)
 
                 Text(session.displayTitle)
                     .font(.system(size: 12, weight: .semibold))
@@ -565,7 +334,7 @@ public struct SessionHistoryOverlayView: View {
             }
 
             if !session.matchSnippet.isEmpty {
-                Text(highlightedSnippet(session))
+                Text(palette.historySnippet(session))
                     .font(.system(size: 10.5))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -573,25 +342,31 @@ public struct SessionHistoryOverlayView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
-        .overlayRow(isSelected: isSelected, palette: palette)
+        .listRow(palette: palette) { index == model.selection.row }
         .onTapGesture(count: 2) {
             model.select(index: index)
-            onResume(session)
+            onAction(.overlayConfirm)
         }
         .onTapGesture {
             model.select(index: index)
         }
     }
+}
 
-    @ViewBuilder
-    private var detailPane: some View {
+/// What is beside the list. A view of its own, so that only this is made again when another session is selected.
+private struct SessionDetail: View {
+    let model: SessionHistoryModel
+    let palette: NekoxThemePalette
+    let onAction: (FocusAction) -> Void
+
+    var body: some View {
         if let session = model.selectedSession() {
             let live = model.isLive(session)
             let isCmdValid = AxonHistoryResumeValidator.isValidResumeCommand(for: session)
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 7) {
-                        providerBadge(session.provider)
+                        palette.historyBadge(session.provider)
                         Text(session.hostId)
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(palette.textSecondary.swiftUIColor)
@@ -640,7 +415,7 @@ public struct SessionHistoryOverlayView: View {
                                 Text(L10n.s("匹配片段", "Match"))
                                     .font(.system(size: 9.5, weight: .bold))
                                     .foregroundStyle(palette.borderFocusSidebar.swiftUIColor)
-                                Text(highlightedSnippet(session))
+                                Text(palette.historySnippet(session))
                                     .font(.system(size: 11.2))
                                     .lineLimit(3)
                             }
@@ -667,11 +442,11 @@ public struct SessionHistoryOverlayView: View {
 
                 HStack(spacing: 8) {
                     if live {
-                        OverlayButton(title: L10n.s("跳到窗口", "Go to Window"), key: "⌘↵", palette: palette) { onJumpActive(session) }
+                        OverlayButton(title: L10n.s("跳到窗口", "Go to Window"), key: "⌘↵", palette: palette) { act(.overlayAlternative) }
                     }
                     Spacer(minLength: 0)
                     OverlayButton(title: L10n.s("继续对话", "Resume"), key: "↵", isPrimary: true, isBusy: model.isResuming, palette: palette) {
-                        onResume(session)
+                        act(.overlayConfirm)
                     }
                     .disabled(model.isResuming || !isCmdValid)
                 }
@@ -716,8 +491,17 @@ public struct SessionHistoryOverlayView: View {
         )
     }
 
-    private func providerBadge(_ provider: AxonHistoryProvider) -> some View {
-        let color = providerColor(provider)
+    /// The buttons are for the session above them, also while the list is an old one.
+    private func act(_ action: FocusAction) {
+        model.select(index: model.selection.index)
+        onAction(action)
+    }
+}
+
+@MainActor
+private extension NekoxThemePalette {
+    func historyBadge(_ provider: AxonHistoryProvider) -> some View {
+        let color = (SidebarIconKind(rawValue: provider.rawValue) ?? .shell).foregroundColor(in: self)
         return Text(provider.displayName)
             .font(.system(size: 9, weight: .bold, design: .monospaced))
             .foregroundStyle(color)
@@ -725,29 +509,17 @@ public struct SessionHistoryOverlayView: View {
             .padding(.vertical, 1.5)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(color.opacity(palette.isDark ? 0.18 : 0.12))
+                    .fill(color.opacity(isDark ? 0.18 : 0.12))
             )
             .fixedSize()
     }
 
-    private func providerColor(_ provider: AxonHistoryProvider) -> Color {
-        (SidebarIconKind(rawValue: provider.rawValue) ?? .shell).foregroundColor(in: palette)
-    }
-
-    private func highlightedSnippet(_ session: AxonHistorySession) -> AttributedString {
+    func historySnippet(_ session: AxonHistorySession) -> AttributedString {
         AxonSearchHighlighter.splitUTF8ByteRange(
             in: session.matchSnippet,
             matchStart: session.matchStart,
             matchEnd: session.matchEnd
         )
-        .highlighted(palette, text: palette.textSecondary, matchFont: .system(size: 10.8, weight: .bold))
-    }
-
-    private var footerBar: some View {
-        OverlayFooter(hints: [
-            .init("↵", L10n.s("继续对话", "Resume")),
-            .init("⌘↵", L10n.s("跳到窗口", "Go to Window")),
-            .init("↑↓", L10n.s("选择", "Select")),
-        ], palette: palette)
+        .highlighted(self, text: textSecondary, matchFont: .system(size: 10.8, weight: .bold))
     }
 }
