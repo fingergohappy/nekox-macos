@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import UniformTypeIdentifiers
 
 /// What a terminal asks of Axon for a pane that sleeps.
@@ -120,6 +121,40 @@ public actor AxonControlClient {
     private var streamTask: Task<Void, Never>?
     private var projectionCoalesceTask: Task<Void, Never>?
     private let projectionCoalesceDelay: Duration = .milliseconds(50)
+    /// Changes one after another put off when they are told, but not any longer than this.
+    private let projectionLimit: Duration = .milliseconds(200)
+    /// What agents say of their work, with every step.
+    private let projectionTextDelay: Duration = .seconds(1)
+    private var changedSince: ContinuousClock.Instant?
+    private var textIsDue: ContinuousClock.Instant?
+
+    /// Tells of all changes from the last snapshot on.
+    private(set) var isStreamOpen = false
+    private var snapshotsUnderWay = 0
+    /// How many were asked for, the last one of them that was taken, and the last one that can not know what was missed.
+    private var snapshotRequests = (count: 0, taken: 0, late: 0)
+    /// Nil when a new one is needed, whether the stream is open or not.
+    private var snapshotAt: ContinuousClock.Instant?
+    /// Waits to ask for the hosts that the last snapshot is without.
+    private var hostsTask: Task<Void, Never>?
+    private var hostsAskedAt: ContinuousClock.Instant?
+
+    struct Pace: Sendable {
+        /// With an open stream nothing should be missing, but nobody can be sure of it.
+        var snapshot = Duration.seconds(60)
+        /// Axon says something every 15 seconds.
+        var silence: TimeInterval = 40
+        var check = Duration.seconds(20)
+        /// How long an answer to that can take.
+        var patience: TimeInterval = 10
+        /// Several hosts can come back at once, as after a sleep, and one with a bad network comes and goes.
+        var gather = Duration.milliseconds(200)
+        var again = Duration.seconds(5)
+    }
+
+    private(set) var pace = Pace()
+
+    func setPace(_ pace: Pace) { self.pace = pace }
     private var activeUDSStream: AxonRawFD?
     private var activeWSStream: URLSessionWebSocketTask?
     private var onUpdate: (@Sendable ([HostSnapshot], [String: AxonWindowSummary]) -> Void)?
@@ -555,6 +590,27 @@ public actor AxonControlClient {
         try await getJSON(AxonHealthResponse.self, pathAndQuery: "/v1/health", timeoutSeconds: Self.pollingTimeoutSeconds)
     }
 
+    // MARK: Updates
+
+    private static func updatePath(_ hostID: String) -> String { "/v1/machines/\(escapePathSegment(hostID))/update" }
+
+    func install(hostID: String) async throws -> AxonInstall {
+        try await getJSON(AxonInstall.self, pathAndQuery: Self.updatePath(hostID))
+    }
+
+    /// Axon takes no version and no address: it installs the newest one, or nothing.
+    func startUpdate(hostID: String) async throws -> AxonInstall {
+        let answer = try await sendJSON(method: "POST", pathAndQuery: Self.updatePath(hostID), body: [String: String]())
+        return try JSONDecoder().decode(AxonInstall.self, from: answer)
+    }
+
+    /// The last one that each machine has told, also if it is away. Older ones do not say.
+    func peerVersions() async throws -> [String: String] {
+        struct Peer: Decodable { var id: String; var version: String? }
+        let peers = try await getJSON([Peer].self, pathAndQuery: "/v1/peers", timeoutSeconds: Self.pollingTimeoutSeconds)
+        return Dictionary(peers.compactMap { peer in peer.version.map { (peer.id, $0) } }) { $1 }
+    }
+
     /// Needs the token, unlike the health, which is for everybody. Without `local` Axon first waits for the hosts that sleep.
     static let tokenCheck = "/v1/topology?local=1"
 
@@ -562,11 +618,58 @@ public actor AxonControlClient {
         _ = try await getJSON(AxonTopologyResponse.self, pathAndQuery: Self.tokenCheck, timeoutSeconds: Self.pollingTimeoutSeconds)
     }
 
+    @discardableResult
     public func fetchTopology() async throws -> AxonTopologyResponse {
+        snapshotsUnderWay += 1
+        snapshotRequests.count += 1
+        let number = snapshotRequests.count
+        projector.beginSnapshot()
+        defer {
+            snapshotsUnderWay -= 1
+            projector.endSnapshot()
+        }
         let topology = try await getJSON(AxonTopologyResponse.self, pathAndQuery: "/v1/topology", timeoutSeconds: Self.pollingTimeoutSeconds)
+        // Of two at the same time, the later one knows more.
+        guard number > snapshotRequests.taken else { return topology }
+        snapshotRequests.taken = number
         projector.replace(with: topology)
+        snapshotAt = number > snapshotRequests.late ? .now : nil
         emitProjection()
+        askForMissedHosts()
         return topology
+    }
+
+    private func askForMissedHosts() {
+        // Without the events everything is asked for all the time.
+        guard hostsTask == nil, isStreamOpen, !projector.isWhole else { return }
+        let gathered = ContinuousClock.now + pace.gather
+        let due = max(gathered, hostsAskedAt.map { $0 + pace.again } ?? gathered)
+        hostsTask = Task { [weak self] in
+            guard (try? await Task.sleep(until: due, clock: .continuous)) != nil else { return }
+            await self?.fetchMissedHosts()
+        }
+    }
+
+    private func fetchMissedHosts() async {
+        guard !Task.isCancelled else { return }
+        // Another snapshot can have had them meanwhile.
+        if !projector.isWhole {
+            let topology = try? await fetchTopology()
+            guard !Task.isCancelled else { return }
+            if topology == nil { projector.noteFailedSnapshot() }
+            hostsAskedAt = .now
+        }
+        hostsTask = nil
+        askForMissedHosts()
+    }
+
+    /// Asks for everything if somebody wants to know, if nothing tells of changes, or if the last time was long ago.
+    func refreshTopology(isAsked: Bool) async {
+        if !isAsked {
+            guard snapshotsUnderWay == 0 else { return }
+            if isStreamOpen, let snapshotAt, .now - snapshotAt < pace.snapshot { return }
+        }
+        _ = try? await fetchTopology()
     }
 
     public static func buildHistorySessionsPathAndQuery(_ query: AxonHistorySessionsQuery) -> String {
@@ -971,6 +1074,8 @@ public actor AxonControlClient {
 
     public func setOnUpdate(_ handler: (@Sendable ([HostSnapshot], [String: AxonWindowSummary]) -> Void)?) {
         self.onUpdate = handler
+        // Nobody asks again soon for what came before.
+        if snapshotRequests.taken > 0 { emitProjection() }
     }
 
     public func setOnImages(_ handler: (@Sendable (AxonImageEvent) -> Void)?) {
@@ -979,6 +1084,7 @@ public actor AxonControlClient {
 
     public func setOnDispatchesUpdate(_ handler: (@Sendable ([AxonDispatchEdge]) -> Void)?) {
         self.onDispatchesUpdate = handler
+        if !projector.dispatchEdges.isEmpty { emitDispatches() }
     }
 
     public func setOnWorkersUpdate(_ handler: (@Sendable ([AxonWorker]) -> Void)?) {
@@ -1019,16 +1125,28 @@ public actor AxonControlClient {
     private func emitProjection() {
         projectionCoalesceTask?.cancel()
         projectionCoalesceTask = nil
+        (changedSince, textIsDue) = (nil, nil)
         guard let onUpdate else { return }
         onUpdate(projector.makeSnapshots(), projector.windowsByKey)
     }
 
-    private func scheduleProjectionEmit() {
+    private func scheduleProjectionEmit(isText: Bool) {
+        let now = ContinuousClock.now
+        if isText {
+            // It comes along with whatever is told before.
+            guard textIsDue == nil, changedSince == nil else { return }
+            textIsDue = now + projectionTextDelay
+        } else {
+            changedSince = changedSince ?? now
+        }
+        let changeIsDue = changedSince.map { min(now + projectionCoalesceDelay, $0 + projectionLimit) }
+        guard let due = [changeIsDue, textIsDue].compactMap(\.self).min() else { return }
+        // One event right after the other would put off a task again and again.
+        guard due > now else { return emitProjection() }
         projectionCoalesceTask?.cancel()
-        let delay = projectionCoalesceDelay
         projectionCoalesceTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: delay)
+                try await Task.sleep(until: due, clock: .continuous)
             } catch {
                 return
             }
@@ -1058,12 +1176,13 @@ public actor AxonControlClient {
             while !Task.isCancelled {
                 guard let self else { break }
                 do {
-                    let topology = try await self.fetchTopology()
+                    try await self.fetchTopology()
                     _ = try? await self.fetchDispatches(activeOnly: false, limit: 100)
+                    try Task.checkCancellation()
                     await self.refreshWorkers(after: .zero)
                     backoffMs = 300
                     await self.emitImages(.connected)
-                    try await self.runWebSocketLoop(afterSeq: topology.latestSeq)
+                    try await self.runWebSocketLoop()
                 } catch {
                     if Task.isCancelled { break }
                 }
@@ -1084,13 +1203,19 @@ public actor AxonControlClient {
         workerRefreshTask = nil
         projectionCoalesceTask?.cancel()
         projectionCoalesceTask = nil
+        (changedSince, textIsDue) = (nil, nil)
+        hostsTask?.cancel()
+        hostsTask = nil
+        isStreamOpen = false
         activeUDSStream?.close()
         activeUDSStream = nil
         activeWSStream?.cancel(with: .normalClosure, reason: nil)
         activeWSStream = nil
     }
 
-    private func runWebSocketLoop(afterSeq: Int64) async throws {
+    private func runWebSocketLoop() async throws {
+        // Another snapshot than the one that was asked for here can have come last.
+        let afterSeq = projector.latestSeq
         switch endpoint {
         case let .unixSocket(path, token):
             try await runUnixEventWS(socketPath: path, token: token, afterSeq: afterSeq)
@@ -1100,10 +1225,12 @@ public actor AxonControlClient {
     }
 
     private func runUnixEventWS(socketPath: String, token: String, afterSeq: Int64) async throws {
+        let silence = pace.silence
         let fd: AxonRawFD = try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
                 do {
                     let conn = try AxonRawFD.connectUnix(path: socketPath)
+                    conn.applyTimeouts(seconds: silence)
                     try conn.performWebSocketHandshake(
                         // No session is open in the sense of Axon: the terminals have their own streams, and only the images
                         // among the messages are of use here.
@@ -1116,11 +1243,16 @@ public actor AxonControlClient {
                 }
             }
         }
+        // Another one can have begun meanwhile.
+        guard !Task.isCancelled else { return fd.close() }
         activeUDSStream = fd
+        isStreamOpen = true
+        askForMissedHosts()
         defer {
             fd.close()
             if activeUDSStream === fd {
                 activeUDSStream = nil
+                isStreamOpen = false
             }
         }
 
@@ -1186,13 +1318,25 @@ public actor AxonControlClient {
             request.setValue(deviceID, forHTTPHeaderField: "X-SiliGo-Device-Id")
         }
 
+        try Task.checkCancellation()
         let wsTask = urlSession.webSocketTask(with: request)
         wsTask.maximumMessageSize = 2 * 1024 * 1024
         activeWSStream = wsTask
+        let check = Task { [weak self, pace] in
+            // A connection that is dead, as after a sleep, does not say so.
+            while await Self.answers(wsTask, within: pace.patience) {
+                guard let self else { return }
+                await self.noteAnswer(on: wsTask)
+                guard (try? await Task.sleep(for: pace.check)) != nil else { return }
+            }
+            if !Task.isCancelled { wsTask.cancel(with: .goingAway, reason: nil) }
+        }
         defer {
+            check.cancel()
             wsTask.cancel(with: .normalClosure, reason: nil)
             if activeWSStream === wsTask {
                 activeWSStream = nil
+                isStreamOpen = false
             }
         }
         wsTask.resume()
@@ -1210,8 +1354,29 @@ public actor AxonControlClient {
         }
     }
 
-    private func handleEventData(_ data: Data) async {
-        guard let envelope = try? JSONDecoder().decode(AxonEventEnvelope.self, from: data) else {
+    private func noteAnswer(on stream: URLSessionWebSocketTask) {
+        guard activeWSStream === stream else { return }
+        isStreamOpen = true
+        askForMissedHosts()
+    }
+
+    private static func answers(_ stream: URLSessionWebSocketTask, within patience: TimeInterval) async -> Bool {
+        await withCheckedContinuation { continuation in
+            // It can be called twice when the connection fails.
+            let waiting = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: continuation)
+            @Sendable func answer(_ isThere: Bool) {
+                waiting.withLock { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }?.resume(returning: isThere)
+            }
+            stream.sendPing { answer($0 == nil) }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + patience) { answer(false) }
+        }
+    }
+
+    func handleEventData(_ data: Data) async {
+        guard let envelope = try? JSONDecoder().decode(AxonEventHead.self, from: data) else {
             return
         }
         // Agents add to the timeline all the time, so look before decoding again.
@@ -1221,15 +1386,25 @@ public actor AxonControlClient {
             if let documents = item?.sentDocuments, !documents.isEmpty { emitImages(.sentDocuments(sessionID: sessionID, documents)) }
         }
         if ["dispatch.status", "channel.appended", "reply.status"].contains(envelope.type) { refreshWorkers() }
-        let needsResync = projector.apply(envelope)
-        if needsResync {
+        guard AxonTopologyProjector.listEvents.contains(envelope.type), let event = AxonEventEnvelope(event: data) else { return }
+        switch projector.take(event) {
+        case .none:
+            break
+        case .resync:
+            // Until there is one, every round of polling asks for it.
+            snapshotAt = nil
+            snapshotRequests.late = snapshotRequests.count
             _ = try? await fetchTopology()
             _ = try? await fetchDispatches(activeOnly: false, limit: 100)
             refreshWorkers(after: .zero)
-        } else if envelope.type == "dispatch.status" {
+        case .returned:
+            askForMissedHosts()
+        case .changed where envelope.type == "dispatch.status":
             emitDispatches()
-        } else {
-            scheduleProjectionEmit()
+        case .changed:
+            scheduleProjectionEmit(isText: false)
+        case .text:
+            scheduleProjectionEmit(isText: true)
         }
     }
 }

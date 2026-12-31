@@ -60,7 +60,7 @@ final class PictureSwipe {
         offset = 0
     }
 
-    private func hasPicture(_ step: Int) -> Bool {
+    func hasPicture(_ step: Int) -> Bool {
         model.images.indices.contains(model.selectedIndex + step)
     }
 

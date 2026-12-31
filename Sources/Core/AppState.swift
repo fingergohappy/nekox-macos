@@ -305,8 +305,21 @@ public final class AppState {
     @ObservationIgnored
     public var onPreviewDebounced: (@MainActor (AgentItem) -> Void)?
 
+    /// Only when something in them is new, or after a refresh that somebody asked for.
     @ObservationIgnored
     public var onSnapshotsUpdated: (@MainActor ([HostSnapshot]) -> Void)?
+
+    /// After every round of polling, also if nothing is new. For what waits for something else than a change of the list.
+    @ObservationIgnored
+    var onPolled: (@MainActor () -> Void)?
+
+    /// The next snapshots are told even if they are the same.
+    @ObservationIgnored
+    private var isUpdateOwed = true
+    @ObservationIgnored
+    private var historyCheckedAt = ContinuousClock.now
+    /// How often to look for results that were shown for long enough.
+    private static let historyPause = Duration.seconds(60)
 
     @ObservationIgnored
     public var onDispatchesUpdated: (@MainActor ([AxonDispatchEdge]) -> Void)?
@@ -330,6 +343,9 @@ public final class AppState {
     /// Somebody wants to know now, also about hosts that rest.
     @ObservationIgnored
     private var looksEverywhere = false
+    /// Also from Axon, which otherwise tells of changes by itself.
+    @ObservationIgnored
+    private var asksAxon = false
     @ObservationIgnored
     private var activation: (any NSObjectProtocol)?
     /// Whether the user can be looking at Nekox.
@@ -376,18 +392,24 @@ public final class AppState {
         }
         if let client = self.axonClient {
             Task { @MainActor [weak self, client] in
-                await client.setOnUpdate { [weak self] nextSnapshots, nextWindows in
-                    Task { @MainActor [weak self] in
-                        self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
-                    }
-                }
-                await client.setOnDispatchesUpdate { [weak self] edges in
-                    Task { @MainActor [weak self] in
-                        self?.applyAxonDispatches(edges)
-                    }
-                }
+                await self?.connectUpdates(client)
                 await self?.connectWorkers(client)
                 await self?.connectImages(client)
+            }
+        }
+    }
+
+    private func connectUpdates(_ client: AxonControlClient) async {
+        await client.setOnUpdate { [weak self, weak client] snapshots, windows in
+            Task { @MainActor [weak self, weak client] in
+                guard let self, let client, self.axonClient === client else { return }
+                self.applyAxonUpdate(snapshots: snapshots, windows: windows)
+            }
+        }
+        await client.setOnDispatchesUpdate { [weak self, weak client] edges in
+            Task { @MainActor [weak self, weak client] in
+                guard let self, let client, self.axonClient === client else { return }
+                self.applyAxonDispatches(edges)
             }
         }
     }
@@ -464,14 +486,15 @@ public final class AppState {
             }
         }
         let isGone = nextAxon.isEmpty && !axonSnapshots.isEmpty
-        axonSnapshots = nextAxon
-        axonWindowsByKey = windows
+        let isNew = nextAxon != axonSnapshots || windows != axonWindowsByKey
+        if isNew { (axonSnapshots, axonWindowsByKey, isUpdateOwed) = (nextAxon, windows, true) }
         if !nextAxon.isEmpty {
             missingAxon = nil
             axonWatch?.cancel()
         } else if isGone {
             watchForAxon()
         }
+        guard isNew || isUpdateOwed else { return }
         // First, because the sidebar is rebuilt from both as soon as the snapshots change.
         updateChildHistory()
         rebuildMergedSnapshots()
@@ -817,16 +840,7 @@ public final class AppState {
         let client = AxonControlClient(endpoint: endpoint)
         axonClient = client
         Task { @MainActor [weak self, client] in
-            await client.setOnUpdate { [weak self] nextSnapshots, nextWindows in
-                Task { @MainActor [weak self] in
-                    self?.applyAxonUpdate(snapshots: nextSnapshots, windows: nextWindows)
-                }
-            }
-            await client.setOnDispatchesUpdate { [weak self] edges in
-                Task { @MainActor [weak self] in
-                    self?.applyAxonDispatches(edges)
-                }
-            }
+            await self?.connectUpdates(client)
             await self?.connectWorkers(client)
             await self?.connectImages(client)
             await client.startEventStream()
@@ -916,8 +930,12 @@ public final class AppState {
     }
 
     public func applyTmuxSnapshotsForTesting(_ nextTmux: [HostSnapshot]) {
-        tmuxSnapshots = nextTmux
+        takeTmux(nextTmux)
         rebuildMergedSnapshots()
+    }
+
+    private func takeTmux(_ next: [HostSnapshot]) {
+        if next != tmuxSnapshots { (tmuxSnapshots, isUpdateOwed) = (next, true) }
     }
 
     private func rebuildMergedSnapshots() {
@@ -1007,9 +1025,20 @@ public final class AppState {
             agentTimes = times
             agentTimes.save()
         }
-        snapshots = merged
+        guard isUpdateOwed || merged != snapshots else { return }
+        isUpdateOwed = false
+        if merged != snapshots { snapshots = merged }
         lastUpdatedAt = Date()
         onSnapshotsUpdated?(merged)
+    }
+
+    /// Time alone changes the history: a result is shown for a day.
+    private func checkHistory() {
+        guard ContinuousClock.now - historyCheckedAt >= Self.historyPause else { return }
+        historyCheckedAt = .now
+        let before = childHistory
+        updateChildHistory()
+        if childHistory != before { onDispatchesUpdated?(dispatchEdges) }
     }
 
     /// Notes that the terminal of `key` has the focus, or that none has. Returns true when the list by status changed its order.
@@ -1169,15 +1198,55 @@ public final class AppState {
         .map(\.entry)
     }
 
-    public var projection: SidebarProjection { projection(filter: filter, searchQuery: searchQuery) }
+    public var projection: SidebarProjection { lists(.open).projection }
 
     /// What the other two tabs list, whatever tab is open now.
-    var tabItems: (todo: [ProjectedItem], working: [ProjectedItem]) {
-        let projection = projection(filter: .todo, searchQuery: "")
-        return (projection.todoItems, projection.workingItems)
+    var tabItems: TabItems { lists(.open).tabs ?? lists(.tabs).tabs ?? ([], []) }
+
+    typealias TabItems = (todo: [ProjectedItem], working: [ProjectedItem])
+
+    private struct Lists {
+        var projection: SidebarProjection
+        /// Nil when what is open is not made of the same rows.
+        var tabs: TabItems?
     }
 
-    private func projection(filter: SidebarFilter, searchQuery: String) -> SidebarProjection {
+    private enum ListsKind { case open, tabs }
+
+    @ObservationIgnored
+    private var madeLists: [ListsKind: (id: Int, lists: Lists)] = [:]
+    /// How often the lists were made.
+    @ObservationIgnored
+    private(set) var listsCount = 0
+    /// Whoever got lists that were there already does not touch what they are made of. This tells them of a change.
+    private var listsRevision = 0
+
+    /// Made once for all who ask, until something that they are made of changes.
+    private func lists(_ kind: ListsKind) -> Lists {
+        _ = listsRevision
+        if let made = madeLists[kind] { return made.lists }
+        listsCount += 1
+        let id = listsCount
+        let lists = withObservationTracking {
+            kind == .open ? makeLists(filter: filter, searchQuery: searchQuery) : makeLists(filter: .todo, searchQuery: "")
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated { self?.forgetLists(kind, id: id) }
+        }
+        madeLists[kind] = (id, lists)
+        return lists
+    }
+
+    private func forgetLists(_ kind: ListsKind, id: Int) {
+        guard madeLists[kind]?.id == id else { return }
+        madeLists[kind] = nil
+        listsRevision += 1
+    }
+
+    /// The projection as it would be made now, for tests.
+    var freshProjection: SidebarProjection { makeLists(filter: filter, searchQuery: searchQuery).projection }
+    var freshTabItems: TabItems { makeLists(filter: .todo, searchQuery: "").tabs ?? ([], []) }
+
+    private func makeLists(filter: SidebarFilter, searchQuery: String) -> Lists {
         var allItems: [AgentItem] = []
         for snapshot in snapshots {
             for var item in snapshot.items {
@@ -1198,6 +1267,12 @@ public final class AppState {
             config.hosts.enumerated().map { ($1.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        // The lists are sorted by it, so each host is looked up only once.
+        let canonicalHostIDs = Dictionary(
+            Set(allItems.map(\.pane.hostID)).map { ($0, self.canonicalHostID(for: $0)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        func canonicalHostID(for id: String) -> String { canonicalHostIDs[id] ?? self.canonicalHostID(for: id) }
 
         var parentKeys = Self.openers(of: allItems)
         // The graph and the search still have them.
@@ -1411,7 +1486,7 @@ public final class AppState {
                 groups.append(StatusGroup(state: state, items: currentItems))
             }
 
-            return SidebarProjection(
+            return Lists(projection: SidebarProjection(
                 allItems: allItems,
                 filteredItems: allFiltered,
                 visibleItems: visible,
@@ -1424,7 +1499,7 @@ public final class AppState {
                 childSummaries: childSummaries,
                 parentKeys: parentKeys,
                 finishedWorkerKeys: finishedWorkerKeys
-            )
+            ))
         }
 
         // GroupingMode.byHost: keep pinned and unread items in place inside WORKSPACES so the tree never jumps.
@@ -1543,26 +1618,29 @@ public final class AppState {
             ))
         }
 
-        var todoItems: [ProjectedItem] = []
-        var workingItems: [ProjectedItem] = []
-        if hasOwnList {
+        var tabs: TabItems?
+        if listedFilter == .all, !isSearching {
             let treeItems = hostGroups.flatMap(\.sessions).flatMap(\.items)
-            todoItems = Self.todoItems(in: treeItems, parents: parentKeys, known: Set(allItems.map(\.key)))
-            workingItems = Self.workingItems(in: treeItems, paused: pausedKeys)
+            tabs = (
+                Self.todoItems(in: treeItems, parents: parentKeys, known: Set(allItems.map(\.key))),
+                Self.workingItems(in: treeItems, paused: pausedKeys)
+            )
+        }
+        if hasOwnList, let tabs {
             pinnedItems = []
-            visible = filter == .todo ? todoItems : workingItems
+            visible = filter == .todo ? tabs.todo : tabs.working
             hostGroups = []
         }
 
-        return SidebarProjection(
+        return Lists(projection: SidebarProjection(
             allItems: allItems,
             filteredItems: allFiltered,
             visibleItems: visible,
             pinnedItems: pinnedItems,
             unreadItems: unreadItems,
             activeItems: hasOwnList ? visible : [],
-            todoItems: todoItems,
-            workingItems: workingItems,
+            todoItems: hasOwnList ? tabs?.todo ?? [] : [],
+            workingItems: hasOwnList ? tabs?.working ?? [] : [],
             hostGroups: hostGroups,
             statusGroups: [],
             hasWaitingUnread: hasWaitingUnread,
@@ -1570,7 +1648,7 @@ public final class AppState {
             childSummaries: childSummaries,
             parentKeys: parentKeys,
             finishedWorkerKeys: finishedWorkerKeys
-        )
+        ), tabs: tabs)
     }
 
     /// Pulls the latest in-memory Axon projection onto `@MainActor` without any network/SSH I/O
@@ -1586,6 +1664,12 @@ public final class AppState {
     // MARK: - Polling
 
     public func refreshNow() async {
+        asksAxon = true
+        isUpdateOwed = true
+        await refreshTmux()
+    }
+
+    func refreshTmux() async {
         looksEverywhere = true
         await poll()
     }
@@ -1640,18 +1724,18 @@ public final class AppState {
             let client = axonClient
             let hosts = config.hosts
             let currentActiveKey = activeKey
-            async let axonRefresh: Void = {
-                if let client {
-                    _ = try? await client.fetchTopology()
-                }
-            }()
+            let isAsked = asksAxon
+            asksAxon = false
+            async let axonRefresh: Void = { await client?.refreshTopology(isAsked: isAsked) }()
             let resting = looksEverywhere ? [:] : restingHosts
             looksEverywhere = false
             async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey, resting: resting)
             let result = await tmuxResult
-            tmuxSnapshots = result
+            takeTmux(result)
             rebuildMergedSnapshots()
             _ = await axonRefresh
+            checkHistory()
+            onPolled?()
             pollCompletedSeq = cycleTarget
         }
     }

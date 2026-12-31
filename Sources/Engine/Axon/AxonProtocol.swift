@@ -582,6 +582,14 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     }
 }
 
+extension AxonPaneSummary {
+    /// What an agent changes with every step that it takes.
+    mutating func takeText(of other: AxonPaneSummary) {
+        (hookMsg, summary, title) = (other.hookMsg, other.summary, other.title)
+        (ctxPct, quotaText, quotaPct) = (other.ctxPct, other.quotaText, other.quotaPct)
+    }
+}
+
 public struct AxonTopologyResponse: Codable, Sendable, Equatable {
     public var latestSeq: Int64
     public var cursors: [String: AxonCursorEntry]
@@ -817,6 +825,27 @@ public struct AxonEventEnvelope: Codable, Sendable, Equatable {
     }
 }
 
+/// All that has to be known of an event to tell whether it matters. Agents send many that do not.
+struct AxonEventHead: Decodable {
+    let seq: Int64
+    let type: String
+    let sessionId: String?
+}
+
+extension AxonEventEnvelope {
+    /// Keeps the payload as it is until it is known what is in it. `init(from:)` takes it apart value by value.
+    init?(event data: Data) {
+        guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let seq = event["seq"] as? NSNumber, let type = event["type"] as? String,
+              let payload = try? JSONSerialization.data(withJSONObject: event["payload"] ?? [:], options: [.fragmentsAllowed])
+        else { return nil }
+        self.init(
+            seq: seq.int64Value, ts: event["ts"] as? String ?? "", type: type,
+            sessionId: event["sessionId"] as? String, payload: AxonJSONValue(rawData: payload)
+        )
+    }
+}
+
 public struct AxonEventsResponse: Codable, Sendable, Equatable {
     public var events: [AxonEventEnvelope]
     public var latestSeq: Int64
@@ -850,9 +879,10 @@ public struct AxonPaneStateEvent: Codable, Sendable, Equatable {
     public var hookMsg: String
     public var updatedAt: String
     public var doneRev: UInt64?
+    public var readThrough: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case paneKey, provider, state, unreadDone, hookMsg, updatedAt, doneRev
+        case paneKey, provider, state, unreadDone, hookMsg, updatedAt, doneRev, readThrough
     }
 
     public init(
@@ -862,7 +892,8 @@ public struct AxonPaneStateEvent: Codable, Sendable, Equatable {
         unreadDone: Bool,
         hookMsg: String,
         updatedAt: String,
-        doneRev: UInt64? = nil
+        doneRev: UInt64? = nil,
+        readThrough: UInt64? = nil
     ) {
         self.paneKey = paneKey
         self.provider = provider
@@ -871,6 +902,7 @@ public struct AxonPaneStateEvent: Codable, Sendable, Equatable {
         self.hookMsg = hookMsg
         self.updatedAt = updatedAt
         self.doneRev = doneRev
+        self.readThrough = readThrough
     }
 
     public init(from decoder: any Decoder) throws {
@@ -882,8 +914,27 @@ public struct AxonPaneStateEvent: Codable, Sendable, Equatable {
         self.hookMsg = try c.decode(String.self, forKey: .hookMsg)
         self.updatedAt = try c.decode(String.self, forKey: .updatedAt)
         self.doneRev = try c.decodeIfPresent(UInt64.self, forKey: .doneRev)
+        self.readThrough = try c.decodeIfPresent(UInt64.self, forKey: .readThrough)
     }
 }
+
+/// What a pane shows of the conversation in it.
+struct AxonSessionUpsertEvent: Decodable {
+    struct Session: Decodable {
+        let id, machineId, paneId: String
+        let provider: AgentProvider
+        let status: AgentState
+        let title, cwd, preview, modelId, modelLabel, quotaText: String?
+        let ctxPct, quotaPct: Int32?
+
+        var paneKey: String { "\(machineId):\(paneId)" }
+    }
+    let session: Session
+}
+
+struct AxonSessionRemoveEvent: Decodable { let sessionId: String }
+
+struct AxonSessionCreatedEvent: Decodable { let sessionId, hostId, name: String }
 
 public struct AxonPaneLayoutEvent: Codable, Sendable, Equatable {
     public var hostId: String
@@ -908,6 +959,7 @@ public struct AxonPaneReadEvent: Codable, Sendable, Equatable {
     public var paneKey: String
     public var unreadDone: Bool
     public var readAt: String
+    public var readThrough: UInt64?
 }
 
 public struct AxonPaneMetaEvent: Codable, Sendable, Equatable {
@@ -1780,6 +1832,19 @@ public struct AxonTopologyProjector: Sendable {
     public private(set) var panesByKey: [String: AxonPaneSummary] = [:]
     public private(set) var dispatchesByID: [String: AxonDispatchEdge] = [:]
     private var paneStateUpdatedAt: [String: Date] = [:]
+    /// The conversations that were told of since the last snapshot, by pane.
+    private var agentSessions: [String: AxonSessionUpsertEvent.Session] = [:]
+    /// Everything up to this event is in the last snapshot.
+    private var snapshotSeq: Int64 = 0
+    /// They should be there, but the last snapshot was made without them: they came back since, or did not answer in time. With how
+    /// many more snapshots it is worth a try.
+    private var missedHosts: [String: Int] = [:]
+    private static let triesForMissedHosts = 5, triesAtTheStart = 3
+    /// While a snapshot was on its way.
+    private var saidToBeAway: Set<String> = []
+    private var snapshotsUnderWay = 0
+    /// What was told while a snapshot is on its way. It can be older than that.
+    private var eventsSinceRequest: [AxonEventEnvelope] = []
     private var pendingSpawnsByPaneKey: [String: PendingOptimisticSpawn] = [:]
     private var recentlyExitedPaneKeys: [String: Date] = [:]
     /// Split panes that left their window, as window key -> pane ID -> time. While a remote host is still
@@ -1939,7 +2004,37 @@ public struct AxonTopologyProjector: Sendable {
 
     public init() {}
 
+    /// Everything that is told from now on is applied again to the snapshot, if that does not have it.
+    mutating func beginSnapshot() { snapshotsUnderWay += 1 }
+
+    mutating func endSnapshot() {
+        snapshotsUnderWay -= 1
+        if snapshotsUnderWay == 0 { eventsSinceRequest.removeAll() }
+    }
+
     public mutating func replace(with topology: AxonTopologyResponse, now: Date = Date()) {
+        let isFirst = hostsByID.isEmpty
+        let wereThere = hostsByID.values.filter(\.isTrustworthyOnline).map(\.id)
+        takeSnapshot(topology, now: now)
+        agentSessions.removeAll()
+        snapshotSeq = topology.latestSeq
+        saidToBeAway.removeAll()
+        for event in eventsSinceRequest where isNews(event) { _ = change(with: event, now: now) }
+        missedHosts = missedHosts.mapValues { $0 - 1 }
+        for host in wereThere where missedHosts[host] == nil && !saidToBeAway.contains(host) { missedHosts[host] = Self.triesForMissedHosts }
+        // Nobody knows yet whether they are away or only late.
+        if isFirst { missedHosts = Dictionary(hostsByID.keys.map { ($0, Self.triesAtTheStart) }) { $1 } }
+        missedHosts = missedHosts.filter { hostsByID[$0]?.isTrustworthyOnline != true && $1 > 0 }
+        saidToBeAway.removeAll()
+    }
+
+    /// Nothing came, so that was a try as well.
+    mutating func noteFailedSnapshot() { missedHosts = missedHosts.mapValues { $0 - 1 }.filter { $1 > 0 } }
+
+    /// False if a host should be there that is not in the last snapshot.
+    var isWhole: Bool { missedHosts.isEmpty }
+
+    private mutating func takeSnapshot(_ topology: AxonTopologyResponse, now: Date) {
         var preservedHosts: [String: AxonHostSummary] = [:]
         var preservedSessions: [String: AxonSessionSummary] = [:]
         var preservedWindows: [String: AxonWindowSummary] = [:]
@@ -2039,14 +2134,142 @@ public struct AxonTopologyProjector: Sendable {
     /// Applies an ordered event envelope. Returns `true` if a full topology resync is required.
     @discardableResult
     public mutating func apply(_ event: AxonEventEnvelope, now: Date = Date()) -> Bool {
+        [.resync, .returned].contains(take(event, now: now))
+    }
+
+    /// What an event does to the lists.
+    enum Effect {
+        case none, text, changed, resync
+        /// A host is back, and only a snapshot has what is there now.
+        case returned
+    }
+
+    /// All others are about what is said in a conversation.
+    static let listEvents: Set<String> = [
+        "resync.required", "host.status", "topology.delta", "pane.state", "pane.layout", "pane.exited", "pane.read", "pane.meta", "pane.sleep",
+        "dispatch.status", "window.renamed", "session.renamed", "session.created", "session.upsert", "session.remove",
+    ]
+
+    @discardableResult
+    mutating func take(_ event: AxonEventEnvelope, now: Date = Date()) -> Effect {
         if event.seq > latestSeq {
             latestSeq = event.seq
         }
+        if snapshotsUnderWay > 0, event.seq > 0, Self.listEvents.contains(event.type) { eventsSinceRequest.append(event) }
+        return isNews(event) ? change(with: event, now: now) : .none
+    }
+
+    /// A snapshot has everything up to its number, and maybe something newer.
+    private func isNews(_ event: AxonEventEnvelope) -> Bool {
+        event.seq <= 0 || event.seq > snapshotSeq || event.type == "dispatch.status"
+    }
+
+    /// A turn that ended is unread until the user has seen it. Both numbers only grow, so an event that comes late changes nothing.
+    private static func settleRead(_ pane: inout AxonPaneSummary) {
+        pane.unreadDone = pane.doneRev > pane.readThrough
+        if !pane.unreadDone, pane.state == .done { pane.state = .idle }
+    }
+
+    private mutating func put(_ pane: AxonPaneSummary) -> Effect {
+        let old = panesByKey.updateValue(pane, forKey: pane.key)
+        if old == pane { return .none }
+        guard var old else { return .changed }
+        old.takeText(of: pane)
+        return old == pane ? .text : .changed
+    }
+
+    /// The state of a pane does not say what the conversation is called, and a conversation does not say whether it was read.
+    private func filled(_ pane: AxonPaneSummary) -> AxonPaneSummary {
+        guard let session = agentSessions[pane.key], session.provider == pane.provider else { return pane }
+        var pane = pane
+        pane.title = session.title ?? pane.title
+        if let cwd = session.cwd, !cwd.isEmpty { (pane.cwd, pane.dirName) = (cwd, cwd == "/" ? "" : (cwd as NSString).lastPathComponent) }
+        if let preview = session.preview { (pane.hookMsg, pane.summary) = (preview, preview) }
+        pane.modelId = session.modelId ?? pane.modelId
+        pane.modelLabel = session.modelLabel ?? pane.modelLabel
+        pane.ctxPct = session.ctxPct ?? pane.ctxPct
+        pane.quotaText = session.quotaText ?? pane.quotaText
+        pane.quotaPct = session.quotaPct ?? pane.quotaPct
+        return pane
+    }
+
+    /// Of another host nothing tells of a new session, nor of another name for one. Its windows say which session they are in,
+    /// and its panes what that is called.
+    private mutating func nameSessions(of panes: [AxonPaneSummary]) {
+        for pane in panes where !pane.session.isEmpty {
+            let key = "\(pane.hostID):\(pane.session)"
+            guard let id = windowsByKey["\(pane.hostID):\(pane.windowId)"]?.sessionId, !id.isEmpty, sessionsByKey[key]?.sessionId != id else { continue }
+            var session = AxonSessionSummary(hostId: pane.hostID, sessionId: id, name: pane.session, windowCount: 1)
+            if let old = sessionsByKey.first(where: { $0.value.hostId == pane.hostID && $0.value.sessionId == id }) {
+                let keepsName = panesByKey.values.contains {
+                    $0.hostID == pane.hostID && $0.session == old.value.name && windowsByKey["\($0.hostID):\($0.windowId)"]?.sessionId == id
+                }
+                guard !keepsName else { continue }
+                sessionsByKey.removeValue(forKey: old.key)
+                session.windowCount = old.value.windowCount
+            }
+            sessionsByKey[key] = session
+        }
+    }
+
+    /// Only a window with several panes has a layout of its own that is told.
+    private mutating func addMissingWindow(of pane: AxonPaneSummary) {
+        let key = "\(pane.hostID):\(pane.windowId)"
+        guard !pane.windowId.isEmpty, pane.windowPaneCount <= 1, windowsByKey[key] == nil else { return }
+        windowsByKey[key] = AxonWindowSummary(
+            hostId: pane.hostID, sessionId: sessionsByKey["\(pane.hostID):\(pane.session)"]?.sessionId ?? "",
+            windowId: pane.windowId, windowIndex: pane.windowIndex, windowName: pane.windowName,
+            splitTree: AxonSplitTree(root: .leaf(paneId: pane.paneId), focusedPaneId: pane.paneId), activePaneId: pane.paneId
+        )
+    }
+
+    /// Takes out a pane that is gone, with its window and its session if it was the last one there.
+    private mutating func remove(_ key: String, now: Date) {
+        let (hostID, paneID) = Self.splitPaneKey(key, fallbackHostID: "")
+        let pane = panesByKey.removeValue(forKey: key)
+        paneStateUpdatedAt.removeValue(forKey: key)
+        pendingSpawnsByPaneKey.removeValue(forKey: key)
+        agentSessions.removeValue(forKey: key)
+        recentlyExitedPaneKeys[key] = now
+        guard let window = pane.flatMap({ windowsByKey["\(hostID):\($0.windowId)"] }), 
+              window.splitTree.paneIDs.contains(paneID), window.splitTree.paneIDs.allSatisfy({ panesByKey["\(hostID):\($0)"] == nil })
+        else { return }
+        windowsByKey.removeValue(forKey: "\(hostID):\(window.windowId)")
+        guard !windowsByKey.values.contains(where: { $0.hostId == hostID && $0.sessionId == window.sessionId }) else { return }
+        sessionsByKey = sessionsByKey.filter { $0.value.hostId != hostID || $0.value.sessionId != window.sessionId }
+    }
+
+    private mutating func change(with event: AxonEventEnvelope, now: Date) -> Effect {
         switch event.type {
         case "resync.required":
-            return true
+            return .resync
+        case "session.upsert":
+            guard let session = try? event.payload.decode(AxonSessionUpsertEvent.self).session else { return .none }
+            // The agent of a new one is told right after it.
+            agentSessions[session.paneKey] = session
+            guard var pane = panesByKey[session.paneKey], pane.provider == session.provider else { return .none }
+            pane = filled(pane)
+            pane.state = session.status == .idle && pane.unreadDone ? .done : session.status
+            return put(pane)
+        case "session.remove":
+            guard let id = try? event.payload.decode(AxonSessionRemoveEvent.self).sessionId else { return .none }
+            agentSessions = agentSessions.filter { $0.value.id != id }
+            return .none
+        case "session.created":
+            guard let payload = try? event.payload.decode(AxonSessionCreatedEvent.self) else { return .none }
+            let key = "\(payload.hostId):\(payload.name)"
+            guard sessionsByKey[key]?.sessionId != payload.sessionId else { return .none }
+            sessionsByKey[key] = AxonSessionSummary(hostId: payload.hostId, sessionId: payload.sessionId, name: payload.name)
         case "host.status":
-            guard let payload = try? event.payload.decode(AxonHostStatusEvent.self) else { return false }
+            guard let payload = try? event.payload.decode(AxonHostStatusEvent.self) else { return .none }
+            if payload.online, payload.snapshotComplete, hostsByID[payload.hostId]?.isTrustworthyOnline != true {
+                // Not everything that happened there meanwhile is told. Until there is a snapshot it stays away: without its panes
+                // it would look as if they all were new.
+                missedHosts[payload.hostId] = Self.triesForMissedHosts
+                return .returned
+            }
+            missedHosts.removeValue(forKey: payload.hostId)
+            if !payload.online { saidToBeAway.insert(payload.hostId) }
             if var host = hostsByID[payload.hostId] {
                 host.online = payload.online
                 host.snapshotComplete = payload.snapshotComplete
@@ -2069,30 +2292,29 @@ public struct AxonTopologyProjector: Sendable {
                 )
             }
         case "topology.delta":
-            guard let payload = try? event.payload.decode(AxonTopologyDeltaEvent.self) else { return false }
+            guard let payload = try? event.payload.decode(AxonTopologyDeltaEvent.self) else { return .none }
             pruneRecentlyExited(now: now)
             for pane in payload.upsertedPanes {
                 panesByKey[pane.key] = pane
+                addMissingWindow(of: pane)
                 pendingSpawnsByPaneKey.removeValue(forKey: pane.key)
                 recentlyExitedPaneKeys.removeValue(forKey: pane.key)
             }
             for removedKey in payload.removedPaneKeys {
                 let hostID = removedKey.firstIndex(of: ":").map { String(removedKey[..<$0]) } ?? removedKey
                 // Never drop panes for an offline or incomplete host snapshot.
-                if let host = hostsByID[hostID], host.isTrustworthyOnline {
-                    panesByKey.removeValue(forKey: removedKey)
-                    paneStateUpdatedAt.removeValue(forKey: removedKey)
-                    pendingSpawnsByPaneKey.removeValue(forKey: removedKey)
-                    recentlyExitedPaneKeys[removedKey] = now
-                }
+                if let host = hostsByID[hostID], host.isTrustworthyOnline { remove(removedKey, now: now) }
             }
+            nameSessions(of: payload.upsertedPanes)
         case "pane.state":
             guard let payload = try? event.payload.decode(AxonPaneStateEvent.self),
                   var pane = panesByKey[payload.paneKey]
-            else { return false }
+            else { return .none }
+            // The snapshot can be newer, and has another turn already.
+            if let rev = payload.doneRev, rev < pane.doneRev { return .none }
             if let incomingDate = Self.parseISO8601Date(payload.updatedAt) {
                 if let prevDate = paneStateUpdatedAt[payload.paneKey], incomingDate < prevDate {
-                    return false
+                    return .none
                 }
                 paneStateUpdatedAt[payload.paneKey] = incomingDate
             }
@@ -2100,16 +2322,24 @@ public struct AxonTopologyProjector: Sendable {
             pane.state = payload.state
             pane.unreadDone = payload.unreadDone
             pane.hookMsg = payload.hookMsg
-            if let rev = payload.doneRev {
-                pane.doneRev = max(pane.doneRev, rev)
+            pane.summary = payload.hookMsg
+            if payload.doneRev != nil || payload.readThrough != nil {
+                pane.doneRev = payload.doneRev ?? pane.doneRev
+                pane.readThrough = max(pane.readThrough, payload.readThrough ?? 0)
+                Self.settleRead(&pane)
             }
-            panesByKey[payload.paneKey] = pane
+            if !payload.provider.isAgent {
+                // Of the agent that was there.
+                (pane.title, pane.modelId, pane.modelLabel, pane.quotaText, pane.ctxPct, pane.quotaPct) = ("", "", "", "", 0, 0)
+                agentSessions.removeValue(forKey: pane.key)
+            }
+            return put(filled(pane))
         case "pane.sleep":
-            guard let payload = try? event.payload.decode(AxonPaneSleepEvent.self), panesByKey[payload.paneKey] != nil else { return false }
-            panesByKey[payload.paneKey]?.sleep = payload.sleep
-            panesByKey[payload.paneKey]?.unsent = payload.unsent
+            guard let payload = try? event.payload.decode(AxonPaneSleepEvent.self), var pane = panesByKey[payload.paneKey] else { return .none }
+            (pane.sleep, pane.unsent) = (payload.sleep, payload.unsent)
+            return put(pane)
         case "pane.layout":
-            guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return false }
+            guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return .none }
             let winKey = "\(payload.hostId):\(payload.windowId)"
             let existing = windowsByKey[winKey]
             let paneIDs = Set(payload.splitTree.paneIDs)
@@ -2128,9 +2358,10 @@ public struct AxonTopologyProjector: Sendable {
             }
             windowsByKey[winKey] = AxonWindowSummary(
                 hostId: payload.hostId,
-                sessionId: existing?.sessionId ?? payload.sessionId ?? "",
+                // Another one than before if the window was moved.
+                sessionId: payload.sessionId ?? existing?.sessionId ?? "",
                 windowId: payload.windowId,
-                windowIndex: existing?.windowIndex ?? payload.windowIndex ?? 0,
+                windowIndex: payload.windowIndex ?? existing?.windowIndex ?? 0,
                 windowName: existing?.windowName ?? payload.windowName ?? "",
                 splitTree: payload.splitTree,
                 paneRects: payload.paneRects,
@@ -2143,17 +2374,21 @@ public struct AxonTopologyProjector: Sendable {
                 pane.windowPaneCount = count
                 panesByKey[k] = pane
             }
+            nameSessions(of: panesByKey.values.filter { $0.hostID == payload.hostId && $0.windowId == payload.windowId })
         case "pane.exited":
-            guard let payload = try? event.payload.decode(AxonPaneExitedEvent.self) else { return false }
+            guard let payload = try? event.payload.decode(AxonPaneExitedEvent.self) else { return .none }
             pruneRecentlyExited(now: now)
-            panesByKey.removeValue(forKey: payload.paneKey)
-            paneStateUpdatedAt.removeValue(forKey: payload.paneKey)
-            pendingSpawnsByPaneKey.removeValue(forKey: payload.paneKey)
-            recentlyExitedPaneKeys[payload.paneKey] = now
+            remove(payload.paneKey, now: now)
         case "pane.read":
             guard let payload = try? event.payload.decode(AxonPaneReadEvent.self),
                   var pane = panesByKey[payload.paneKey]
-            else { return false }
+            else { return .none }
+            if let read = payload.readThrough {
+                // Maybe another turn has ended since.
+                pane.readThrough = max(pane.readThrough, read)
+                Self.settleRead(&pane)
+                return put(pane)
+            }
             pane.unreadDone = payload.unreadDone
             if !payload.unreadDone {
                 pane.readThrough = pane.doneRev
@@ -2161,16 +2396,17 @@ public struct AxonTopologyProjector: Sendable {
                     pane.state = .idle
                 }
             }
-            panesByKey[payload.paneKey] = pane
+            return put(pane)
         case "pane.meta":
             guard let payload = try? event.payload.decode(AxonPaneMetaEvent.self),
                   var pane = panesByKey[payload.paneKey]
-            else { return false }
+            else { return .none }
             pane.displayName = payload.displayName
             pane.pinned = payload.pinned
             pane.persisted = payload.persisted
-            pane.windowName = payload.windowName
-            pane.session = payload.session
+            // Not known of a pane that is not from Axon.
+            if !payload.windowName.isEmpty { pane.windowName = payload.windowName }
+            if !payload.session.isEmpty { pane.session = payload.session }
             if let parent = payload.parentPaneKey {
                 pane.parentPaneKey = parent.isEmpty ? nil : parent
             }
@@ -2182,14 +2418,14 @@ public struct AxonTopologyProjector: Sendable {
         case "dispatch.status":
             guard let edge = try? event.payload.decode(AxonDispatchEdge.self),
                   !edge.isInternalReply
-            else { return false }
+            else { return .none }
             if let existing = dispatchesByID[edge.dispatchId] {
                 dispatchesByID[edge.dispatchId] = existing.merged(with: edge)
             } else {
                 dispatchesByID[edge.dispatchId] = edge
             }
         case "window.renamed":
-            guard let payload = try? event.payload.decode(AxonWindowRenamedEvent.self) else { return false }
+            guard let payload = try? event.payload.decode(AxonWindowRenamedEvent.self) else { return .none }
             let winKey = "\(payload.hostId):\(payload.windowId)"
             windowsByKey[winKey]?.windowName = payload.windowName
             for (k, var pane) in panesByKey where pane.hostID == payload.hostId && pane.windowId == payload.windowId {
@@ -2197,12 +2433,12 @@ public struct AxonTopologyProjector: Sendable {
                 panesByKey[k] = pane
             }
         case "session.renamed":
-            guard let payload = try? event.payload.decode(AxonSessionRenamedEvent.self) else { return false }
+            guard let payload = try? event.payload.decode(AxonSessionRenamedEvent.self) else { return .none }
             renameSessionLocal(hostID: payload.hostId, sessionID: payload.sessionId, newName: payload.name)
         default:
-            break
+            return .none
         }
-        return false
+        return .changed
     }
 
     /// Optimistically or reactively updates a session's display name across `sessionsByKey` and `panesByKey`.

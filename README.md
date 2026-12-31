@@ -68,6 +68,8 @@ Download the matching build from [**GitHub Releases**](https://github.com/finger
 
 Open the `.dmg` and drag **Nekox.app** into **Applications**.
 
+Nekox asks GitHub once a day whether there is a new version of itself or of Axon, and shows an icon at the bottom of the sidebar if there is. It loads and installs nothing until you click. Settings → Updates has a switch for the daily check, and updates Nekox and the Axon of every machine. A build of your own does not update itself.
+
 ### 2. Install & Start Axon (Recommended Backend)
 
 [**Axon**](https://github.com/fingergohappy/axon) (MIT, Rust) is the decentralized peer-to-peer daemon and per-pane `axon-shim` PTY host that powers multi-host sync, agent state detection, cross-node search/history, headless workers, and iOS connectivity. Nekox automatically connects to `~/.local/state/axon/axon.sock`. *(Traditional SSH `tmux -C` hosts also work without Axon.)*
@@ -78,7 +80,7 @@ Open the `.dmg` and drag **Nekox.app** into **Applications**.
 curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh
 ```
 
-[The script](./site/axon.sh) downloads the latest release, checks it against `SHA256SUMS.txt`, installs it to `~/.local/bin/axon` and starts the service. Run it again to update. If you installed Axon from a package, update it with your package manager instead.
+[The script](./site/axon.sh) downloads the latest release, checks it against `SHA256SUMS.txt`, installs it to `~/.local/bin/axon` and starts the service. Update it later in the settings of Nekox, or with `axon update`.
 
 #### Option A: Prebuilt Binaries
 
@@ -248,12 +250,12 @@ control_mode = true
 
 ## Releases
 
-Releases are built on a Mac with Xcode 26, not on GitHub. The script builds the DMGs for Apple Silicon and Intel and publishes them with `SHA256SUMS.txt`:
+Releases are built on a Mac with Xcode 26, not on GitHub. The script builds the DMGs for Apple Silicon and Intel and publishes them with `SHA256SUMS.txt` and a signed list for each of them, `appcast-*.xml`, where Nekox looks for updates. For the signatures it needs the tools of [Sparkle](https://github.com/sparkle-project/Sparkle/releases) and the key in the keychain. Without them nothing is published:
 
 ```bash
 git tag -a v0.2.0 -m "Nekox v0.2.0"
 git push origin v0.2.0
-./scripts/release.sh --publish v0.2.0
+SPARKLE_BIN=<folder of Sparkle>/bin ./scripts/release.sh --publish v0.2.0
 ```
 
 The download buttons of the site fetch the version in `RELEASE` of `site/build.py`. Change it after a release, run `python3 site/build.py` and commit. `site/publish.sh` puts the committed site on GitHub Pages.

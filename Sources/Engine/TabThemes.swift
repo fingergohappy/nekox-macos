@@ -144,13 +144,9 @@ extension ManagedTab {
 extension ThemeRegistry {
     func palette(for tab: ManagedTab?) -> NekoxThemePalette {
         guard let tab, let theme = tabThemes.shownTheme(of: tab) else { return activePalette }
-        return palette(theme)
+        return palette(of: theme)
     }
 
     /// The own one of a pane that is in no tab. Nil: it looks like all others.
-    func ownPalette(ofPane key: String) -> NekoxThemePalette? { tabThemes.saved[key].map { palette(Self.resolveSelection(from: $0)) } }
-
-    private func palette(_ theme: ThemeSelection) -> NekoxThemePalette {
-        Self.palette(for: theme, systemIsDark: systemIsDark).applyingOverrides(customOverrides)
-    }
+    func ownPalette(ofPane key: String) -> NekoxThemePalette? { tabThemes.saved[key].map { palette(of: Self.resolveSelection(from: $0)) } }
 }

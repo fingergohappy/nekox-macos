@@ -869,6 +869,7 @@ public final class StageViewController: NSViewController {
             self?.noteOpenedItemSoon()
             self?.refreshUI()
         }
+        pool.onTitleChange = { [weak self] in self?.refreshTabBar() }
         pool.onPaneShown = { [weak self] in self?.colorTerminals() }
         pool.onHoverLinkChange = { [weak self] url in
             guard let self else { return }
@@ -1428,7 +1429,7 @@ public final class StageViewController: NSViewController {
                   let tab = pool.activeTab,
                   let activeView = pool.activeSlot(for: tab)?.nsView
             else { return false }
-            // In Axon's the terminal is inside of it. This runs with each new title, so nothing may come back to where it is.
+            // In Axon's the terminal is inside of it. This runs again and again, so nothing may come back to where it is.
             return (view.window?.firstResponder as? NSView)?.isDescendant(of: activeView) != true
         }()
         renderActiveTab(focusTerminal: shouldRefocus)

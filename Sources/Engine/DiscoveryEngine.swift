@@ -677,19 +677,17 @@ public actor DiscoveryEngine {
         outcome: Result<ShellRunResult, Error>,
         activeKey: String
     ) -> HostSnapshot {
-        let now = Date()
         switch outcome {
         case let .success(result):
-            let items = buildItems(host: host, raw: result.stdout, activeKey: activeKey, now: now)
-            return HostSnapshot(host: host, online: true, error: "", items: items, updatedAt: now)
+            let items = buildItems(host: host, raw: result.stdout, activeKey: activeKey, now: Date())
+            return HostSnapshot(host: host, online: true, error: "", items: items)
         case let .failure(error):
             let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             return HostSnapshot(
                 host: host,
                 online: false,
                 error: message.isEmpty ? "unreachable" : message,
-                items: [],
-                updatedAt: now
+                items: []
             )
         }
     }

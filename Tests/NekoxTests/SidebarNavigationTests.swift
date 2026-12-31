@@ -492,9 +492,9 @@ final class SidebarNavigationTests: XCTestCase {
         // Move down visits host:local, session:local:api, then item:local:%1
         let cmd1 = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "host:local")
-        XCTAssertEqual(cmd1, .stateChanged)
+        XCTAssertEqual(cmd1, .selected)
 
-        XCTAssertEqual(nav.moveDown(), .stateChanged)
+        XCTAssertEqual(nav.moveDown(), .selected)
         XCTAssertEqual(nav.selectedRowID, "session:local:api")
 
         let cmd2 = nav.moveDown()
@@ -514,9 +514,9 @@ final class SidebarNavigationTests: XCTestCase {
         }
 
         // Move down visits host:linux, session:linux:work, item:linux:%10, then item:linux:%11
-        XCTAssertEqual(nav.moveDown(), .stateChanged)
+        XCTAssertEqual(nav.moveDown(), .selected)
         XCTAssertEqual(nav.selectedRowID, "host:linux")
-        XCTAssertEqual(nav.moveDown(), .stateChanged)
+        XCTAssertEqual(nav.moveDown(), .selected)
         XCTAssertEqual(nav.selectedRowID, "session:linux:work")
         let cmd3b = nav.moveDown()
         XCTAssertEqual(nav.selectedRowID, "item:linux:%10")

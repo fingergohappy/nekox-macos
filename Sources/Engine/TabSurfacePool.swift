@@ -372,6 +372,8 @@ public final class TabSurfacePool {
 
     @ObservationIgnored
     public var onChange: (() -> Void)?
+    /// A program has set another title. Programs do that many times a second, and nothing else has changed.
+    var onTitleChange: (() -> Void)?
     @ObservationIgnored
     public var onHoverLinkChange: ((String?) -> Void)?
     /// A path that the user clicked in the pane with this key.
@@ -2553,11 +2555,11 @@ public final class TabSurfacePool {
             if tab.isDockedComposite {
                 if tab.dockedSplitTree?.focusedPaneID == slot.id {
                     tab.title = slot.title
-                    self.onChange?()
+                    self.onTitleChange?()
                 }
             } else if tab.splitTree?.focusedPaneID == slot.id {
                 tab.title = slot.title
-                self.onChange?()
+                self.onTitleChange?()
             }
         }
         slot.onFocusChange = { [weak self, weak tab] focused in
@@ -2586,7 +2588,7 @@ public final class TabSurfacePool {
 
     private func wireTmuxSlotCallbacks(_ slot: any TmuxSlotHandle) {
         slot.onTitleChange = { [weak self] _ in
-            self?.onChange?()
+            self?.onTitleChange?()
         }
         slot.onLoadingChange = { [weak self] _ in
             self?.onChange?()

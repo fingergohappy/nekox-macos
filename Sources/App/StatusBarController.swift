@@ -89,6 +89,7 @@ public final class StatusBarController: NSObject {
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
     private let popoverModel: StatusBarPopoverModel
+    private var shownBadge: Badge?
 
     private let onSelectItem: (String) -> Void
     private let onShowWindow: () -> Void
@@ -288,68 +289,48 @@ public final class StatusBarController: NSObject {
     public func update(summary: StatusBarSummary) {
         popoverModel.summary = summary
         guard let button = statusItem?.button else { return }
-        button.toolTip = summary.tooltip
+        let toolTip = summary.tooltip
+        if button.toolTip != toolTip { button.toolTip = toolTip }
 
-        if summary.waitingCount > 0 {
-            let attr = NSMutableAttributedString(string: " ")
-            attr.append(NSAttributedString(
+        // Setting it lays out the menu bar anew, and most updates are about the text of one agent.
+        let badge = Badge(summary)
+        guard badge != shownBadge else { return }
+        shownBadge = badge
+        button.attributedTitle = badge?.title ?? NSAttributedString(string: "")
+    }
+
+    /// The number next to the icon.
+    struct Badge: Equatable {
+        enum Kind { case waiting, unread, working }
+        let kind: Kind
+        let count: Int
+
+        init?(_ summary: StatusBarSummary) {
+            let counts = [(Kind.waiting, summary.waitingCount), (.unread, summary.unreadCount), (.working, summary.workingCount)]
+            guard let shown = counts.first(where: { $0.1 > 0 }) else { return nil }
+            (kind, count) = shown
+        }
+
+        var title: NSAttributedString {
+            let color: NSColor = switch kind {
+            case .waiting: .systemRed
+            case .unread: .systemGreen
+            case .working: .systemBlue
+            }
+            let title = NSMutableAttributedString(string: " ")
+            title.append(NSAttributedString(
                 string: "●",
-                attributes: [
-                    .foregroundColor: NSColor.systemRed,
-                    .font: NSFont.systemFont(ofSize: 7.5, weight: .bold),
-                    .baselineOffset: 1.5,
-                ]
+                attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 7.5, weight: .bold), .baselineOffset: 1.5]
             ))
-            attr.append(NSAttributedString(
-                string: " \(summary.waitingCount)",
+            title.append(NSAttributedString(
+                string: " \(count)",
                 attributes: [
-                    .foregroundColor: NSColor.labelColor,
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+                    .foregroundColor: kind == .working ? NSColor.secondaryLabelColor : .labelColor,
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: kind == .working ? .medium : .semibold),
                     .baselineOffset: 0.5,
                 ]
             ))
-            button.attributedTitle = attr
-        } else if summary.unreadCount > 0 {
-            let attr = NSMutableAttributedString(string: " ")
-            attr.append(NSAttributedString(
-                string: "●",
-                attributes: [
-                    .foregroundColor: NSColor.systemGreen,
-                    .font: NSFont.systemFont(ofSize: 7.5, weight: .bold),
-                    .baselineOffset: 1.5,
-                ]
-            ))
-            attr.append(NSAttributedString(
-                string: " \(summary.unreadCount)",
-                attributes: [
-                    .foregroundColor: NSColor.labelColor,
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
-                    .baselineOffset: 0.5,
-                ]
-            ))
-            button.attributedTitle = attr
-        } else if summary.workingCount > 0 {
-            let attr = NSMutableAttributedString(string: " ")
-            attr.append(NSAttributedString(
-                string: "●",
-                attributes: [
-                    .foregroundColor: NSColor.systemBlue,
-                    .font: NSFont.systemFont(ofSize: 7.5, weight: .bold),
-                    .baselineOffset: 1.5,
-                ]
-            ))
-            attr.append(NSAttributedString(
-                string: " \(summary.workingCount)",
-                attributes: [
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
-                    .baselineOffset: 0.5,
-                ]
-            ))
-            button.attributedTitle = attr
-        } else {
-            button.attributedTitle = NSAttributedString(string: "")
-            button.title = ""
+            return title
         }
     }
 

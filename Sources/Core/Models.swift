@@ -204,6 +204,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var language: String
     /// Whether agents may look at this Mac and operate it.
     public var desktopControl = false
+    /// Once a day. Nothing is loaded or installed by that.
+    public var checksForUpdates = true
 
     mutating func implyAxonSocket() {
         axonSocketPath = Self.defaultAxonSocketPath
@@ -864,20 +866,17 @@ public struct HostSnapshot: Sendable, Equatable {
     public var online: Bool
     public var error: String
     public var items: [AgentItem]
-    public var updatedAt: Date
 
     public init(
         host: HostConfig,
         online: Bool,
         error: String = "",
-        items: [AgentItem] = [],
-        updatedAt: Date = Date()
+        items: [AgentItem] = []
     ) {
         self.host = host
         self.online = online
         self.error = error
         self.items = items
-        self.updatedAt = updatedAt
     }
 }
 

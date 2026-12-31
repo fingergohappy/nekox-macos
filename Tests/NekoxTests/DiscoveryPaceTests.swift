@@ -120,7 +120,8 @@ final class DiscoveryPaceTests: XCTestCase {
         let config = NekoxConfig(hosts: [HostConfig(id: "local", label: "mini", local: true)], pollIntervalMs: 500)
         let state = AppState(config: config, hiddenStore: HiddenStore(fileURL: nil), discoveryEngine: DiscoveryEngine(runner: runner))
         state.isInUse = { true }
-        var updates = 0
+        var rounds = 0, updates = 0
+        state.onPolled = { rounds += 1 }
         state.onSnapshotsUpdated = { _ in updates += 1 }
         state.refreshSoon()
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
@@ -128,8 +129,9 @@ final class DiscoveryPaceTests: XCTestCase {
         XCTAssertEqual(runner.count("local"), 0, "it has not started")
 
         state.startPollingLoop()
-        await wait("the rounds") { updates >= 4 }
+        await wait("the rounds") { rounds >= 4 }
         XCTAssertEqual(runner.count("local"), 1, "the rest of Nekox hears of every round")
+        XCTAssertEqual(updates, 1, "but there was nothing new in them")
         await state.refreshNow()
         XCTAssertEqual(runner.count("local"), 2)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)

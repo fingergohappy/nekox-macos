@@ -61,6 +61,16 @@ struct PaneImagesPanel: View {
     let palette: NekoxThemePalette
     let swipe: PictureSwipe
     let onEnlarge: () -> Void
+    /// While the user goes on with an arrow, the pictures get no less room than the ones before.
+    @State private var heldHeight: CGFloat = 0
+    @State private var isOnArrow = false
+
+    init(model: PaneImagesModel, palette: NekoxThemePalette, swipe: PictureSwipe, onEnlarge: @escaping () -> Void) {
+        self.model = model
+        self.palette = palette
+        self.swipe = swipe
+        self.onEnlarge = onEnlarge
+    }
 
     var body: some View {
         let images = model.images
@@ -70,15 +80,22 @@ struct PaneImagesPanel: View {
                 Button(action: onEnlarge) {
                     PicturePages(model: model, swipe: swipe, gap: 8) { image, _ in
                         PaneImageContent(model: model, image: image, maxPixels: 1000, tint: palette.textSecondary.swiftUIColor)
-                            .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 260)
+                            .frame(maxWidth: .infinity, minHeight: min(max(heldHeight, 90), 260), maxHeight: 260)
                     }
                     .background(palette.textPrimary.swiftUIColor.opacity(0.05))
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L10n.s("点开放大", "Click to enlarge"))
+                .help(isOnArrow ? "" : L10n.s("点开放大", "Click to enlarge"))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { swipe.area = $0 }
+                .overlay {
+                    PictureArrows(
+                        model: model, swipe: swipe, look: .card(palette),
+                        onHover: { isOnArrow = $0 }, onStep: { heldHeight = swipe.area.height }, onLeave: { heldHeight = 0 }
+                    )
+                    .id(model.paneKey)
+                }
 
                 HStack(spacing: 6) {
                     Text(selected.name)
@@ -109,11 +126,12 @@ struct PaneImagesPanel: View {
         }
         .padding(10)
         .frame(minWidth: 200, idealWidth: Self.width, maxWidth: Self.width)
-        .background(shape.fill(palette.bgElevated.swiftUIColor))
+        // Around the whole it would fall from each arrow on the picture too.
+        .background(shape.fill(palette.bgElevated.swiftUIColor).shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.20), radius: 14, y: 6))
         .overlay(shape.strokeBorder(palette.borderSubtle.swiftUIColor, lineWidth: 0.8))
-        .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.20), radius: 14, y: 6)
         .padding(Self.margins)
         .coordinateSpace(.named(Self.space))
+        .onChange(of: model.paneKey) { (heldHeight, isOnArrow) = (0, false) }
         .animation(nil, value: model.selectedID)
     }
 
@@ -237,6 +255,11 @@ struct ImageViewerOverlay: View {
                         page(image, isCurrent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay {
+                        PictureArrows(model: model, swipe: swipe, look: .large)
+                            .padding(.leading, -Self.margins.leading)
+                            .padding(.trailing, -Self.margins.trailing)
+                    }
                     ViewThatFits(in: .horizontal) {
                         footer(selected, showsLabels: true)
                         footer(selected, showsLabels: false)

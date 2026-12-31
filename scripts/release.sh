@@ -6,6 +6,9 @@
 # environment or in release.env, which git ignores. Names of people, teams and certificates stay out of this repository.
 #   NEKOX_TEAM            the team of the "Developer ID Application" certificate in the keychain
 #   NEKOX_NOTARY_PROFILE  what "xcrun notarytool store-credentials" was told to call the credentials: nekox-notary if this is not set
+#   SPARKLE_BIN           the folder "bin" of https://github.com/sparkle-project/Sparkle/releases. Without it there are no lists of
+#                         updates (appcast-*.xml), and so nothing that a Nekox could update itself to. --publish needs it
+#   NEKOX_ACCOUNT         what Sparkle's generate_keys was told to call the key: nekox if this is not set
 # Signing needs the keychain, so run it in a terminal of the Mac itself and not over ssh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,7 +38,21 @@ else
   version=$(git describe --tags --abbrev=0 "$commit")
   version=${version#v} name=$(git rev-parse --short "$commit")
 fi
+tools=${SPARKLE_BIN:-}
+account=${NEKOX_ACCOUNT:-nekox}
 # Better now than after the build.
+if [[ $publish && ! $team ]]; then
+  echo "NEKOX_TEAM is not set. macOS would not open $ref, and forget what the user has allowed" >&2
+  exit 1
+fi
+if [[ $publish && ! $tools ]]; then
+  echo "SPARKLE_BIN is not set, so nobody could update to $ref" >&2
+  exit 1
+fi
+if [[ $tools && ! ( -x $tools/generate_appcast && -x $tools/sign_update ) ]]; then
+  echo "there are no tools of Sparkle in $tools" >&2
+  exit 1
+fi
 if [[ $team ]] && ! xcrun notarytool history --keychain-profile "$profile" > /dev/null; then
   echo "there are no credentials for Apple's notary service called $profile" >&2
   exit 1
@@ -88,7 +105,7 @@ for arch in arm64 x86_64; do
     "${signing[@]}" build
   app=$work/dd-$arch/Build/Products/Release/Nekox.app
   lipo -archs "$app/Contents/MacOS/Nekox" | grep -qx "$arch"
-  codesign --verify --deep --strict "$app"
+  if [[ $team ]]; then "$scripts/sign_sparkle.sh" "$app" "$identity" --timestamp; else "$scripts/sign_sparkle.sh" "$app" -; fi
   "$scripts/check_entitlements.sh" "$app"
   # The debug symbols name every folder of the build. Those of this Mac are nobody's business.
   if grep -raqF -e "$root/" -e "${work##*/}" "$app"; then
@@ -110,6 +127,19 @@ for arch in arm64 x86_64; do
     "$scripts/check_notarized.sh" "$out/$file"
   fi
   files+=("$file")
+  if [[ $tools ]]; then
+    # Only this one version, because every release has a list of its own.
+    updates=$work/updates-$arch list=appcast-$arch.xml
+    url=https://github.com/$repo/releases/download/$ref
+    mkdir "$updates"
+    cp "$out/$file" "$updates/"
+    "$tools/generate_appcast" --account "$account" --maximum-deltas 0 --download-url-prefix "$url/" \
+      --link "https://github.com/$repo" -o "$updates/$list" "$updates"
+    xcrun swift "$scripts/check_appcast.swift" "$app" "$updates/$list" "$out/$file" "$url/$file"
+    "$tools/sign_update" --account "$account" --verify "$updates/$list"
+    mv "$updates/$list" "$out/$list"
+    files+=("$list")
+  fi
 done
 cd "$out"
 shasum -a 256 "${files[@]}" | tee SHA256SUMS.txt
@@ -121,21 +151,19 @@ if [[ $publish ]]; then
 | Apple Silicon | \`Nekox-$ref-macos-arm64.dmg\` |
 | Intel | \`Nekox-$ref-macos-x86_64.dmg\` |
 EOF
-  if [[ ! $team ]]; then
-    cat >> "$work/notes.md" <<'EOF'
-
-The app is not notarized by Apple, so macOS refuses to open it the first time. Then go to **System Settings → Privacy & Security** and click **Open Anyway**, or run:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Nekox.app
-```
-EOF
-  fi
   # One after the other: gh sends a file again after a network error, and that ends a parallel upload.
   gh release create "$ref" --repo "$repo" --draft --verify-tag --title "Nekox $ref" \
     --notes-file "$work/notes.md" --generate-notes
   for file in "${files[@]}" SHA256SUMS.txt; do
     gh release upload "$ref" "$file" --repo "$repo" --clobber
   done
+  # What the others will get, and nothing else.
+  mkdir "$work/there"
+  gh release download "$ref" --repo "$repo" --dir "$work/there"
+  if ! { cmp SHA256SUMS.txt "$work/there/SHA256SUMS.txt" && (cd "$work/there" && shasum -a 256 -c SHA256SUMS.txt) &&
+    [[ $(ls -A "$work/there" | sort) == "$(printf '%s\n' "${files[@]}" SHA256SUMS.txt | sort)" ]]; }; then
+    echo "the files of the draft are not those that were made here, so it stays a draft" >&2
+    exit 1
+  fi
   gh release edit "$ref" --repo "$repo" --draft=false
 fi
