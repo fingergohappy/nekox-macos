@@ -181,8 +181,10 @@ final class PickModel {
         start()
     }
 
-    func showNextCategory() {
-        show(PickCategory(rawValue: category.rawValue + 1) ?? .url)
+    /// Goes round.
+    func moveCategory(by offset: Int) {
+        let all = PickCategory.allCases
+        show(all[(category.rawValue + offset + all.count) % all.count])
     }
 
     func move(by offset: Int) {
@@ -239,7 +241,8 @@ final class PickModel {
         case .overlayDismiss, .pickText: return true
         case .overlayConfirm: return copy()
         case .overlayPickInsert: return insert()
-        case .overlayPickCategory: showNextCategory()
+        case .overlayPickCategory: moveCategory(by: 1)
+        case .overlayPickPreviousCategory: moveCategory(by: -1)
         case .overlayMoveDown: move(by: 1)
         case .overlayMoveUp: move(by: -1)
         default: break

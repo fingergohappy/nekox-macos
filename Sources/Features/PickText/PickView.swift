@@ -134,8 +134,8 @@ private struct PickFooter: View {
     var body: some View {
         OverlayFooter(hints: [
             .init("↵", L10n.s("复制", "Copy"), action: { onAction(.overlayConfirm) }),
-            .init("⇥", L10n.s("填进终端", "Insert into Terminal"), action: { onAction(.overlayPickInsert) }),
-            .init("⌃F", L10n.s("换类别", "Next Category"), action: { onAction(.overlayPickCategory) }),
+            .init("⌘↵", L10n.s("填进终端", "Insert into Terminal"), action: { onAction(.overlayPickInsert) }),
+            .init("Tab", L10n.s("换类别", "Next Category"), action: { onAction(.overlayPickCategory) }),
         ], count: { model.count }, palette: palette)
     }
 }

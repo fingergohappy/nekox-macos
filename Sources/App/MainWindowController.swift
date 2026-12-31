@@ -4075,7 +4075,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             enterCopyMode()
         case .pickText:
             pickText()
-        case .overlayPickInsert, .overlayPickCategory:
+        case .overlayPickInsert, .overlayPickCategory, .overlayPickPreviousCategory:
             performInPicker(action)
         case .toggleQuickTerminal:
             quickTerminal.toggle()

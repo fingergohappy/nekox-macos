@@ -174,6 +174,7 @@ public enum FocusAction: Equatable, Sendable {
     case overlayPreviousField
     case overlayPickInsert
     case overlayPickCategory
+    case overlayPickPreviousCategory
     case overlayPullSplit
     case overlayRefresh
     case overlayCopyImage
@@ -490,7 +491,7 @@ public final class FocusRouter {
                 case kVK_Tab where kind == .globalSearch:
                     return .overlayNextScope
                 case kVK_Tab where kind == .pickText:
-                    return .overlayPickInsert
+                    return .overlayPickCategory
                 case kVK_Tab where kind == .pullPane:
                     return .overlayCycleDirection
                 case kVK_Tab where kind == .themePickerSearch:
@@ -521,7 +522,11 @@ public final class FocusRouter {
                 if keyCode == kVK_ANSI_J || lowerChar == "j" { return .overlayMoveDown }
                 if keyCode == kVK_ANSI_K || lowerChar == "k" { return .overlayMoveUp }
             }
-            if kind == .pickText, mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
+            if kind == .pickText {
+                if mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
+                if mods == [.shift], keyCode == kVK_Tab { return .overlayPickPreviousCategory }
+                if mods == [.command], keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter { return .overlayPickInsert }
+            }
             if kind == .globalSearch, mods == [.shift], keyCode == kVK_Tab { return .overlayPreviousScope }
             if kind == .globalSearch && mods == [.control] {
                 if keyCode == kVK_ANSI_D { return .overlayPreviewDown }

@@ -217,7 +217,7 @@ control_mode = true
 | `⌥Space` | Quick terminal on the host of the agent in view, one per host. Drops down from the top of the screen, as wide as the terminal area, from any app |
 | `⌥⇧Space` | Voice, from any app: press to start or end a conversation, hold to talk. Switch it on in the settings; needs a Gemini key in Axon |
 | `⌥⌘Y` | Copy mode for Axon panes: `hjkl` `w` `b` `e` move, `v` `V` `⌃V` select, `/` search, `y` copy, `q` leave |
-| `⌃⌥E` | Pick a URL, path, word or line from any terminal, the quick terminal too: type to filter, `⌃F` next category, `↵` copy, `⇥` insert into the terminal |
+| `⌃⌥E` | Pick a URL, path, word or line from any terminal, the quick terminal too: type to filter, `⇥` / `⇧⇥` next / previous category, `↵` copy, `⌘↵` insert into the terminal |
 | `⌘Y` | Copy current pane ID |
 | `j` / `k` · `d` / `u` · `gg` / `G` · `]]` / `[[` | In the document window: next / previous paragraph · half a page down / up · start / end · next / previous heading. The bar beside the text shows the current paragraph, and `i` edits the document from there |
 | `⌘/` | In the document window: switch between reading and editing |

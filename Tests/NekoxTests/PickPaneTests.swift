@@ -92,6 +92,21 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertNil(other.selected)
     }
 
+    /// Tab goes on and Shift-Tab back, round and round.
+    func testTheCategoriesGoRound() async throws {
+        let model = try await read("one https://a.dev/x\nsrc/main.rs:3 ada94f7\n")
+        model.typed = "a"
+        var seen: [PickCategory] = []
+        for action in [FocusAction.overlayPickPreviousCategory, .overlayPickPreviousCategory, .overlayPickCategory, .overlayPickCategory, .overlayPickCategory] {
+            XCTAssertFalse(model.perform(action))
+            try await wait("category") { model.isComplete }
+            seen.append(model.category)
+            XCTAssertEqual(model.typed, "a")
+            XCTAssertTrue(texts(model).allSatisfy { $0.contains("a") })
+        }
+        XCTAssertEqual(seen, [.line, .word, .line, .url, .path])
+    }
+
     // MARK: The card
 
     func testTheCardIsAsLargeAsTheWindowAllows() {
@@ -319,6 +334,22 @@ final class PickPaneTests: TerminalMouseTestCase {
         }
         try await wait("all") { model.isSettled && model.count == 7 }
 
+        // Another category takes nothing away from the field.
+        try field.undoStep { field.insertText("second 行", replacementRange: field.selectedRange()) }
+        field.setSelectedRange(NSRange(location: 2, length: 0))
+        for (action, category) in [(FocusAction.overlayPickCategory, PickCategory.word), (.overlayPickPreviousCategory, .all), (.overlayPickPreviousCategory, .path), (.overlayPickCategory, .all)] {
+            main.handleFocusAction(action)
+            try await Task.sleep(for: .milliseconds(80))
+            XCTAssertEqual(model.category, category)
+            XCTAssertEqual(model.typed, "second 行")
+            XCTAssertTrue(window.firstResponder === field)
+            XCTAssertEqual(field.string, "second 行")
+            XCTAssertEqual(field.selectedRange(), NSRange(location: 2, length: 0))
+        }
+        field.selectAll(nil)
+        try field.undoStep { field.deleteBackward(nil) }
+        try await wait("all again") { model.isSettled && model.count == 7 }
+
         main.handleFocusAction(.overlayMoveDown)
         main.handleFocusAction(.overlayConfirm)
         XCTAssertEqual(copied, "second")
@@ -373,7 +404,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         controller.place = { (NSRect(x: -30000, y: 0, width: 1000, height: 800), NSRect(x: -30000, y: 60, width: 1000, height: 715)) }
         func press(_ code: Int, _ flags: NSEvent.ModifierFlags = []) throws {
             // The text field knows these by their character.
-            let character = [kVK_LeftArrow: "\u{F702}", kVK_RightArrow: "\u{F703}", kVK_Delete: "\u{7F}"][code] ?? ""
+            let character = [kVK_Tab: flags == .shift ? "\u{19}" : "\t", kVK_LeftArrow: "\u{F702}", kVK_RightArrow: "\u{F703}", kVK_Delete: "\u{7F}"][code] ?? ""
             let event = try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
                 characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: UInt16(code)
@@ -388,16 +419,34 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(texts(model), ["https://a.dev/quick"])
         try press(kVK_ANSI_F, .control)
         XCTAssertEqual(model.category, .path)
+        try press(kVK_Tab)
+        XCTAssertEqual(model.category, .all)
+        try press(kVK_Tab, .shift)
+        try press(kVK_Tab, .shift)
+        XCTAssertEqual(model.category, .url)
+        try await Task.sleep(for: .milliseconds(300))
+        let typing = try XCTUnwrap(controller.panel.firstResponder as? NSTextView, "the field keeps the keyboard")
+        // An input method that is picking characters keeps the key.
+        typing.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        for flags in [[], .shift] as [NSEvent.ModifierFlags] {
+            let tab = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: controller.panel.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: UInt16(kVK_Tab)
+            ))
+            XCTAssertEqual(controller.panel.onKeyDown?(tab), false)
+        }
+        XCTAssertEqual(model.category, .url)
+        typing.unmarkText()
         try press(kVK_Escape)
         XCTAssertNil(controller.picker)
         XCTAssertTrue(controller.isShown, "only the overlay closes")
         XCTAssertTrue(controller.panel.firstResponder === slots[0].terminalView)
 
-        for key in [kVK_Return, kVK_Tab] {
+        for flags in [[], .command] as [NSEvent.ModifierFlags] {
             try press(kVK_ANSI_E, [.control, .option])
             let model = try XCTUnwrap(controller.picker)
             try await wait("read") { model.isComplete }
-            try press(key)
+            try press(kVK_Return, flags)
             XCTAssertNil(controller.picker)
             XCTAssertEqual(copied, "https://a.dev/quick")
         }

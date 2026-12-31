@@ -350,9 +350,11 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(.movePane)))
         XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.movePane)), .overlayDismiss)
 
-        // pickText overlay: Tab inserts, Ctrl+F changes the category.
+        // pickText overlay: Tab changes the category, as in the global search, and so does Ctrl+F. Cmd+Return inserts.
         for (key, action) in [
-            (snap(kVK_Tab), .overlayPickInsert), (snap(kVK_ANSI_F, mods: [.control]), .overlayPickCategory), (snap(kVK_ANSI_E, mods: [.control, .option]), .pickText),
+            (snap(kVK_Tab), .overlayPickCategory), (snap(kVK_Tab, mods: [.shift]), .overlayPickPreviousCategory), (snap(kVK_ANSI_F, mods: [.control]), .overlayPickCategory),
+            (snap(kVK_Return, mods: [.command]), .overlayPickInsert), (snap(kVK_ANSI_KeypadEnter, mods: [.command]), .overlayPickInsert),
+            (snap(kVK_Tab, hasMarkedText: true), nil), (snap(kVK_Tab, mods: [.shift], hasMarkedText: true), nil), (snap(kVK_Return, mods: [.command], hasMarkedText: true), nil), (snap(kVK_ANSI_E, mods: [.control, .option]), .pickText),
             (snap(kVK_UpArrow), .overlayMoveUp), (snap(kVK_DownArrow), .overlayMoveDown), (snap(kVK_ANSI_J, mods: [.control]), .overlayMoveDown),
             (snap(kVK_ANSI_K, mods: [.control]), .overlayMoveUp), (snap(kVK_Return), .overlayConfirm), (snap(kVK_Escape), .overlayDismiss), (snap(kVK_ANSI_F, charsIgnoringMods: "f"), nil),
         ] as [(KeyEventSnapshot, FocusAction?)] {
