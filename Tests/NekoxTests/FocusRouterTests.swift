@@ -262,7 +262,7 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.search)), .overlayMoveDown)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control], charsIgnoringMods: "k"), zone: .overlay(.search)), .overlayMoveUp)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control], charsIgnoringMods: "j"), zone: .overlay(.search)), .overlayMoveDown)
-        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.search)), .overlaySearchNextAttention)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.search)), .overlayNextChoice)
         XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.globalSearch)), .overlayMoveUp)
         XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.globalSearch)), .overlayMoveDown)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control], charsIgnoringMods: "k"), zone: .overlay(.globalSearch)), .overlayMoveUp)
@@ -271,7 +271,7 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.sessionHistory)), .overlayMoveDown)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_K, mods: [.control], charsIgnoringMods: "k"), zone: .overlay(.sessionHistory)), .overlayMoveUp)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control], charsIgnoringMods: "j"), zone: .overlay(.sessionHistory)), .overlayMoveDown)
-        XCTAssertEqual(FocusRouter.route(snap(kVK_Return, mods: [.command]), zone: .overlay(.sessionHistory)), .overlayJumpActive)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Return, mods: [.command]), zone: .overlay(.sessionHistory)), .overlayAlternative)
         XCTAssertNil(FocusRouter.route(snap(kVK_Return, mods: [.command], hasMarkedText: true), zone: .overlay(.sessionHistory)))
 
         // Non-search text prompts leave arrows/Ctrl+J/Ctrl+K untouched; Tab toggles backend only on .newSession.
@@ -354,7 +354,7 @@ final class FocusRouterTests: XCTestCase {
         let changed = ShortcutRegistry(configMap: ["copy_pane_id": "cmd+shift+j"])
         for kind in [OverlayKind.search, .globalSearch] {
             for key in [kVK_Return, kVK_ANSI_KeypadEnter] {
-                XCTAssertEqual(FocusRouter.route(snap(key, mods: [.command]), zone: .overlay(kind)), .overlayPickInsert)
+                XCTAssertEqual(FocusRouter.route(snap(key, mods: [.command]), zone: .overlay(kind)), .overlayAlternative)
                 XCTAssertNil(FocusRouter.route(snap(key, mods: [.command], hasMarkedText: true), zone: .overlay(kind)))
             }
             let copy = snap(kVK_ANSI_Y, mods: [.command], charsIgnoringMods: "y"), other = snap(kVK_ANSI_J, mods: [.command, .shift], charsIgnoringMods: "j")
@@ -363,24 +363,23 @@ final class FocusRouterTests: XCTestCase {
             XCTAssertEqual(FocusRouter.route(other, zone: .overlay(kind), shortcuts: changed), .copyActivePaneID)
             XCTAssertNil(FocusRouter.route(copy, zone: .overlay(kind), shortcuts: changed))
         }
-        XCTAssertNil(FocusRouter.route(snap(kVK_Return, mods: [.command]), zone: .overlay(.documents)))
         // The user can give the copy a key that these overlays have for themselves. There it is theirs, and nobody is told otherwise.
         let taken = ShortcutRegistry(configMap: ["copy_pane_id": "cmd+return"]), arrow = ShortcutRegistry(configMap: ["copy_pane_id": "cmd+left"])
         let enter = snap(kVK_Return, mods: [.command])
         XCTAssertEqual(FocusRouter.route(enter, zone: .terminal, shortcuts: taken), .copyActivePaneID)
         for kind in [OverlayKind.search, .globalSearch, .pickText] {
-            XCTAssertEqual(FocusRouter.route(enter, zone: .overlay(kind), shortcuts: taken), .overlayPickInsert)
+            XCTAssertEqual(FocusRouter.route(enter, zone: .overlay(kind), shortcuts: taken), .overlayAlternative)
             XCTAssertNil(FocusRouter.route(snap(kVK_LeftArrow, mods: [.command]), zone: .overlay(kind), shortcuts: arrow))
             XCTAssertEqual(FocusRouter.copyIDKey(in: kind, shortcuts: .empty), "⌘Y")
             XCTAssertEqual(FocusRouter.copyIDKey(in: kind, shortcuts: changed), "⇧⌘J")
             for shortcuts in [taken, arrow] { XCTAssertNil(FocusRouter.copyIDKey(in: kind, shortcuts: shortcuts)) }
         }
-        XCTAssertEqual(FocusRouter.route(enter, zone: .overlay(.sessionHistory), shortcuts: taken), .overlayJumpActive)
+        XCTAssertEqual(FocusRouter.route(enter, zone: .overlay(.sessionHistory), shortcuts: taken), .overlayAlternative)
 
         // pickText overlay: Tab changes the category, as in the global search, and so does Ctrl+F. Cmd+Return inserts.
         for (key, action) in [
-            (snap(kVK_Tab), .overlayPickCategory), (snap(kVK_Tab, mods: [.shift]), .overlayPickPreviousCategory), (snap(kVK_ANSI_F, mods: [.control]), .overlayPickCategory),
-            (snap(kVK_Return, mods: [.command]), .overlayPickInsert), (snap(kVK_ANSI_KeypadEnter, mods: [.command]), .overlayPickInsert),
+            (snap(kVK_Tab), .overlayNextChoice), (snap(kVK_Tab, mods: [.shift]), .overlayPreviousChoice), (snap(kVK_ANSI_F, mods: [.control]), .overlayNextChoice),
+            (snap(kVK_Return, mods: [.command]), .overlayAlternative), (snap(kVK_ANSI_KeypadEnter, mods: [.command]), .overlayAlternative),
             (snap(kVK_Tab, hasMarkedText: true), nil), (snap(kVK_Tab, mods: [.shift], hasMarkedText: true), nil), (snap(kVK_Return, mods: [.command], hasMarkedText: true), nil), (snap(kVK_ANSI_E, mods: [.control, .option]), .pickText),
             (snap(kVK_UpArrow), .overlayMoveUp), (snap(kVK_DownArrow), .overlayMoveDown), (snap(kVK_ANSI_J, mods: [.control]), .overlayMoveDown),
             (snap(kVK_ANSI_K, mods: [.control]), .overlayMoveUp), (snap(kVK_Return), .overlayConfirm), (snap(kVK_Escape), .overlayDismiss), (snap(kVK_ANSI_F, charsIgnoringMods: "f"), nil),
@@ -389,7 +388,7 @@ final class FocusRouterTests: XCTestCase {
         }
 
         // pullPane overlay: Tab cycles direction, Cmd+Arrow docks immediately overriding global tab switch.
-        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.pullPane)), .overlayCycleDirection)
+        XCTAssertEqual(FocusRouter.route(snap(kVK_Tab), zone: .overlay(.pullPane)), .overlayNextChoice)
         XCTAssertEqual(FocusRouter.route(snap(kVK_UpArrow), zone: .overlay(.pullPane)), .overlayMoveUp)
         XCTAssertEqual(FocusRouter.route(snap(kVK_DownArrow), zone: .overlay(.pullPane)), .overlayMoveDown)
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_J, mods: [.control]), zone: .overlay(.pullPane)), .overlayMoveDown)

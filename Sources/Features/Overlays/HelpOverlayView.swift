@@ -236,7 +236,7 @@ extension HelpOverlayView {
             Row(keys: ["⌃J", "⌃K"], text: L10n.s("搜索列表里下一个 / 上一个", "Next / Previous in a Search List")),
             Row(keys: ["⌘↵"], text: L10n.s("快速跳转、全局搜索：把 ID 填进终端", "Quick Jump, Global Search: Insert the ID into the Terminal")),
             copies.first.map { Row(keys: [$0.key], text: L10n.s("\(places)：复制 ID", "\(places): Copy the ID")) },
-            Row(keys: ["Tab", "⇧Tab"], text: L10n.s("全局搜索、挑选文字：下一个 / 上一个分类", "Global Search, Pick Text: Next / Previous Category")),
+            Row(keys: ["Tab", "⇧Tab"], text: L10n.s("搜索列表：下一个 / 上一个分类", "Search List: Next / Previous Category")),
             Row(keys: ["y", "n", "Space"], text: L10n.s("关闭 Pane：确认 / 取消 / 看进程", "Close Pane: Confirm / Cancel / Processes")),
             Row(keys: ["←", "→"], text: L10n.s("图片：上一张 / 下一张", "Picture: Previous / Next")),
             Row(keys: ["+", "−", "0"], text: L10n.s("图片：放大 / 缩小 / 还原", "Picture: Zoom In / Out / Reset")),

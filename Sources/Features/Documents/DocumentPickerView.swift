@@ -103,72 +103,37 @@ final class DocumentPickerModel {
 struct DocumentPickerView: View {
     let model: DocumentPickerModel
     let palette: NekoxThemePalette
-    let onOpen: (DocumentPickerModel.Entry) -> Void
-    let onDismiss: () -> Void
+    let onAction: (FocusAction) -> Void
 
     var body: some View {
-        OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette) {
-                VStack(spacing: 0) {
-                    HStack(spacing: 9) {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(palette.textMuted.swiftUIColor)
-                        OverlayTextField(
-                            text: Binding(get: { model.query }, set: { model.updateQuery($0) }),
-                            placeholder: L10n.s("打开文档", "Open Document"),
-                            palette: palette,
-                            font: .systemFont(ofSize: 14, weight: .medium)
-                        )
-                        .frame(height: 22)
-                        if model.isLoading { ProgressView().controlSize(.small) }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    OverlayDivider(palette: palette)
-                    list
-                    OverlayFooter(hints: [
-                        .init("↵", L10n.s("打开", "Open")),
-                        .init("↑↓", L10n.s("选择", "Select")),
-                    ], palette: palette)
+        ListWindow(
+            palette: palette,
+            field: ListField(
+                icon: "doc.text.magnifyingglass",
+                isBusy: { model.isLoading },
+                text: Binding { model.query } set: { model.updateQuery($0) },
+                placeholder: L10n.s("打开文档", "Open Document"),
+                palette: palette
+            ),
+            hints: { _ in [.init("↵", L10n.s("打开", "Open"), action: { onAction(.overlayConfirm) })] },
+            count: { model.results.count },
+            onAction: onAction
+        ) { place in
+            ListRows(
+                elements: model.results, selected: { model.selectedIndex }, height: place.list,
+                empty: model.isLoading ? L10n.s("正在读取…", "Loading…")
+                    : model.problem?.message ?? L10n.s("没有 Markdown 文档", "No Markdown Documents"),
+                palette: palette
+            ) { index, entry in
+                row(entry, index: index).onTapGesture {
+                    model.selectedIndex = index
+                    onAction(.overlayConfirm)
                 }
-            }
-            .frame(maxWidth: 560)
-            .padding(.horizontal, 24)
-            .padding(.top, OverlayMetrics.top)
-            .padding(.bottom, OverlayMetrics.bottom)
-        }
-    }
-
-    private var list: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                if model.results.isEmpty {
-                    OverlayEmptyText(
-                        model.isLoading ? L10n.s("正在读取…", "Loading…")
-                            : model.problem?.message ?? L10n.s("没有 Markdown 文档", "No Markdown Documents"),
-                        palette: palette
-                    )
-                }
-                LazyVStack(spacing: 4) {
-                    ForEach(Array(model.results.enumerated()), id: \.element.id) { index, entry in
-                        row(entry, isSelected: index == model.selectedIndex)
-                            .id(entry.id)
-                            .onTapGesture { onOpen(entry) }
-                    }
-                }
-                .padding(model.results.isEmpty ? 0 : 10)
-            }
-            .frame(maxHeight: 380)
-            .fixedSize(horizontal: false, vertical: model.results.count < 8)
-            .onChange(of: model.selectedIndex) {
-                // Not as an optional, which matches the ID of no row.
-                if let id = model.selected?.id { proxy.scrollTo(id) }
             }
         }
     }
 
-    private func row(_ entry: DocumentPickerModel.Entry, isSelected: Bool) -> some View {
+    private func row(_ entry: DocumentPickerModel.Entry, index: Int) -> some View {
         HStack(spacing: 9) {
             Image(systemName: entry.isSent ? "paperplane.fill" : "doc.text")
                 .font(.system(size: 11.5))
@@ -195,8 +160,8 @@ struct DocumentPickerView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 32)
-        .overlayRow(isSelected: isSelected, palette: palette)
+        .listRow(palette: palette) { index == model.selectedIndex }
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(.isButton)
     }
 }

@@ -200,7 +200,7 @@ control_mode = true
 | --- | --- |
 | `⌘J` / `⌘K` | Next / previous window in the sidebar, from the terminal too |
 | `⌃Tab` | Back to the agent you had open before this one; press again to return. Does nothing while you type in an overlay. Programs in the terminal don't get this key; you can change it in Settings |
-| `⌘F` | Quick jump fuzzy palette. `⌘↵` puts the ID of the selected agent (`host:p-…`) into the terminal in front and `⌘Y` copies it, both without going there. The same in `⇧⌘F` |
+| `⌘F` | Quick jump fuzzy palette. `⌘↵` puts the ID of the selected agent (`host:p-…`) into the terminal in front and `⌘Y` copies it, both without going there. The same in `⇧⌘F`. `⇥` goes through All / To Do / Working |
 | `⇧⌘F` | Axon cross-node global search, with the text around the selected result beside the list; `⌃D` / `⌃U` scroll it |
 | `⇧⌘H` | Session history search & resume |
 | `⌘G` | Agent Dispatch Graph overlay |

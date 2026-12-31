@@ -26,15 +26,6 @@ public enum DockSplitPosition: String, CaseIterable, Sendable, Equatable, Codabl
         case .right, .bottom: false
         }
     }
-
-    public var next: DockSplitPosition {
-        switch self {
-        case .right: .left
-        case .left: .bottom
-        case .bottom: .top
-        case .top: .right
-        }
-    }
 }
 
 public enum SplitDirection: Sendable, Equatable {

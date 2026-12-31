@@ -185,10 +185,10 @@ public final class SearchPaletteModel {
     public var showBareShells: Bool
     public private(set) var allCandidates: [ProjectedItem]
     public private(set) var results: [SearchMatchResult] = []
-    public private(set) var selectedIndex: Int = 0
-    /// The one that was selected has gone from the list, and `place` is where it was. Nobody takes its place before the user moves or
-    /// types: a key pressed just now was meant for that one.
-    private var gone: (key: String, place: Int)?
+    /// As in the sidebar.
+    static let filters: [SidebarFilter] = [.all, .todo, .working]
+    private(set) var filter = SidebarFilter.all
+    private(set) var selection = ListSelection()
     public var focusTrigger: Int = 0
     var noticeMessage: String?
 
@@ -202,14 +202,14 @@ public final class SearchPaletteModel {
         self.includeHidden = includeHidden
         self.showBareShells = showBareShells
         self.query = initialQuery
-        recompute(keeping: nil)
+        recompute()
     }
 
     public func updateCandidates(_ items: [ProjectedItem], includeHidden: Bool, showBareShells: Bool) {
         self.allCandidates = items
         self.includeHidden = includeHidden
         self.showBareShells = showBareShells
-        recompute(keeping: gone?.key ?? selectedItem()?.key)
+        recompute()
     }
 
     public func updateQuery(_ newQuery: String) {
@@ -217,180 +217,104 @@ public final class SearchPaletteModel {
         guard newQuery != query else { return }
         query = newQuery
         noticeMessage = nil
-        selectedIndex = 0
-        recompute(keeping: nil)
+        selection = ListSelection()
+        results = []
+        recompute()
     }
 
-    public func moveDown() {
-        guard !results.isEmpty else { return }
-        select((gone?.place ?? selectedIndex + 1) % results.count)
-    }
+    public func moveDown() { move(by: 1) }
 
-    public func moveUp() {
-        guard !results.isEmpty else { return }
-        select(((gone?.place ?? selectedIndex) - 1 + results.count) % results.count)
+    public func moveUp() { move(by: -1) }
+
+    private func move(by offset: Int) {
+        if noticeMessage != nil { noticeMessage = nil }
+        selection.move(by: offset, in: results.count)
     }
 
     func select(_ index: Int) {
         noticeMessage = nil
-        gone = nil
-        selectedIndex = index
+        selection.select(index)
     }
 
-    /// The row to show as the selected one.
-    var selectedRow: Int? { gone == nil ? selectedIndex : nil }
-
-    public func jumpNextAttention() {
-        guard !results.isEmpty else { return }
-        let attentionIndices = results.indices.filter { idx in
-            let item = results[idx].projected.item
-            return item.state == .waiting || item.state == .done || item.unreadDone
-        }
-        guard !attentionIndices.isEmpty else {
-            moveDown()
-            return
-        }
-        // From where the cursor is, also when that one is read by now.
-        select(attentionIndices.first { $0 >= gone?.place ?? selectedIndex + 1 } ?? attentionIndices[0])
+    func show(_ filter: SidebarFilter) {
+        guard filter != self.filter else { return }
+        self.filter = filter
+        noticeMessage = nil
+        recompute()
+        // The user has asked for another list, and sees it now.
+        if selection.gone != nil { select(0) }
     }
+
+    func moveFilter(by offset: Int) { show(Self.filters.next(after: filter, by: offset)) }
 
     public func selectedItem() -> AgentItem? {
-        guard gone == nil, selectedIndex >= 0, selectedIndex < results.count else { return nil }
-        return results[selectedIndex].projected.item
+        guard let row = selection.row, results.indices.contains(row) else { return nil }
+        return results[row].projected.item
     }
 
     /// For what a key does with it. If it does nothing, the user hears why.
     func itemForKey() -> AgentItem? {
-        if gone != nil { noticeMessage = L10n.s("刚才选中的已经不在列表里", "What was selected is no longer in the list") }
+        if selection.gone != nil { noticeMessage = ListSelection.goneNotice }
         return selectedItem()
     }
 
-    private func recompute(keeping key: String?) {
-        let filtered = SearchMatcher.filter(
+    private func recompute() {
+        let old = results.map(\.projected.item.key), hadGone = selection.gone != nil
+        results = SearchMatcher.filter(
             items: allCandidates,
             query: query,
             includeHidden: includeHidden
-        )
-        results = filtered
-        if let restored = filtered.firstIndex(where: { $0.projected.item.key == key }) {
-            selectedIndex = restored
-            if gone != nil { (gone, noticeMessage) = (nil, nil) }
-        } else {
-            gone = key.map { ($0, min(gone?.place ?? selectedIndex, filtered.count)) }
-            selectedIndex = max(0, min(selectedIndex, filtered.count - 1))
-        }
+        ).filter { filter == .all || filter.matches($0.projected.item) }
+        selection.follow(from: old, to: results.map(\.projected.item.key))
+        if hadGone, selection.gone == nil { noticeMessage = nil }
     }
 }
 
-public struct SearchPaletteView: View {
-    @Bindable public var model: SearchPaletteModel
-    public let palette: NekoxThemePalette
+struct SearchPaletteView: View {
+    let model: SearchPaletteModel
+    let palette: NekoxThemePalette
     /// Copies the ID, as it does everywhere else. Nil if it does something else here.
-    private let copyKey: String?
-    public let onSelectItem: (AgentItem) -> Void
-    private let onInsertID: (() -> Void)?
-    private let onCopyID: (() -> Void)?
-    public let onOpenGlobalSearch: (() -> Void)?
-    public let onOpenSessionHistory: (() -> Void)?
-    public let onDismiss: () -> Void
+    var copyKey: String? = "⌘Y"
+    var hasAxon = false
+    let onAction: (FocusAction) -> Void
 
-    public init(
-        model: SearchPaletteModel,
-        palette: NekoxThemePalette,
-        onSelectItem: @escaping (AgentItem) -> Void,
-        copyKey: String? = "⌘Y",
-        onInsertID: (() -> Void)? = nil,
-        onCopyID: (() -> Void)? = nil,
-        onOpenGlobalSearch: (() -> Void)? = nil,
-        onOpenSessionHistory: (() -> Void)? = nil,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.model = model
-        self.palette = palette
-        self.onSelectItem = onSelectItem
-        self.copyKey = copyKey
-        self.onInsertID = onInsertID
-        self.onCopyID = onCopyID
-        self.onOpenGlobalSearch = onOpenGlobalSearch
-        self.onOpenSessionHistory = onOpenSessionHistory
-        self.onDismiss = onDismiss
-    }
-
-    public var body: some View {
-        OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette) {
-                VStack(spacing: 0) {
-                    inputBar
-                    if let notice = model.noticeMessage { OverlayBanner(notice, palette: palette) }
-                    OverlayDivider(palette: palette)
-                    resultsList
-                    footerBar
-                }
-            }
-            .frame(maxWidth: 540)
-            .padding(.horizontal, 24)
-            .padding(.top, OverlayMetrics.top)
-            .padding(.bottom, OverlayMetrics.bottom)
-        }
-    }
-
-    private var inputBar: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(palette.textMuted.swiftUIColor)
-
-            OverlayTextField(
-                text: Binding(
-                    get: { model.query },
-                    set: { model.updateQuery($0) }
-                ),
+    var body: some View {
+        ListWindow(
+            palette: palette,
+            field: ListField(
+                text: Binding { model.query } set: { model.updateQuery($0) },
                 placeholder: model.showBareShells
                     ? L10n.s("跳转到 Agent、终端或主机", "Jump to an Agent, Terminal or Host")
                     : L10n.s("跳转到 Agent 或主机", "Jump to an Agent or Host"),
-                palette: palette,
-                font: .systemFont(ofSize: 14, weight: .medium),
-                focusTrigger: model.focusTrigger,
-                onTextChange: { model.updateQuery($0) }
-            )
-            .frame(height: 22)
-
-            OverlayBadge("\(model.results.count)", palette: palette)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var resultsList: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                if model.results.isEmpty {
-                    OverlayEmptyText(L10n.s("没有匹配项", "No Matches"), palette: palette)
-                } else {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(model.results.enumerated()), id: \.element.id) { index, result in
-                            resultRow(index: index, result: result)
-                                .id(result.id)
-                        }
-                    }
-                    .padding(10)
-                }
-            }
-            .frame(maxHeight: 340)
-            .onChange(of: model.selectedIndex) {
-                guard model.selectedIndex >= 0, model.selectedIndex < model.results.count else { return }
-                let id = model.results[model.selectedIndex].id
-                withAnimation(.easeOut(duration: 0.10)) {
-                    proxy.scrollTo(id)
-                }
-            }
+                focusTrigger: { model.focusTrigger },
+                palette: palette
+            ),
+            choice: ListChoice(
+                titles: [L10n.s("全部", "All"), L10n.s("待办", "To Do"), L10n.s("工作中", "Working")],
+                selected: { SearchPaletteModel.filters.firstIndex(of: model.filter) ?? 0 }
+            ) { model.show(SearchPaletteModel.filters[$0]) },
+            notes: AnyView(ListNotice(text: { model.noticeMessage }, palette: palette)),
+            hints: { _ in [
+                .init("↵", L10n.s("打开", "Open"), action: { onAction(.overlayConfirm) }),
+                .init("⌘↵", L10n.s("填入 ID", "Insert ID"), action: { onAction(.overlayAlternative) }),
+                copyKey.map { .init($0, L10n.s("复制 ID", "Copy ID"), action: { onAction(.copyActivePaneID) }) },
+            ].compactMap { $0 } + (hasAxon ? [
+                .init("⇧⌘F", L10n.s("全局搜索", "Global Search"), action: { onAction(.openGlobalSearch) }),
+                .init("⇧⌘H", L10n.s("历史会话", "History"), action: { onAction(.openSessionHistory) }),
+            ] : []) },
+            count: { model.results.count },
+            onAction: onAction
+        ) { place in
+            ListRows(
+                elements: model.results, selected: { model.selection.row }, height: place.list,
+                empty: L10n.s("没有匹配项", "No Matches"), palette: palette
+            ) { resultRow(index: $0, result: $1) }
         }
     }
 
     private func resultRow(index: Int, result: SearchMatchResult) -> some View {
         let projected = result.projected
         let item = projected.item
-        let isSelected = index == model.selectedRow
         let title = item.displayName.isEmpty ? item.pane.windowName : item.displayName
         let subtitle = rowSubtitle(for: item, isHidden: projected.isHidden)
 
@@ -437,10 +361,10 @@ public struct SearchPaletteView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .overlayRow(isSelected: isSelected, palette: palette)
+        .listRow(palette: palette) { index == model.selection.row }
         .onTapGesture {
             model.select(index)
-            onSelectItem(item)
+            onAction(.overlayConfirm)
         }
     }
 
@@ -470,17 +394,5 @@ public struct SearchPaletteView: View {
             return "\(prefix) · \(item.pane.fgCommand)"
         }
         return prefix
-    }
-
-    private var footerBar: some View {
-        OverlayFooter(hints: [
-            .init("↵", L10n.s("打开", "Open")),
-            .init("⌘↵", L10n.s("填入 ID", "Insert ID"), action: onInsertID),
-            copyKey.map { .init($0, L10n.s("复制 ID", "Copy ID"), action: onCopyID) },
-            .init("Tab", L10n.s("下一个待办", "Next To Do")),
-            onOpenGlobalSearch.map { .init("⇧⌘F", L10n.s("全局搜索", "Global Search"), action: $0) },
-            onOpenSessionHistory.map { .init("⇧⌘H", L10n.s("历史会话", "History"), action: $0) },
-            .init("↑↓", L10n.s("选择", "Select")),
-        ].compactMap { $0 }, palette: palette)
     }
 }
