@@ -871,7 +871,7 @@ public actor AxonControlClient {
     }
 
     /// Why an agent cannot sleep now, in the words of Nekox.
-    static func sleepRefusal(_ error: Error) -> String {
+    @MainActor static func sleepRefusal(_ error: Error) -> String {
         guard case let AxonTransportError.httpStatus(_, body) = error,
               let why = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])?["awake"] as? String
         else { return extractServerErrorMessage(from: error) }

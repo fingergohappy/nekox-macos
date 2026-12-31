@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyTheme
 import GhosttyTerminal
 @testable import Nekox
 import XCTest
@@ -136,6 +137,7 @@ final class SleepTests: XCTestCase {
 
         // Nobody looks at this one, so it is not one that is used.
         let hidden = try makeRig(.asleep, isVisible: false)
+        try await pause()
         hidden.slot.updateMetadata(from: item(.waking))
         hidden.slot.updateMetadata(from: item(nil))
         try await pause()
@@ -225,7 +227,7 @@ final class SleepTests: XCTestCase {
         XCTAssertTrue(rig.window.frame.contains(place), "\(place)")
         view.insertText("你", replacementRange: none)
         XCTAssertEqual(rig.slot.cover?.composed, "")
-        XCTAssertEqual(rig.slot.cover?.typed, "你")
+        try await wait("it is shown") { rig.slot.cover?.typed == "你" }
         try await wait("Axon has it") { rig.pane.typed == "你" }
 
         view.setMarkedText("hao", selectedRange: NSRange(location: 3, length: 0), replacementRange: none)
@@ -320,25 +322,26 @@ final class SleepTests: XCTestCase {
 
     func testTheListFollowsTheSleep() throws {
         var projector = AxonTopologyProjector()
-        let pane = AxonPaneSummary(paneKey: "h:p-1", paneId: "p-1", provider: .claude)
-        projector.replace(with: AxonTopologyResponse(hosts: [AxonHostSummary(hostId: "h", online: true)], panes: [pane]))
+        let pane = try JSONDecoder().decode(AxonPaneSummary.self, from: Data(#"{"key":"h:p-1","paneId":"p-1","session":"s","windowId":"w","provider":"claude"}"#.utf8))
+        projector.replace(with: AxonTopologyResponse(panes: [pane]))
+        /// Whether the whole list has to be asked for again.
         func tell(_ json: String) -> Bool {
             projector.apply(AxonEventEnvelope(seq: projector.latestSeq + 1, ts: "2026-12-31T00:00:01Z", type: "pane.sleep", payload: AxonJSONValue(rawData: Data(json.utf8))))
         }
-        XCTAssertTrue(tell(#"{"paneKey":"h:p-1","sleep":{"state":"failed","error":"no such file","cols":90,"rows":30,"since":1}}"#))
+        XCTAssertFalse(tell(#"{"paneKey":"h:p-1","sleep":{"state":"failed","error":"no such file","cols":90,"rows":30,"since":1}}"#))
         XCTAssertEqual(projector.panesByKey["h:p-1"]?.sleep, AxonPaneSleep(state: .failed, error: "no such file", cols: 90, rows: 30))
         XCTAssertEqual(projector.panesByKey["h:p-1"]?.toAgentItem(hostLabel: "h").sleep?.state, .failed)
-        XCTAssertTrue(tell(#"{"paneKey":"h:p-1","sleep":null}"#))
+        XCTAssertFalse(tell(#"{"paneKey":"h:p-1","sleep":null}"#))
         XCTAssertNil(projector.panesByKey["h:p-1"]?.sleep)
         XCTAssertFalse(tell(#"{"paneKey":"h:p-9","sleep":null}"#))
     }
 
     func testAxonsReasonIsToldInTheWordsOfNekox() {
         for code in ["busy", "task", "child", "request", "queue", "dispatch", "shown", "draft", "changed", "no_agent", "conversation", "again"] {
-            let text = AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(409, #"{"error":"RAW","awake":"\#(code)"}"#))
+            let text = AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(code: 409, body: #"{"error":"RAW","awake":"\#(code)"}"#))
             XCTAssertFalse(text.contains("RAW"), code)
         }
-        XCTAssertEqual(AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(404, #"{"error":"RAW"}"#)), "RAW")
+        XCTAssertEqual(AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(code: 404, body: #"{"error":"RAW"}"#)), "RAW")
     }
 
     // MARK: - Letting it sleep

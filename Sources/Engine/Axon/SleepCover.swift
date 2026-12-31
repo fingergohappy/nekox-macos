@@ -82,6 +82,7 @@ final class SleepCover: NSView {
     private var palette: NekoxThemePalette?
     private(set) var typed = ""
     private(set) var composed = ""
+    private var textWidth: CGFloat = 0
 
     /// The cat that stretches is higher than its place.
     private static let place: CGFloat = 170, gap: CGFloat = 20
@@ -155,12 +156,14 @@ final class SleepCover: NSView {
             box.layer?.backgroundColor = new.bgElevated.nsColor.cgColor
             box.layer?.borderColor = new.borderSubtle.nsColor.cgColor
             caret.backgroundColor = new.cursorColor.nsColor.cgColor
-            retry.layer?.backgroundColor = new.borderFocusSidebar.nsColor.cgColor
-            retry.contentTintColor = new.textOnAccent.nsColor
+            let blue = new.borderFocusSidebar, white = ThemeColorHex("#FFFFFF")
+            let onBlue = (white.contrastRatio(against: blue) >= 3 ? white : new.textOnAccent).nsColor
+            retry.layer?.backgroundColor = blue.nsColor.cgColor
+            retry.contentTintColor = onBlue
             retry.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
             retry.attributedTitle = NSAttributedString(string: " " + L10n.s("重试", "Try Again"), attributes: [
-                .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: new.textOnAccent.nsColor,
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: onBlue,
             ])
             loadCats(isDark: new.bgTerminal.relativeLuminance < 0.4)
         }
@@ -188,11 +191,12 @@ final class SleepCover: NSView {
         let before = stage
         stage = next
         retry.isHidden = next != .cannot
-        setAccessibilityLabel(switch next {
+        let label = switch next {
         case .asleep: L10n.s("休眠中", "Asleep")
         case .waking: L10n.s("唤醒中", "Waking up")
         case .cannot: L10n.s("无法唤醒", "Cannot wake up")
-        })
+        }
+        setAccessibilityLabel(label)
         let pose: Pose = switch next {
         case .asleep: .sleep
         case .waking: .stretch
@@ -250,6 +254,7 @@ final class SleepCover: NSView {
         text.append(NSAttributedString(string: composed, attributes: [
             .font: Self.font, .foregroundColor: color, .underlineStyle: NSUnderlineStyle.single.rawValue,
         ]))
+        textWidth = text.size().width
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingHead
         text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
@@ -302,10 +307,11 @@ final class SleepCover: NSView {
                 cat.contentsScale = window?.backingScaleFactor ?? 2
             }
             let top = bottom - Self.gap * scale
-            let wanted = label.intrinsicContentSize, width = min(ceil(wanted.width) + 2, max(20, min(bounds.width - 60, 560)))
+            // The label needs a little more than it says, or it leaves out the first word.
+            let wanted = label.intrinsicContentSize, width = min(ceil(max(wanted.width, textWidth)) + 6, max(20, min(bounds.width - 60, 560)))
             box.frame = NSRect(x: round(middle.x - (width + 35) / 2), y: round(top - 32), width: width + 35, height: 32)
             label.frame = NSRect(x: 12, y: round((32 - wanted.height) / 2), width: width, height: wanted.height)
-            caret.frame = CGRect(x: 14 + width, y: 8.5, width: 7, height: 15)
+            caret.frame = CGRect(x: 11 + width, y: 8.5, width: 7, height: 15)
             let button = NSSize(width: ceil(retry.intrinsicContentSize.width) + 28, height: 29)
             // What was typed stays in sight, also when it cannot get up.
             let below = box.isHidden ? top : box.frame.minY - 12

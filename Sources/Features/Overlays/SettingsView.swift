@@ -443,10 +443,12 @@ final class SleepSetting {
 
     func load() async {
         for host in hosts() {
-            guard let found = try? await read(host) else { continue }
-            isKnown = true
-            // Where they are not the same, the one that lets them sleep is shown.
-            if let found { after = found; return }
+            do {
+                let found = try await read(host)
+                isKnown = true
+                // Where they are not the same, the one that lets them sleep is shown.
+                if let found { after = found; return }
+            } catch { continue }
         }
         after = nil
     }
