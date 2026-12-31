@@ -233,6 +233,32 @@ final class AgentIDTests: SplitTestCase {
         }
     }
 
+    /// While the last one of the same kind still fades out.
+    func testAnOverlayThatIsOpenedAgainHasTheFocus() async throws {
+        let rig = try Rig(command: "cat")
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(500))
+        let tab = try XCTUnwrap(rig.main.tabPool.activeTab), slot = try XCTUnwrap(rig.main.tabPool.activeSlot(for: tab) as? LocalTerminalSlot)
+        for (turn, wait) in [0, 20, 60, 100, 0, 20, 60, 100].enumerated() {
+            let isGlobal = turn > 3
+            func open() { if isGlobal { rig.main.openGlobalSearch() } else { rig.main.openSearchPalette() } }
+            open()
+            try await Task.sleep(for: .milliseconds(250))
+            rig.main.dismissOverlay()
+            try await Task.sleep(for: .milliseconds(wait))
+            open()
+            try await Task.sleep(for: .milliseconds(250))
+            let editor = rig.main.window?.firstResponder as? NSTextView
+            XCTAssertEqual(editor?.isFieldEditor, true, "\(turn): \(String(describing: rig.main.window?.firstResponder))")
+            editor?.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertEqual(isGlobal ? try model(GlobalSearchModel.self, rig).query : try model(SearchPaletteModel.self, rig).query, "x", "\(turn)")
+            rig.main.dismissOverlay()
+            try await Task.sleep(for: .milliseconds(250))
+            XCTAssertTrue(rig.main.window?.firstResponder === slot.terminalView, "\(turn)")
+        }
+    }
+
     func testWithoutATerminalTheUserHearsWhy() throws {
         let rig = try Rig(command: "cat")
         defer { rig.end() }

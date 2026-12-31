@@ -1012,6 +1012,7 @@ public final class StageViewController: NSViewController {
 
     public func setOverlayView(_ overlay: AnyView?) {
         guard isViewLoaded else { return }
+        let wasLeaving = overlayHostView.isLeaving
         overlayHostView.isLeaving = overlay == nil
         guard let overlay else {
             guard !overlayHostView.isHidden else {
@@ -1046,6 +1047,13 @@ public final class StageViewController: NSViewController {
 
         let wasHidden = overlayHostView.isHidden
         overlayAnimationGeneration &+= 1
+        if wasLeaving {
+            // One of the same kind would get the old field, which does not ask for the focus again. What is typed would go to the terminal.
+            overlayHostingView?.removeFromSuperview()
+            overlayHostingView = nil
+            // It would go on fading out.
+            overlayHostView.layer?.removeAllAnimations()
+        }
         if let hosting = overlayHostingView {
             hosting.rootView = overlay
         } else {
