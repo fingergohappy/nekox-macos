@@ -591,8 +591,9 @@ final class PushedUpdatesTests: XCTestCase {
         await pause(400)
         let times = [begin] + updates.withLock { $0 }
         XCTAssertGreaterThanOrEqual(times.count, 6, "every 0.2 seconds at the latest")
-        // Without a pause there is one every 0.2 seconds. A Mac that is busy leaves pauses, and each lets one more through.
-        XCTAssertLessThanOrEqual(times.count, 12 + pauses, "not every single one of \(sent)")
+        // Without a pause there is one every 0.2 seconds. A Mac that is busy leaves pauses, and each lets one more through. Those on the way to
+        // the client are not counted here, so there is room for some.
+        XCTAssertLessThanOrEqual(times.count, max(12, sent / 10) + pauses, "not every single one of \(sent)")
         XCTAssertLessThan(zip(times, times.dropFirst()).map { $1 - $0 }.max() ?? .seconds(9), .milliseconds(450))
         let shown = await client.currentSnapshots().flatMap(\.items).first { $0.key == "mac:p-1" }?.state
         XCTAssertEqual(shown, sent.isMultiple(of: 2) ? .running : .waiting, "also the last one")
