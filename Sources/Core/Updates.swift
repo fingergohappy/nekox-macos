@@ -107,6 +107,8 @@ final class Updates {
     private var installs: [String: AxonInstall] = [:]
     private var versions: [String: String] = [:]
     private var works: [String: Work] = [:]
+    /// How many updates there were.
+    @ObservationIgnored private var runs: [String: Int] = [:]
     /// Counts up, because what `parts` and `app` have is not observed.
     private var outside = 0
 
@@ -264,8 +266,20 @@ final class Updates {
     private func newestVersion() async -> String? { try? await parts.newestAxon() }
 
     private func learn(_ id: String) async {
+        let before = runs[id]
         let install = try? await parts.install(id)
-        if works[id] == nil { installs[id] = install }
+        // An update that has begun since then knows more.
+        guard isAtRest(id), runs[id] == before else { return }
+        installs[id] = install
+        // It has come to its end after nobody waited any more.
+        if let install, !ReleaseVersion.isNewer(newestAxon, than: install.version) { works[id] = nil }
+    }
+
+    private func isAtRest(_ id: String) -> Bool {
+        switch works[id] {
+        case nil, .failed: true
+        case .waiting, .downloading, .installing: false
+        }
     }
 
     /// Asks every machine what it runs. This goes no further than Axon.
@@ -273,7 +287,7 @@ final class Updates {
         let ids = parts.machines().filter(\.isOnline).map(\.host.id)
         async let known = parts.versions()
         await withTaskGroup(of: Void.self) { group in
-            for id in ids where works[id] == nil {
+            for id in ids where isAtRest(id) {
                 group.addTask { await self.learn(id) }
             }
         }
@@ -310,6 +324,7 @@ final class Updates {
     }
 
     private func run(_ id: String) async {
+        runs[id, default: 0] += 1
         works[id] = .downloading
         do {
             let begin = parts.now()

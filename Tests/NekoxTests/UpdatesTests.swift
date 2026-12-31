@@ -29,6 +29,7 @@ final class UpdatesWorld {
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     /// The seconds of a test do not take any time.
     var pause: (Duration) async throws -> Void = { _ in await Task.yield() }
+    var onInstall: (String) async -> Void = { _ in }
     let app = PretendApp()
     let defaults: UserDefaults
 
@@ -52,7 +53,11 @@ final class UpdatesWorld {
 
     func updates() -> Updates {
         Updates(parts: .init(
-            machines: { self.machines }, versions: { self.versions }, install: { try self.answer($0) },
+            machines: { self.machines }, versions: { self.versions }, install: { id in
+                let answer = Result { try self.answer(id) }
+                await self.onInstall(id)
+                return try answer.get()
+            },
             start: { self.log.append("update \($0)"); return try self.answer($0) },
             newestAxon: { self.log.append("look axon"); return try self.newest.get() },
             pause: { self.now += Double($0.components.seconds); try await self.pause($0) }, now: { self.now }
@@ -185,6 +190,67 @@ final class UpdatesTests: XCTestCase {
         updates.updateAll()
         try await eventually("the next one is done") { updates.rows[1].state == .latest }
         XCTAssertEqual(updates.rows[2].state, .failed(.init(.interrupted)))
+    }
+
+    func testAnUpdateThatEndsAfterItsTimeIsSeen() async throws {
+        for isGitHubThere in [true, false] {
+            let world = world()
+            world.add("studio", local: true)
+            world.add("server")
+            world.add("laptop")
+            let updates = world.updates()
+            await updates.check()
+            for id in ["server", "laptop"] {
+                world.answers[id] = [install("0.5.0", "installing")]
+                updates.update(updates.rows.first { $0.name == id }!)
+            }
+            try await eventually("nobody waits any more") { self.states(updates).values.filter { $0 == .failed(.init(.interrupted)) }.count == 2 }
+
+            world.answers["server"] = [install("0.6.0", "done")]
+            await updates.look()
+            XCTAssertEqual(states(updates)["server"], .latest)
+            XCTAssertEqual(states(updates)["laptop"], .failed(.init(.interrupted)), "that one is as it was")
+
+            // The user looks again.
+            world.answers["laptop"] = [install("0.6.0", "done")]
+            if !isGitHubThere { world.newest = .failure(.init(.network)) }
+            await updates.check()
+            let row = updates.rows.first { $0.name == "laptop" }
+            XCTAssertEqual(row?.version, "0.6.0")
+            XCTAssertEqual(row?.state, .latest)
+            XCTAssertNil(row?.newVersion)
+        }
+    }
+
+    func testAnOldAnswerDoesNotHideWhatHasHappenedSince() async throws {
+        let world = world()
+        world.add("server")
+        // Of the update before.
+        world.answers["server"] = [.success(AxonInstall(version: "0.5.0", kind: "own", update: .init(stage: "done", version: "0.5.0")))]
+        let updates = world.updates()
+        await updates.check()
+
+        // This answer is on its way while an update begins and ends.
+        var isHeld = true
+        world.onInstall = { _ in while isHeld { try? await Task.sleep(for: .milliseconds(2)) } }
+        let look = Task { await updates.look() }
+        try await Task.sleep(for: .milliseconds(30))
+        world.answers["server"] = [install("0.6.0", "done")]
+        updates.update(updates.rows[1])
+        try await eventually("the update") { updates.rows[1].version == "0.6.0" }
+        isHeld = false
+        await look.value
+        XCTAssertEqual(updates.rows[1].version, "0.6.0")
+
+        // One that did not even begin has failed, whatever the machine says of the last one.
+        world.newest = .success("0.7.0")
+        world.answers["server"] = [install("0.6.0", "done")]
+        await updates.check()
+        world.answers["server"] = [.failure(.init(.other)), install("0.6.0", "done")]
+        updates.update(updates.rows[1])
+        try await eventually("the failure") { updates.rows[1].state == .failed(.init(.other)) }
+        await updates.look()
+        XCTAssertEqual(updates.rows[1].state, .failed(.init(.other)))
     }
 
     func testThePackageOfTheOtherProcessorIsRefused() {
