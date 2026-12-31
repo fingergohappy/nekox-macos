@@ -7,12 +7,15 @@ public struct AxonSleepers: Sendable {
     let wake: @Sendable (AxonEndpoint, String) async throws -> AxonPaneSleep.State?
     /// As many rows as it has, with their colours.
     let screen: @Sendable (AxonEndpoint, String, Int) async throws -> String
+    /// The user has dealt with what may not have arrived.
+    let seen: @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void
 
     public init(
         wake: @escaping @Sendable (AxonEndpoint, String) async throws -> AxonPaneSleep.State? = { try await AxonControlClient(endpoint: $0).wake(paneKey: $1) },
-        screen: @escaping @Sendable (AxonEndpoint, String, Int) async throws -> String = { try await AxonControlClient(endpoint: $0).peekPane(paneKey: $1, lines: $2, ansi: true) }
+        screen: @escaping @Sendable (AxonEndpoint, String, Int) async throws -> String = { try await AxonControlClient(endpoint: $0).peekPane(paneKey: $1, lines: $2, ansi: true) },
+        seen: @escaping @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void = { try await AxonControlClient(endpoint: $0).unsentIsSeen(paneKey: $1, at: $2.at) }
     ) {
-        (self.wake, self.screen) = (wake, screen)
+        (self.wake, self.screen, self.seen) = (wake, screen, seen)
     }
 }
 
@@ -871,6 +874,11 @@ public actor AxonControlClient {
         let k = Self.escapePathSegment(paneKey)
         let data = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/wake", body: Data("{}".utf8), timeoutSeconds: Self.sleepTimeoutSeconds)
         return try JSONDecoder().decode(Answer.self, from: data).sleep
+    }
+
+    public func unsentIsSeen(paneKey: String, at: String) async throws {
+        let k = Self.escapePathSegment(paneKey)
+        _ = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/unsent/seen", body: JSONEncoder().encode(["at": at]))
     }
 
     /// Why an agent cannot sleep now, in the words of Nekox.

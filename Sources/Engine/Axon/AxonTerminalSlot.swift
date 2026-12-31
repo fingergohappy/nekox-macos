@@ -366,7 +366,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var isSyncing = false
     public private(set) var leaseMachine = AxonLeaseStateMachine() {
         didSet {
-            if oldValue.canSendInteractive != leaseMachine.canSendInteractive { typeAhead?.paneIsOpen(leaseMachine.canSendInteractive) }
+            guard oldValue.canSendInteractive != leaseMachine.canSendInteractive else { return }
+            if leaseMachine.canSendInteractive {
+                launchBefore = nil
+                if cover == nil { heldText = HeldText() }
+            }
+            typeAhead?.paneIsOpen(leaseMachine.canSendInteractive)
         }
     }
 
@@ -443,11 +448,24 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var heldText = HeldText()
     private var composed = ""
     /// The colours of what lies over the terminal.
-    var palette: NekoxThemePalette? { didSet { if let palette { cover?.paint(palette) } } }
+    var palette: NekoxThemePalette? {
+        didSet {
+            if let palette { cover?.paint(palette) }
+            showUnsent()
+        }
+    }
+
+    private(set) var unsentBar: UnsentBar?
+    /// Closed here. The list can still have it for a moment.
+    private var closedUnsent: AxonUnsentText?
     private let sleepers: AxonSleepers
     private var hiddenSince: Task<Void, Never>?
     /// Counts what Axon says of the stream.
     private var streamStates = 0
+    /// Which launch of the program the stream shows.
+    private var launch: String?
+    /// The launch at which this terminal stepped back. What is typed until it may send again waits for that one.
+    private var launchBefore: String?
     /// A terminal that nobody has looked at for this long lets its agent go to sleep. It is still there, and comes back with a snapshot.
     static var hiddenLimit: Duration = .seconds(30 * 60)
 
@@ -539,6 +557,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         sleep = target.sleep
         isSleepListed = sleep != nil
         if sleep != nil { present() }
+        showUnsent()
 
         restartConnectionLoop(isReconnect: false)
     }
@@ -716,6 +735,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if wasAgent != item.provider.isAgent { letSleepWhenHidden() }
         if sameKey { interactiveTerminalView.output?.follow(item) }
         follow(item.sleep, isOtherPane: !sameKey)
+        showUnsent()
         if sameKey && wasAgent && !item.provider.isAgent {
             receiveInOrder(Self.keyboardProtocolResetBytes)
         }
@@ -950,7 +970,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func sendInput(_ data: Data) {
         guard !didTerminate, !data.isEmpty else { return }
         if cover != nil { return holdKeys(data) }
-        if let typeAhead, !Self.isFromNobody(data), typeAhead.hold(data) { return }
+        if let typeAhead, !Self.isFromNobody(data), typeAhead.hold(data) {
+            // If it turns out to be asleep, the cat shows it.
+            if !leaseMachine.canSendInteractive, typeAhead.isForAgent { heldText.type(data) }
+            return
+        }
         transmit(data)
     }
 
@@ -1109,6 +1133,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if isOtherPane {
             uncover(slowly: false)
             heldText = HeldText()
+            (launch, launchBefore) = (nil, nil)
             lastWake += 1
             sleep = next
             isSleepListed = next != nil
@@ -1139,6 +1164,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Shows how it is, over its last screen.
     private func present() {
         guard let sleep, !didTerminate else { return }
+        // It goes on with the same conversation in another launch.
+        launchBefore = nil
         let cover = self.cover ?? {
             endCopyMode()
             let new = SleepCover(frame: viewportContainerView.bounds)
@@ -1216,6 +1243,36 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             if state == .waking { connect() }
         }
         present()
+    }
+
+    /// Typed for an agent that woke up, and maybe lost.
+    private func showUnsent() {
+        guard didStart, !didTerminate, let unsent = target.unsent, unsent != closedUnsent, !unsent.text.isEmpty else {
+            unsentBar?.removeFromSuperview()
+            unsentBar = nil
+            return
+        }
+        let bar = unsentBar ?? UnsentBar()
+        bar.show(unsent.text, in: palette)
+        bar.onClose = { [weak self] in self?.closeUnsent(unsent) }
+        guard unsentBar == nil else { return }
+        bar.attach(to: viewportContainerView)
+        unsentBar = bar
+    }
+
+    private func closeUnsent(_ unsent: AxonUnsentText) {
+        closedUnsent = unsent
+        showUnsent()
+        let key = target.key, endpoint = endpoint, sleepers = sleepers
+        Task { @MainActor [weak self] in
+            do { try await sleepers.seen(endpoint, key, unsent) } catch {
+                NSLog("Nekox axon cannot note for %@ that the text was seen: %@", key, "\(error)")
+                // It would be there again anyway with the next start.
+                guard let self, closedUnsent == unsent else { return }
+                closedUnsent = nil
+                showUnsent()
+            }
+        }
     }
 
     private func wokeUp() {
@@ -1314,7 +1371,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if cover != nil {
             interactiveTerminalView.holdsPaste = { [weak self] in self?.holdPaste($0) == true }
         } else {
-            interactiveTerminalView.holdsPaste = typeAhead.map { ahead in { [weak ahead] in ahead?.hold(paste: $0) == true } }
+            interactiveTerminalView.holdsPaste = typeAhead.map { ahead in { [weak self, weak ahead] in
+                guard let ahead, ahead.hold(paste: $0) else { return false }
+                if let self, !leaseMachine.canSendInteractive, ahead.isForAgent { heldText.paste($0) }
+                return true
+            } }
         }
     }
 
@@ -1581,6 +1642,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         if forceObserver && !isVisibleNow {
             leaseMachine.markPaused()
+            holdUntilItIsBack()
             _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: .pause))
             guard !didTerminate, connectionEpoch == epoch else { return false }
         }
@@ -1593,7 +1655,15 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         serverViewportSize = nil
         sizesOnTheirWay = []
         leaseMachine.markPaused()
+        holdUntilItIsBack()
         _ = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: .pause))
+    }
+
+    /// The user can type as soon as the terminal is in front again, but it may send only a moment later.
+    private func holdUntilItIsBack() {
+        guard target.provider.isAgent else { return }
+        launchBefore = launchBefore ?? launch
+        takeUnsentInput(.agent(target.key))
     }
 
     func resumeStream() async {
@@ -1918,6 +1988,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard frame.streamID == leaseMachine.activeStreamID else { return (.continue, false) }
         switch frame.payload {
         case let .streamState(state):
+            if let now = state.instanceId {
+                // Something else runs there now, and what the user has typed was not for that.
+                if let launchBefore, launchBefore != now {
+                    self.launchBefore = nil
+                    dropUnsentInput()
+                }
+                launch = now
+            }
             leaseMachine.apply(state: state, streamID: frame.streamID)
             streamStates &+= 1
             switch state.state {
@@ -2001,6 +2079,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 // The list tells what it really is.
                 if sleep == nil { sleep = AxonPaneSleep(state: .asleep, cols: 0, rows: 0) }
                 leaveOut()
+                // The user has come back and typed before this was known.
+                if isHoldingInput { wakeForUser() }
                 return (.continue, true)
             default:
                 outboundSender?.discardPending(forStreamID: frame.streamID)

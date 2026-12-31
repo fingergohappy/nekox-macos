@@ -156,6 +156,8 @@ final class TypeAhead: @unchecked Sendable {
         return new
     }
 
+    var isForAgent: Bool { lock.withLock { keepsPlaceOfFiles } }
+
     /// Something that was typed before can still come.
     var isWaitingForMore: Bool { lock.withLock { isWaiting } }
 

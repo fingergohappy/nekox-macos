@@ -34,6 +34,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var isReadOnly = false
         /// Several Macs have the pane open, and all of them may type, as with the real one.
         var isShared = false
+        /// Which launch of the program it is.
+        var launch: String?
+        /// It says so much later that the terminal is back, in milliseconds.
+        var resuming = 0.0
         /// What the program writes each time that it has painted for a new size.
         var says = ""
     }
@@ -269,7 +273,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     fileprivate func grant(_ number: UInt64) {
         let isGranted = !pane.plan.isReadOnly
         mayType = isGranted
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: isGranted, leaseGen: isGranted ? number : nil)))
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.plan.launch, leaseGranted: isGranted, leaseGen: isGranted ? number : nil)))
     }
 
     private func take(_ frame: AxonTermFrame) {
@@ -296,9 +300,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             }
         case .pause: loseLease()
         case .resume:
-            size = (pane.size[0], pane.size[1])
-            grant(3)
-            answer(snapshot())
+            guard pane.plan.resuming == 0 else { return after(pane.plan.resuming) { [weak self] in self?.resume() } }
+            resume()
         case .unsubscribe:
             timer?.cancel()
             pane.host.leave(self)
@@ -308,6 +311,12 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             if mayType { pane.take(data) }
         default: break
         }
+    }
+
+    private func resume() {
+        size = (pane.size[0], pane.size[1])
+        grant(3)
+        answer(snapshot())
     }
 
     private func repaint(_ count: Int) {

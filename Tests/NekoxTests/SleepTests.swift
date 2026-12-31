@@ -10,6 +10,10 @@ final class SleepTests: XCTestCase {
     /// What Axon says when it is asked for a pane that sleeps.
     private final class Asked: @unchecked Sendable {
         private let lock = NSLock()
+        private var _seen: [String] = [], _refuses = false
+        /// When the texts were typed that the user has seen.
+        var seen: [String] { lock.withLock { _seen } }
+        var refuses: Bool { get { lock.withLock { _refuses } } set { lock.withLock { _refuses = newValue } } }
         private var _wakes = 0, _screens = 0, _isHeld = false, _answer: Result<AxonPaneSleep.State?, Error> = .success(.waking)
         var wakes: Int { lock.withLock { _wakes } }
         var screens: Int { lock.withLock { _screens } }
@@ -24,6 +28,9 @@ final class SleepTests: XCTestCase {
             }, screen: { _, _, _ in
                 self.lock.withLock { self._screens += 1 }
                 return "\u{1B}[32mlast words\u{1B}[0m\n> "
+            }, seen: { _, _, unsent in
+                if self.refuses { throw URLError(.notConnectedToInternet) }
+                self.lock.withLock { self._seen.append(unsent.at) }
             })
         }
     }
@@ -502,6 +509,43 @@ final class SleepTests: XCTestCase {
         }
     }
 
+    /// Axon does not know whether it has arrived, so the user has to.
+    func testWhatMayNotHaveArrivedIsShownUntilItIsSeen() async throws {
+        let rig = try makeRig(.waking)
+        func tell(_ text: String?, at: String = "t1", _ sleep: AxonPaneSleep.State? = nil) {
+            var item = self.item(sleep)
+            item.unsent = text.map { AxonUnsentText(text: $0, at: at) }
+            rig.slot.updateMetadata(from: item)
+        }
+        XCTAssertNil(rig.slot.unsentBar)
+        tell("first\nsecond\n", .waking)
+        let bar = try XCTUnwrap(rig.slot.unsentBar)
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(bar.fittingSize.height, 40)
+        XCTAssertEqual(bar.text, "first\nsecond\n")
+        // It is above the cat, and stays when that is gone.
+        let views = try XCTUnwrap(bar.superview).subviews
+        XCTAssertGreaterThan(try XCTUnwrap(views.firstIndex(of: bar)), try XCTUnwrap(views.firstIndex { $0 is SleepCover }))
+        tell("first\nsecond\nthird", at: "t2")
+        XCTAssertIdentical(rig.slot.unsentBar, bar)
+        XCTAssertEqual(bar.text, "first\nsecond\nthird")
+        // Axon is not there. It must not look as if that was settled.
+        rig.asked.refuses = true
+        bar.close()
+        XCTAssertNil(rig.slot.unsentBar)
+        try await wait("it is there again") { rig.slot.unsentBar != nil }
+        rig.asked.refuses = false
+        rig.slot.unsentBar?.close()
+        try await wait("Axon hears of it") { rig.asked.seen == ["t2"] }
+        // The list is a moment late.
+        tell("first\nsecond\nthird", at: "t2")
+        XCTAssertNil(rig.slot.unsentBar)
+        tell("more", at: "t3")
+        XCTAssertEqual(rig.slot.unsentBar?.text, "more")
+        tell(nil)
+        XCTAssertNil(rig.slot.unsentBar)
+    }
+
     // MARK: - What Axon tells
 
     func testTheListFollowsTheSleep() throws {
@@ -515,8 +559,11 @@ final class SleepTests: XCTestCase {
         XCTAssertFalse(tell(#"{"paneKey":"h:p-1","sleep":{"state":"failed","error":"no such file","cols":90,"rows":30,"since":1}}"#))
         XCTAssertEqual(projector.panesByKey["h:p-1"]?.sleep, AxonPaneSleep(state: .failed, error: "no such file", cols: 90, rows: 30))
         XCTAssertEqual(projector.panesByKey["h:p-1"]?.toAgentItem(hostLabel: "h").sleep?.state, .failed)
-        XCTAssertFalse(tell(#"{"paneKey":"h:p-1","sleep":null}"#))
+        XCTAssertFalse(tell(#"{"paneKey":"h:p-1","sleep":null,"unsent":{"text":"abc\n","at":"2026-12-31T00:00:01.5Z"}}"#))
         XCTAssertNil(projector.panesByKey["h:p-1"]?.sleep)
+        XCTAssertEqual(projector.panesByKey["h:p-1"]?.toAgentItem(hostLabel: "h").unsent, AxonUnsentText(text: "abc\n", at: "2026-12-31T00:00:01.5Z"))
+        XCTAssertFalse(tell(#"{"paneKey":"h:p-1","sleep":null,"unsent":null}"#))
+        XCTAssertNil(projector.panesByKey["h:p-1"]?.unsent)
         XCTAssertFalse(tell(#"{"paneKey":"h:p-9","sleep":null}"#))
     }
 
@@ -548,6 +595,75 @@ final class SleepTests: XCTestCase {
         XCTAssertTrue(rig.slot.leaseMachine.isPaused)
         rig.slot.comeBack()
         try await wait("Axon did not let it sleep") { rig.slot.leaseMachine.canSendInteractive }
+    }
+
+    /// The terminal is back in front, but may not send for a moment. Whether agents sleep by themselves does not matter for that.
+    func testWhatIsTypedBeforeTheTerminalIsBackArrives() async throws {
+        let rig = try makeRig(nil, .init(resuming: 200))
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        type("a", rig)
+        rig.slot.setVisible(false)
+        await rig.slot.pauseStream()
+        rig.slot.setVisible(true)
+        for key in ["b", "c"] { type(key, rig) }
+        XCTAssertEqual((rig.slot.terminalView as? LinkTerminalView)?.holdsPaste?("x\ny"), true)
+        type("\r", rig)
+        XCTAssertFalse(rig.slot.leaseMachine.canSendInteractive)
+        try await wait("it is back") { rig.slot.leaseMachine.canSendInteractive }
+        type("d", rig)
+        let all = "abc\u{1B}[200~x\ny\u{1B}[201~\rd"
+        try await wait("all of it") { rig.pane.typed.count >= all.count }
+        XCTAssertEqual(rig.pane.typed, all)
+        XCTAssertNil(rig.slot.cover)
+        XCTAssertFalse(rig.slot.isHoldingInput)
+    }
+
+    /// Axon refuses to let it sleep, and the user types all the time.
+    func testWhatIsTypedWhileAxonRefusesArrives() async throws {
+        let rig = try makeRig(nil, .init(delay: 20, resuming: 50))
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        type("a", rig)
+        let steps = Task { await rig.slot.stepBack() }
+        try await wait("it steps back") { rig.slot.leaseMachine.isPaused }
+        type("b", rig)
+        await steps.value
+        type("c", rig)
+        rig.slot.comeBack()
+        type("d", rig)
+        try await wait("all of it") { rig.pane.typed.count >= 4 }
+        XCTAssertEqual(rig.pane.typed, "abcd")
+    }
+
+    /// The terminal comes back only after the agent has gone to sleep.
+    func testWhatIsTypedBeforeItIsKnownToSleepWakesIt() async throws {
+        let rig = try makeRig(nil, .init(resuming: 60_000))
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        rig.slot.setVisible(false)
+        await rig.slot.pauseStream()
+        rig.slot.setVisible(true)
+        type("ab", rig)
+        rig.pane.fallAsleep()
+        try await wait("it is woken") { rig.asked.wakes == 1 }
+        XCTAssertEqual(rig.slot.cover?.typed, "ab")
+        try await wait("Axon has it") { rig.pane.typed == "ab" }
+    }
+
+    func testTheUserHearsWhenAnotherProgramIsThereOrNoneComesBack() async throws {
+        for isOther in [true, false] {
+            let rig = try makeRig(nil, .init(launch: "one", resuming: isOther ? 100 : 60_000))
+            var lost = 0
+            rig.slot.onUnsentInput = { lost += $0 }
+            try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+            rig.slot.setVisible(false)
+            await rig.slot.pauseStream()
+            if isOther { rig.pane.plan.launch = "two" }
+            rig.slot.setVisible(true)
+            type("rm x\r", rig)
+            if isOther { try await wait("it is back") { rig.slot.leaseMachine.canSendInteractive } } else { rig.slot.terminate() }
+            try await pause()
+            XCTAssertEqual(lost, 4)
+            XCTAssertEqual(rig.pane.typed, "")
+        }
     }
 
     func testTheSettingIsThatOfAllMachines() async {

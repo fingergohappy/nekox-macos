@@ -337,10 +337,18 @@ public struct AxonPaneSleep: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-/// Nil: its agent is awake.
+/// Typed while an agent woke up, and nobody knows whether it has arrived. It is there until the user has seen it.
+public struct AxonUnsentText: Codable, Sendable, Equatable, Hashable {
+    public var text: String
+    /// As Axon has written it: whoever has shown the text says it back.
+    public var at: String
+}
+
+/// `sleep` is nil: its agent is awake.
 struct AxonPaneSleepEvent: Decodable {
     let paneKey: String
     let sleep: AxonPaneSleep?
+    let unsent: AxonUnsentText?
 }
 
 public struct AxonPaneSummary: Codable, Sendable, Equatable {
@@ -382,13 +390,14 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var attached: Bool
     public var parentPaneKey: String?
     public var sleep: AxonPaneSleep?
+    public var unsent: AxonUnsentText?
 
     enum CodingKeys: String, CodingKey {
         case key, backend, paneId, instanceId, session, windowId, windowIndex, windowName
         case paneIndex, windowPaneCount, panePid, paneTty, fgCommand, launchCommand, startedAt, cwd, title
         case provider, state, unreadDone, doneRev, readThrough, hookMsg
         case displayName, dirName, summary, ctxPct, modelId, modelLabel, quotaText, quotaPct
-        case pinned, persisted, attached, parentPaneKey, sleep
+        case pinned, persisted, attached, parentPaneKey, sleep, unsent
     }
 
     public init(from decoder: any Decoder) throws {
@@ -429,6 +438,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.attached = try c.decodeIfPresent(Bool.self, forKey: .attached) ?? false
         self.parentPaneKey = try c.decodeIfPresent(String.self, forKey: .parentPaneKey)
         self.sleep = try c.decodeIfPresent(AxonPaneSleep.self, forKey: .sleep)
+        self.unsent = try c.decodeIfPresent(AxonUnsentText.self, forKey: .unsent)
     }
 
     public init(
@@ -567,6 +577,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             parentPaneKey: parentPaneKey
         )
         item.sleep = sleep
+        item.unsent = unsent
         return item
     }
 }
@@ -2096,6 +2107,7 @@ public struct AxonTopologyProjector: Sendable {
         case "pane.sleep":
             guard let payload = try? event.payload.decode(AxonPaneSleepEvent.self), panesByKey[payload.paneKey] != nil else { return false }
             panesByKey[payload.paneKey]?.sleep = payload.sleep
+            panesByKey[payload.paneKey]?.unsent = payload.unsent
         case "pane.layout":
             guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return false }
             let winKey = "\(payload.hostId):\(payload.windowId)"
