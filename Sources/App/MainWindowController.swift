@@ -4910,7 +4910,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             copyIDToPasteboard(id: info.fullID, label: label)
             return
         }
-        if sidebarNav.selectedItem != nil {
+        // Not while the pane in front has no ID yet: the user would get that of another one.
+        if tabPool.activeTab.map({ $0.kind == .localNative && !$0.isDockedComposite }) ?? true, sidebarNav.selectedItem != nil {
             copySelectedSidebarID()
         }
     }

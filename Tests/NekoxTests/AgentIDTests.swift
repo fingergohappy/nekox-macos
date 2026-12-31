@@ -175,4 +175,49 @@ final class AgentIDTests: SplitTestCase {
             XCTAssertTrue(rig.main.window?.firstResponder === slot.terminalView, "\(turn): \(String(describing: rig.main.window?.firstResponder))")
         }
     }
+
+    // MARK: The pane in front
+
+    func testAPaneThatAxonHasNotMadeHasNoID() async throws {
+        let rig = try Rig()
+        defer { rig.end() }
+        start(rig)
+        try await Task.sleep(for: .milliseconds(500))
+        let pool = rig.main.tabPool, tab = try XCTUnwrap(pool.activeTab)
+        XCTAssertEqual(tab.activePaneIDInfo?.fullID, "host-p-1:p-1")
+        func nothing(_ what: String) {
+            XCTAssertNil(tab.activePaneIDInfo?.fullID, what)
+            rig.main.handleFocusAction(.copyActivePaneID)
+            XCTAssertNil(copied, what)
+        }
+        let new = try XCTUnwrap(pool.beginAxonSplit(axis: .horizontal))
+        nothing("beside the other one")
+        // The other one closes before that.
+        XCTAssertTrue(pool.takeOut("p-1", of: tab))
+        XCTAssertNil(tab.tmuxSplitTree)
+        nothing("alone")
+        // Another one comes beside it.
+        XCTAssertNotNil(pool.dockPane(item: rig.item("p-2"), position: .right, in: tab.id))
+        XCTAssertTrue(tab.isDockedComposite)
+        XCTAssertEqual(tab.activePaneIDInfo?.fullID, "host-p-2:p-2")
+        pool.focusDockedPane(paneID: new.slot.id, in: tab.id)
+        nothing("side by side")
+        pool.finish(new, paneID: "p-9")
+        XCTAssertEqual(tab.activePaneIDInfo?.fullID, "host-p-1:p-9")
+    }
+
+    func testItIsThatOfThePaneOnTheScreen() async throws {
+        let rig = try Rig(), pool = rig.main.tabPool
+        defer { rig.end() }
+        rig.take(.split)
+        try await wait("split") { rig.isSplit && rig.slots.count == 2 }
+        let tab = try XCTUnwrap(pool.activeTab)
+        rig.take(.zoom)
+        XCTAssertNotNil(tab.zoomedDockedPaneID)
+        XCTAssertEqual(tab.activePaneIDInfo?.id, "p-2")
+        // tmux moves the focus to a new pane also behind a zoomed one.
+        tab.dockedSplitTree = tab.dockedSplitTree.map { SplitTree(root: $0.root, focusedPaneID: rig.slot("p-1").id) }
+        XCTAssertTrue(pool.activeSlot(for: tab) === rig.slot("p-2"))
+        XCTAssertEqual(tab.activePaneIDInfo?.id, "p-2")
+    }
 }
