@@ -181,6 +181,7 @@ final class NoticeWindowTests: XCTestCase {
             activePaneId: "p1"
         )
         window.appState.applyAxonUpdate(snapshots: [HostSnapshot(host: HostConfig(id: "h1", label: "h1"), online: true, error: "", items: items)], windows: ["h1:w1": split])
+        window.appState.onPolled?()
     }
 
     private func isUnread(_ window: MainWindowController, _ key: String) -> Bool {

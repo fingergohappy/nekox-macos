@@ -305,8 +305,21 @@ public final class AppState {
     @ObservationIgnored
     public var onPreviewDebounced: (@MainActor (AgentItem) -> Void)?
 
+    /// Only when something in them is new, or after a refresh that somebody asked for.
     @ObservationIgnored
     public var onSnapshotsUpdated: (@MainActor ([HostSnapshot]) -> Void)?
+
+    /// After every round of polling, also if nothing is new. For what waits for something else than a change of the list.
+    @ObservationIgnored
+    var onPolled: (@MainActor () -> Void)?
+
+    /// The next snapshots are told even if they are the same.
+    @ObservationIgnored
+    private var isUpdateOwed = true
+    @ObservationIgnored
+    private var historyCheckedAt = ContinuousClock.now
+    /// How often to look for results that were shown for long enough.
+    private static let historyPause = Duration.seconds(60)
 
     @ObservationIgnored
     public var onDispatchesUpdated: (@MainActor ([AxonDispatchEdge]) -> Void)?
@@ -464,14 +477,15 @@ public final class AppState {
             }
         }
         let isGone = nextAxon.isEmpty && !axonSnapshots.isEmpty
-        axonSnapshots = nextAxon
-        axonWindowsByKey = windows
+        let isNew = nextAxon != axonSnapshots || windows != axonWindowsByKey
+        if isNew { (axonSnapshots, axonWindowsByKey, isUpdateOwed) = (nextAxon, windows, true) }
         if !nextAxon.isEmpty {
             missingAxon = nil
             axonWatch?.cancel()
         } else if isGone {
             watchForAxon()
         }
+        guard isNew || isUpdateOwed else { return }
         // First, because the sidebar is rebuilt from both as soon as the snapshots change.
         updateChildHistory()
         rebuildMergedSnapshots()
@@ -916,8 +930,12 @@ public final class AppState {
     }
 
     public func applyTmuxSnapshotsForTesting(_ nextTmux: [HostSnapshot]) {
-        tmuxSnapshots = nextTmux
+        takeTmux(nextTmux)
         rebuildMergedSnapshots()
+    }
+
+    private func takeTmux(_ next: [HostSnapshot]) {
+        if next != tmuxSnapshots { (tmuxSnapshots, isUpdateOwed) = (next, true) }
     }
 
     private func rebuildMergedSnapshots() {
@@ -1007,9 +1025,20 @@ public final class AppState {
             agentTimes = times
             agentTimes.save()
         }
-        snapshots = merged
+        guard isUpdateOwed || merged != snapshots else { return }
+        isUpdateOwed = false
+        if merged != snapshots { snapshots = merged }
         lastUpdatedAt = Date()
         onSnapshotsUpdated?(merged)
+    }
+
+    /// Time alone changes the history: a result is shown for a day.
+    private func checkHistory() {
+        guard ContinuousClock.now - historyCheckedAt >= Self.historyPause else { return }
+        historyCheckedAt = .now
+        let before = childHistory
+        updateChildHistory()
+        if childHistory != before { onDispatchesUpdated?(dispatchEdges) }
     }
 
     /// Notes that the terminal of `key` has the focus, or that none has. Returns true when the list by status changed its order.
@@ -1586,6 +1615,7 @@ public final class AppState {
     // MARK: - Polling
 
     public func refreshNow() async {
+        isUpdateOwed = true
         looksEverywhere = true
         await poll()
     }
@@ -1649,9 +1679,11 @@ public final class AppState {
             looksEverywhere = false
             async let tmuxResult = discoveryEngine.pollAll(hosts: hosts, activeKey: currentActiveKey, resting: resting)
             let result = await tmuxResult
-            tmuxSnapshots = result
+            takeTmux(result)
             rebuildMergedSnapshots()
             _ = await axonRefresh
+            checkHistory()
+            onPolled?()
             pollCompletedSeq = cycleTarget
         }
     }

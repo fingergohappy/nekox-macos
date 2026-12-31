@@ -850,20 +850,17 @@ public struct HostSnapshot: Sendable, Equatable {
     public var online: Bool
     public var error: String
     public var items: [AgentItem]
-    public var updatedAt: Date
 
     public init(
         host: HostConfig,
         online: Bool,
         error: String = "",
-        items: [AgentItem] = [],
-        updatedAt: Date = Date()
+        items: [AgentItem] = []
     ) {
         self.host = host
         self.online = online
         self.error = error
         self.items = items
-        self.updatedAt = updatedAt
     }
 }
 
