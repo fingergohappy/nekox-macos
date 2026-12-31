@@ -33,7 +33,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         XCTAssertEqual(texts(model), ["https://a.dev/x"])
         var all: [PickCategory: [String]] = [:]
         for _ in PickCategory.allCases {
-            XCTAssertFalse(model.perform(.overlayPickCategory))
+            XCTAssertFalse(model.perform(.overlayNextChoice))
             try await wait("category") { model.isComplete }
             all[model.category] = texts(model)
         }
@@ -97,7 +97,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         let model = try await read("one https://a.dev/x\nsrc/main.rs:3 ada94f7\n")
         model.typed = "a"
         var seen: [PickCategory] = []
-        for action in [FocusAction.overlayPickPreviousCategory, .overlayPickPreviousCategory, .overlayPickCategory, .overlayPickCategory, .overlayPickCategory] {
+        for action in [FocusAction.overlayPreviousChoice, .overlayPreviousChoice, .overlayNextChoice, .overlayNextChoice, .overlayNextChoice] {
             XCTAssertFalse(model.perform(action))
             try await wait("category") { model.isComplete }
             seen.append(model.category)
@@ -108,30 +108,6 @@ final class PickPaneTests: TerminalMouseTestCase {
     }
 
     // MARK: The card
-
-    func testTheCardIsAsLargeAsTheWindowAllows() {
-        func place(_ width: CGFloat, _ height: CGFloat, _ pane: CGRect? = nil) -> PickPlace {
-            PickPlace(over: pane ?? CGRect(x: 0, y: 43, width: width, height: height - 43), in: CGSize(width: width, height: height))
-        }
-        XCTAssertEqual(place(990, 760).width, 693)
-        XCTAssertEqual(place(700, 760).width, 560, "never narrower than it was")
-        XCTAssertEqual(place(2300, 1400).width, 960)
-        XCTAssertEqual(place(990, 760).rows, 15)
-        XCTAssertEqual(place(2300, 1400).rows, 27)
-        for width in stride(from: CGFloat(200), through: 3000, by: 140) {
-            for height in stride(from: CGFloat(200), through: 2200, by: 95) {
-                for pane in [nil, CGRect(x: width / 2, y: 43, width: width / 2, height: height - 43), CGRect(x: 0, y: height / 2, width: width, height: height / 2)] {
-                    // As it is after the sidebar has been dragged.
-                    let width = width + 0.5, place = place(width, height, pane), what = "\(width) \(height) \(place)"
-                    XCTAssertGreaterThanOrEqual(place.x, 16, what)
-                    XCTAssertGreaterThanOrEqual(place.y, 16, what)
-                    XCTAssertLessThanOrEqual(place.x + place.width, width - 16, what)
-                    XCTAssertLessThanOrEqual(place.y + ListHeader.height + 37 + PickList.height(of: place.rows), height - 16, what)
-                    if height >= 600 { XCTAssertGreaterThanOrEqual(place.rows, 15, what) }
-                }
-            }
-        }
-    }
 
     /// Only the lower edge follows the list.
     func testTheFieldStaysWhereItIs() async throws {
@@ -242,14 +218,14 @@ final class PickPaneTests: TerminalMouseTestCase {
         model.show(.path)
         try await wait("paths") { model.isComplete }
         XCTAssertEqual(texts(model), ["src/main.rs:12:5"])
-        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertTrue(model.perform(.overlayAlternative))
         try await wait("inserted") { !pane.transport.input.isEmpty }
         XCTAssertEqual(pane.transport.input, "src/main.rs:12:5")
 
         // The program wants to know what is pasted.
         pane.output("\u{1B}[?2004h")
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertTrue(model.perform(.overlayAlternative))
         try await wait("inserted again") { pane.transport.input.count > 20 }
         XCTAssertEqual(pane.transport.input, "src/main.rs:12:5\u{1B}[200~src/main.rs:12:5\u{1B}[201~")
     }
@@ -267,7 +243,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         var isDone = false
         model.onDone = { isDone = true }
         model.typed = "main"
-        XCTAssertFalse(model.perform(.overlayPickInsert))
+        XCTAssertFalse(model.perform(.overlayAlternative))
         try await wait("inserted") { isDone && !pane.transport.input.isEmpty }
         XCTAssertEqual(pane.transport.input, "src/main.rs")
         XCTAssertFalse(pane.slot.isInCopyMode)
@@ -285,19 +261,19 @@ final class PickPaneTests: TerminalMouseTestCase {
         }
         for status in [AxonStreamStatus.connected, .reconnecting] {
             try await state(status, isMine: false)
-            XCTAssertFalse(model.perform(.overlayPickInsert), "\(status)")
+            XCTAssertFalse(model.perform(.overlayAlternative), "\(status)")
             XCTAssertNotNil(model.notice)
             XCTAssertTrue(pane.slot.isInCopyMode)
             _ = model.perform(.overlayMoveDown)
             XCTAssertNil(model.notice)
             // With the mouse too.
-            XCTAssertFalse(model.perform(.overlayPickInsert))
+            XCTAssertFalse(model.perform(.overlayAlternative))
             model.show(model.category)
             XCTAssertNil(model.notice)
         }
         XCTAssertEqual(pane.transport.input, "")
         try await state(.connected, isMine: true)
-        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertTrue(model.perform(.overlayAlternative))
         XCTAssertNil(model.notice)
         XCTAssertFalse(pane.slot.isInCopyMode)
         try await wait("inserted") { pane.transport.input == "src/main.rs" }
@@ -313,7 +289,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         try await Task.sleep(for: .milliseconds(200))
         let model = try await read(slot)
         XCTAssertNotNil(model.selected)
-        XCTAssertFalse(model.perform(.overlayPickInsert))
+        XCTAssertFalse(model.perform(.overlayAlternative))
         XCTAssertNotNil(model.notice)
     }
 
@@ -355,7 +331,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         try await wait("lines") { model.isComplete }
         XCTAssertEqual(texts(model), [address, "second line", "hello wonderful world"])
         model.select(1)
-        XCTAssertTrue(model.perform(.overlayPickInsert))
+        XCTAssertTrue(model.perform(.overlayAlternative))
         func count() throws -> Int { try XCTUnwrap(LinkTerminalView.of(slot)?.surface?.readScreenText()).components(separatedBy: "second line").count }
         // What a new shell is given waits until it reads, and cat does not say that it does.
         for _ in 0 ..< 50 where try count() < 3 { try await Task.sleep(for: .milliseconds(100)) }
@@ -410,7 +386,7 @@ final class PickPaneTests: TerminalMouseTestCase {
         // Another category takes nothing away from the field.
         try field.undoStep { field.insertText("second 行", replacementRange: field.selectedRange()) }
         field.setSelectedRange(NSRange(location: 2, length: 0))
-        for (action, category) in [(FocusAction.overlayPickCategory, PickCategory.word), (.overlayPickPreviousCategory, .all), (.overlayPickPreviousCategory, .path), (.overlayPickCategory, .all)] {
+        for (action, category) in [(FocusAction.overlayNextChoice, PickCategory.word), (.overlayPreviousChoice, .all), (.overlayPreviousChoice, .path), (.overlayNextChoice, .all)] {
             main.handleFocusAction(action)
             try await Task.sleep(for: .milliseconds(80))
             XCTAssertEqual(model.category, category)

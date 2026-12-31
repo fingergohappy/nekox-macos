@@ -47,7 +47,7 @@ final class AgentIDTests: SplitTestCase {
         var all = ""
         for (host, id) in [("ffl", agent), ("mini", shell), ("box", "%14")] {
             XCTAssertEqual(try search(host, rig).selectedItem()?.fullPaneID, id)
-            rig.main.handleFocusAction(.overlayPickInsert)
+            rig.main.handleFocusAction(.overlayAlternative)
             // Side by side, with nothing between them.
             all += id
             try await wait(id) { text().contains(all) }
@@ -80,7 +80,7 @@ final class AgentIDTests: SplitTestCase {
         start(rig)
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertNil(try search("nothing like it", rig).selectedItem())
-        for action in [FocusAction.overlayPickInsert, .copyActivePaneID] {
+        for action in [FocusAction.overlayAlternative, .copyActivePaneID] {
             rig.main.handleFocusAction(action)
             XCTAssertEqual(rig.main.focusZone, .overlay(.search))
         }
@@ -96,7 +96,7 @@ final class AgentIDTests: SplitTestCase {
         rig.stage.closeFocusedPaneOrTab()
         try await wait("closed") { rig.main.tabPool.tabs.isEmpty }
         _ = try search("ffl", rig)
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         XCTAssertEqual(rig.main.focusZone, .overlay(.search))
         rig.main.handleFocusAction(.copyActivePaneID)
         XCTAssertEqual(copied, agent)
@@ -117,7 +117,7 @@ final class AgentIDTests: SplitTestCase {
         XCTAssertEqual(copied, "host-p-2:p-2")
         XCTAssertEqual(rig.main.tabPool.activeTab?.activePaneIDInfo?.id, "p-2", "the screen has the short one")
         _ = try search("ffl", rig)
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         try await wait("typed") { !rig.pane("p-2").typed.isEmpty }
         XCTAssertEqual(rig.pane("p-2").typed, agent)
         XCTAssertEqual(rig.pane("p-1").typed, "")
@@ -141,7 +141,7 @@ final class AgentIDTests: SplitTestCase {
         // Without a pane there is no ID.
         for hit in [AxonSearchHit(kind: .timeline, hostId: "ffl", sessionId: "s", active: false), AxonSearchHit(kind: .screen, hostId: "ffl", paneKey: "ffl:p-gone")] {
             try open(hit)
-            for action in [FocusAction.overlayPickInsert, .copyActivePaneID] {
+            for action in [FocusAction.overlayAlternative, .copyActivePaneID] {
                 rig.main.handleFocusAction(action)
                 XCTAssertEqual(rig.main.focusZone, .overlay(.globalSearch))
             }
@@ -153,7 +153,7 @@ final class AgentIDTests: SplitTestCase {
         XCTAssertEqual(copied, agent)
         XCTAssertEqual(rig.main.focusZone, .terminal)
         try open(AxonSearchHit(kind: .screen, hostId: "ffl", paneKey: agent))
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         try await wait("typed") { !rig.pane("p-1").typed.isEmpty }
         XCTAssertEqual(rig.pane("p-1").typed, agent)
         XCTAssertEqual(rig.main.focusZone, .terminal)
@@ -169,7 +169,7 @@ final class AgentIDTests: SplitTestCase {
         try await Task.sleep(for: .milliseconds(700))
         rig.main.focusSidebar()
         _ = try search("ffl", rig)
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         XCTAssertEqual(rig.main.focusZone, .terminal)
         try await wait("focus") { rig.main.window?.firstResponder === rig.slot("p-1").terminalView }
         try await wait("typed") { rig.pane("p-1").typed == self.agent }
@@ -180,7 +180,7 @@ final class AgentIDTests: SplitTestCase {
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(rig.main.tabPool.activeTab?.kind, .preview)
         _ = try search("mini", rig)
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         XCTAssertEqual(rig.main.focusZone, .terminal)
         try await wait("focus there") { rig.main.window?.firstResponder === rig.slot("p-3").terminalView }
         try await wait("typed there") { rig.pane("p-3").typed == self.shell }
@@ -266,7 +266,7 @@ final class AgentIDTests: SplitTestCase {
         rig.main.tabPool.tabs.forEach { rig.main.tabPool.closeTab(id: $0.id) }
         XCTAssertNil(rig.main.tabPool.activeTab)
         let model = try search("ffl", rig)
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         XCTAssertEqual(rig.main.focusZone, .overlay(.search))
         XCTAssertNotNil(model.noticeMessage)
     }
@@ -281,7 +281,7 @@ final class AgentIDTests: SplitTestCase {
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertFalse(rig.slot("p-1").takesInput)
         let search = try search("ffl", rig)
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         XCTAssertEqual(rig.main.focusZone, .overlay(.search))
         XCTAssertNotNil(search.noticeMessage)
         rig.main.handleFocusAction(.overlayMoveDown)
@@ -291,7 +291,7 @@ final class AgentIDTests: SplitTestCase {
         rig.main.openGlobalSearch()
         let global = try model(GlobalSearchModel.self, rig)
         global.hits = [AxonSearchHit(kind: .screen, hostId: "ffl", paneKey: agent)]
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         XCTAssertEqual(rig.main.focusZone, .overlay(.globalSearch))
         XCTAssertNotNil(global.noticeMessage)
         // It can still be copied.
@@ -302,7 +302,7 @@ final class AgentIDTests: SplitTestCase {
 
     // MARK: Never that of another agent
 
-    private static let keys: [FocusAction] = [.overlayConfirm, .overlayPickInsert, .copyActivePaneID]
+    private static let keys: [FocusAction] = [.overlayConfirm, .overlayAlternative, .copyActivePaneID]
 
     func testAnAgentThatHasGoneIsNotReplaced() async throws {
         let rig = try Rig(command: "cat")
@@ -327,7 +327,7 @@ final class AgentIDTests: SplitTestCase {
                     XCTAssertEqual(rig.main.focusZone, .overlay(.search), "\(steps) \(key)")
                     XCTAssertNotNil(model.noticeMessage)
                 }
-                XCTAssertNil(model.selectedRow)
+                XCTAssertNil(model.selection.row)
                 XCTAssertNil(copied)
                 // An input method has given up, or the field has lost the focus.
                 model.updateQuery(model.query)

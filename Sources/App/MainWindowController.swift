@@ -2818,81 +2818,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         let palette = themeRegistry.activePalette
+        let onAction: (FocusAction) -> Void = { [weak self] in self?.handleFocusAction($0) }
+        func copyKey(_ kind: OverlayKind) -> String? { FocusRouter.copyIDKey(in: kind, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty) }
         switch activeOverlay {
         case let .search(model):
-            stageViewController.setOverlayView(AnyView(
-                SearchPaletteView(
-                    model: model,
-                    palette: palette,
-                    onSelectItem: { [weak self] item in
-                        self?.commitSearchItem(item)
-                    },
-                    copyKey: FocusRouter.copyIDKey(in: .search, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty),
-                    onInsertID: { [weak self] in self?.insertIDInSearch() },
-                    onCopyID: { [weak self] in self?.copyIDInSearch() },
-                    onOpenGlobalSearch: appState.axonClient != nil ? { [weak self] in
-                        self?.openGlobalSearch()
-                    } : nil,
-                    onOpenSessionHistory: appState.axonClient != nil ? { [weak self] in
-                        self?.openSessionHistory()
-                    } : nil,
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(SearchPaletteView(model: model, palette: palette, copyKey: copyKey(.search), hasAxon: appState.axonClient != nil, onAction: onAction)))
         case let .globalSearch(model):
-            stageViewController.setOverlayView(AnyView(
-                GlobalSearchOverlayView(
-                    model: model,
-                    palette: palette,
-                    copyKey: FocusRouter.copyIDKey(in: .globalSearch, shortcuts: activeFocusRouter?.shortcutRegistry ?? .empty),
-                    onSelectHit: { [weak self] hit in
-                        self?.commitGlobalSearchHit(hit, model: model)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(GlobalSearchOverlayView(model: model, palette: palette, copyKey: copyKey(.globalSearch), onAction: onAction)))
         case let .sessionHistory(model):
-            stageViewController.setOverlayView(AnyView(
-                SessionHistoryOverlayView(
-                    model: model,
-                    palette: palette,
-                    onResume: { [weak self] session in
-                        self?.resumeHistorySession(session, model: model)
-                    },
-                    onJumpActive: { [weak self] session in
-                        self?.jumpToLiveHistorySession(session, model: model)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(SessionHistoryOverlayView(model: model, palette: palette, onAction: onAction)))
         case let .pullPane(model):
-            stageViewController.setOverlayView(AnyView(
-                PullPaneOverlayView(
-                    model: model,
-                    palette: palette,
-                    onConfirm: { [weak self] item, position in
-                        self?.confirmPullPane(item, position: position)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(PullPaneOverlayView(model: model, palette: palette, onAction: onAction)))
         case let .documents(model):
-            stageViewController.setOverlayView(AnyView(
-                DocumentPickerView(
-                    model: model,
-                    palette: palette,
-                    onOpen: { [weak self] in self?.open($0) },
-                    onDismiss: { [weak self] in self?.dismissOverlay() }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(DocumentPickerView(model: model, palette: palette, onAction: onAction)))
         case let .pickText(model):
             stageViewController.setOverlayView(AnyView(
                 PickView(
@@ -2903,18 +2841,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 )
             ))
         case let .movePane(model):
-            stageViewController.setOverlayView(AnyView(
-                MovePaneOverlayView(
-                    model: model,
-                    palette: palette,
-                    onConfirm: { [weak self] destination in
-                        self?.confirmMovePane(destination, source: model.source)
-                    },
-                    onDismiss: { [weak self] in
-                        self?.dismissOverlay()
-                    }
-                )
-            ))
+            stageViewController.setOverlayView(AnyView(MovePaneOverlayView(model: model, palette: palette, onAction: onAction)))
         case let .attentionQueue(model):
             stageViewController.setOverlayView(AnyView(
                 AttentionQueueView(
@@ -4119,10 +4046,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             enterCopyMode()
         case .pickText:
             pickText()
-        case .overlayPickInsert where isInSearch:
-            insertIDInSearch()
-        case .overlayPickInsert, .overlayPickCategory, .overlayPickPreviousCategory:
-            performInPicker(action)
         case .toggleQuickTerminal:
             quickTerminal.toggle()
         case .toggleVoice:
@@ -4231,11 +4154,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             case let .templateForm(model): returnToLauncher(model.launcher)
             default: dismissOverlay()
             }
-        case .overlayJumpActive:
-            if case let .sessionHistory(model) = activeOverlay,
-               let session = model.selectedSession()
-            {
-                jumpToLiveHistorySession(session, model: model)
+        case .overlayAlternative:
+            switch activeOverlay {
+            case .search, .globalSearch: insertIDInSearch()
+            case .pickText: performInPicker(action)
+            case let .sessionHistory(model):
+                if let session = model.sessionForKey() { jumpToLiveHistorySession(session, model: model) }
+            default: break
+            }
+        case .overlayNextChoice, .overlayPreviousChoice:
+            let offset = action == .overlayNextChoice ? 1 : -1
+            switch activeOverlay {
+            case let .search(model): model.moveFilter(by: offset)
+            case let .globalSearch(model): model.moveScope(by: offset)
+            case let .sessionHistory(model): model.moveProvider(by: offset)
+            case let .pullPane(model): model.movePosition(by: offset)
+            case .pickText: performInPicker(action)
+            default: break
             }
         case .overlayConfirm:
             guard let activeOverlay else { break }
@@ -4249,11 +4184,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     commitGlobalSearchHit(hit, model: model)
                 }
             case let .sessionHistory(model):
-                if let session = model.selectedSession() {
+                if let session = model.sessionForKey() {
                     resumeHistorySession(session, model: model)
                 }
             case let .pullPane(model):
-                if let item = model.selectedItem() {
+                if let item = model.itemForKey() {
                     confirmPullPane(item, position: model.position)
                 }
             case let .documents(model):
@@ -4396,10 +4331,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .globalSearch(model) = activeOverlay {
                 model.preview.scroller.moveHalfPage(action == .overlayPreviewDown ? 1 : -1)
             }
-        case .overlayNextScope, .overlayPreviousScope:
-            if case let .globalSearch(model) = activeOverlay {
-                model.moveScope(by: action == .overlayNextScope ? 1 : -1)
-            }
         case .overlayMoveLeft:
             if case let .themePicker(model) = activeOverlay {
                 model.moveLeft()
@@ -4456,19 +4387,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if case let .textPrompt(model) = activeOverlay {
                 model.toggleBackend()
             }
-        case .overlayCycleDirection:
-            if case let .pullPane(model) = activeOverlay {
-                model.cyclePosition()
-            }
         case let .overlayDockDirection(position):
             if case let .pullPane(model) = activeOverlay,
-               let item = model.selectedItem()
+               let item = model.itemForKey()
             {
                 confirmPullPane(item, position: position)
-            }
-        case .overlaySearchNextAttention:
-            if case let .search(model) = activeOverlay {
-                model.jumpNextAttention()
             }
         case .overlayHiddenDelete:
             if case let .hiddenManager(model) = activeOverlay {

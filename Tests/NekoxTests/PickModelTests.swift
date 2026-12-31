@@ -44,7 +44,7 @@ final class PickModelTests: XCTestCase {
     func testReturnGetsWhatIsInTheCategory() async throws {
         let model = model(mixed)
         try await wait("read") { model.isComplete }
-        press(.overlayPickCategory, model)
+        press(.overlayNextChoice, model)
         press(.overlayConfirm, model)
         try await wait("copied") { self.done == 1 }
         XCTAssertEqual(copied, "src/2999.rs")

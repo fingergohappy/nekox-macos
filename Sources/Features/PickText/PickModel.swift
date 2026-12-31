@@ -242,16 +242,16 @@ final class PickModel {
     func perform(_ action: FocusAction) -> Bool {
         waiting = nil
         forgetNotice()
-        if [.overlayConfirm, .overlayPickInsert].contains(action), !isSettled {
+        if [.overlayConfirm, .overlayAlternative].contains(action), !isSettled {
             waiting = action
             return false
         }
         switch action {
         case .overlayDismiss, .pickText: return true
         case .overlayConfirm: return copy()
-        case .overlayPickInsert: return insert()
-        case .overlayPickCategory: moveCategory(by: 1)
-        case .overlayPickPreviousCategory: moveCategory(by: -1)
+        case .overlayAlternative: return insert()
+        case .overlayNextChoice: moveCategory(by: 1)
+        case .overlayPreviousChoice: moveCategory(by: -1)
         case .overlayMoveDown: move(by: 1)
         case .overlayMoveUp: move(by: -1)
         default: break

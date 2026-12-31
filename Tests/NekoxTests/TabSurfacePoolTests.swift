@@ -813,14 +813,10 @@ final class TabSurfacePoolTests: XCTestCase {
         let b = ProjectedItem(item: makeItem(hostID: "mini", paneID: "%2", title: "beta-shell"))
         let model = PullPaneModel(items: [a, b])
         XCTAssertEqual(model.position, .right)
-        model.cyclePosition()
-        XCTAssertEqual(model.position, .left)
-        model.cyclePosition()
-        XCTAssertEqual(model.position, .bottom)
-        model.cyclePosition()
-        XCTAssertEqual(model.position, .top)
-        model.cyclePosition()
-        XCTAssertEqual(model.position, .right)
+        for side in [DockSplitPosition.top, .bottom, .left, .right] {
+            model.movePosition(by: 1)
+            XCTAssertEqual(model.position, side)
+        }
 
         model.updateQuery("beta")
         XCTAssertEqual(model.results.count, 1)

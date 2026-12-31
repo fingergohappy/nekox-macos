@@ -110,9 +110,9 @@ final class SplitTmuxTests: SplitTestCase {
         let model = try XCTUnwrap(rig.main.picker)
         try await wait("read") { model.isComplete }
         XCTAssertEqual(model.selected, address)
-        rig.main.handleFocusAction(.overlayPickCategory)
+        rig.main.handleFocusAction(.overlayNextChoice)
         try await wait("paths") { model.isComplete }
-        rig.main.handleFocusAction(.overlayPickInsert)
+        rig.main.handleFocusAction(.overlayAlternative)
         XCTAssertNil(rig.main.picker)
         try await wait("inserted") { ((try? self.run(tmux, "capture-pane", "-p", "-t", "work")) ?? "").contains("\nsrc/main.rs:3") }
     }
