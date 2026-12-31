@@ -138,4 +138,47 @@ final class SteadyListTests: XCTestCase {
             XCTAssertEqual(told.withLock { $0 }, [true, true], "round \(round)")
         }
     }
+
+    // MARK: The cursor
+
+    func testTheCursorWalksPastTitles() throws {
+        let state = makeState()
+        let items = (0 ..< 300).map { item("mac:p-\(1000 + $0)", session: "s-\(100 + $0 / 3)") }
+        state.applyAxonUpdate(snapshots: list(items), windows: [:])
+        let nav = SidebarNavigationModel()
+        nav.sync(with: state.projection)
+        nav.jumpTop()
+        var targets: [String?] = []
+        nav.onSelect = { targets.append($0) }
+        var rows = [nav.selectedRowID]
+        while true {
+            let command = nav.moveDown()
+            if command == .none { break }
+            rows.append(nav.selectedRowID)
+            let row = try XCTUnwrap(nav.selectedRow)
+            XCTAssertEqual(command, row.agentItem.map { .preview($0) } ?? .selected)
+        }
+        XCTAssertEqual(rows, nav.rows.map(\.id))
+        XCTAssertEqual(targets, nav.rows.dropFirst().map { $0.agentItem?.key }, "each step tells of its own row")
+        XCTAssertEqual(nav.selectedIndex, nav.rows.count - 1)
+        for row in nav.rows.dropLast().reversed() {
+            XCTAssertNotEqual(nav.moveUp(), .none)
+            XCTAssertEqual(nav.selectedRowID, row.id)
+        }
+        XCTAssertEqual(nav.moveUp(), .none)
+
+        // The rows below the first ones move up.
+        nav.selectRow(id: "item:mac:p-1201")
+        state.applyAxonUpdate(snapshots: list(Array(items.dropFirst(30))), windows: [:])
+        nav.sync(with: state.projection)
+        XCTAssertEqual(nav.selectedItem?.key, "mac:p-1201")
+        XCTAssertEqual(nav.selectedIndex, nav.rows.firstIndex { $0.id == "item:mac:p-1201" })
+        nav.moveDown()
+        XCTAssertEqual(nav.selectedItem?.key, "mac:p-1202")
+
+        let isTold = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = nav.rows } onChange: { isTold.withLock { $0 = true } }
+        nav.sync(with: state.projection)
+        XCTAssertFalse(isTold.withLock { $0 }, "the same rows")
+    }
 }

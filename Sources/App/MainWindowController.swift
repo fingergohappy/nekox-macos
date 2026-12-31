@@ -4553,6 +4553,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 stageViewController.refreshUI()
             }
             refreshAllChrome()
+        case .selected:
+            appState.cancelPendingPreview()
+            refreshSidebar()
         case .stateChanged:
             appState.cancelPendingPreview()
             refreshAllChrome()
