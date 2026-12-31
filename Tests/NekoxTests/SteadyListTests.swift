@@ -181,4 +181,32 @@ final class SteadyListTests: XCTestCase {
         nav.sync(with: state.projection)
         XCTAssertFalse(isTold.withLock { $0 }, "the same rows")
     }
+
+    // MARK: Colours
+
+    func testAPaletteIsMadeOnce() {
+        let registry = ThemeRegistry(themeName: "auto:solarized", systemIsDark: false)
+        func check(_ made: Int, _ what: String) {
+            for _ in 0 ..< 20 { _ = registry.activePalette }
+            XCTAssertEqual(registry.palettesMade, made, what)
+            XCTAssertEqual(
+                registry.activePalette,
+                ThemeRegistry.palette(for: registry.selection, systemIsDark: registry.systemIsDark).applyingOverrides(registry.customOverrides), what
+            )
+        }
+        check(1, "light")
+        registry.updateSystemIsDark(true)
+        check(2, "dark")
+        registry.setTheme(named: "Gruvbox Dark")
+        check(3, "another theme")
+        registry.setCustomOverrides(["bg.sidebar": "#112233"])
+        check(4, "own colours")
+        registry.setTheme(named: "auto:solarized")
+        registry.setCustomOverrides([:])
+        check(4, "back again")
+        let isTold = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = registry.activePalette } onChange: { isTold.withLock { $0 = true } }
+        registry.updateSystemIsDark(false)
+        XCTAssertTrue(isTold.withLock { $0 }, "a kept one is still drawn again when it changes")
+    }
 }
