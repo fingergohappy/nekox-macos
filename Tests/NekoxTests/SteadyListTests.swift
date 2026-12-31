@@ -209,4 +209,41 @@ final class SteadyListTests: XCTestCase {
         registry.updateSystemIsDark(false)
         XCTAssertTrue(isTold.withLock { $0 }, "a kept one is still drawn again when it changes")
     }
+
+    // MARK: Titles
+
+    func testATitleOnlyChangesTheBarOfTheTabs() {
+        var config = NekoxConfig(hosts: [])
+        (config.disableNotifications, config.muteMobilePushWhenDesktopActive, config.axonSocketPath, config.axonURL) = (true, false, "", "")
+        let controller = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
+        defer { controller.shutdown() }
+        _ = controller.window?.contentViewController?.view
+        var rendered = 0
+        controller.stageViewController.onTabInFront = { rendered += 1 }
+        controller.tabPool.onChange?()
+        XCTAssertEqual(rendered, 1)
+        for _ in 0 ..< 10 { controller.tabPool.onTitleChange?() }
+        XCTAssertEqual(rendered, 1, "the terminals stay as they are")
+    }
+
+    // MARK: The menu bar
+
+    func testTheNumberInTheMenuBar() throws {
+        func entries(_ count: Int, _ text: String = "") -> [StatusBarAgentEntry] {
+            (0 ..< count).map { StatusBarAgentEntry(key: "\($0)", displayName: "a", hostLabel: "h", state: .idle, summary: text) }
+        }
+        typealias Badge = StatusBarController.Badge
+        XCTAssertNil(Badge(StatusBarSummary()))
+        let working = try XCTUnwrap(Badge(StatusBarSummary(workingItems: entries(2))))
+        XCTAssertEqual(working, Badge(StatusBarSummary(workingItems: entries(2, "another text"))), "nothing to set again")
+        XCTAssertNotEqual(working, Badge(StatusBarSummary(workingItems: entries(3))))
+        let waiting = try XCTUnwrap(Badge(StatusBarSummary(waitingItems: entries(2), unreadItems: entries(5), workingItems: entries(7))))
+        XCTAssertNotEqual(working, waiting, "the same number in another colour")
+        XCTAssertNotEqual(Badge(StatusBarSummary(unreadItems: entries(2))), waiting)
+        XCTAssertEqual([working, waiting].map(\.title.string), [" ● 2", " ● 2"])
+        XCTAssertEqual(waiting.title.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertEqual(working.title.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? NSColor, .systemBlue)
+        XCTAssertEqual(working.title.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor, .secondaryLabelColor)
+        XCTAssertEqual(waiting.title.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor, .labelColor)
+    }
 }

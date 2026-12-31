@@ -10,7 +10,7 @@ private final class MockSurfaceSlot: TmuxSlotHandle {
     let kind: TerminalBackendKind
     let deckID: String
     private(set) var target: AgentItem
-    private(set) var title: String
+    fileprivate(set) var title: String
     private(set) var workingDirectory: String?
     private(set) var isRunning = false
     private(set) var isLoading = false
@@ -190,6 +190,23 @@ final class TabSurfacePoolTests: XCTestCase {
         XCTAssertEqual(pool.activeTabID, committedA.id)
         XCTAssertNotEqual(committedB.id, committedA.id)
         assertOnlyActiveTabVisible(in: pool, factory: factory)
+    }
+
+    func testATitleIsNoChangeOfTheTabs() throws {
+        let factory = MockTabSurfaceSlotFactory()
+        let pool = TabSurfacePool(slotFactory: factory)
+        let tab = pool.newLocalTab(), first = try XCTUnwrap(factory.createdLocalSlots.first)
+        _ = try XCTUnwrap(pool.splitFocusedLocal(axis: .horizontal))
+        let second = try XCTUnwrap(factory.createdLocalSlots.last)
+        var changes = 0, titles: [String] = []
+        pool.onChange = { changes += 1 }
+        pool.onTitleChange = { titles.append(tab.title) }
+        for (slot, title) in [(second, "make 1"), (second, "make 2"), (first, "behind it")] {
+            slot.title = title
+            slot.onTitleChange?(title)
+        }
+        XCTAssertEqual(titles, ["make 1", "make 2"], "the tab has the title of the pane with the focus")
+        XCTAssertEqual(changes, 0)
     }
 
     func testMoveFocusedLocalPaneToNewTabKeepsItsShell() throws {
