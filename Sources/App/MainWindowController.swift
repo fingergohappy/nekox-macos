@@ -480,6 +480,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         appState.onPreviewDebounced = { [weak self] item in
             guard let self else { return }
             self.stageViewController.previewTmuxItem(item)
+            if self.syncAxonLayoutsIfNeeded() { self.stageViewController.refreshUI() }
             if self.focusZone == .sidebar {
                 self.window?.makeFirstResponder(self.window?.contentView)
             }
@@ -512,9 +513,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             // Not if the user has gone elsewhere since.
             let inView = self.window?.isKeyWindow == true ? self.tabPool.focusedItemKey : nil
             let endedNvim = self.nvimWindows.takeEnded(in: snapshots).first { $0.paneKey == inView }
-            let closedDeadTabs = self.tabPool.syncSnapshots(snapshots, hiddenStore: self.appState.hiddenStore)
-            self.themeRegistry.tabThemes.forget(where: self.appState.isClosed)
-            let axonLayoutChanged = self.syncAxonLayoutsIfNeeded()
+            let (closedDeadTabs, axonLayoutChanged) = self.syncTabs(with: snapshots)
             self.syncSidebarRows()
             self.syncActiveOverlayData()
             self.settingsViewModel?.noteTmux(in: self.appState.tmuxSnapshots)
@@ -528,16 +527,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 hideChildUnread: !self.appState.showChildAgents
             )
             self.notices.notify(events)
-            if closedDeadTabs || axonLayoutChanged {
-                self.stageViewController.refreshUI()
-            }
-            if closedDeadTabs {
-                if self.tabPool.activeTab == nil && self.focusZone == .terminal {
-                    self.focusSidebar()
-                } else if self.focusZone == .terminal {
-                    self.stageViewController.focusActiveTerminal()
-                }
-            }
+            self.showSyncedTabs(closed: closedDeadTabs, moved: axonLayoutChanged)
             self.refreshAllChrome()
             if let endedNvim { self.goBack(from: endedNvim) }
             if let pendingKey = self.pendingNotificationItemKey,
@@ -552,6 +542,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             self.syncSiliGoIfNeeded()
         }
 
+        // What the snapshots say can also be news when they are the same: a new pane has had its time to show up, a layout that was
+        // changed here did not hold, or the user can see the terminal again.
+        appState.onPolled = { [weak self] in
+            guard let self else { return }
+            let snapshots = self.appState.snapshots
+            let inView = self.window?.isKeyWindow == true ? self.tabPool.focusedItemKey : nil
+            let endedNvim = self.nvimWindows.takeEnded(in: snapshots).first { $0.paneKey == inView }
+            if !self.tabPool.tabs.isEmpty {
+                let (closed, moved) = self.syncTabs(with: snapshots)
+                self.showSyncedTabs(closed: closed, moved: moved)
+                if closed {
+                    self.syncSidebarRows()
+                    self.refreshAllChrome()
+                }
+            }
+            if let endedNvim { self.goBack(from: endedNvim) }
+            if self.focusZone == .terminal { self.markActiveTabReadIfNeeded() }
+            self.syncSiliGoIfNeeded()
+        }
+
         appState.onDispatchesUpdated = { [weak self] _ in
             guard let self else { return }
             self.syncSidebarRows()
@@ -562,7 +572,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         Task { [weak state] in
             await ccManager.setOnStructureEvent { [weak state] in
                 Task { @MainActor [weak state] in
-                    await state?.refreshNow()
+                    await state?.refreshTmux()
                 }
             }
         }
@@ -1828,6 +1838,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let bootstrap = try? await client.fetchBootstrap() else { return }
             guard let self else { return }
             let matches = SiliGoClient.resolveMatches(hosts: hosts, items: items, bootstrap: bootstrap)
+            guard matches != self.appState.siligoMatches else { return }
             self.appState.updateSiliGoMatches(matches)
             self.sidebarNav.sync(with: self.appState.projection)
             self.syncActiveOverlayData()
@@ -4513,10 +4524,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 stageViewController.refreshUI()
             }
             refreshAllChrome()
+        case .selected:
+            appState.cancelPendingPreview()
+            refreshSidebar()
         case .stateChanged:
             appState.cancelPendingPreview()
             refreshAllChrome()
         }
+    }
+
+    private func syncTabs(with snapshots: [HostSnapshot]) -> (closed: Bool, moved: Bool) {
+        let closed = tabPool.syncSnapshots(snapshots, hiddenStore: appState.hiddenStore)
+        themeRegistry.tabThemes.forget(where: appState.isClosed)
+        return (closed, syncAxonLayoutsIfNeeded())
+    }
+
+    private func showSyncedTabs(closed: Bool, moved: Bool) {
+        if closed || moved { stageViewController.refreshUI() }
+        guard closed, focusZone == .terminal else { return }
+        if tabPool.activeTab == nil { focusSidebar() } else { stageViewController.focusActiveTerminal() }
     }
 
     @discardableResult

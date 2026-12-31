@@ -67,6 +67,8 @@ public enum SidebarNavigationCommand: Equatable, Sendable {
     case preview(AgentItem)
     case commitAndFocus(AgentItem)
     case openInBackground(AgentItem)
+    /// Only the cursor moved, to a host or a session. There is no terminal to show for it.
+    case selected
     case stateChanged
 }
 
@@ -83,7 +85,11 @@ public final class RowSelection {
 @MainActor
 @Observable
 public final class SidebarNavigationModel {
-    public private(set) var rows: [SidebarRow] = []
+    public private(set) var rows: [SidebarRow] = [] {
+        didSet { rowIndices = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    /// Where each row is. While a key is held, every step needs that several times.
+    @ObservationIgnored private var rowIndices: [String: Int] = [:]
     public private(set) var selectedRowID: String? {
         didSet {
             guard selectedRowID != oldValue else { return }
@@ -176,8 +182,8 @@ public final class SidebarNavigationModel {
     }
 
     public var selectedIndex: Int? {
-        guard let selectedRowID else { return nil }
-        return rows.firstIndex(where: { $0.id == selectedRowID })
+        guard let selectedRowID, let index = rowIndices[selectedRowID], rows.indices.contains(index) else { return nil }
+        return index
     }
 
     public var selectedRow: SidebarRow? {
@@ -187,10 +193,6 @@ public final class SidebarNavigationModel {
 
     public var selectedItem: AgentItem? {
         selectedRow?.agentItem
-    }
-
-    private var selectableIndices: [Int] {
-        Array(rows.indices)
     }
 
     public func sync(with projection: SidebarProjection) {
@@ -206,8 +208,9 @@ public final class SidebarNavigationModel {
         let previousIndex = selectedIndex
         let previousKey = selectedItem?.key
         let nextRows = Self.flatten(projection: projection)
-        rows = nextRows
-        parentKeys = projection.parentKeys
+        // Who draws them is not told of the same ones.
+        if nextRows != previousRows { rows = nextRows }
+        if parentKeys != projection.parentKeys { parentKeys = projection.parentKeys }
         if selections.count > 2 * nextRows.count + 50 {
             // Views of rows that are still there keep theirs. The last ones can come back before anything was drawn.
             let ids = Set((previousRows + nextRows).map(\.id))
@@ -229,11 +232,7 @@ public final class SidebarNavigationModel {
             }
         }
 
-        if let currentID = selectedRowID,
-           nextRows.contains(where: { $0.id == currentID })
-        {
-            return
-        }
+        if let currentID = selectedRowID, rowIndices[currentID] != nil { return }
         guard !nextRows.isEmpty else {
             selectedRowID = nil
             return
@@ -419,7 +418,7 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func selectRow(id: String, clicked: Bool = false) -> SidebarNavigationCommand {
-        guard let row = rows.first(where: { $0.id == id }) else { return .none }
+        guard let row = rowIndices[id].map({ rows[$0] }) else { return .none }
         // Also when the cursor came here by itself, as the row it was on got folded.
         endTabRound()
         if selectedRowID != row.id {
@@ -434,20 +433,14 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func moveDown() -> SidebarNavigationCommand {
-        let valid = selectableIndices
-        guard !valid.isEmpty else { return .none }
-        let current = selectedIndex ?? -1
-        guard let nextIdx = valid.first(where: { $0 > current }) else { return .none }
-        return moveToIndex(nextIdx)
+        let next = (selectedIndex ?? -1) + 1
+        return rows.indices.contains(next) ? moveToIndex(next) : .none
     }
 
     @discardableResult
     public func moveUp() -> SidebarNavigationCommand {
-        let valid = selectableIndices
-        guard !valid.isEmpty else { return .none }
-        let current = selectedIndex ?? rows.count
-        guard let prevIdx = valid.last(where: { $0 < current }) else { return .none }
-        return moveToIndex(prevIdx)
+        let previous = (selectedIndex ?? rows.count) - 1
+        return rows.indices.contains(previous) ? moveToIndex(previous) : .none
     }
 
     /// Goes to the next or previous window, past hosts and sessions.
@@ -487,14 +480,12 @@ public final class SidebarNavigationModel {
 
     @discardableResult
     public func jumpTop() -> SidebarNavigationCommand {
-        guard let first = selectableIndices.first else { return .none }
-        return moveToIndex(first)
+        rows.isEmpty ? .none : moveToIndex(0)
     }
 
     @discardableResult
     public func jumpBottom() -> SidebarNavigationCommand {
-        guard let last = selectableIndices.last else { return .none }
-        return moveToIndex(last)
+        rows.isEmpty ? .none : moveToIndex(rows.count - 1)
     }
 
     // MARK: - Open / Commit / Expand / Collapse
@@ -1053,9 +1044,6 @@ public final class SidebarNavigationModel {
         let target = rows[index]
         guard target.id != selectedRowID else { return .none }
         move(to: target.id)
-        if let item = target.agentItem {
-            return .preview(item)
-        }
-        return .stateChanged
+        return target.agentItem.map { .preview($0) } ?? .selected
     }
 }

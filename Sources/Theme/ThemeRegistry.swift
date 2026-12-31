@@ -277,8 +277,27 @@ public final class ThemeRegistry {
         }
     }
 
-    public var activePalette: NekoxThemePalette {
-        Self.palette(for: selection, systemIsDark: systemIsDark).applyingOverrides(customOverrides)
+    public var activePalette: NekoxThemePalette { palette(of: selection) }
+
+    private struct PaletteKey: Hashable {
+        var theme: ThemeSelection
+        var systemIsDark: Bool
+        var overrides: [String: String]
+    }
+
+    @ObservationIgnored private var palettes: [PaletteKey: NekoxThemePalette] = [:]
+    @ObservationIgnored private(set) var palettesMade = 0
+
+    /// Kept, because many ask for the same one all the time, and those of Ghostty have most of their colours computed.
+    func palette(of theme: ThemeSelection) -> NekoxThemePalette {
+        let key = PaletteKey(theme: theme, systemIsDark: systemIsDark, overrides: customOverrides)
+        if let known = palettes[key] { return known }
+        // Going through the picker shows one after another.
+        if palettes.count >= 20 { palettes.removeAll() }
+        let palette = Self.palette(for: theme, systemIsDark: systemIsDark).applyingOverrides(customOverrides)
+        palettes[key] = palette
+        palettesMade += 1
+        return palette
     }
 
     public var effectiveColorScheme: TerminalColorScheme {
