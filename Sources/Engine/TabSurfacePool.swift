@@ -304,25 +304,23 @@ public final class ManagedTab: Identifiable {
         item?.key
     }
 
-    public var activePaneIDInfo: (fullID: String, isAxon: Bool)? {
-        if isDockedComposite, let slot = focusedDockedSlot as? any TmuxSlotHandle {
-            let id = slot.target.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return id.isEmpty ? nil : (id, slot.target.isAxonBacked)
+    /// The one in front. `id` is only for the screen.
+    public var activePaneIDInfo: (id: String, fullID: String, isAxon: Bool)? {
+        func info(_ item: AgentItem) -> (id: String, fullID: String, isAxon: Bool)? {
+            let id = item.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? nil : (id, item.fullPaneID, item.isAxonBacked)
         }
+        if isDockedComposite, let slot = focusedDockedSlot as? any TmuxSlotHandle { return info(slot.target) }
         if let tree = tmuxSplitTree {
             if let slot = tmuxPaneSlots[tree.focusedPaneID] {
-                if (slot as? AxonTerminalSlot)?.isAwaitingPane == true { return nil }
-                let id = slot.target.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
-                return id.isEmpty ? nil : (id, slot.target.isAxonBacked)
+                return (slot as? AxonTerminalSlot)?.isAwaitingPane == true ? nil : info(slot.target)
             }
-            let id = tree.focusedPaneID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return id.isEmpty ? nil : (id, item?.isAxonBacked ?? false)
+            guard var item else { return (tree.focusedPaneID, tree.focusedPaneID, false) }
+            item.pane.paneID = tree.focusedPaneID
+            item.key = "\(item.pane.hostID):\(tree.focusedPaneID)"
+            return info(item)
         }
-        if let item {
-            let id = item.pane.paneID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return id.isEmpty ? nil : (id, item.isAxonBacked)
-        }
-        return nil
+        return item.flatMap(info)
     }
 
     public var focusedLocalSlot: (any SurfaceSlotHandle)? {

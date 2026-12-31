@@ -22,6 +22,9 @@ final class HelpOverlayTests: XCTestCase {
         XCTAssertTrue(keys(.empty).contains("⌥H"))
         let changed = keys(ShortcutRegistry(configMap: [action.rawValue: "cmd+shift+u"]))
         XCTAssertTrue(changed.contains("⇧⌘U"))
+        let copy = HelpOverlayView.overlaySection(shortcuts: ShortcutRegistry(configMap: ["copy_pane_id": "cmd+shift+j"])).rows.flatMap(\.keys)
+        XCTAssertTrue(copy.contains("⇧⌘J"))
+        XCTAssertFalse(copy.contains("⌘Y"))
         XCTAssertFalse(changed.contains(action.defaultBinding.displayString))
     }
 

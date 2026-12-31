@@ -350,6 +350,21 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertNil(FocusRouter.route(snap(kVK_Return, hasMarkedText: true), zone: .overlay(.movePane)))
         XCTAssertEqual(FocusRouter.route(snap(kVK_Escape), zone: .overlay(.movePane)), .overlayDismiss)
 
+        // The ID of the selected agent, into the terminal or copied. The second one is the shortcut of the user.
+        let changed = ShortcutRegistry(configMap: ["copy_pane_id": "cmd+shift+j"])
+        for kind in [OverlayKind.search, .globalSearch] {
+            for key in [kVK_Return, kVK_ANSI_KeypadEnter] {
+                XCTAssertEqual(FocusRouter.route(snap(key, mods: [.command]), zone: .overlay(kind)), .overlayPickInsert)
+                XCTAssertNil(FocusRouter.route(snap(key, mods: [.command], hasMarkedText: true), zone: .overlay(kind)))
+            }
+            let copy = snap(kVK_ANSI_Y, mods: [.command], charsIgnoringMods: "y"), other = snap(kVK_ANSI_J, mods: [.command, .shift], charsIgnoringMods: "j")
+            XCTAssertEqual(FocusRouter.route(copy, zone: .overlay(kind)), .copyActivePaneID)
+            XCTAssertNil(FocusRouter.route(snap(kVK_ANSI_Y, mods: [.command], charsIgnoringMods: "y", hasMarkedText: true), zone: .overlay(kind)))
+            XCTAssertEqual(FocusRouter.route(other, zone: .overlay(kind), shortcuts: changed), .copyActivePaneID)
+            XCTAssertNil(FocusRouter.route(copy, zone: .overlay(kind), shortcuts: changed))
+        }
+        XCTAssertNil(FocusRouter.route(snap(kVK_Return, mods: [.command]), zone: .overlay(.documents)))
+
         // pickText overlay: Tab changes the category, as in the global search, and so does Ctrl+F. Cmd+Return inserts.
         for (key, action) in [
             (snap(kVK_Tab), .overlayPickCategory), (snap(kVK_Tab, mods: [.shift]), .overlayPickPreviousCategory), (snap(kVK_ANSI_F, mods: [.control]), .overlayPickCategory),

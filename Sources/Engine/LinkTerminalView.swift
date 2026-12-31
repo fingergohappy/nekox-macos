@@ -51,6 +51,15 @@ class LinkTerminalView: TerminalView {
         (slot as? any TerminalLinkDelegate)?.terminalView as? LinkTerminalView
     }
 
+    /// Something that the user has picked. They press Return, or go on typing.
+    static func insert(_ text: String, into slot: any SurfaceSlotHandle) -> Bool {
+        guard let terminal = of(slot), terminal.window != nil else { return false }
+        // Neither copy mode nor the picture of a pane that takes its new size may lie over it.
+        (slot as? AxonTerminalSlot)?.endCopyMode()
+        terminal.onUse?()
+        return terminal.pasteWithProtection(text: text)
+    }
+
     /// Tests have no real mouse.
     static var pressedMouseButtons: () -> Int = { NSEvent.pressedMouseButtons }
     static var mouseLocation: (NSWindow) -> NSPoint = { $0.mouseLocationOutsideOfEventStream }

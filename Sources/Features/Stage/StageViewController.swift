@@ -1523,7 +1523,7 @@ public final class StageViewController: NSViewController {
             attentionCount: attentionCount,
             showCommandBadges: isCommandBadgesVisible,
             activePaneFullID: paneInfo?.fullID,
-            activePaneDisplayID: paneInfo.map { AgentRowView.displayPaneID(for: $0.fullID) },
+            activePaneDisplayID: paneInfo.map { AgentRowView.displayPaneID(for: $0.id) },
             activePaneIsAxon: paneInfo?.isAxon ?? false,
             onCopyPaneID: { [weak self] fullID in
                 NSPasteboard.general.clearContents()

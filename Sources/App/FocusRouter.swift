@@ -327,6 +327,8 @@ public final class FocusRouter {
                 if global == .closeCurrentPaneOrTab {
                     return .overlayDismiss
                 }
+                // Here it copies what is selected, and that changes as soon as the input method is done.
+                if global == .copyActivePaneID, kind.isTextInput, snapshot.hasMarkedText { return nil }
                 return global
             }
             return matchOverlayAction(snapshot, kind: kind)
@@ -525,7 +527,9 @@ public final class FocusRouter {
             if kind == .pickText {
                 if mods == [.control], keyCode == kVK_ANSI_F || lowerChar == "f" { return .overlayPickCategory }
                 if mods == [.shift], keyCode == kVK_Tab { return .overlayPickPreviousCategory }
-                if mods == [.command], keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter { return .overlayPickInsert }
+            }
+            if [.pickText, .search, .globalSearch].contains(kind), mods == [.command], keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter {
+                return .overlayPickInsert
             }
             if kind == .globalSearch, mods == [.shift], keyCode == kVK_Tab { return .overlayPreviousScope }
             if kind == .globalSearch && mods == [.control] {

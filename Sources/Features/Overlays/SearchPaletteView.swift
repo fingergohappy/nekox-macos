@@ -266,7 +266,11 @@ public final class SearchPaletteModel {
 public struct SearchPaletteView: View {
     @Bindable public var model: SearchPaletteModel
     public let palette: NekoxThemePalette
+    /// Copies the ID, as it does everywhere else.
+    private let copyKey: String
     public let onSelectItem: (AgentItem) -> Void
+    private let onInsertID: (() -> Void)?
+    private let onCopyID: (() -> Void)?
     public let onOpenGlobalSearch: (() -> Void)?
     public let onOpenSessionHistory: (() -> Void)?
     public let onDismiss: () -> Void
@@ -275,6 +279,9 @@ public struct SearchPaletteView: View {
         model: SearchPaletteModel,
         palette: NekoxThemePalette,
         onSelectItem: @escaping (AgentItem) -> Void,
+        copyKey: String? = nil,
+        onInsertID: (() -> Void)? = nil,
+        onCopyID: (() -> Void)? = nil,
         onOpenGlobalSearch: (() -> Void)? = nil,
         onOpenSessionHistory: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
@@ -282,6 +289,9 @@ public struct SearchPaletteView: View {
         self.model = model
         self.palette = palette
         self.onSelectItem = onSelectItem
+        self.copyKey = copyKey ?? "⌘Y"
+        self.onInsertID = onInsertID
+        self.onCopyID = onCopyID
         self.onOpenGlobalSearch = onOpenGlobalSearch
         self.onOpenSessionHistory = onOpenSessionHistory
         self.onDismiss = onDismiss
@@ -445,6 +455,8 @@ public struct SearchPaletteView: View {
     private var footerBar: some View {
         OverlayFooter(hints: [
             .init("↵", L10n.s("打开", "Open")),
+            .init("⌘↵", L10n.s("填入 ID", "Insert ID"), action: onInsertID),
+            .init(copyKey, L10n.s("复制 ID", "Copy ID"), action: onCopyID),
             .init("Tab", L10n.s("下一个待办", "Next To Do")),
             onOpenGlobalSearch.map { .init("⇧⌘F", L10n.s("全局搜索", "Global Search"), action: $0) },
             onOpenSessionHistory.map { .init("⇧⌘H", L10n.s("历史会话", "History"), action: $0) },

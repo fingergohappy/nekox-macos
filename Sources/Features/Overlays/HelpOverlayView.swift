@@ -25,7 +25,7 @@ public struct HelpOverlayView: View {
 
     public var body: some View {
         let global = Self.globalSections(shortcuts: shortcuts, showsVoice: showsVoice) + [Self.copyModeSection]
-        let others = Self.sidebarSections + [Self.overlaySection]
+        let others = Self.sidebarSections + [Self.overlaySection(shortcuts: shortcuts)]
         OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
             OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
@@ -227,9 +227,11 @@ extension HelpOverlayView {
     }
 
     /// Only what is not at the bottom of the overlay itself.
-    static var overlaySection: Section {
+    static func overlaySection(shortcuts: ShortcutRegistry) -> Section {
         Section(title: L10n.s("浮层", "Overlays"), rows: [
             Row(keys: ["⌃J", "⌃K"], text: L10n.s("搜索列表里下一个 / 上一个", "Next / Previous in a Search List")),
+            Row(keys: ["⌘↵"], text: L10n.s("快速跳转、全局搜索：把 ID 填进终端", "Quick Jump, Global Search: Insert the ID into the Terminal")),
+            Row(keys: keys(of: [.copyPaneID], shortcuts: shortcuts), text: L10n.s("快速跳转、全局搜索：复制 ID", "Quick Jump, Global Search: Copy the ID")),
             Row(keys: ["Tab", "⇧Tab"], text: L10n.s("全局搜索、挑选文字：下一个 / 上一个分类", "Global Search, Pick Text: Next / Previous Category")),
             Row(keys: ["y", "n", "Space"], text: L10n.s("关闭 Pane：确认 / 取消 / 看进程", "Close Pane: Confirm / Cancel / Processes")),
             Row(keys: ["←", "→"], text: L10n.s("图片：上一张 / 下一张", "Picture: Previous / Next")),

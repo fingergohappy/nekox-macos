@@ -28,7 +28,7 @@ public final class GlobalSearchModel {
 
     public private(set) var isSearching: Bool = false
     public private(set) var hasSearched: Bool = false
-    public private(set) var hits: [AxonSearchHit] = []
+    public internal(set) var hits: [AxonSearchHit] = []
     public private(set) var hostStatuses: [AxonSearchHostStatus] = []
     public private(set) var truncated: Bool = false
     public var errorMessage: String? = nil
@@ -251,17 +251,20 @@ public final class GlobalSearchModel {
 public struct GlobalSearchOverlayView: View {
     @Bindable public var model: GlobalSearchModel
     public let palette: NekoxThemePalette
+    private let copyKey: String
     public let onSelectHit: (AxonSearchHit) -> Void
     public let onDismiss: () -> Void
 
     public init(
         model: GlobalSearchModel,
         palette: NekoxThemePalette,
+        copyKey: String? = nil,
         onSelectHit: @escaping (AxonSearchHit) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.model = model
         self.palette = palette
+        self.copyKey = copyKey ?? "⌘Y"
         self.onSelectHit = onSelectHit
         self.onDismiss = onDismiss
     }
@@ -748,6 +751,8 @@ public struct GlobalSearchOverlayView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
             }
+            OverlayHint("⌘↵", L10n.s("填入 ID", "Insert ID"), palette: palette)
+            OverlayHint(copyKey, L10n.s("复制 ID", "Copy ID"), palette: palette)
             if hasPreview {
                 HStack(spacing: 4) {
                     OverlayKeycap("⌃D/⌃U", palette: palette)
