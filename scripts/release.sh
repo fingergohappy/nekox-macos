@@ -58,9 +58,15 @@ fi
 
 # Sends a file to Apple and waits for the answer. If it is no, Apple says why.
 notarize() {
-  local answer=$work/notary.plist status id
-  xcrun notarytool submit "$1" --keychain-profile "$profile" --wait --timeout 2h --output-format plist > "$answer" || true
-  status=$(plutil -extract status raw -o - "$answer" 2>/dev/null || true)
+  local answer=$work/notary.plist status id try
+  # Without an answer it was mostly the network: a build is too long to do it again for that.
+  for try in 1 2 3; do
+    xcrun notarytool submit "$1" --keychain-profile "$profile" --wait --timeout 2h --output-format plist > "$answer" || true
+    status=$(plutil -extract status raw -o - "$answer" 2>/dev/null || true)
+    if [[ $status || $try == 3 ]]; then break; fi
+    echo "no answer for ${1##*/}, trying again" >&2
+    sleep 20
+  done
   id=$(plutil -extract id raw -o - "$answer" 2>/dev/null || true)
   if [[ $status == Accepted ]]; then
     echo "notarized: ${1##*/}, submission $id"
