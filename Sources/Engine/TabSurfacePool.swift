@@ -2015,6 +2015,7 @@ public final class TabSurfacePool {
     private func handOver(from old: AxonTerminalSlot, to new: AxonTerminalSlot) {
         guard let input = old.giveUnsentInput() else { return }
         new.takeUnsentInput(input)
+        new.showTyped(as: old)
         // Otherwise it ends as soon as it is known whether that has arrived.
         guard leaving[old.id] != nil, !old.isSendingInput else { return }
         leaving[old.id] = nil
@@ -2026,6 +2027,13 @@ public final class TabSurfacePool {
         let all = tabs.flatMap { tab in Array(tab.dockedSlots.values) + Array(tab.tmuxPaneSlots.values) + [tab.tmuxSlot].compactMap { $0 } } + Array(previewSlotsByHost.values) + Array(leaving.values)
         var seen: Set<UUID> = []
         return all.compactMap { $0 as? AxonTerminalSlot }.filter { !$0.isAwaitingPane && $0.target.key == key && seen.insert($0.id).inserted }
+    }
+
+    /// Nobody looks at this pane here any more, as Axon sees it, so its agent can go to sleep. The result takes that back.
+    func letSleep(_ key: String) async -> @MainActor () -> Void {
+        let shown = slots(showing: key)
+        for slot in shown { await slot.stepBack() }
+        return { shown.forEach { $0.comeBack() } }
     }
 
     /// Where the focus went when the pane with this key closed.

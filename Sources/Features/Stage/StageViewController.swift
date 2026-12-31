@@ -1432,6 +1432,8 @@ public final class StageViewController: NSViewController {
 
     /// Also in tabs that are not in front: programs there can ask for the colours at any time.
     private func colorTerminals() {
+        for tab in pool.tabs { for slot in tab.themedSlots { (slot as? AxonTerminalSlot)?.palette = themeRegistry.palette(for: tab) } }
+        for slot in pool.activeSurfaceSlots() { (slot as? AxonTerminalSlot)?.palette = tabPalette }
         let themes = themeRegistry.tabThemes
         guard themes.isInUse || !ownPalettes.isEmpty else { return }
         themes.follow(pool.tabs)
@@ -1504,7 +1506,8 @@ public final class StageViewController: NSViewController {
                 state: item?.state,
                 isLoading: tab.kind != .localNative && (activeSlot?.isLoading ?? false),
                 backendKind: item?.pane.backendKind ?? .tmux,
-                isPersisted: item?.persisted ?? false
+                isPersisted: item?.persisted ?? false,
+                sleep: item?.sleep?.state
             )
         }
 

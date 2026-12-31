@@ -138,6 +138,8 @@ public final class SettingsViewModel {
     /// Tests have another one.
     @ObservationIgnored var findLocalPairing: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
     public weak var settingsWindow: NSWindow?
+    /// Nil without Axon.
+    var sleep: SleepSetting?
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
     var desktop: DesktopControl?
@@ -419,6 +421,76 @@ private struct SettingsAccentButtonStyle: ButtonStyle {
                     .fill(palette.borderFocusSidebar.swiftUIColor)
             )
             .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+    }
+}
+
+/// After how long the agents that nobody uses go to sleep. It is a setting of each machine, and here it is one for all of them.
+@MainActor
+@Observable
+final class SleepSetting {
+    static let choices = [2 * 3600, 8 * 3600, 24 * 3600, 3 * 24 * 3600]
+
+    /// Seconds. Nil: never.
+    private(set) var after: Int?
+    private(set) var isKnown = false
+    @ObservationIgnored private let hosts: @MainActor () -> [String]
+    @ObservationIgnored private let read: @MainActor (String) async throws -> Int?
+    @ObservationIgnored private let write: @MainActor (Int?, String) async throws -> Void
+
+    init(hosts: @escaping @MainActor () -> [String], read: @escaping @MainActor (String) async throws -> Int?, write: @escaping @MainActor (Int?, String) async throws -> Void) {
+        (self.hosts, self.read, self.write) = (hosts, read, write)
+    }
+
+    func load() async {
+        for host in hosts() {
+            guard let found = try? await read(host) else { continue }
+            isKnown = true
+            // Where they are not the same, the one that lets them sleep is shown.
+            if let found { after = found; return }
+        }
+        after = nil
+    }
+
+    /// Returns the machines that have not taken it.
+    func set(_ next: Int?) async -> [String] {
+        let before = after
+        after = next
+        var missed: [String] = []
+        let all = hosts()
+        for host in all { do { try await write(next, host) } catch { missed.append(host) } }
+        if missed.count == all.count { after = before }
+        return missed
+    }
+
+    static func label(_ seconds: Int) -> String {
+        seconds < 24 * 3600 ? L10n.s("\(seconds / 3600) 小时", "\(seconds / 3600) hours")
+            : seconds == 24 * 3600 ? L10n.s("1 天", "1 day") : L10n.s("\(seconds / 24 / 3600) 天", "\(seconds / 24 / 3600) days")
+    }
+}
+
+private struct SleepSettings: View {
+    let model: SettingsViewModel
+
+    var body: some View {
+        if let sleep = model.sleep {
+            Section(L10n.s("休眠", "Sleep")) {
+                Picker(L10n.s("自动休眠不用的 Agent", "Put Unused Agents to Sleep"), selection: Binding(
+                    get: { sleep.after },
+                    set: { next in
+                        Task {
+                            let missed = await sleep.set(next)
+                            model.errorMessage = missed.isEmpty ? nil : L10n.s("没能设置：", "Could not be set on: ") + missed.joined(separator: ", ")
+                        }
+                    }
+                )) {
+                    Text(L10n.s("关闭", "Off")).tag(Int?.none)
+                    // Somebody can have set another one with `axon sleep --auto`.
+                    ForEach(Set(SleepSetting.choices + [sleep.after].compactMap { $0 }).sorted(), id: \.self) { Text(SleepSetting.label($0)).tag(Int?.some($0)) }
+                }
+                .disabled(!sleep.isKnown)
+            }
+            .task { await sleep.load() }
+        }
     }
 }
 
@@ -1656,6 +1728,8 @@ public struct SettingsView: View {
             }
             .pickerStyle(.menu)
         }
+
+        SleepSettings(model: model)
 
         Section {
             Toggle(

@@ -510,6 +510,35 @@ public struct AgentStatusGlyph: View {
     }
 }
 
+/// The moon of an agent whose process is not there, with a warning when it could not be started again.
+struct SleepGlyph: View {
+    let hasFailed: Bool
+    let palette: NekoxThemePalette
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "moon.fill")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(palette.moon.swiftUIColor)
+            if hasFailed {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
+            }
+        }
+        .frame(height: 12)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hasFailed ? L10n.s("无法唤醒", "Cannot wake up") : L10n.s("休眠中", "Asleep"))
+    }
+}
+
+extension NekoxThemePalette {
+    var moon: ThemeColorHex {
+        ThemeColorHex(isDark ? "#A5B4FC" : "#6366F1").ensuringContrast(against: bgSidebar, minRatio: 3, preferLight: isDark)
+    }
+}
+
 public struct AgentRowView: View {
     public let projected: ProjectedItem
     public let palette: NekoxThemePalette
@@ -648,6 +677,7 @@ public struct AgentRowView: View {
             : ""
         let paneTag = Self.displayPaneID(for: item.pane.paneID)
         let raised = isRaisedGlass
+        let isAsleep = item.sleep.map { $0.state != .waking } ?? false
         let leading: CGFloat = (treeIndent == nil ? 8 : 10) + CGFloat(treeIndent ?? projected.indentLevel) * 16
         let title = [item.displayName, item.pane.windowName, projected.record?.headline ?? "", item.pane.paneID].first { !$0.isEmpty } ?? ""
 
@@ -685,6 +715,7 @@ public struct AgentRowView: View {
                 }
                 ProviderIconView(kind: iconKind, palette: palette, compact: true)
             }
+            .opacity(isAsleep ? 0.6 : 1)
             .frame(width: 22, height: 22)
             .fixedSize()
 
@@ -707,6 +738,7 @@ public struct AgentRowView: View {
                         .truncationMode(.tail)
                 }
             }
+            .opacity(isAsleep ? 0.6 : 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 
@@ -782,7 +814,15 @@ public struct AgentRowView: View {
                         .fixedSize()
                 }
 
-                if item.hasFailed {
+                if let sleep = item.sleep, sleep.state != .waking {
+                    // Its last result can still be unread.
+                    if item.unreadDone { AgentStatusGlyph(state: .done, palette: palette, size: 7).fixedSize() }
+                    SleepGlyph(hasFailed: sleep.state == .failed, palette: palette)
+                } else if item.sleep != nil {
+                    AgentStatusGlyph(state: .running, palette: palette, size: 12)
+                        .fixedSize()
+                        .accessibilityLabel(L10n.s("唤醒中", "Waking up"))
+                } else if item.hasFailed {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)

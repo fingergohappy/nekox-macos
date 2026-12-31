@@ -688,6 +688,13 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var parentPaneKey: String?
     /// The last turn of a headless agent ended without a result, and it has nothing new to do yet.
     public var hasFailed = false
+    /// Its process is not there, or is only just starting. Nil: it is awake.
+    public var sleep: AxonPaneSleep?
+
+    /// Whether Axon can end its process and start it again with its conversation. It has the last word.
+    var canSleep: Bool {
+        isAxonBacked && !isWorker && [.claude, .codex, .agy, .pi].contains(provider)
+    }
 
     public var canPersist: Bool {
         isAxonBacked && provider.isAgent && !isWorker

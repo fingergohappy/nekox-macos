@@ -316,6 +316,33 @@ public struct AxonWindowSummary: Codable, Sendable, Equatable {
     }
 }
 
+/// The process of an agent was ended to free its memory, or is just being started again. Its pane and its conversation stay.
+public struct AxonPaneSleep: Codable, Sendable, Equatable, Hashable {
+    public enum State: String, Codable, Sendable {
+        case ending, asleep, waking, failed
+    }
+
+    public var state: State
+    /// Why it did not wake up.
+    public var error: String?
+    /// The size of the screen that a peek gives.
+    public var cols: Int
+    public var rows: Int
+
+    public init(state: State, error: String? = nil, cols: Int = 80, rows: Int = 24) {
+        self.state = state
+        self.error = error
+        self.cols = cols
+        self.rows = rows
+    }
+}
+
+/// Nil: its agent is awake.
+struct AxonPaneSleepEvent: Decodable {
+    let paneKey: String
+    let sleep: AxonPaneSleep?
+}
+
 public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var key: String
     public var backend: AxonPaneBackend
@@ -354,13 +381,14 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var persisted: Bool
     public var attached: Bool
     public var parentPaneKey: String?
+    public var sleep: AxonPaneSleep?
 
     enum CodingKeys: String, CodingKey {
         case key, backend, paneId, instanceId, session, windowId, windowIndex, windowName
         case paneIndex, windowPaneCount, panePid, paneTty, fgCommand, launchCommand, startedAt, cwd, title
         case provider, state, unreadDone, doneRev, readThrough, hookMsg
         case displayName, dirName, summary, ctxPct, modelId, modelLabel, quotaText, quotaPct
-        case pinned, persisted, attached, parentPaneKey
+        case pinned, persisted, attached, parentPaneKey, sleep
     }
 
     public init(from decoder: any Decoder) throws {
@@ -400,6 +428,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.persisted = try c.decodeIfPresent(Bool.self, forKey: .persisted) ?? false
         self.attached = try c.decodeIfPresent(Bool.self, forKey: .attached) ?? false
         self.parentPaneKey = try c.decodeIfPresent(String.self, forKey: .parentPaneKey)
+        self.sleep = try c.decodeIfPresent(AxonPaneSleep.self, forKey: .sleep)
     }
 
     public init(
@@ -522,7 +551,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             doneRev: doneRev,
             startedAt: startedAt.flatMap { try? Date.ISO8601FormatStyle().parse($0) }
         )
-        return AgentItem(
+        var item = AgentItem(
             key: key,
             pane: paneInfo,
             provider: provider,
@@ -537,6 +566,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             persisted: persisted,
             parentPaneKey: parentPaneKey
         )
+        item.sleep = sleep
+        return item
     }
 }
 
@@ -2062,6 +2093,9 @@ public struct AxonTopologyProjector: Sendable {
                 pane.doneRev = max(pane.doneRev, rev)
             }
             panesByKey[payload.paneKey] = pane
+        case "pane.sleep":
+            guard let payload = try? event.payload.decode(AxonPaneSleepEvent.self), panesByKey[payload.paneKey] != nil else { return false }
+            panesByKey[payload.paneKey]?.sleep = payload.sleep
         case "pane.layout":
             guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return false }
             let winKey = "\(payload.hostId):\(payload.windowId)"

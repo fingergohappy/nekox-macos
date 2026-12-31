@@ -139,6 +139,16 @@ final class TypeAhead: @unchecked Sendable {
         return new
     }
 
+    /// For an agent that has to wake up first. Axon keeps what it gets for it until then, so nothing has to wait here once there is a
+    /// connection. Every agent can tell a paste from keys.
+    static func agent(_ paneKey: String) -> TypeAhead {
+        let new = TypeAhead { $1(.notSent) }
+        new._paneKey = paneKey
+        new.isReading = true
+        new.knowsPastes = true
+        return new
+    }
+
     /// Something that was typed before can still come.
     var isWaitingForMore: Bool { lock.withLock { isWaiting } }
 

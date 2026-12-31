@@ -2463,6 +2463,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 activeSelection: themeRegistry.selection
             )
             model.voice = voice
+            if appState.axonClient != nil {
+                let state = appState
+                model.sleep = SleepSetting(
+                    hosts: { state.axonSnapshots.filter(\.online).map(\.host.id) },
+                    read: { try await state.axonClient?.sleepsAfter(hostID: $0) },
+                    write: { try await state.axonClient?.setSleepsAfter($0, hostID: $1) }
+                )
+            }
             model.desktop = desktopCenter?.control
             model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }
             let controller = SettingsWindowController(
@@ -4717,6 +4725,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 onTogglePersistItem: { [weak self] item in
                     self?.togglePersist(for: item)
                 },
+                onSleepItem: { [weak self] item in
+                    self?.sleepOrWake(item)
+                },
                 onRenameItem: { [weak self] item in
                     self?.presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: item))))
                 },
@@ -4802,6 +4813,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         return sidebarNav.selectedItem
+    }
+
+    private func sleepOrWake(_ item: AgentItem) {
+        guard let client = appState.axonClient else { return }
+        let wakes = item.sleep != nil
+        Task { @MainActor [weak self] in
+            do {
+                if wakes {
+                    try await client.wake(paneKey: item.key)
+                    return
+                }
+                // As long as its terminal is shown here, Axon takes it for one that is used.
+                let resume = await self?.tabPool.letSleep(item.key)
+                do { try await client.putToSleep(paneKey: item.key) } catch {
+                    resume?()
+                    throw error
+                }
+            } catch {
+                self?.stageViewController.showNotificationToast(
+                    NotificationEvent(
+                        itemKey: item.key,
+                        title: wakes ? L10n.s("无法唤醒", "Cannot Wake Up") : L10n.s("现在不能休眠", "Cannot Sleep Now"),
+                        body: AxonControlClient.sleepRefusal(error),
+                        reason: .waiting,
+                        paneID: item.pane.paneID
+                    ),
+                    durationMs: 3200
+                )
+            }
+        }
     }
 
     private func togglePersist(for item: AgentItem) {

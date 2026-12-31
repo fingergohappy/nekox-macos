@@ -129,6 +129,17 @@ private struct SidebarItemMenu: View {
                 )
             }
         }
+        if item.canSleep, item.sleep.map({ [.asleep, .failed].contains($0.state) }) ?? true {
+            Button {
+                actions.context.onSleepItem(item)
+            } label: {
+                if item.sleep == nil {
+                    Label(L10n.s("休眠", "Sleep"), systemImage: "moon")
+                } else {
+                    Label(L10n.s("唤醒", "Wake Up"), systemImage: "sun.max")
+                }
+            }
+        }
         if !item.isWorker {
             Button {
                 actions.context.onRenameItem(item)

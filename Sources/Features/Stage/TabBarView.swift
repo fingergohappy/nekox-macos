@@ -19,6 +19,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
     public let isLoading: Bool
     public let backendKind: PaneBackendKind
     public let isPersisted: Bool
+    let sleep: AxonPaneSleep.State?
 
     public init(
         id: UUID,
@@ -31,8 +32,10 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
         state: AgentState? = nil,
         isLoading: Bool = false,
         backendKind: PaneBackendKind = .tmux,
-        isPersisted: Bool = false
+        isPersisted: Bool = false,
+        sleep: AxonPaneSleep.State? = nil
     ) {
+        self.sleep = sleep
         self.id = id
         self.kind = kind
         self.title = title
@@ -524,6 +527,10 @@ private struct TabChipView: View {
                     .font(.system(size: 10.5, weight: .regular))
                     .foregroundStyle(palette.textSecondary.swiftUIColor)
                     .fixedSize()
+            }
+
+            if let sleep = tab.sleep, sleep != .waking {
+                SleepGlyph(hasFailed: sleep == .failed, palette: palette)
             }
 
             if tab.kind != .localNative && tab.backendKind != .tmux {

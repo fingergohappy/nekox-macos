@@ -2,6 +2,20 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
+/// What a terminal asks of Axon for a pane that sleeps.
+public struct AxonSleepers: Sendable {
+    let wake: @Sendable (AxonEndpoint, String) async throws -> AxonPaneSleep.State?
+    /// As many rows as it has, with their colours.
+    let screen: @Sendable (AxonEndpoint, String, Int) async throws -> String
+
+    public init(
+        wake: @escaping @Sendable (AxonEndpoint, String) async throws -> AxonPaneSleep.State? = { try await AxonControlClient(endpoint: $0).wake(paneKey: $1) },
+        screen: @escaping @Sendable (AxonEndpoint, String, Int) async throws -> String = { try await AxonControlClient(endpoint: $0).peekPane(paneKey: $1, lines: $2, ansi: true) }
+    ) {
+        (self.wake, self.screen) = (wake, screen)
+    }
+}
+
 public typealias AxonAttachmentUploader = @Sendable (AxonEndpoint, String, [AxonAttachmentFile]) async throws -> [String]
 
 /// A file taken from the pasteboard, to be stored on the pane's host.
@@ -838,6 +852,52 @@ public actor AxonControlClient {
             pathAndQuery: "/v1/panes/\(k)/interrupt",
             body: AxonInterruptRequest(kind: kind)
         )
+    }
+
+    /// Ends the process of an agent that nobody uses. Axon refuses it when something is under way there.
+    public func putToSleep(paneKey: String) async throws {
+        let k = Self.escapePathSegment(paneKey)
+        _ = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/sleep", body: Data("{}".utf8))
+    }
+
+    /// Returns once its new process is there. That it can be typed into comes with `pane.sleep`.
+    /// How it is then: nil if it was awake already.
+    @discardableResult
+    public func wake(paneKey: String) async throws -> AxonPaneSleep.State? {
+        struct Answer: Decodable { let sleep: AxonPaneSleep.State? }
+        let k = Self.escapePathSegment(paneKey)
+        let data = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/wake", body: Data("{}".utf8))
+        return try JSONDecoder().decode(Answer.self, from: data).sleep
+    }
+
+    /// Why an agent cannot sleep now, in the words of Nekox.
+    static func sleepRefusal(_ error: Error) -> String {
+        guard case let AxonTransportError.httpStatus(_, body) = error,
+              let why = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])?["awake"] as? String
+        else { return extractServerErrorMessage(from: error) }
+        return switch why {
+        case "busy": L10n.s("它在干活，或者在等你回答", "It works, or it waits for your answer")
+        case "task", "child": L10n.s("它还有后台任务在跑", "It still has something running in the background")
+        case "request": L10n.s("它在等你确认", "It waits for your approval")
+        case "queue": L10n.s("还有消息没送到", "Messages are still waiting for it")
+        case "dispatch": L10n.s("它接的活还没做完", "A task that was given to it is still open")
+        case "shown": L10n.s("它正在别的电脑或手机上打开着", "It is open on another computer or phone")
+        case "draft": L10n.s("输入框里可能有没发的字", "Its input box may hold text that was not sent")
+        case "changed": L10n.s("它刚刚有新动静", "Something has just happened there")
+        case "no_agent": L10n.s("这个窗口里没有 Agent", "There is no agent in this window")
+        default: L10n.s("醒来后没法接着原来的对话", "It could not go on with its conversation afterwards")
+        }
+    }
+
+    private struct SleepSetting: Codable { var after: Int? }
+
+    /// After how many seconds without use the agents of a machine go to sleep. Nil: never.
+    public func sleepsAfter(hostID: String) async throws -> Int? {
+        try await getJSON(SleepSetting.self, pathAndQuery: "/v1/machines/\(Self.escapePathSegment(hostID))/sleep").after
+    }
+
+    public func setSleepsAfter(_ seconds: Int?, hostID: String) async throws {
+        _ = try await sendJSON(method: "POST", pathAndQuery: "/v1/machines/\(Self.escapePathSegment(hostID))/sleep", body: SleepSetting(after: seconds))
     }
 
     public func fetchPaneProcesses(paneKey: String) async throws -> AxonProcessesResponse {

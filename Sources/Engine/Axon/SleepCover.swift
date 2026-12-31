@@ -1,0 +1,322 @@
+import AppKit
+import QuartzCore
+
+/// What the user has typed for an agent that is not up yet, as it is shown meanwhile. The keys themselves wait elsewhere.
+struct HeldText: Equatable {
+    private(set) var text = ""
+
+    mutating func type(_ data: Data) {
+        var rest = data[...]
+        while let first = rest.first {
+            if first == 0x1B {
+                let (sign, length) = Self.sign(ofEscape: rest)
+                text += sign
+                rest = rest.dropFirst(length)
+            } else if first == 0x7F || first == 0x08 {
+                // After a key that is no character, nobody knows here what it takes away.
+                if let last = text.last, !Self.signs.contains(last) { text.removeLast() } else { text += "⌫" }
+                rest = rest.dropFirst()
+            } else if first < 0x20 {
+                text += first == 0x0D ? "⏎" : first == 0x0A ? "↵" : first == 0x09 ? "⇥" : "⌃" + String(UnicodeScalar(first + 0x40))
+                rest = rest.dropFirst()
+            } else {
+                let run = rest.prefix { $0 >= 0x20 && $0 != 0x7F }
+                text += String(decoding: run, as: UTF8.self)
+                rest = rest.dropFirst(run.count)
+            }
+        }
+    }
+
+    mutating func paste(_ pasted: String) {
+        text += pasted.replacingOccurrences(of: "\r\n", with: "\n").map { $0.isNewline ? "↵" : String($0) }.joined()
+    }
+
+    private static let signs: Set<Character> = ["⏎", "⇥", "⌫", "←", "→", "↑", "↓", "⎋", "⌥"]
+
+    private static func sign(ofEscape bytes: Data.SubSequence) -> (String, Int) {
+        let all = Array(bytes.prefix(32))
+        guard all.count > 1, all[1] == UInt8(ascii: "[") || all[1] == UInt8(ascii: "O") else { return all.count > 1 ? ("⌥", 1) : ("⎋", 1) }
+        let end = all.dropFirst(2).firstIndex { (0x40 ... 0x7E).contains($0) } ?? all.count - 1
+        let sign = switch all[end] {
+        case UInt8(ascii: "A"): "↑"
+        case UInt8(ascii: "B"): "↓"
+        case UInt8(ascii: "C"): "→"
+        case UInt8(ascii: "D"): "←"
+        default: ""
+        }
+        return (sign, end + 1)
+    }
+}
+
+/// Lies over the last screen of an agent whose process is not there: a cat that sleeps, gets up or cannot.
+///
+/// Nothing moves while it sleeps. When it gets up, the system draws the movement, and Nekox does nothing for it.
+@MainActor
+final class SleepCover: NSView {
+    enum Stage: Equatable { case asleep, waking, cannot }
+    private enum Pose: String, CaseIterable {
+        case sleep, peek, stretch, cannot
+
+        /// So that it is the same cat in all of them.
+        var width: CGFloat {
+            switch self {
+            case .sleep, .peek: 230
+            case .stretch: 228
+            case .cannot: 234
+            }
+        }
+    }
+
+    private(set) var stage: Stage?
+    var onRetry: (() -> Void)?
+    var onMouseDown: (() -> Void)?
+    /// Tests have no such setting of their own.
+    var reducesMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private let veil = CALayer(), glow = CAGradientLayer()
+    private var cats: [Pose: CALayer] = [:]
+    private var sizes: [Pose: CGSize] = [:]
+    private var catsAreDark: Bool?
+    private let box = NSView(), label = NSTextField(labelWithString: ""), caret = CALayer()
+    private let retry = NSButton()
+    private var palette: NekoxThemePalette?
+    private(set) var typed = ""
+    private(set) var composed = ""
+
+    /// The cat that stretches is higher than its place.
+    private static let place: CGFloat = 170, gap: CGFloat = 20
+    private static let font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+        for one in [veil, glow] { layer?.addSublayer(one) }
+        glow.type = .radial
+        glow.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glow.endPoint = CGPoint(x: 1, y: 1)
+        glow.locations = [0.25, 1]
+        for pose in Pose.allCases {
+            let cat = CALayer()
+            cat.contentsGravity = .resizeAspect
+            // All of them lie on the same ground.
+            cat.anchorPoint = CGPoint(x: 0.5, y: 0)
+            cat.opacity = 0
+            layer?.addSublayer(cat)
+            cats[pose] = cat
+        }
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 9
+        box.layer?.borderWidth = 0.7
+        box.layer?.addSublayer(caret)
+        box.isHidden = true
+        label.lineBreakMode = .byTruncatingHead
+        label.maximumNumberOfLines = 1
+        label.cell?.usesSingleLineMode = true
+        box.addSubview(label)
+        addSubview(box)
+        retry.isBordered = false
+        retry.wantsLayer = true
+        retry.layer?.cornerRadius = 8
+        retry.imagePosition = .imageLeading
+        retry.imageHugsTitle = true
+        retry.target = self
+        retry.action = #selector(tryAgain)
+        retry.isHidden = true
+        addSubview(retry)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func tryAgain() { onRetry?() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return hit.isDescendant(of: retry) ? hit : self
+    }
+
+    override func mouseDown(with _: NSEvent) { onMouseDown?() }
+    // What is below does not scroll and has nothing to select.
+    override func scrollWheel(with _: NSEvent) {}
+    override func mouseDragged(with _: NSEvent) {}
+
+    // MARK: - What it shows
+
+    func paint(_ new: NekoxThemePalette) {
+        guard new != palette else { return }
+        palette = new
+        still {
+            let back = new.bgTerminal.nsColor
+            veil.backgroundColor = back.withAlphaComponent(0.62).cgColor
+            glow.colors = [back.withAlphaComponent(new.isDark ? 0.91 : 0.95).cgColor, back.withAlphaComponent(0).cgColor]
+            box.layer?.backgroundColor = new.bgElevated.nsColor.cgColor
+            box.layer?.borderColor = new.borderSubtle.nsColor.cgColor
+            caret.backgroundColor = new.cursorColor.nsColor.cgColor
+            retry.layer?.backgroundColor = new.borderFocusSidebar.nsColor.cgColor
+            retry.contentTintColor = new.textOnAccent.nsColor
+            retry.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            retry.attributedTitle = NSAttributedString(string: " " + L10n.s("重试", "Try Again"), attributes: [
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: new.textOnAccent.nsColor,
+            ])
+            loadCats(isDark: new.bgTerminal.relativeLuminance < 0.4)
+        }
+        write()
+    }
+
+    private func loadCats(isDark: Bool) {
+        guard catsAreDark != isDark else { return }
+        catsAreDark = isDark
+        for (pose, cat) in cats {
+            let picture = Self.picture("\(pose.rawValue)-\(isDark ? "dark" : "light")")
+            cat.contents = picture
+            sizes[pose] = picture.map { CGSize(width: $0.width, height: $0.height) }
+        }
+    }
+
+    static func picture(_ name: String) -> CGImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "webp", subdirectory: "Sleep"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    func show(_ next: Stage) {
+        guard next != stage else { return }
+        let before = stage
+        stage = next
+        retry.isHidden = next != .cannot
+        setAccessibilityLabel(switch next {
+        case .asleep: L10n.s("休眠中", "Asleep")
+        case .waking: L10n.s("唤醒中", "Waking up")
+        case .cannot: L10n.s("无法唤醒", "Cannot wake up")
+        })
+        let pose: Pose = switch next {
+        case .asleep: .sleep
+        case .waking: .stretch
+        case .cannot: .cannot
+        }
+        still {
+            for (one, cat) in cats {
+                cat.removeAllAnimations()
+                cat.opacity = one == pose ? 1 : 0
+            }
+        }
+        if next == .waking, !reducesMotion() { getUp(from: before == .cannot ? .cannot : .sleep) }
+        needsLayout = true
+    }
+
+    /// It opens one eye, and then it stretches until it is up.
+    private func getUp(from first: Pose) {
+        let now = CACurrentMediaTime()
+        func fade(_ pose: Pose, _ steps: [(at: Double, opacity: Float)]) {
+            guard let cat = cats[pose], let last = steps.last else { return }
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = steps.map(\.opacity)
+            fade.keyTimes = steps.map { NSNumber(value: $0.at / last.at) }
+            fade.duration = last.at
+            cat.add(fade, forKey: "nekox.sleep.fade")
+        }
+        fade(first, [(0, 1), (0.12, 0)])
+        fade(.peek, [(0, 0), (0.12, 1), (0.65, 1), (0.85, 0)])
+        fade(.stretch, [(0, 0), (0.65, 0), (0.85, 1)])
+        let stretch = CAKeyframeAnimation(keyPath: "transform.scale.y")
+        stretch.values = [1, 1.05, 1, 0.95, 1]
+        stretch.calculationMode = .cubic
+        stretch.duration = 1.96
+        stretch.repeatCount = .infinity
+        stretch.beginTime = now + 0.85
+        cats[.stretch]?.add(stretch, forKey: "nekox.sleep.stretch")
+    }
+
+    /// Whether anything moves here.
+    var isMoving: Bool { cats.values.contains { !($0.animationKeys() ?? []).isEmpty } }
+
+    /// `composed` is what the input method has not settled yet.
+    func show(typed: String, composed: String) {
+        guard typed != self.typed || composed != self.composed else { return }
+        (self.typed, self.composed) = (typed, composed)
+        write()
+    }
+
+    private func write() {
+        guard let palette else { return }
+        box.isHidden = typed.isEmpty && composed.isEmpty
+        let color = palette.textPrimary.nsColor
+        // More than there is room for is never seen.
+        let text = NSMutableAttributedString(string: String(typed.suffix(200)), attributes: [.font: Self.font, .foregroundColor: color])
+        text.append(NSAttributedString(string: composed, attributes: [
+            .font: Self.font, .foregroundColor: color, .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]))
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingHead
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        label.attributedStringValue = text
+        needsLayout = true
+    }
+
+    /// Where the text is written, for the candidates of the input method.
+    var place: NSRect {
+        layoutSubtreeIfNeeded()
+        let below = cats[.sleep]?.frame.minY ?? bounds.midY
+        guard !box.isHidden else { return NSRect(x: bounds.midX, y: max(0, below - Self.gap - 32), width: 1, height: 32) }
+        return NSRect(x: box.frame.minX + caret.frame.minX, y: box.frame.minY, width: 1, height: box.frame.height)
+    }
+
+    /// It is gone at once for everybody but the eye.
+    func leave() {
+        onRetry = nil
+        onMouseDown = nil
+        guard !reducesMotion(), window != nil, let layer else { return removeFromSuperview() }
+        isLeaving = true
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in MainActor.assumeIsolated { self?.removeFromSuperview() } }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.35
+        layer.opacity = 0
+        layer.add(fade, forKey: "nekox.sleep.leave")
+        CATransaction.commit()
+    }
+
+    private(set) var isLeaving = false
+
+    // MARK: - Layout
+
+    override func layout() {
+        super.layout()
+        still {
+            veil.frame = bounds
+            // In a small split it gets smaller.
+            let scale = min(1, bounds.width / 320, bounds.height / 340)
+            let middle = CGPoint(x: bounds.midX, y: bounds.midY)
+            glow.frame = CGRect(x: middle.x - 330 * scale, y: middle.y - 250 * scale, width: 660 * scale, height: 500 * scale)
+            let bottom = middle.y - Self.place * scale / 2
+            for (pose, cat) in cats {
+                let ratio = sizes[pose].map { $0.height / $0.width } ?? 0
+                cat.bounds = CGRect(x: 0, y: 0, width: pose.width * scale, height: pose.width * scale * ratio)
+                cat.position = CGPoint(x: middle.x, y: bottom)
+                cat.contentsScale = window?.backingScaleFactor ?? 2
+            }
+            let top = bottom - Self.gap * scale
+            let wanted = label.intrinsicContentSize, width = min(ceil(wanted.width) + 2, max(20, min(bounds.width - 60, 560)))
+            box.frame = NSRect(x: round(middle.x - (width + 35) / 2), y: round(top - 32), width: width + 35, height: 32)
+            label.frame = NSRect(x: 12, y: round((32 - wanted.height) / 2), width: width, height: wanted.height)
+            caret.frame = CGRect(x: 14 + width, y: 8.5, width: 7, height: 15)
+            let button = NSSize(width: ceil(retry.intrinsicContentSize.width) + 28, height: 29)
+            // What was typed stays in sight, also when it cannot get up.
+            let below = box.isHidden ? top : box.frame.minY - 12
+            retry.frame = NSRect(x: round(middle.x - button.width / 2), y: round(below - button.height), width: button.width, height: button.height)
+        }
+    }
+
+    private func still(_ change: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
+    }
+}

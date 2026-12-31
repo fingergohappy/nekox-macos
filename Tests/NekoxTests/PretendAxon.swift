@@ -167,6 +167,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         func exit() {
             connection?.queue.async { [weak connection] in connection?.answer(.streamState(AxonStreamState(state: .exited, paneKey: nil, leaseGranted: false, leaseGen: nil))) }
         }
+        /// Its agent goes to sleep. The pane stays.
+        func fallAsleep() {
+            connection?.queue.async { [weak connection] in connection?.answer(.error(AxonStreamError(code: "pane_asleep", message: "asleep"))) }
+        }
         /// Whoever is connected may type from now on.
         func grant() {
             plan.isReadOnly = false
@@ -290,6 +294,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             case .unanswered?: _ = pane.resize(to: [Int(cols), Int(rows)], isSubscription: false, by: self); size = (pane.size[0], pane.size[1])
             default: break
             }
+        case .pause: loseLease()
         case .resume:
             size = (pane.size[0], pane.size[1])
             grant(3)
