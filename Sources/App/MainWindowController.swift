@@ -4544,6 +4544,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             stageViewController.attentionCount = appState.projection.attentionCount
             focusTerminal()
+            tabPool.wake(item.key)
         case let .openInBackground(item):
             stageViewController.commitTmuxItem(item, activate: false, focusTerminal: false)
             if syncAxonLayoutsIfNeeded() {

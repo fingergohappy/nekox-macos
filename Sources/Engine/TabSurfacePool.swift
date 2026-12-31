@@ -1432,6 +1432,10 @@ public final class TabSurfacePool {
         var deadTabIDs: [UUID] = []
         var dockedToUndock: [(tabID: UUID, paneID: UUID)] = []
 
+        // What was typed there can still wait for the agent to wake up.
+        for slot in leaving.values where !slot.isAwaitingPane {
+            if let updated = byKey[slot.target.key] { slot.updateMetadata(from: updated) }
+        }
         for tab in tabs {
             if tab.newAxonPanes.contains(where: \.isKnown) { tab.newAxonPanes.removeAll(where: \.isKnown) }
             if tab.isDockedComposite {
@@ -2027,6 +2031,11 @@ public final class TabSurfacePool {
         let all = tabs.flatMap { tab in Array(tab.dockedSlots.values) + Array(tab.tmuxPaneSlots.values) + [tab.tmuxSlot].compactMap { $0 } } + Array(previewSlotsByHost.values) + Array(leaving.values)
         var seen: Set<UUID> = []
         return all.compactMap { $0 as? AxonTerminalSlot }.filter { !$0.isAwaitingPane && $0.target.key == key && seen.insert($0.id).inserted }
+    }
+
+    /// The user has opened this pane, also if the keyboard was there already.
+    func wake(_ key: String) {
+        for slot in slots(showing: key) { slot.wakeForUser() }
     }
 
     /// Nobody looks at this pane here any more, as Axon sees it, so its agent can go to sleep. The result takes that back.

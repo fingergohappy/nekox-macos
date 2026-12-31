@@ -44,11 +44,12 @@ final class SleepTests: XCTestCase {
         return item
     }
 
-    private func makeRig(_ sleep: AxonPaneSleep.State?, _ plan: PretendAxon.Plan = .init(), isVisible: Bool = true) throws -> Rig {
+    private func makeRig(_ sleep: AxonPaneSleep.State?, _ plan: PretendAxon.Plan = .init(), isVisible: Bool = true,
+                         uploader: @escaping AxonAttachmentUploader = { _, _, _ in [] }, beforeStart: (AxonTerminalSlot) -> Void = { _ in }) throws -> Rig {
         let pane = PretendAxon.Pane(plan), asked = Asked()
         let slot = AxonTerminalSlot(
             target: item(sleep), controller: factory.controller, endpoint: .unixSocket(path: "/tmp/unused-axon.sock"),
-            sleepers: asked.sleepers, transportFactory: { _ in PretendAxon(pane) }
+            uploader: uploader, sleepers: asked.sleepers, transportFactory: { _ in PretendAxon(pane) }
         )
         slot.palette = ThemePresets.allPresets[0]
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
@@ -59,6 +60,7 @@ final class SleepTests: XCTestCase {
         content.addSubview(other)
         window.orderFront(nil)
         window.makeFirstResponder(other)
+        beforeStart(slot)
         try slot.start()
         slot.setVisible(isVisible)
         addTeardownBlock { @MainActor in
@@ -137,14 +139,59 @@ final class SleepTests: XCTestCase {
 
         // Nobody looks at this one, so it is not one that is used.
         let hidden = try makeRig(.asleep, isVisible: false)
-        try await pause()
+        try await wait("its last screen") { hidden.slot.visibleTextForTesting?.contains("last words") == true }
         hidden.slot.updateMetadata(from: item(.waking))
         hidden.slot.updateMetadata(from: item(nil))
-        try await pause()
+        try await wait("nothing of the old screen is left to be seen") { hidden.slot.visibleTextForTesting?.contains("last words") == false }
+        XCTAssertTrue(hidden.slot.isLoading)
         XCTAssertEqual(hidden.pane.sizes, [])
         hidden.slot.setVisible(true)
         try await wait("its screen, now that it is looked at") { hidden.slot.visibleTextForTesting?.contains("for ") == true }
         XCTAssertNil(hidden.slot.cover)
+        try await expectCursor(in: hidden)
+    }
+
+    /// The last screen has none. The terminal itself says whether it shows one.
+    private func expectCursor(in rig: Rig, line: UInt = #line) async throws {
+        try await wait("it runs", line: line) { rig.slot.leaseMachine.canSendInteractive }
+        rig.pane.write("\u{1B}[?25$p")
+        try await wait("a cursor", line: line) { rig.pane.typed.hasSuffix("\u{1B}[?25;1$y") }
+    }
+
+    func testOpeningItWakesItAlsoWhileItStillEndsAndIfTheKeyboardWasThere() async throws {
+        let ending = try makeRig(.ending)
+        ending.slot.focus(in: ending.window)
+        XCTAssertEqual(ending.slot.cover?.stage, .waking)
+        try await wait("it is asked for") { ending.asked.wakes == 1 }
+
+        let rig = try makeRig(nil)
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        rig.slot.focus(in: rig.window)
+        rig.pane.fallAsleep()
+        rig.slot.updateMetadata(from: item(.asleep))
+        try await wait("the cat") { rig.slot.cover?.stage == .asleep }
+        // The stage does this with each new title.
+        rig.slot.focus(in: rig.window)
+        try await pause()
+        XCTAssertEqual(rig.asked.wakes, 0)
+        rig.slot.wakeForUser()
+        try await wait("it is asked for") { rig.asked.wakes == 1 }
+    }
+
+    /// An answer that comes late is not that of the next try.
+    func testOnlyTheLastTryCounts() async throws {
+        struct Failure: Error {}
+        let rig = try makeRig(.asleep)
+        rig.asked.isHeld = true
+        rig.slot.wakeForUser()
+        try await wait("the first") { rig.asked.wakes == 1 }
+        await rig.slot.switchTarget(to: item(.asleep, "p-2"))
+        await rig.slot.switchTarget(to: item(.asleep))
+        XCTAssertEqual(rig.slot.cover?.stage, .asleep)
+        rig.asked.answer = .failure(Failure())
+        rig.asked.isHeld = false
+        try await pause()
+        XCTAssertEqual(rig.slot.cover?.stage, .asleep)
     }
 
     func testItFallsAsleepWhileItIsShown() async throws {
@@ -182,6 +229,7 @@ final class SleepTests: XCTestCase {
         await rig.slot.switchTarget(to: item(nil, "p-3"))
         XCTAssertNil(rig.slot.cover)
         try await wait("the next one") { rig.slot.visibleTextForTesting.map { $0.contains("for ") && !$0.contains("last words") } == true }
+        try await expectCursor(in: rig)
         XCTAssertEqual(rig.asked.wakes, 0)
     }
 
@@ -213,6 +261,120 @@ final class SleepTests: XCTestCase {
         type("f", rig)
         try await wait("nothing is lost or there twice") { rig.pane.typed == all + "cde\rf" }
         XCTAssertEqual(rig.asked.wakes, 1)
+    }
+
+    func testShiftAndReturnBeginsANewLine() async throws {
+        let rig = try makeRig(.asleep), view = rig.slot.terminalView
+        rig.slot.focus(in: rig.window)
+        func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            view.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: rig.window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: code
+            )))
+        }
+        try press(36, .shift)
+        try press(76, .shift)
+        try press(36)
+        try await wait("they are shown") { rig.slot.cover?.typed == "↵↵⏎" }
+        let line = "\u{1B}[200~\n\u{1B}[201~"
+        try await wait("Axon has them") { rig.pane.typed == line + line + "\r" }
+    }
+
+    private final class Uploads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _isHeld = true, _fails = false
+        var isHeld: Bool { get { lock.withLock { _isHeld } } set { lock.withLock { _isHeld = newValue } } }
+        var fails: Bool { get { lock.withLock { _fails } } set { lock.withLock { _fails = newValue } } }
+
+        func take(_: AxonEndpoint, _: String, _: [AxonAttachmentFile]) async throws -> [String] {
+            while isHeld { try await Task.sleep(for: .milliseconds(5)) }
+            if fails { throw AxonTransportError.httpStatus(code: 500, body: "") }
+            return ["/m/a.png"]
+        }
+    }
+
+    private func withPicture(_ body: (NSPasteboard) throws -> Void) rethrows {
+        let pasteboard = NSPasteboard(name: .init("nekox-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setData(Data("png".utf8), forType: .png)
+        try body(pasteboard)
+    }
+
+    func testWhatIsTypedAfterAFileWaitsForIt() async throws {
+        let file = "\u{1B}[200~/m/a.png\u{1B}[201~"
+        for (fails, all) in [(false, "a" + file + "b\r"), (true, "ab\r")] {
+            let uploads = Uploads(), rig = try makeRig(.asleep, uploader: uploads.take)
+            uploads.fails = fails
+            rig.slot.onUploadError = { _ in }
+            type("a", rig)
+            withPicture { XCTAssertTrue(rig.slot.uploadFiles(from: $0, isDrop: false)) }
+            for key in ["b", "\r"] { type(key, rig) }
+            rig.slot.updateMetadata(from: item(.waking))
+            try await wait("what comes before it") { rig.pane.typed == "a" }
+            rig.slot.updateMetadata(from: item(nil))
+            try await wait("it is up") { rig.slot.cover == nil }
+            try await pause()
+            XCTAssertEqual(rig.pane.typed, "a", "the line would go without its file")
+            uploads.isHeld = false
+            try await wait("the rest") { rig.pane.typed == all }
+            try await wait("nothing is left behind") { !rig.slot.isHoldingInput }
+            type("c", rig)
+            try await wait("and what follows") { rig.pane.typed == all + "c" }
+        }
+    }
+
+    private final class Drag: NSObject, NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard
+        init(_ pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggingLocation: NSPoint { .zero }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func slideDraggedImage(to _: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(
+            options _: NSDraggingItemEnumerationOptions, for _: NSView?, classes _: [AnyClass],
+            searchOptions _: [NSPasteboard.ReadingOptionKey: Any], using _: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
+    }
+
+    func testAPictureCanBeDroppedOnTheCat() async throws {
+        let uploads = Uploads(), rig = try makeRig(.asleep, uploader: uploads.take), cover = try XCTUnwrap(rig.slot.cover)
+        uploads.isHeld = false
+        XCTAssertFalse(cover.registeredDraggedTypes.isEmpty)
+        XCTAssertEqual(Set(cover.registeredDraggedTypes), Set(rig.slot.terminalView.registeredDraggedTypes))
+        withPicture { XCTAssertTrue(cover.performDragOperation(Drag($0))) }
+        try await wait("its path") { rig.pane.typed == "\u{1B}[200~/m/a.png\u{1B}[201~" }
+        XCTAssertEqual(rig.asked.wakes, 1)
+    }
+
+    /// As when the user goes to another tab and comes back.
+    func testAnotherTerminalShowsWhatWasTypedInTheFirst() async throws {
+        struct Failure: Error {}
+        let first = try makeRig(.asleep)
+        first.asked.answer = .failure(Failure())
+        for key in ["h", "i"] { type(key, first) }
+        try await wait("it cannot") { first.slot.cover?.stage == .cannot }
+        let second = try makeRig(.failed, beforeStart: { slot in
+            guard let input = first.slot.giveUnsentInput() else { return XCTFail("nothing was typed") }
+            slot.takeUnsentInput(input)
+            slot.showTyped(as: first.slot)
+        })
+        XCTAssertEqual(second.slot.cover?.typed, "hi")
+        second.slot.cover?.onRetry?()
+        try await wait("all of it, once") { second.pane.typed == "hi" }
+        XCTAssertEqual(first.pane.typed, "")
+        // The next pane that it shows has nothing of that.
+        await second.slot.switchTarget(to: item(.asleep, "p-2"))
+        XCTAssertEqual(second.slot.cover?.typed, "")
     }
 
     func testTheInputMethodGoesOnWhileItWakesUp() async throws {

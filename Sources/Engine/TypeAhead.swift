@@ -29,6 +29,8 @@ final class TypeAhead: @unchecked Sendable {
     private enum Content {
         case keys(Data)
         case paste(String, isAllowed: Bool)
+        /// Files that are still on their way to the host. What follows waits for their paths.
+        case files
     }
 
     private struct Item {
@@ -99,6 +101,8 @@ final class TypeAhead: @unchecked Sendable {
     private var connection = 0
     /// Files that are being sent to the host of the pane. Their paths come later.
     private var files = 0
+    /// Their paths go where they were put, and not to the end.
+    private var keepsPlaceOfFiles = false
     /// The end of the last output, in which a word can have begun.
     private var tail = Data()
     private var line = LineEnd()
@@ -146,6 +150,7 @@ final class TypeAhead: @unchecked Sendable {
         new._paneKey = paneKey
         new.isReading = true
         new.knowsPastes = true
+        new.keepsPlaceOfFiles = true
         return new
     }
 
@@ -184,11 +189,12 @@ final class TypeAhead: @unchecked Sendable {
                 held = all + theirs
                 files += other.files
                 knowsPastes = knowsPastes || other.knowsPastes
+                keepsPlaceOfFiles = keepsPlaceOfFiles || other.keepsPlaceOfFiles
                 isReading = isReading || other.isReading
                 isWaiting = isWaiting && other.isWaiting
                 if let last = held.lastIndex(where: \.isDue) {
                     for index in 0 ..< last {
-                        if isRunningLines(held[index]) { break }
+                        if isRunningLines(held[index]) || isFiles(held[index]) { break }
                         held[index].isDue = true
                     }
                 }
@@ -219,8 +225,8 @@ final class TypeAhead: @unchecked Sendable {
         let isHeld = lock.withLock {
             guard !isOver, !isAnswer(data) else { return false }
             if data.count == 1, Self.stops.contains(data[data.startIndex]) {
-                // It does not wait, and what was typed before goes first. A paste that could run would not be stopped by it.
-                let end = held.firstIndex { isRunningLines($0) } ?? held.count
+                // It does not wait, and what was typed before goes first. A paste that could run would not be stopped by it, nor files.
+                let end = held.firstIndex { isRunningLines($0) || isFiles($0) } ?? held.count
                 for index in 0 ..< end { held[index].isDue = true }
                 held.insert(Item(.keys(data), isDue: true), at: end)
             } else {
@@ -243,24 +249,34 @@ final class TypeAhead: @unchecked Sendable {
         return isHeld
     }
 
-    /// Files are sent to the pane's host. As long as that takes, this does not end. False if it has ended before.
-    func expectFiles() -> Bool {
+    /// Files are sent to the pane's host. As long as that takes, this does not end. The number is for `filesCame`. Nil if it has ended
+    /// before.
+    func expectFiles() -> Int? {
         lock.withLock {
-            if !isOver { files += 1 }
-            return !isOver
+            guard !isOver else { return nil }
+            files += 1
+            let item = Item(.files)
+            if keepsPlaceOfFiles { held.append(item) }
+            return item.number
         }
     }
 
     /// They are there, or not. Nobody gets the paths if `giveUp` was before.
-    func filesCame(_ paths: String?) {
+    func filesCame(_ paths: String?, for number: Int) {
         let successor = lock.withLock {
             if !isOver {
                 files -= 1
-                if let paths, !paths.isEmpty { held.append(Item(.paste(paths, isAllowed: false))) }
+                let place = held.firstIndex { $0.number == number }
+                switch (paths.flatMap { $0.isEmpty ? nil : Content.paste($0, isAllowed: false) }, place) {
+                case let (content?, place?): held[place].content = content
+                case let (content?, nil): held.append(Item(content))
+                case let (nil, place?): held.remove(at: place)
+                case (nil, nil): break
+                }
             }
             return self.successor
         }
-        if let successor { successor.filesCame(paths) } else { advance() }
+        if let successor { successor.filesCame(paths, for: number) } else { advance() }
     }
 
     /// Whether the pane takes keys: it is connected, and the user may type there.
@@ -316,6 +332,7 @@ final class TypeAhead: @unchecked Sendable {
             // An arrow key is no text.
             case let .keys(data): sum + (data.first == 0x1B ? 0 : String(decoding: data, as: UTF8.self).unicodeScalars.count { $0.value >= 0x20 && $0.value != 0x7F })
             case let .paste(text, _): sum + text.count
+            case .files: sum
             }
         }
     }
@@ -332,6 +349,10 @@ final class TypeAhead: @unchecked Sendable {
     private func isRunningLines(_ item: Item) -> Bool {
         guard !knowsPastes, case let .paste(text, isAllowed: false) = item.content else { return false }
         return text.contains { $0.isNewline }
+    }
+
+    private func isFiles(_ item: Item) -> Bool {
+        if case .files = item.content { true } else { false }
     }
 
     private func wait(until time: DispatchTime) {
@@ -415,7 +436,7 @@ final class TypeAhead: @unchecked Sendable {
         guard isOpen, !isBreaking, !isBusy, !isWaiting, !isOver else { return nil }
         var data = Data()
         for item in held {
-            guard isReading || item.isDue, !item.isAway else { break }
+            guard isReading || item.isDue, !item.isAway, !isFiles(item) else { break }
             if isRunningLines(item) {
                 if !underWay.isEmpty { break }
                 guard case let .paste(text, _) = item.content else { break }
@@ -425,6 +446,7 @@ final class TypeAhead: @unchecked Sendable {
             switch item.content {
             case let .keys(keys): data.append(keys)
             case let .paste(text, _): data.append(Self.bytes(ofPaste: text, isMarked: knowsPastes))
+            case .files: break
             }
             underWay.insert(item.number)
         }

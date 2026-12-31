@@ -855,9 +855,12 @@ public actor AxonControlClient {
     }
 
     /// Ends the process of an agent that nobody uses. Axon refuses it when something is under way there.
+    /// Axon answers when the process has ended, or when the new one is there. That one can have to wait for the end of the other.
+    private static let sleepTimeoutSeconds: TimeInterval = 30
+
     public func putToSleep(paneKey: String) async throws {
         let k = Self.escapePathSegment(paneKey)
-        _ = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/sleep", body: Data("{}".utf8))
+        _ = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/sleep", body: Data("{}".utf8), timeoutSeconds: Self.sleepTimeoutSeconds)
     }
 
     /// Returns once its new process is there. That it can be typed into comes with `pane.sleep`.
@@ -866,7 +869,7 @@ public actor AxonControlClient {
     public func wake(paneKey: String) async throws -> AxonPaneSleep.State? {
         struct Answer: Decodable { let sleep: AxonPaneSleep.State? }
         let k = Self.escapePathSegment(paneKey)
-        let data = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/wake", body: Data("{}".utf8))
+        let data = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/wake", body: Data("{}".utf8), timeoutSeconds: Self.sleepTimeoutSeconds)
         return try JSONDecoder().decode(Answer.self, from: data).sleep
     }
 

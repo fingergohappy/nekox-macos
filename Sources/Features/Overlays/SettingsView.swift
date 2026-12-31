@@ -465,7 +465,8 @@ final class SleepSetting {
     }
 
     static func label(_ seconds: Int) -> String {
-        seconds < 24 * 3600 ? L10n.s("\(seconds / 3600) 小时", "\(seconds / 3600) hours")
+        seconds % 3600 != 0 ? L10n.s("\(seconds / 60) 分钟", "\(seconds / 60) minutes")
+            : seconds < 24 * 3600 || seconds % (24 * 3600) != 0 ? L10n.s("\(seconds / 3600) 小时", "\(seconds / 3600) hours")
             : seconds == 24 * 3600 ? L10n.s("1 天", "1 day") : L10n.s("\(seconds / 24 / 3600) 天", "\(seconds / 24 / 3600) days")
     }
 }

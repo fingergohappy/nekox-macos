@@ -144,6 +144,19 @@ final class SleepCover: NSView {
     override func scrollWheel(with _: NSEvent) {}
     override func mouseDragged(with _: NSEvent) {}
 
+    // MARK: - Drops
+
+    /// It lies over the terminal, and what is dropped on it is for that.
+    func takeDrops(for terminal: NSView) {
+        below = terminal
+        registerForDraggedTypes(terminal.registeredDraggedTypes)
+    }
+
+    private weak var below: NSView?
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { below?.draggingEntered(sender) ?? [] }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { below?.draggingUpdated(sender) ?? [] }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { below?.performDragOperation(sender) ?? false }
+
     // MARK: - What it shows
 
     func paint(_ new: NekoxThemePalette) {
@@ -299,14 +312,16 @@ final class SleepCover: NSView {
             let scale = min(1, bounds.width / 320, bounds.height / 340)
             let middle = CGPoint(x: bounds.midX, y: bounds.midY)
             glow.frame = CGRect(x: middle.x - 330 * scale, y: middle.y - 250 * scale, width: 660 * scale, height: 500 * scale)
-            let bottom = middle.y - Self.place * scale / 2
+            // In a very small one, what is below the cat comes first.
+            let gap = Self.gap * scale, rows = (box.isHidden ? 0 : 32) + (retry.isHidden ? 0 : box.isHidden ? 29 : 41)
+            let bottom = max(middle.y - Self.place * scale / 2, gap + CGFloat(rows) + 6)
             for (pose, cat) in cats {
                 let ratio = sizes[pose].map { $0.height / $0.width } ?? 0
                 cat.bounds = CGRect(x: 0, y: 0, width: pose.width * scale, height: pose.width * scale * ratio)
                 cat.position = CGPoint(x: middle.x, y: bottom)
                 cat.contentsScale = window?.backingScaleFactor ?? 2
             }
-            let top = bottom - Self.gap * scale
+            let top = bottom - gap
             // The label needs a little more than it says, or it leaves out the first word.
             let wanted = label.intrinsicContentSize, width = min(ceil(max(wanted.width, textWidth)) + 6, max(20, min(bounds.width - 60, 560)))
             box.frame = NSRect(x: round(middle.x - (width + 35) / 2), y: round(top - 32), width: width + 35, height: 32)
