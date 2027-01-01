@@ -421,6 +421,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             find.trailingAnchor.constraint(equalTo: notes.leadingAnchor),
             notice.bottomAnchor.constraint(equalTo: footer.topAnchor),
             notice.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            notice.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
         ])
         window.contentView = content
         self.window = window

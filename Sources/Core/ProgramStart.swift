@@ -21,6 +21,10 @@ final class ProgramStart: @unchecked Sendable {
     private var status: Int32?
     private var source: (any DispatchSourceProcess)?
     private var continuation: CheckedContinuation<Outcome, Never>?
+    /// How long the last words of a program that has ended may take.
+    private let grace: TimeInterval
+
+    init(grace: TimeInterval = 0.25) { self.grace = grace }
 
     func run(_ program: String, _ arguments: [String], environment: [String: String], patience: TimeInterval) async -> Outcome {
         await withCheckedContinuation { continuation in
@@ -38,7 +42,10 @@ final class ProgramStart: @unchecked Sendable {
                 self.continuation = continuation
                 read(ends[0])
                 watch(pid)
-                queue.asyncAfter(deadline: .now() + patience) { self.finish(.running) }
+                queue.asyncAfter(deadline: .now() + patience) {
+                    // Otherwise it has just ended, and its last words are on their way.
+                    if self.status == nil { self.finish(.running) }
+                }
             }
         }
     }
@@ -107,7 +114,7 @@ final class ProgramStart: @unchecked Sendable {
         source?.cancel()
         source = nil
         // What it has left behind can keep the output open.
-        if isSilent { finishEnded() } else { queue.asyncAfter(deadline: .now() + 0.25) { self.finishEnded() } }
+        if isSilent { finishEnded() } else { queue.asyncAfter(deadline: .now() + grace) { self.finishEnded() } }
     }
 
     private func finishEnded() {

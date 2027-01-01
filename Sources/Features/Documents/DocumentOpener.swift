@@ -43,7 +43,7 @@ final class DocumentOpener {
             var document = document
             // The file that an agent has sent can be gone, and its host as well.
             if document.fallback != nil, document.loaded == nil {
-                guard let found = await find(document.location) else { return openHere(document) }
+                guard let found = await find(document.location), command.takes(found, isLocal: isLocal) else { return openHere(document) }
                 document.location = found
             }
             do throws(OpenCommand.Problem) { try await start(command, with: document.location) } catch { onProblem(document, error) }

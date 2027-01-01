@@ -35,7 +35,8 @@ final class MarkdownSettingsModel {
     }
 
     func runTest() async {
-        guard let command = try? OpenCommand(command), test != .running else { return }
+        let text = self.command
+        guard let command = try? OpenCommand(text), test != .running else { return }
         test = .running
         let result: Test
         do {
@@ -43,7 +44,7 @@ final class MarkdownSettingsModel {
             result = .handedOver(command.name)
         } catch { result = .failed(error.message) }
         // The user can have written another one meanwhile.
-        if test == .running { test = result }
+        if text == self.command, test == .running { test = result }
     }
 }
 

@@ -87,6 +87,9 @@ final class OpenCommandTests: XCTestCase {
         for location in [DocumentLocation.copy(url: "/v1/media/1", name: "a.md"), .file(hostID: "here", path: "~/a.md"), .file(hostID: "here", path: "/a\0.md")] {
             XCTAssertFalse(all.takes(location, isLocal: isLocal))
         }
+        // A host is a name, and nothing that the program could take for something else.
+        for host in ["", "-o", "a\0b", "a/b", "a:b", "a\nb"] { XCTAssertFalse(all.takes(.file(hostID: host, path: "/a.md"), isLocal: isLocal), host) }
+        XCTAssertTrue(all.takes(.file(hostID: "研发 mac-1.local", path: "/a.md"), isLocal: isLocal))
         XCTAssertFalse(try OpenCommand("{host} {path}").takes(.file(hostID: "there", path: "/a.md"), isLocal: isLocal), "the program is none of them")
     }
 
@@ -164,6 +167,13 @@ final class OpenCommandTests: XCTestCase {
         let problem = try await problem("'\(program)' {path}")
         XCTAssertEqual(problem, .ended("leave", code: 2, text: ""))
         XCTAssertLessThan(Date.now.timeIntervalSince(start), 2.5)
+    }
+
+    func testAnEndAtTheLastMomentIsTold() async throws {
+        // It ends before the time is up, and what it has left behind keeps the output open until after that.
+        let program = try script("late", "sleep 8 & exit 7")
+        let outcome = await ProgramStart(grace: 4).run(program, [], environment: [:], patience: 2)
+        XCTAssertEqual(outcome, .ended(7, text: ""))
     }
 
     /// After Nekox has quit, what an editor says goes nowhere.

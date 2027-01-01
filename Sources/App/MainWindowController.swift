@@ -1558,6 +1558,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     return
                 } catch DocumentError.notFound {
                     continue
+                } catch DocumentError.tooLarge where documentOpener.usesCommand && candidate.hasPrefix("/") {
+                    // Only for the window of Nekox.
+                    documentOpener.open(.init(location: .file(hostID: item.pane.hostID, path: candidate)))
+                    return
                 } catch {
                     showNote(title: (path as NSString).lastPathComponent, body: (error as? DocumentError)?.message ?? error.localizedDescription)
                     return

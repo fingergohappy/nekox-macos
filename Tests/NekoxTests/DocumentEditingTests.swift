@@ -903,11 +903,32 @@ final class DocumentEditingTests: XCTestCase {
         try await wait { opened.count == 2 }
         XCTAssertEqual(onDisk, ["one\n", "xone\n"], "the program reads what was just saved")
 
+        // While the question is there, the user goes back to this window in the settings.
+        try await write("y", in: tab)
+        let command = controller.model.command, ask = controller.ask
+        controller.ask = { [self] _ in
+            controller.model.command = nil
+            return .save
+        }
+        controller.perform(.command)
+        try await wait { await disk() == "yxone\n" && !tab.isDirty }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(opened.count, 2)
+        (controller.model.command, controller.ask) = (command, ask)
+
         try await ex("q")
         try await wait { !tab.isEditing && tab.load == nil }
         problem = .ended("Mark", code: 1, text: "no")
         controller.perform(.command)
         try await wait { controller.model.notice == problem?.message }
+        problem = .ended("Mark", code: 1, text: String(repeating: "long ", count: 60))
+        controller.perform(.command)
+        try await wait { controller.model.notice == problem?.message }
+        try await Task.sleep(for: .milliseconds(200))
+        let content = try XCTUnwrap(controller.window?.contentView), notice = try XCTUnwrap(content.subviews.first { $0 is DocumentNoticeHost })
+        content.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(notice.frame.width, content.bounds.width)
+        XCTAssertGreaterThan(notice.frame.width, 300)
 
         var late: [DocumentLocation] = []
         controller.onLateProblem = { location, _ in late.append(location) }

@@ -237,7 +237,7 @@ extension DocumentWindowController {
         notify(.other(L10n.s("有未存储的修改（加 ! 强制执行）", "No write since last change (add ! to override)")), in: tab)
     }
 
-    func notify(_ problem: DocumentError, in tab: DocumentTab) {
+    func notify(_ problem: DocumentError, in tab: DocumentTab, for time: Duration = .seconds(3)) {
         if tab.isEditing, tab.id == model.selectedID {
             page?.send("nekox.editor.notice(id, text, true)", ["id": tab.id, "text": problem.message])
             return
@@ -245,7 +245,7 @@ extension DocumentWindowController {
         model.notice = problem.message
         noticeTimer?.cancel()
         noticeTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: time)
             if !Task.isCancelled { self?.model.notice = nil }
         }
     }
@@ -532,9 +532,11 @@ extension DocumentWindowController {
         Task {
             // It reads the file, so that has to have everything.
             guard await settleText(of: tab) else { return }
+            // The user can have changed the settings before the answer.
+            guard model.program(for: tab) != nil else { return }
             let location = tab.location
             do throws(OpenCommand.Problem) { try await openWithCommand(location) } catch {
-                if isOpen(tab) { notify(.other(error.message), in: tab) } else { onLateProblem(location, error) }
+                if isOpen(tab) { notify(.other(error.message), in: tab, for: .seconds(8)) } else { onLateProblem(location, error) }
             }
         }
     }

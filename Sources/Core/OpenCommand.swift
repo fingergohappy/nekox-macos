@@ -51,7 +51,9 @@ public struct OpenCommand: Equatable, Sendable {
     /// Files of other machines need the host. A copy has no path, and neither has what is not the whole of one.
     func takes(_ location: DocumentLocation, isLocal: (String) -> Bool) -> Bool {
         guard case let .file(hostID, path) = location, path.hasPrefix("/"), !path.contains("\0") else { return false }
-        return words.dropFirst().contains { $0.contains(Self.host) } || isLocal(hostID)
+        guard words.dropFirst().contains(where: { $0.contains(Self.host) }) else { return isLocal(hostID) }
+        // It comes from elsewhere, and must neither be an option nor end before the path begins.
+        return !hostID.isEmpty && !hostID.hasPrefix("-") && !hostID.unicodeScalars.contains { ":/".unicodeScalars.contains($0) || $0.properties.generalCategory == .control }
     }
 
     /// What the program gets. A name that looks like a placeholder itself stays as it is.

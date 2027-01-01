@@ -79,6 +79,14 @@ final class DocumentOpenerTests: XCTestCase {
         opener.open(.init(location: far, fallback: copy))
         try await wait("a large one") { started.last == "mark there:/w/b.md" }
 
+        // What comes back is looked at once more.
+        for (index, found) in [DocumentLocation.file(hostID: "there", path: "-x.md"), copy].enumerated() {
+            opener.source = { [self] in source { _ in LoadedDocument(location: found, version: "1", text: "") } }
+            opener.open(.init(location: far, fallback: copy))
+            try await wait("the window") { here.count == index + 2 }
+            XCTAssertEqual(here.last?.location, far)
+        }
+
         opener.patience = .milliseconds(200)
         for (index, delay) in [0, 0, 5].enumerated() {
             opener.source = { [self] in
@@ -88,7 +96,7 @@ final class DocumentOpenerTests: XCTestCase {
                 }
             }
             opener.open(.init(location: far, fallback: copy))
-            try await wait("the window") { here.count == index + 2 }
+            try await wait("the window") { here.count == index + 4 }
         }
         XCTAssertEqual(here.last?.fallback, copy)
         XCTAssertEqual(started.count, 2)
@@ -138,6 +146,21 @@ final class DocumentOpenerTests: XCTestCase {
         model.tryOut = { _ async throws(OpenCommand.Problem) in model.command = "next {path}" }
         await model.runTest()
         XCTAssertNil(model.test)
+        model.tryOut = { command async throws(OpenCommand.Problem) in
+            guard command.name == "first" else { throw .noProgram("second") }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        model.command = "first {path}"
+        async let first: Void = model.runTest()
+        try await wait("the first") { model.test == .running }
+        model.command = "second {path}"
+        model.tryOut = { _ async throws(OpenCommand.Problem) in
+            try? await Task.sleep(for: .milliseconds(600))
+            throw .noProgram("second")
+        }
+        async let second: Void = model.runTest()
+        _ = await (first, second)
+        XCTAssertEqual(model.test, .failed(OpenCommand.Problem.noProgram("second").message))
     }
 
     func testWhatIsTypedStaysUntilTheCommandChanges() throws {
@@ -192,6 +215,14 @@ final class DocumentOpenerTests: XCTestCase {
 
         main.tabPool.onOpenDocument?("sub/y.md", "there:p-1")
         try await wait("a path in the terminal") { started.last == "mark there:/w/sub/y.md" }
+
+        // It is too large for the window of Nekox only.
+        let usual = main.documentOpener.source
+        main.documentOpener.source = { [self] in source { _ in throw DocumentError.tooLarge } }
+        main.tabPool.onOpenDocument?("z.md", "there:p-1")
+        try await wait("a large one") { started.last == "mark there:/w/z.md" }
+        main.documentOpener.source = usual
+        started.removeLast()
 
         main.openDocumentPicker()
         XCTAssertEqual(main.focusZone, .overlay(.documents))

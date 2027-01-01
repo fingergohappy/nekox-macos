@@ -228,6 +228,7 @@ struct DocumentNotice: View {
     var body: some View {
         if let notice = model.notice {
             Text(notice)
+                .lineLimit(1)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(model.palette.textPrimary.swiftUIColor)
                 .padding(.horizontal, 14)
