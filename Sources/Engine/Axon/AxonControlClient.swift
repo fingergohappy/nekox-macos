@@ -11,15 +11,18 @@ public struct AxonSleepers: Sendable {
     let screen: @Sendable (AxonEndpoint, String, Int) async throws -> String
     /// The user has dealt with what may not have arrived.
     let seen: @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void
+    /// Whether the agents of this machine go to sleep by themselves.
+    let isWanted: @Sendable (AxonEndpoint, String) async -> Bool
 
     public init(
         wake: @escaping @Sendable (AxonEndpoint, String, AxonEnvChange?) async throws -> AxonWakeAnswer = {
             try await AxonControlClient(endpoint: $0).wake(paneKey: $1, despite: $2)
         },
         screen: @escaping @Sendable (AxonEndpoint, String, Int) async throws -> String = { try await AxonControlClient(endpoint: $0).peekPane(paneKey: $1, lines: $2, ansi: true) },
-        seen: @escaping @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void = { try await AxonControlClient(endpoint: $0).unsentIsSeen(paneKey: $1, at: $2.at) }
+        seen: @escaping @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void = { try await AxonControlClient(endpoint: $0).unsentIsSeen(paneKey: $1, at: $2.at) },
+        isWanted: @escaping @Sendable (AxonEndpoint, String) async -> Bool = { (try? await AxonControlClient(endpoint: $0).sleepsAfter(hostID: $1)) != nil }
     ) {
-        (self.wake, self.screen, self.seen) = (wake, screen, seen)
+        (self.wake, self.screen, self.seen, self.isWanted) = (wake, screen, seen, isWanted)
     }
 }
 

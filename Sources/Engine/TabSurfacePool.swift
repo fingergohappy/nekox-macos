@@ -1428,7 +1428,7 @@ public final class TabSurfacePool {
         var dockedToUndock: [(tabID: UUID, paneID: UUID)] = []
 
         // What was typed there can still wait for the agent to wake up.
-        for slot in leaving.values where !slot.isAwaitingPane {
+        for slot in leaving.values where slot.waitsForSleeper {
             if let updated = byKey[slot.target.key] { slot.updateMetadata(from: updated) }
         }
         for tab in tabs {

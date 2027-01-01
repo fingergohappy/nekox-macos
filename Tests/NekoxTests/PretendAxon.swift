@@ -34,8 +34,6 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var isReadOnly = false
         /// Several Macs have the pane open, and all of them may type, as with the real one.
         var isShared = false
-        /// Which launch of the program it is.
-        var launch: String?
         /// It says so much later that the terminal is back, in milliseconds.
         var resuming = 0.0
         /// What the program writes each time that it has painted for a new size.
@@ -273,7 +271,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     fileprivate func grant(_ number: UInt64) {
         let isGranted = !pane.plan.isReadOnly
         mayType = isGranted
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.plan.launch, leaseGranted: isGranted, leaseGen: isGranted ? number : nil)))
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: isGranted, leaseGen: isGranted ? number : nil)))
     }
 
     private func take(_ frame: AxonTermFrame) {
