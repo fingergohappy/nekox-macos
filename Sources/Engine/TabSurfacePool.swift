@@ -2042,7 +2042,8 @@ public final class TabSurfacePool {
     func letSleep(_ key: String) async -> @MainActor () -> Void {
         let shown = slots(showing: key)
         for slot in shown { await slot.stepBack() }
-        return { shown.forEach { $0.comeBack() } }
+        // By then it can show another pane.
+        return { for slot in shown where slot.target.key == key { slot.comeBack() } }
     }
 
     /// Where the focus went when the pane with this key closed.

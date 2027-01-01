@@ -28,6 +28,16 @@ final class SleepTests: XCTestCase {
         }
     }
 
+    override func setUp() async throws {
+        let watch = CatWatch.shared, before = (watch.sight, watch.idleSeconds)
+        watch.sight = { _ in .init(isWindowVisible: true, isOcclusionVisible: true, isMiniaturized: false, isOnActiveSpace: true, isAppHidden: false) }
+        watch.idleSeconds = { 0 }
+        addTeardownBlock { @MainActor in (watch.sight, watch.idleSeconds) = before }
+    }
+
+    /// Whether a cat moves that is looked at.
+    private var moves: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && ScreenWatch.shared.isOn }
+
     private struct Rig {
         let slot: AxonTerminalSlot, pane: PretendAxon.Pane, asked: Asked, window: NSWindow, other: NSTextField
     }
@@ -94,7 +104,7 @@ final class SleepTests: XCTestCase {
         type("\u{1B}[O", rig)
         try await pause()
         XCTAssertEqual(rig.slot.cover?.stage, .asleep)
-        XCTAssertEqual(rig.slot.cover?.isMoving, false, "it costs nothing")
+        XCTAssertEqual(rig.slot.cover?.isMoving, moves)
         XCTAssertEqual(rig.pane.sizes, [], "whoever connects would wake it")
         XCTAssertEqual(rig.asked.wakes, 0)
         XCTAssertFalse(rig.slot.isLoading)
@@ -108,7 +118,7 @@ final class SleepTests: XCTestCase {
         rig.slot.focus(in: rig.window)
         rig.slot.focus(in: rig.window)
         XCTAssertEqual(rig.slot.cover?.stage, .waking, "at once")
-        XCTAssertEqual(rig.slot.cover?.isMoving, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        XCTAssertEqual(rig.slot.cover?.isMoving, moves)
         try await pause(50)
         XCTAssertEqual(rig.pane.sizes, [])
         rig.asked.isHeld = false
@@ -478,24 +488,6 @@ final class SleepTests: XCTestCase {
 
     // MARK: - How it looks
 
-    func testNothingMovesWhereTheUserWantsThat() {
-        let cover = SleepCover(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
-        cover.paint(ThemePresets.allPresets[0])
-        for reduces in [true, false] {
-            cover.reducesMotion = { reduces }
-            for (stage, moves) in [(SleepCover.Stage.asleep, false), (.waking, !reduces), (.cannot, false)] {
-                cover.show(stage)
-                XCTAssertEqual(cover.isMoving, moves, "\(stage) \(reduces)")
-            }
-        }
-    }
-
-    func testThePicturesAreThere() throws {
-        for pose in ["sleep", "peek", "stretch", "cannot"] {
-            for tone in ["light", "dark"] { XCTAssertGreaterThan(try XCTUnwrap(SleepCover.picture("\(pose)-\(tone)"), "\(pose)-\(tone)").width, 400) }
-        }
-    }
-
     func testTheMoonIsSeenInEveryTheme() {
         for palette in ThemePresets.allPresets + GhosttyThemeCatalog.allThemes.map({ NekoxThemePalette.fromGhosttyTheme($0) }) {
             XCTAssertGreaterThanOrEqual(palette.moon.contrastRatio(against: palette.bgSidebar), 2.9, palette.id)
@@ -548,6 +540,117 @@ final class SleepTests: XCTestCase {
         XCTAssertTrue(rig.slot.leaseMachine.isPaused)
         rig.slot.comeBack()
         try await wait("Axon did not let it sleep") { rig.slot.leaseMachine.canSendInteractive }
+    }
+
+    func testPutToSleepInFrontOfTheUserItStaysAsleepUntilAClickOrAKey() async throws {
+        for isTyped in [true, false] {
+            let rig = try makeRig(nil)
+            try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+            rig.slot.focus(in: rig.window)
+            await rig.slot.stepBack()
+            for state in [AxonPaneSleep.State.ending, .asleep] {
+                rig.slot.updateMetadata(from: item(state))
+                // The focus where it is, the focus back from a search, and the tab back in front.
+                rig.slot.focus(in: rig.window)
+                rig.window.makeFirstResponder(rig.other)
+                rig.slot.focus(in: rig.window)
+                rig.slot.setVisible(false)
+                rig.slot.setVisible(true)
+                try await pause()
+                XCTAssertEqual(rig.asked.wakes, 0, "\(state)")
+                XCTAssertNotNil(rig.slot.cover)
+            }
+            if isTyped { type("x", rig) } else { rig.slot.cover?.onMouseDown?() }
+            try await wait("the user wants it back") { rig.asked.wakes == 1 }
+            XCTAssertEqual(rig.slot.cover?.stage, .waking)
+        }
+    }
+
+    func testNothingLooksAtItAgainWhileItIsPutToSleep() async throws {
+        let rig = try makeRig(nil)
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        await rig.slot.stepBack()
+        // Axon has not answered yet, and would not let it sleep if its terminal came back now.
+        for state in [nil, AxonPaneSleep.State.ending] {
+            if let state { rig.slot.updateMetadata(from: item(state)) }
+            rig.window.makeFirstResponder(rig.other)
+            rig.slot.focus(in: rig.window)
+            rig.slot.setVisible(false)
+            rig.slot.setVisible(true)
+            try await pause()
+            XCTAssertTrue(rig.slot.leaseMachine.isPaused, "\(String(describing: state))")
+        }
+    }
+
+    func testItStaysAsleepThoughTheListIsLate() async throws {
+        let rig = try makeRig(nil)
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        await rig.slot.stepBack()
+        rig.slot.updateMetadata(from: item(.asleep))
+        rig.slot.comeBack()
+        rig.window.makeFirstResponder(rig.other)
+        rig.slot.focus(in: rig.window)
+        try await pause()
+        XCTAssertEqual(rig.asked.wakes, 0)
+        XCTAssertTrue(rig.slot.leaseMachine.isPaused)
+    }
+
+    func testAfterItWokeUpTheFocusWakesItAgain() async throws {
+        let rig = try makeRig(nil)
+        try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
+        await rig.slot.stepBack()
+        rig.slot.updateMetadata(from: item(.asleep))
+        rig.slot.updateMetadata(from: item(nil))
+        try await wait("a message has woken it") { rig.slot.leaseMachine.canSendInteractive }
+        rig.slot.updateMetadata(from: item(.asleep))
+        rig.window.makeFirstResponder(rig.other)
+        rig.slot.focus(in: rig.window)
+        try await wait("this time it fell asleep by itself") { rig.asked.wakes == 1 }
+    }
+
+    func testWhatCanBeDoneWithItsSleep() {
+        XCTAssertEqual(SleepSwitch(item(nil))?.wakes, false)
+        for (state, isReady) in [(AxonPaneSleep.State.asleep, true), (.failed, true), (.ending, false), (.waking, false)] {
+            XCTAssertEqual(SleepSwitch(item(state))?.wakes, true, "\(state)")
+            XCTAssertEqual(SleepSwitch(item(state))?.isReady, isReady, "\(state)")
+        }
+        var shell = item(nil)
+        shell.provider = .shell
+        XCTAssertNil(SleepSwitch(shell), "no button there")
+    }
+
+    func testAskedTwiceItIsDoneOnce() async throws {
+        let requests = SleepRequests()
+        requests.patience = .milliseconds(400)
+        var count = 0, isDone = false, isShown = false, missed = 0
+        func ask(_ key: String = "a", changes: Bool = true) {
+            requests.run(key, until: { isShown }) {
+                count += 1
+                while !isDone { try? await Task.sleep(for: .milliseconds(2)) }
+                guard changes else { return nil }
+                return { missed += 1 }
+            }
+        }
+        ask()
+        ask()
+        try await wait("the first") { count == 1 }
+        ask("b")
+        try await wait("another agent does not wait") { count == 2 }
+        isDone = true
+        try await pause(50)
+        ask()
+        try await pause(50)
+        XCTAssertEqual(count, 2, "the list does not show it yet")
+        isShown = true
+        try await pause(50)
+        ask(changes: false)
+        try await wait("now it can be asked again") { count == 3 }
+        isShown = false
+        try await pause(50)
+        ask()
+        try await wait("after a refusal at once") { count == 4 }
+        XCTAssertEqual(missed, 0)
+        try await wait("the list never shows it") { missed == 1 }
     }
 
     func testTheSettingIsThatOfAllMachines() async {

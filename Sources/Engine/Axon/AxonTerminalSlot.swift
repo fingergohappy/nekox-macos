@@ -446,6 +446,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     var palette: NekoxThemePalette? { didSet { if let palette { cover?.paint(palette) } } }
     private let sleepers: AxonSleepers
     private var hiddenSince: Task<Void, Never>?
+    /// The user looks at it, and wants it to sleep. So the focus alone does not wake it, only a click or a key.
+    private var isPutToSleep = false
     /// Counts what Axon says of the stream.
     private var streamStates = 0
     /// A terminal that nobody has looked at for this long lets its agent go to sleep. It is still there, and comes back with a snapshot.
@@ -743,11 +745,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             terminalView.fitToSize()
             if isLeftOut, !isAsleep {
                 connect()
-            } else if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
+            } else if needsResume {
                 Task { @MainActor [weak self] in
                     await self?.resumeStream()
                 }
-            } else {
+            } else if !isPutToSleep {
                 syncViewportToServerIfNeeded()
             }
         }
@@ -924,9 +926,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if !hadFocus {
             userCame()
             // It is really opened now, and not only passed by in the list.
-            wakeForUser()
+            if !isPutToSleep { wakeForUser() }
         }
-        if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
+        if needsResume {
             Task { @MainActor [weak self] in
                 await self?.resumeStream()
             }
@@ -1108,6 +1110,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard didStart, !didTerminate else { return }
         if isOtherPane {
             uncover(slowly: false)
+            isPutToSleep = false
             heldText = HeldText()
             lastWake += 1
             sleep = next
@@ -1220,6 +1223,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     private func wokeUp() {
         waking = nil
+        isPutToSleep = false
         guard cover != nil else { return }
         discardHeldOutput()
         hasLastScreen = false
@@ -1338,8 +1342,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
+    /// Not while it is put to sleep: Axon lets nothing sleep that a terminal looks at.
+    private var needsResume: Bool {
+        !isPutToSleep && (leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0))
+    }
+
     /// Returns when Axon has heard that nobody looks at it here.
     func stepBack() async {
+        isPutToSleep = true
         guard leaseMachine.activeStreamID != 0, !leaseMachine.isPaused else { return }
         let before = streamStates, end = ContinuousClock.now + .seconds(2)
         await pauseStream()
@@ -1348,6 +1358,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     /// It has not gone to sleep after all.
     func comeBack() {
+        // The stream can have said so before the list does.
+        guard sleep == nil else { return }
+        isPutToSleep = false
         guard isVisibleNow, leaseMachine.isPaused else { return }
         Task { @MainActor [weak self] in await self?.resumeStream() }
     }

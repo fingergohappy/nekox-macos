@@ -191,6 +191,8 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.moveActivePaneOut()
     }
 
+    @objc private func toggleSleepAction(_: Any?) { mainWindowController?.toggleSleep() }
+
     @objc private func closePaneOrTabAction(_: Any?) {
         if let keyWindow = NSApp.keyWindow, keyWindow !== mainWindowController?.window {
             if mainWindowController?.closeDocumentTab(in: keyWindow) != true { keyWindow.performClose(nil) }
@@ -351,6 +353,11 @@ final class NekoxAppDelegate: NSObject, NSApplicationDelegate {
         undockPane.keyEquivalentModifierMask = [.control, .option]
         undockPane.target = self
         shortcutMenuItems[.undockSplitPane] = undockPane
+        shellMenu.addItem(.separator())
+        let sleep = shellMenu.addItem(withTitle: L10n.s("休眠 / 唤醒 Agent", "Put Agent to Sleep / Wake It"), action: #selector(toggleSleepAction(_:)), keyEquivalent: "s")
+        sleep.keyEquivalentModifierMask = [.command, .shift]
+        sleep.target = self
+        shortcutMenuItems[.toggleSleep] = sleep
         shellMenu.addItem(.separator())
         let closeItem = shellMenu.addItem(
             withTitle: L10n.s("关闭标签页或本地分屏", "Close Tab or Local Split"),

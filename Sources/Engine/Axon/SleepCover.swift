@@ -50,22 +50,10 @@ struct HeldText: Equatable {
 
 /// Lies over the last screen of an agent whose process is not there: a cat that sleeps, gets up or cannot.
 ///
-/// Nothing moves while it sleeps. When it gets up, the system draws the movement, and Nekox does nothing for it.
+/// The system draws what moves. `CatWatch` says whether anything may.
 @MainActor
-final class SleepCover: NSView {
+final class SleepCover: NSView, WatchedCat {
     enum Stage: Equatable { case asleep, waking, cannot }
-    private enum Pose: String, CaseIterable {
-        case sleep, peek, stretch, cannot
-
-        /// So that it is the same cat in all of them.
-        var width: CGFloat {
-            switch self {
-            case .sleep, .peek: 230
-            case .stretch: 228
-            case .cannot: 234
-            }
-        }
-    }
 
     private(set) var stage: Stage?
     var onRetry: (() -> Void)?
@@ -74,9 +62,11 @@ final class SleepCover: NSView {
     var reducesMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private let veil = CALayer(), glow = CAGradientLayer()
-    private var cats: [Pose: CALayer] = [:]
-    private var sizes: [Pose: CGSize] = [:]
-    private var catsAreDark: Bool?
+    let cat = SleepCat()
+    private let watch: CatWatch
+    private var catIsDark = true, hasGotUp = false
+    private var ground: CGFloat = 0
+    private var focusWatch: NSKeyValueObservation?
     private let box = NSView(), label = NSTextField(labelWithString: ""), caret = CALayer()
     private let retry = NSButton()
     private var palette: NekoxThemePalette?
@@ -84,11 +74,14 @@ final class SleepCover: NSView {
     private(set) var composed = ""
     private var textWidth: CGFloat = 0
 
-    /// The cat that stretches is higher than its place.
+    /// The cat that stands is higher than its place.
     private static let place: CGFloat = 170, gap: CGFloat = 20
     private static let font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
 
-    override init(frame: NSRect) {
+    override convenience init(frame: NSRect) { self.init(frame: frame, watch: .shared) }
+
+    init(frame: NSRect, watch: CatWatch) {
+        self.watch = watch
         super.init(frame: frame)
         wantsLayer = true
         autoresizingMask = [.width, .height]
@@ -97,15 +90,7 @@ final class SleepCover: NSView {
         glow.startPoint = CGPoint(x: 0.5, y: 0.5)
         glow.endPoint = CGPoint(x: 1, y: 1)
         glow.locations = [0.25, 1]
-        for pose in Pose.allCases {
-            let cat = CALayer()
-            cat.contentsGravity = .resizeAspect
-            // All of them lie on the same ground.
-            cat.anchorPoint = CGPoint(x: 0.5, y: 0)
-            cat.opacity = 0
-            layer?.addSublayer(cat)
-            cats[pose] = cat
-        }
+        layer?.addSublayer(cat.layer)
         box.wantsLayer = true
         box.layer?.cornerRadius = 9
         box.layer?.borderWidth = 0.7
@@ -135,7 +120,8 @@ final class SleepCover: NSView {
     @objc private func tryAgain() { onRetry?() }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let hit = super.hitTest(point) else { return nil }
+        // The terminal has the mouse again as soon as it is there.
+        guard !isLeaving, let hit = super.hitTest(point) else { return nil }
         return hit.isDescendant(of: retry) ? hit : self
     }
 
@@ -178,19 +164,10 @@ final class SleepCover: NSView {
             retry.attributedTitle = NSAttributedString(string: " " + L10n.s("重试", "Try Again"), attributes: [
                 .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: onBlue,
             ])
-            loadCats(isDark: new.bgTerminal.relativeLuminance < 0.4)
         }
+        catIsDark = new.bgTerminal.relativeLuminance < 0.4
+        watch.update()
         write()
-    }
-
-    private func loadCats(isDark: Bool) {
-        guard catsAreDark != isDark else { return }
-        catsAreDark = isDark
-        for (pose, cat) in cats {
-            let picture = Self.picture("\(pose.rawValue)-\(isDark ? "dark" : "light")")
-            cat.contents = picture
-            sizes[pose] = picture.map { CGSize(width: $0.width, height: $0.height) }
-        }
     }
 
     static func picture(_ name: String) -> CGImage? {
@@ -201,7 +178,6 @@ final class SleepCover: NSView {
 
     func show(_ next: Stage) {
         guard next != stage else { return }
-        let before = stage
         stage = next
         retry.isHidden = next != .cannot
         let label = switch next {
@@ -210,46 +186,63 @@ final class SleepCover: NSView {
         case .cannot: L10n.s("无法唤醒", "Cannot wake up")
         }
         setAccessibilityLabel(label)
-        let pose: Pose = switch next {
-        case .asleep: .sleep
-        case .waking: .stretch
-        case .cannot: .cannot
-        }
-        still {
-            for (one, cat) in cats {
-                cat.removeAllAnimations()
-                cat.opacity = one == pose ? 1 : 0
-            }
-        }
-        if next == .waking, !reducesMotion() { getUp(from: before == .cannot ? .cannot : .sleep) }
+        if next != .waking { hasGotUp = false }
+        watch.update()
         needsLayout = true
     }
 
-    /// It opens one eye, and then it stretches until it is up.
-    private func getUp(from first: Pose) {
-        let now = CACurrentMediaTime()
-        func fade(_ pose: Pose, _ steps: [(at: Double, opacity: Float)]) {
-            guard let cat = cats[pose], let last = steps.last else { return }
-            let fade = CAKeyframeAnimation(keyPath: "opacity")
-            fade.values = steps.map(\.opacity)
-            fade.keyTimes = steps.map { NSNumber(value: $0.at / last.at) }
-            fade.duration = last.at
-            cat.add(fade, forKey: "nekox.sleep.fade")
+    // MARK: - The cat
+
+    var sight: CatSight {
+        guard let window, superview != nil, !isHiddenOrHasHiddenAncestor else { return .away }
+        return watch.sees(window) ? .seen : .unseen
+    }
+
+    var wantsToMove: Bool { !isLeaving && !reducesMotion() && (stage == .asleep || stage == .waking) }
+    var isWaking: Bool { stage == .waking }
+    var focus: Int {
+        guard let window, let superview, let responder = window.firstResponder as? NSView, responder.isDescendant(of: superview) else { return 0 }
+        return window.isKeyWindow ? 2 : 1
+    }
+
+    func follow(sight: CatSight, moves: Bool) {
+        guard !isLeaving else {
+            if sight == .away { cat.play(.nothing, isDark: catIsDark) }
+            return
         }
-        fade(first, [(0, 1), (0.12, 0)])
-        fade(.peek, [(0, 0), (0.12, 1), (0.65, 1), (0.85, 0)])
-        fade(.stretch, [(0, 0), (0.65, 0), (0.85, 1)])
-        let stretch = CAKeyframeAnimation(keyPath: "transform.scale.y")
-        stretch.values = [1, 1.05, 1, 0.95, 1]
-        stretch.calculationMode = .cubic
-        stretch.duration = 1.96
-        stretch.repeatCount = .infinity
-        stretch.beginTime = now + 0.85
-        cats[.stretch]?.add(stretch, forKey: "nekox.sleep.stretch")
+        let act: SleepCat.Act = switch (stage, sight) {
+        case (nil, _), (_, .away): .nothing
+        case (.cannot, _): .cannot
+        case (.asleep, _): moves ? .sleeps : .lies
+        case (.waking, _): moves ? .wakes(isUp: hasGotUp) : .stands
+        }
+        if case .wakes = act, case .wakes = cat.act, catIsDark == cat.isDark { return }
+        cat.play(act, isDark: catIsDark)
+        // What the user has not seen from its beginning is not played later.
+        if stage == .waking { hasGotUp = true }
     }
 
     /// Whether anything moves here.
-    var isMoving: Bool { cats.values.contains { !($0.animationKeys() ?? []).isEmpty } }
+    var isMoving: Bool { cat.isMoving }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusWatch = window?.observe(\.firstResponder) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.watch.update() }
+        }
+        if window == nil { watch.remove(self) } else { watch.add(self) }
+        if window == nil { cat.play(.nothing, isDark: catIsDark) }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        watch.update()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        watch.update()
+    }
 
     /// `composed` is what the input method has not settled yet.
     func show(typed: String, composed: String) {
@@ -278,31 +271,44 @@ final class SleepCover: NSView {
     /// Where the text is written, for the candidates of the input method.
     var place: NSRect {
         layoutSubtreeIfNeeded()
-        let below = cats[.sleep]?.frame.minY ?? bounds.midY
-        guard !box.isHidden else { return NSRect(x: bounds.midX, y: max(0, below - Self.gap - 32), width: 1, height: 32) }
+        guard !box.isHidden else { return NSRect(x: bounds.midX, y: max(0, ground - Self.gap - 32), width: 1, height: 32) }
         return NSRect(x: box.frame.minX + caret.frame.minX, y: box.frame.minY, width: 1, height: box.frame.height)
     }
 
-    /// It is gone at once for everybody but the eye.
+    /// It is gone at once for everybody but the eye: the terminal can be read first, and then the cat hops away.
     func leave() {
         onRetry = nil
         onMouseDown = nil
-        guard !reducesMotion(), window != nil, let layer else { return removeFromSuperview() }
+        guard !reducesMotion(), sight == .seen else { return removeFromSuperview() }
         isLeaving = true
+        // The pictures of a cat that gets up can still be on their way.
+        cat.finish()
+        unregisterDraggedTypes()
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in MainActor.assumeIsolated { self?.removeFromSuperview() } }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        fade.duration = 0.35
-        layer.opacity = 0
-        layer.add(fade, forKey: "nekox.sleep.leave")
+        func animate(_ layer: CALayer?, _ path: String, _ values: [Double], _ times: [Double], for seconds: Double) {
+            let animation = CAKeyframeAnimation(keyPath: path)
+            (animation.values, animation.keyTimes, animation.duration) = (values, times.map { NSNumber(value: $0) }, seconds)
+            animation.timingFunctions = values.dropFirst().map { _ in CAMediaTimingFunction(name: .easeInEaseOut) }
+            // Nothing comes back before the view goes.
+            (animation.fillMode, animation.isRemovedOnCompletion) = (.forwards, false)
+            layer?.add(animation, forKey: "nekox.sleep.leave." + path)
+        }
+        for one in [veil, glow, box.layer, retry.layer] { animate(one, "opacity", [1, 0], [0, 1], for: 0.16) }
+        animate(cat.layer, "opacity", [1, 1, 0], [0, 0.3, 1], for: 0.33)
+        animate(cat.layer, "position.y", [0, -2.5, 32].map { ground + $0 }, [0, 0.15, 1], for: 0.33)
         CATransaction.commit()
+        watch.update()
     }
 
     private(set) var isLeaving = false
 
     // MARK: - Layout
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
 
     override func layout() {
         super.layout()
@@ -315,12 +321,12 @@ final class SleepCover: NSView {
             // In a very small one, what is below the cat comes first.
             let gap = Self.gap * scale, rows = (box.isHidden ? 0 : 32) + (retry.isHidden ? 0 : box.isHidden ? 29 : 41)
             let bottom = max(middle.y - Self.place * scale / 2, gap + CGFloat(rows) + 6)
-            for (pose, cat) in cats {
-                let ratio = sizes[pose].map { $0.height / $0.width } ?? 0
-                cat.bounds = CGRect(x: 0, y: 0, width: pose.width * scale, height: pose.width * scale * ratio)
-                cat.position = CGPoint(x: middle.x, y: bottom)
-                cat.contentsScale = window?.backingScaleFactor ?? 2
-            }
+            ground = bottom
+            // On a whole pixel, or the lines get soft.
+            let pixels = window?.backingScaleFactor ?? 2
+            cat.layer.position = CGPoint(x: (middle.x * pixels).rounded() / pixels, y: (bottom * pixels).rounded() / pixels)
+            // Its pictures are for a 2x screen.
+            cat.layer.transform = CATransform3DMakeScale(scale / 2, scale / 2, 1)
             let top = bottom - gap
             // The label needs a little more than it says, or it leaves out the first word.
             let wanted = label.intrinsicContentSize, width = min(ceil(max(wanted.width, textWidth)) + 6, max(20, min(bounds.width - 60, 560)))

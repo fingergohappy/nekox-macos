@@ -503,6 +503,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         pool.onOpenDocument = { [weak self] path, paneKey in self?.openDocument(path, inPane: paneKey) }
         stageViewController.onOpenDocuments = { [weak self] in self?.openSentDocuments() }
 
+        stageViewController.itemInFocusedSplit = { [weak self] in self?.itemInFocusedSplit() }
+        stageViewController.sleepShortcut = { [weak self] in ShortcutRegistry(configMap: self?.appState.config.shortcuts ?? [:]).binding(for: .toggleSleep) }
+        stageViewController.onSleepOrWake = { [weak self] in self?.itemInFocusedSplit().map { self?.sleepOrWake($0) } }
+
         stageViewController.onItemOpened = { [weak self] key in self?.noteOpened(key) }
 
         appState.onAxonNoticeChanged = { [weak self] in self?.refreshAllChrome() }
@@ -4077,6 +4081,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if let item = resolveActiveItemForPersist() {
                 togglePersist(for: item)
             }
+        case .toggleActiveSleep:
+            toggleSleep()
         case .copyActivePaneID:
             copyActiveOrSelectedPaneID()
         case .enterCopyMode:
@@ -4816,14 +4822,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         return sidebarNav.selectedItem
     }
 
+    private func latest(_ key: String) -> AgentItem? {
+        appState.snapshots.lazy.compactMap { $0.items.first { $0.key == key } }.first
+    }
+
+    /// Nil where the split has only a plain shell, or none that Axon knows yet.
+    private func itemInFocusedSplit() -> AgentItem? {
+        guard let tab = tabPool.activeTab else { return nil }
+        let slot = if tab.isDockedComposite { tab.focusedDockedSlot as? any TmuxSlotHandle }
+        else if let tree = tab.tmuxSplitTree { tab.tmuxPaneSlots[tree.focusedPaneID] as (any TmuxSlotHandle)? }
+        else { tabPool.activeSlot(for: tab) as? any TmuxSlotHandle }
+        return (slot?.target.key).flatMap(latest)
+    }
+
+    func toggleSleep() {
+        if let item = focusZone == .sidebar ? sidebarNav.selectedItem : itemInFocusedSplit() { sleepOrWake(item) }
+    }
+
+    /// For the menu, the button and the key.
     private func sleepOrWake(_ item: AgentItem) {
-        guard let client = appState.axonClient else { return }
-        let wakes = item.sleep != nil
-        Task { @MainActor [weak self] in
+        guard let client = appState.axonClient, let item = latest(item.key), let change = SleepSwitch(item), change.isReady else { return }
+        let wakes = change.wakes
+        // The list tells a moment later than the answer how it is now.
+        sleepRequests.run(item.key, until: { [weak self] in self?.latest(item.key)?.sleep != item.sleep }) { [weak self] in
             do {
                 if wakes {
                     try await client.wake(paneKey: item.key)
-                    return
+                    return {}
                 }
                 // As long as its terminal is shown here, Axon takes it for one that is used.
                 let resume = await self?.tabPool.letSleep(item.key)
@@ -4831,6 +4856,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     resume?()
                     throw error
                 }
+                // Something else can have woken it at once. Then nobody would tell its terminal to go on.
+                return { resume?() }
             } catch {
                 self?.stageViewController.showNotificationToast(
                     NotificationEvent(
@@ -4842,9 +4869,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     ),
                     durationMs: 3200
                 )
+                return nil
             }
         }
     }
+
+    private let sleepRequests = SleepRequests()
 
     private func togglePersist(for item: AgentItem) {
         guard item.canPersist else {

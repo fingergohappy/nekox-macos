@@ -785,6 +785,9 @@ public final class StageViewController: NSViewController {
         didSet { paneDocuments?.onChange = { [weak self] in self?.refreshTabBar() } }
     }
     var onOpenDocuments: (() -> Void)?
+    var itemInFocusedSplit: () -> AgentItem? = { nil }
+    var sleepShortcut: () -> KeyShortcut = { ShortcutActionID.toggleSleep.defaultBinding }
+    var onSleepOrWake: (() -> Void)?
     public var paneImages: PaneImagesModel? {
         didSet {
             paneImages?.visiblePaneKeys = { [weak self] in self?.pool.visibleItemKeys ?? [] }
@@ -1584,6 +1587,10 @@ public final class StageViewController: NSViewController {
         tabBar.documentCount = paneDocuments?.documents(in: documentKey).count ?? 0
         tabBar.hasNewDocuments = paneDocuments?.hasNew(in: documentKey) ?? false
         tabBar.onOpenDocuments = { [weak self] in self?.onOpenDocuments?() }
+
+        tabBar.sleepSwitch = itemInFocusedSplit().flatMap(SleepSwitch.init)
+        tabBar.sleepShortcut = sleepShortcut()
+        tabBar.onSleepOrWake = { [weak self] in self?.onSleepOrWake?() }
 
         if let host = tabBarHost {
             // Every poll lands here; replacing the root view forces a SwiftUI layout pass.

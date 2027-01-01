@@ -390,6 +390,12 @@ final class FocusRouterTests: XCTestCase {
         XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_P, mods: [.command, .shift], chars: "我"), zone: .sidebar), .toggleActivePersist)
     }
 
+    func testSleepShortcut() {
+        for (zone, chars) in [(FocusZone.terminal, "S"), (.sidebar, "我")] {
+            XCTAssertEqual(FocusRouter.route(snap(kVK_ANSI_S, mods: [.command, .shift], chars: chars), zone: zone), .toggleActiveSleep)
+        }
+    }
+
     func testTabShortcutBadgePolicyOnlyShowsOnCommandAlone() {
         XCTAssertTrue(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: .command))
         XCTAssertFalse(TabShortcutBadgePolicy.shouldShowBadges(modifierFlags: []))

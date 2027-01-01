@@ -80,6 +80,10 @@ public struct TabBarView: View {
     var documentCount = 0
     var hasNewDocuments = false
     var onOpenDocuments: () -> Void = {}
+    /// Of the split with the focus.
+    var sleepSwitch: SleepSwitch?
+    var sleepShortcut = ShortcutActionID.toggleSleep.defaultBinding
+    var onSleepOrWake: () -> Void = {}
 
     @Namespace private var activeTabNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -150,6 +154,8 @@ public struct TabBarView: View {
             && isImagesPanelOpen == other.isImagesPanelOpen
             && documentCount == other.documentCount
             && hasNewDocuments == other.hasNewDocuments
+            && sleepSwitch == other.sleepSwitch
+            && sleepShortcut == other.sleepShortcut
     }
 
     private var isTerminalFocused: Bool {
@@ -247,6 +253,18 @@ public struct TabBarView: View {
                         .fixedSize()
                 } else {
                     HStack(spacing: 0) {
+                        if let sleepSwitch {
+                            HeaderIconButton(
+                                systemName: sleepSwitch.icon,
+                                palette: palette,
+                                helpText: sleepSwitch.title + " (\(sleepShortcut))",
+                                size: 28,
+                                action: onSleepOrWake
+                            )
+                            .disabled(!sleepSwitch.isReady)
+                            .opacity(sleepSwitch.isReady ? 1 : 0.4)
+                            capsuleDivider
+                        }
                         if isZenMode {
                             HeaderIconButton(
                                 systemName: "sidebar.left",
