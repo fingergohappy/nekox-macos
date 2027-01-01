@@ -144,7 +144,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
     var isShowingOverlay: Bool { activeOverlay != nil }
+    var agentLauncher: AgentLauncherModel? { if case let .agentLauncher(model) = activeOverlay { model } else { nil } }
     var themePicker: ThemePickerModel? { if case let .themePicker(model) = activeOverlay { model } else { nil } }
+    /// Where the characters are. Tests have a folder of their own.
+    var skins = SkinFolder.standard
+    let skinReader = SkinReader()
+    private var skinCheck: Task<Void, Never>?
     /// By host in Axon, so the launcher has its numbers at once. Every opening asks again.
     private var templatesByHost: [String: [AgentTemplate]] = [:]
     /// The latest request for the templates of a host. The answers to earlier ones do not count.
@@ -397,6 +402,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         super.init(window: window)
         window.delegate = self
+        showCorner()
 
         // Replace router with full weak-self action dispatcher now that `self` is initialized.
         let activeRouter = FocusRouter(
@@ -878,10 +884,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
         ]) { $0.notices.sightChanged() }
+        // The user can have changed the pictures in the Finder.
+        on(.default, [NSApplication.didBecomeActiveNotification]) { if $0.appState.config.cornerCharacter { $0.showCorner() } }
         // There can be one for every frame, and a window that closes is still there.
         on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification]) { $0.checkSightSoon() }
         on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
+        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.accessibilityDisplayOptionsDidChangeNotification]) { $0.stageViewController.updateCorner() }
         screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
+    }
+
+    /// Reads the folder of the skin again. Until that is done the corner has what it had before, or the cat.
+    func showCorner() {
+        let id = appState.config.skin, folder = skins
+        showCorner(id == SkinFolder.none ? nil : skinReader.known(id, in: folder) ?? stageViewController.cornerLook?.skin ?? .cat)
+        skinCheck?.cancel()
+        skinCheck = Task { [weak self, skinReader] in
+            let skin = await skinReader.read(id, in: folder)
+            guard !Task.isCancelled, let self, !didShutdown else { return }
+            showCorner(skin)
+        }
+    }
+
+    private func showCorner(_ skin: Skin?) {
+        let config = appState.config, skin = config.cornerCharacter ? skin : nil
+        if skin != stageViewController.cornerLook?.skin { CornerPictures.shared.forget() }
+        stageViewController.cornerLook = skin.map { .init(skin: $0, moves: config.skinMotion) }
     }
 
     /// Always after the last one of many changes.
@@ -2182,6 +2209,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             isOnline: isOnline,
             userPresets: appState.config.agentPresets
         )
+        let skin = appState.config.skin, folder = skins
+        if skin != SkinFolder.none {
+            model.skin = skinReader.known(skin, in: folder) ?? .cat
+            Task { [weak model, skinReader] in
+                let read = await skinReader.read(skin, in: folder)
+                if model?.skin != read { model?.skin = read }
+            }
+        }
         if let axonHostID, isOnline, let known = templatesByHost[axonHostID] {
             model.setTemplates(.loaded(known))
         }
@@ -2317,7 +2352,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 // Not if the user has left in the meantime.
                 guard self.isActive(source) else { return }
                 self.clearOverlayState()
-                self.showCreatedItem(key: started.paneKey)
+                self.showCreatedItem(key: started.paneKey, start: AgentStart(command: template.command, name: template.name, skin: launcher.skin))
             } catch {
                 let message = Self.templateMessage(for: error)
                 if let dialog, self?.isActive(dialog) == true {
@@ -2423,6 +2458,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let winName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "agent"
             : preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let skin = appState.config.skin, folder = skins
 
         Task { @MainActor [weak self, weak model] in
             guard let self else { return }
@@ -2475,7 +2511,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 } else {
                     await self.appState.refreshNow()
                 }
-                if stillActive { self.showCreatedItem(key: createdKey) }
+                // The launcher can have had the cat only until the skin was read. One that is still not read by now has no picture.
+                let start = AgentStart(command: preset.command, name: preset.name, skin: self.skinReader.known(skin, in: folder))
+                if stillActive { self.showCreatedItem(key: createdKey, start: start) }
             } catch {
                 model?.isSubmitting = false
                 model?.errorMessage = error.localizedDescription
@@ -2483,12 +2521,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func showCreatedItem(key: String) {
+    func showCreatedItem(key: String, start: AgentStart? = nil) {
         revealCreatedItem(key: key)
         if let item = sidebarNav.selectItem(key: key, appState: appState, persist: true)
             ?? appState.projection.allItems.first(where: { $0.key == key })
         {
             handleSidebarCommand(.commitAndFocus(item))
+            if let start { stageViewController.show(start, in: item) }
         } else {
             focusSidebar()
         }
@@ -2554,6 +2593,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 config: appState.config,
                 activeSelection: themeRegistry.selection
             )
+            model.skins = skins
+            model.skinReader = skinReader
             model.voice = voice
             model.desktop = desktopCenter?.control
             model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }
@@ -2734,6 +2775,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeFocusRouter?.shortcutRegistry = shortcutRegistry
         onShortcutsDidChange?(shortcutRegistry)
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
+        showCorner()
         applySwitches()
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         loadedDocuments?.model.command = documentOpener.command

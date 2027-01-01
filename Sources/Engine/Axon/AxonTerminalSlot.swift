@@ -353,7 +353,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var connectionEpoch: UInt64 = 0
     private var resizeDebounceTask: Task<Void, Never>?
     private var gridCheckTask: Task<Void, Never>?
-    private(set) var copyModeView: CopyModeView?
+    private(set) var copyModeView: CopyModeView? { didSet { onCopyMode?() } }
+    /// It comes or goes.
+    var onCopyMode: (() -> Void)?
     private static let gridLog = Logger(subsystem: "Nekox", category: "grid")
     /// Somebody at another device has given the pane its size, and nobody has done anything here since.
     private var isSizeOfAnother = false

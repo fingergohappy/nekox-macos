@@ -224,6 +224,9 @@ private final class LoadingOverlayView: NSView {
 }
 
 private final class ReconnectingPillView: NSView {
+    /// It came or went.
+    var onShow: (() -> Void)?
+    override var isHidden: Bool { didSet { if isHidden != oldValue { onShow?() } } }
     private let spinner = NSProgressIndicator()
     private let label = NSTextField(labelWithString: "")
 
@@ -345,6 +348,9 @@ extension InlineMarkdown {
 }
 
 private final class NotificationToastView: NSView {
+    /// It came or went.
+    var onShow: (() -> Void)?
+    override var isHidden: Bool { didSet { if isHidden != oldValue { onShow?() } } }
     private let effectView = NSVisualEffectView()
     private let tintView = NSView()
     private let statusDot = NSView()
@@ -935,6 +941,7 @@ public final class StageViewController: NSViewController {
     override public func viewDidLayout() {
         super.viewDidLayout()
         moveLoadingOverlay()
+        corner?.place()
         let size = stageHost.bounds.size
         guard size.width > 10, size.height > 10, size != lastFittedStageSize else { return }
         if isHoldingStageReflow || view.window?.inLiveResize == true {
@@ -980,6 +987,87 @@ public final class StageViewController: NSViewController {
         let tab = pool.preview(item: item)
         renderActiveTab(focusTerminal: false)
         return tab
+    }
+
+    /// In the pane that was just made for it, if that is in front.
+    func show(_ start: AgentStart, in item: AgentItem) {
+        guard let tab = pool.activeTab, let slot = pool.activeSlot(for: tab) as? any TmuxSlotHandle, slot.target.key == item.key else { return }
+        cards[slot.id]?.show(start, palette: tabPalette)
+        updateCorner()
+    }
+
+    // MARK: The character in the corner
+
+    /// Nil: there is none.
+    struct CornerLook {
+        let skin: Skin
+        let moves: Bool
+    }
+
+    var cornerLook: CornerLook? { didSet { updateCorner() } }
+    private(set) var corner: CornerCharacter?
+
+    /// Tests have their own.
+    var cornerDefaults = UserDefaults.standard
+    /// Who stands for a tab: the one that was started first, whatever pane the user is in.
+    private var tabAgents: [UUID: (key: String, provider: AgentProvider, started: Date?, family: ModelFamily?)] = [:]
+
+    func updateCorner() {
+        guard let cornerLook else {
+            corner?.end()
+            corner = nil
+            tabAgents = [:]
+            return
+        }
+        guard isViewLoaded else { return }
+        let corner = corner ?? CornerCharacter(defaults: cornerDefaults)
+        self.corner = corner
+        corner.show(
+            pool.activeTab.flatMap { cornerAgent(of: $0, skin: cornerLook.skin) },
+            over: pool.activeSurfaceSlots().compactMap { cards[$0.id] }, in: stageHost,
+            mayMove: cornerLook.moves && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            isTaken: { [weak self] in self?.isCornerTaken($0) ?? false }
+        )
+    }
+
+    private func cornerAgent(of tab: ManagedTab, skin: Skin) -> CornerCharacter.Agent? {
+        let agents = pool.items(of: tab).filter(\.provider.isAgent), known = tabAgents[tab.id]
+        let oldest = agents.min { $0.pane.startedAt ?? .distantFuture < $1.pane.startedAt ?? .distantFuture }
+        // Nobody takes its place who was started in the same moment, or as long as it is not told when.
+        let same = agents.first { $0.key == known?.key }.flatMap { same in
+            same.pane.startedAt.flatMap { mine in oldest?.pane.startedAt.map { mine <= $0 } } ?? true ? same : nil
+        }
+        guard let first = same ?? oldest else {
+            tabAgents[tab.id] = nil
+            return nil
+        }
+        var family = ModelFamily(running: first)
+        // Its model is not told for a moment. Another agent in the same pane has its own.
+        if first.model.isEmpty, let known, known.key == first.key, known.provider == first.provider,
+           known.started == nil || first.pane.startedAt == nil || known.started == first.pane.startedAt { family = known.family }
+        if known == nil { tabAgents = tabAgents.filter { entry in pool.tabs.contains { $0.id == entry.key } } }
+        tabAgents[tab.id] = (first.key, first.provider, first.pane.startedAt ?? (known?.key == first.key ? known?.started : nil), family)
+        guard let character = skin.character(for: family) else { return nil }
+        return .init(
+            tab: tab.id, key: first.key, mood: Skin.Mood(ofAll: agents),
+            turns: Dictionary(agents.map { ($0.key, $0.pane.doneRev) }, uniquingKeysWith: max), character: character
+        )
+    }
+
+    /// Whether something else needs the place of the character. All of that is here. `place` is one of `view`.
+    private func isCornerTaken(_ place: NSRect) -> Bool {
+        // What the user has opened over the terminals has them all behind it.
+        if !overlayHostView.isHidden { return true }
+        // Those of the tab before are still seen for a moment.
+        let shown = pool.activeSurfaceSlots().compactMap { cards[$0.id] }
+        if shown.contains(where: { $0.isTerminalCovered && $0.window != nil && $0.convert($0.bounds, to: view).intersects(place) }) { return true }
+        // The pictures, the notices and the word of a lost connection come to the top right.
+        let panel = imagesPanelHost.map { $0.convert($0.cardArea, to: view) }
+        let notices = [reconnectingPill, notificationToast].filter { !$0.isHidden }.map { $0.convert($0.bounds, to: view) }
+        return ([panel].compactMap { $0 } + notices).contains { area in
+            // It can still grow, and that always from the corner.
+            area.union(NSRect(x: stageHost.frame.maxX - 1, y: stageHost.frame.maxY - 1, width: 1, height: 1)).intersects(place)
+        }
     }
 
     public func activateTab(id: UUID, focusTerminal: Bool = true) {
@@ -1493,6 +1581,7 @@ public final class StageViewController: NSViewController {
     }
 
     private func refreshImagesPanel() {
+        defer { updateCorner() }
         guard let model = paneImages, model.isOpen, !model.isViewing, !model.images.isEmpty else {
             imagesPanelHost?.removeFromSuperview()
             imagesPanelHost = nil
@@ -1518,6 +1607,7 @@ public final class StageViewController: NSViewController {
 
     public func refreshTabBar() {
         guard isViewLoaded else { return }
+        if cornerLook != nil { updateCorner() }
         let palette = themeRegistry.activePalette
         let models = pool.tabs.map { tab -> TabBarItemModel in
             let item = tab.item
@@ -1646,6 +1736,8 @@ public final class StageViewController: NSViewController {
         loadingOverlay.isHidden = true
         reconnectingPill.translatesAutoresizingMaskIntoConstraints = false
         reconnectingPill.isHidden = true
+        reconnectingPill.onShow = { [weak self] in self?.updateCorner() }
+        notificationToast.onShow = { [weak self] in self?.updateCorner() }
         notificationToast.translatesAutoresizingMaskIntoConstraints = false
         notificationToast.isHidden = true
         hoverLinkPill.translatesAutoresizingMaskIntoConstraints = false
@@ -1657,6 +1749,7 @@ public final class StageViewController: NSViewController {
         overlayHostView.wantsLayer = true
         overlayHostView.translatesAutoresizingMaskIntoConstraints = false
         overlayHostView.isHidden = true
+        overlayHostView.onShow = { [weak self] in self?.corner?.place() }
 
         view.addSubview(headerContainer)
         view.addSubview(stageHost)
@@ -2231,7 +2324,10 @@ public final class StageViewController: NSViewController {
                 guard let self, isHoldingStageReflow else { return }
                 endStageReflowTransition()
             }
-            panes.onPlaced = { [weak self] in self?.moveLoadingOverlay() }
+            panes.onPlaced = { [weak self] in
+                self?.moveLoadingOverlay()
+                self?.corner?.place()
+            }
             panes.translatesAutoresizingMaskIntoConstraints = false
             stageHost.addSubview(panes)
             panes.frame = stageHost.bounds
@@ -2267,6 +2363,8 @@ public final class StageViewController: NSViewController {
         cards.removeValue(forKey: slot.id)?.removeFromSuperview()
         let card = PaneCard(slot: slot, contentView: contentView)
         card.willResize = { [weak self] in self?.hold($0) }
+        card.onCoverChange = { [weak self] in self?.updateCorner() }
+        card.onNewOutput = { [weak self] in self?.corner?.place() }
         let id = slot.id
         card.onMouseDown = { [weak self] in
             guard let self, let tab = pool.activeTab else { return }
@@ -2687,6 +2785,7 @@ public final class StageViewController: NSViewController {
             card.applyStyle(isFocused: isFocused, glowEnabled: terminalFocusGlowEnabled, accentColor: resolvedTerminalFocusAccent(for: palette), palette: palette)
         }
         syncSplitSurfaceCursors()
+        updateCorner()
     }
 
     private func setCommandBadgesVisible(_ visible: Bool) {
@@ -2751,6 +2850,9 @@ public final class StageViewController: NSViewController {
                 }
             }
             if let panel = self.imagesPanelHost, panel.isOnCard(panel.convert(location, from: nil)) {
+                return event
+            }
+            if let character = self.corner?.view, character.superview != nil, character.isDrawn(at: character.convert(location, from: nil)) {
                 return event
             }
             let pointInStage = self.stageHost.convert(location, from: nil)

@@ -209,6 +209,12 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     /// It stays when the user goes back to the window of Nekox.
     public var markdownCommand = ""
     public var opensMarkdownWithCommand = false
+    /// The folder of the characters that appear with the agents. Empty: the cat of Nekox. `SkinFolder.none`: no pictures.
+    public var skin = ""
+    /// Whether they move.
+    public var skinMotion = true
+    /// Whether one in the corner of the terminal shows what its agent does.
+    public var cornerCharacter = false
 
     mutating func implyAxonSocket() {
         axonSocketPath = Self.defaultAxonSocketPath
@@ -699,6 +705,8 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var parentPaneKey: String?
     /// The last turn of a headless agent ended without a result, and it has nothing new to do yet.
     public var hasFailed = false
+    /// The one that answers, as Axon names it. Empty: not known.
+    public var model = ""
 
     public var canPersist: Bool {
         isAxonBacked && provider.isAgent && !isWorker

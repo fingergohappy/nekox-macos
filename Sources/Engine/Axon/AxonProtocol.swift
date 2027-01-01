@@ -522,7 +522,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             doneRev: doneRev,
             startedAt: startedAt.flatMap { try? Date.ISO8601FormatStyle().parse($0) }
         )
-        return AgentItem(
+        var item = AgentItem(
             key: key,
             pane: paneInfo,
             provider: provider,
@@ -537,6 +537,8 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             persisted: persisted,
             parentPaneKey: parentPaneKey
         )
+        item.model = modelId
+        return item
     }
 }
 

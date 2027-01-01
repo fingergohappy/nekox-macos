@@ -35,6 +35,8 @@ public final class AgentLauncherModel {
     public var errorMessage: String?
     /// The host in Axon, for the templates. On a host with both, the first session can still be one of tmux.
     public let axonHostID: String?
+    /// The characters beside the list, if the user wants some.
+    var skin: Skin?
     /// The cursor is on a window or session, not only on a host.
     public let hasPlace: Bool
     public let isOnline: Bool
@@ -167,13 +169,22 @@ public final class AgentLauncherModel {
         return template
     }
 
+    /// What the selected entry would start.
+    var selectedCommand: String {
+        guard entries.indices.contains(selectedIndex) else { return "" }
+        return switch entries[selectedIndex] {
+        case let .template(template): template.command
+        case let .preset(preset): preset.command
+        }
+    }
+
     /// Without templates, there is nothing to add one to.
     public var canEditTemplates: Bool {
         if case .loaded = templates { return true }
         return false
     }
 
-    public static func iconKind(for command: String) -> SidebarIconKind {
+    public nonisolated static func iconKind(for command: String) -> SidebarIconKind {
         let first = command
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isWhitespace)
@@ -204,43 +215,58 @@ public struct AgentLauncherView: View {
     public let onDeleteTemplate: (AgentTemplate) -> Void
     public let onOpenPresetSettings: () -> Void
     public let onDismiss: () -> Void
+    @State private var pictures = SkinPictures()
+
+    private static let width: CGFloat = 460
 
     public var body: some View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
-            OverlayGlassCard(palette: palette) {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                    OverlayDivider(palette: palette)
+            if let skin = model.skin {
+                let found = skin.pictures(for: ModelFamily(command: model.selectedCommand))
+                LauncherWithSkin(pictures: found, store: pictures, width: Self.width, palette: palette) { card }
+            } else {
+                card
+                    .frame(maxWidth: Self.width)
+                    .padding(.horizontal, 24)
+                    .padding(.top, OverlayMetrics.top)
+                    .padding(.bottom, OverlayMetrics.bottom)
+            }
+        }
+    }
 
-                    ScrollViewReader { proxy in
-                        OverlayListHeight(limit: 420) {
-                            ScrollView(.vertical, showsIndicators: model.entries.count > 10) {
-                                VStack(alignment: .leading, spacing: 3) { rows }
-                                    .padding(8)
-                            }
-                        }
-                        .onChange(of: model.selectedIndex) {
-                            if model.entries.indices.contains(model.selectedIndex) {
-                                proxy.scrollTo(model.entries[model.selectedIndex].id)
-                            }
-                        }
-                    }
+    private var card: some View {
+        OverlayGlassCard(palette: palette) {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                OverlayDivider(palette: palette)
+                list
 
-                    if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 8)
-                    }
+                if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
+                }
 
-                    footer
+                footer
+            }
+        }
+    }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            OverlayListHeight(limit: 420) {
+                ScrollView(.vertical, showsIndicators: model.entries.count > 10) {
+                    VStack(alignment: .leading, spacing: 3) { rows }
+                        .padding(8)
                 }
             }
-            .frame(maxWidth: 460)
-            .padding(.horizontal, 24)
-            .padding(.top, OverlayMetrics.top)
-            .padding(.bottom, OverlayMetrics.bottom)
+            .onChange(of: model.selectedIndex) {
+                if model.entries.indices.contains(model.selectedIndex) {
+                    proxy.scrollTo(model.entries[model.selectedIndex].id)
+                }
+            }
         }
     }
 

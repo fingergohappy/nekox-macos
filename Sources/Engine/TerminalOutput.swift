@@ -38,7 +38,12 @@ final class TerminalOutput: @unchecked Sendable {
     init(writesOnMain: Bool = false, write: @escaping @Sendable (Data) -> Void, resize: @escaping @Sendable (InMemoryTerminalViewport) -> Void) {
         let input = Input(isOnMain: writesOnMain, write)
         self.input = input
-        session = InMemoryTerminalSession(write: { input.send($0) }, resize: resize)
+        let grid = Grid()
+        self.grid = grid
+        session = InMemoryTerminalSession(write: { input.send($0) }, resize: {
+            grid.columns = Int($0.columns)
+            resize($0)
+        })
         input.output = self
     }
 
@@ -55,7 +60,56 @@ final class TerminalOutput: @unchecked Sendable {
             reader = wantsScheme ? reader ?? Reader() : nil
             reader?.see(_pane)
         }
+        tellWhoWaits(for: data)
     }
+
+    // MARK: The first text
+
+    private var firstText: (watch: TextWatch, tell: @Sendable () -> Void)?
+    /// Nil: there has been text.
+    private var anyText: TextWatch? = TextWatch()
+
+    /// Whether the terminal has ever got something that can be read. Without that nobody has to look at it.
+    var hasHadText: Bool { lock.withLock { anyText == nil } }
+
+    /// Calls `tell` once, as soon as the terminal has got something that can be read, on the thread that brought it. Nil: nobody waits.
+    func whenTextComes(_ tell: (@Sendable () -> Void)?) {
+        lock.withLock { firstText = tell.map { (TextWatch(), $0) } }
+    }
+
+    /// Whether somebody still waits for it.
+    var isWatchedForText: Bool { lock.withLock { firstText != nil } }
+
+    /// The terminal has the data already, so this keeps nothing back.
+    private func tellWhoWaits(for data: Data) {
+        let (first, next): ((@Sendable () -> Void)?, (@Sendable () -> Void)?) = lock.withLock {
+            defer { nextOutput = nil }
+            if anyText?.findsText(in: data) == true { anyText = nil }
+            guard firstText?.watch.findsText(in: data) == true else { return (nil, nextOutput) }
+            defer { firstText = nil }
+            return (firstText?.tell, nextOutput)
+        }
+        first?()
+        next?()
+    }
+
+    private var nextOutput: (@Sendable () -> Void)?
+
+    /// Calls `tell` once, after the terminal has got the next output, on the thread that brought it. Nil: nobody waits.
+    func whenOutputComes(_ tell: (@Sendable () -> Void)?) { lock.withLock { nextOutput = tell } }
+
+    private final class Grid: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _columns = 0
+        var columns: Int {
+            get { lock.withLock { _columns } }
+            set { lock.withLock { _columns = newValue } }
+        }
+    }
+
+    private let grid: Grid
+    /// How many the terminal has. 0: not known yet.
+    var columns: Int { grid.columns }
 
     var lastReceived: ContinuousClock.Instant? { lock.withLock { _lastReceived } }
 
@@ -253,6 +307,32 @@ final class TerminalOutput: @unchecked Sendable {
         func send(_ data: Data) {
             if let output, let isDark = TerminalOutput.isDark(saidBy: data) { output.ghosttySays(isDark) } else { inOrder { $0(data) } }
         }
+    }
+}
+
+/// Whether a program has written something that can be read, and not only told the terminal how to behave.
+struct TextWatch {
+    private enum State { case text, escape, control, string, endOfString }
+    private var state = State.text
+
+    mutating func findsText(in data: Data) -> Bool {
+        for byte in data {
+            switch state {
+            case .text:
+                if byte == 0x1B { state = .escape } else if byte > 0x20, byte != 0x7F { return true }
+            case .escape, .endOfString:
+                switch byte {
+                case UInt8(ascii: "["): state = .control
+                case UInt8(ascii: "]"), UInt8(ascii: "P"), UInt8(ascii: "X"), UInt8(ascii: "^"), UInt8(ascii: "_"): state = .string
+                // With more to come.
+                case 0x1B, 0x20 ... 0x2F: state = .escape
+                default: state = .text
+                }
+            case .control: if 0x40 ... 0x7E ~= byte { state = .text }
+            case .string: if byte == 0x07 { state = .text } else if byte == 0x1B { state = .endOfString }
+            }
+        }
+        return false
     }
 }
 

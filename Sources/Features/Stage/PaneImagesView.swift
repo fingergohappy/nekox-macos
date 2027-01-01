@@ -164,13 +164,15 @@ struct PaneImagesPanel: View {
 final class PaneImagesPanelHost: NSHostingView<PaneImagesPanel> {
     private var isOnPicture = false
 
-    func isOnCard(_ point: NSPoint) -> Bool {
+    func isOnCard(_ point: NSPoint) -> Bool { cardArea.contains(point) }
+
+    var cardArea: NSRect {
         let margins = PaneImagesPanel.margins
         let top = isFlipped ? margins.top : margins.bottom
         return NSRect(
             x: margins.leading, y: top,
             width: bounds.width - margins.leading - margins.trailing, height: bounds.height - margins.top - margins.bottom
-        ).contains(point)
+        )
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

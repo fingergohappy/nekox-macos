@@ -141,6 +141,8 @@ public final class SettingsViewModel {
     /// Tests have another one.
     @ObservationIgnored var findLocalPairing: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
     public weak var settingsWindow: NSWindow?
+    var skins = SkinFolder.standard
+    var skinReader = SkinReader()
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
     var desktop: DesktopControl?
@@ -1116,6 +1118,14 @@ public struct SettingsView: View {
                 )
             }
         }
+
+        SkinSettingsSection(
+            folder: model.skins, known: model.skinReader.known(model.config.skin, in: model.skins), selected: model.config.skin, moves: model.config.skinMotion,
+            isInCorner: model.config.cornerCharacter, palette: chrome, reader: model.skinReader, isOwnWindow: { $0 as? NSWindow === model.settingsWindow },
+            onSelect: { id in onUpdateConfig { $0.skin = id } },
+            onMove: { moves in onUpdateConfig { $0.skinMotion = moves } },
+            onCorner: { isShown in onUpdateConfig { $0.cornerCharacter = isShown } }
+        )
 
         Section(L10n.s("推荐自动适配搭配", "Recommended Adaptive Pairs")) {
             let columns = [

@@ -12,6 +12,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case flood
         /// All of the screen after a new size, and something that turns all the time.
         case agent
+        /// Nothing yet, as one that has only just started.
+        case blank
     }
 
     struct Plan {
@@ -34,6 +36,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var isReadOnly = false
         /// Several Macs have the pane open, and all of them may type, as with the real one.
         var isShared = false
+        /// Nobody gets a connection.
+        var isAway = false
         /// What the program writes each time that it has painted for a new size.
         var says = ""
     }
@@ -209,7 +213,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + ms / 1000, execute: body)
     }
 
-    func connect() async throws {}
+    func connect() async throws { if pane.plan.isAway { throw AxonQuicError.streamClosed } }
 
     func send(_ frame: AxonTermFrame) async throws {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
@@ -253,6 +257,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             // As zsh was measured, and an agent that takes its time.
             case .shell, .flood: after(100) { [weak self] in self?.repaint(count) }
             case .agent: after(40) { [weak self] in self?.repaint(count) }
+            case .blank: break
             }
         }
     }
@@ -313,6 +318,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
 
     /// The first row is a rule from edge to edge, so that it shows for which width it was painted.
     private func screen() -> String {
+        if pane.plan.program == .blank { return "" }
         let cols = min(painted.cols, size.cols)
         return String(repeating: "=", count: cols) + "\r\nfor \(painted.cols)x\(painted.rows)\r\n$ "
     }
@@ -330,7 +336,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private func start() {
         let every: Int
         switch pane.plan.program {
-        case .shell: return
+        case .shell, .blank: return
         case .flood: every = 4
         case .agent: every = 80
         }

@@ -51,7 +51,43 @@ final class PaneCard: NSView {
             ])
         }
         // What they click, scroll or write into has to be what they see.
-        (terminal as? LinkTerminalView)?.onUse = { [weak self] in self?.picture.release() }
+        (terminal as? LinkTerminalView)?.onUse = { [weak self] in
+            self?.picture.release()
+            self?.startView?.end()
+            self?.onRead?()
+        }
+        (slot as? AxonTerminalSlot)?.onCopyMode = { [weak self] in self?.onCoverChange?() }
+        (terminal as? LinkTerminalView)?.onNewOutput = { [weak self] in
+            guard let self else { return }
+            if let output = terminalOutput { startView?.wait(for: output) }
+            onNewOutput?()
+        }
+    }
+
+    /// The user has scrolled or typed, so something else can be there now.
+    var onRead: (() -> Void)?
+    var isStarting: Bool { startView?.superview != nil }
+    /// Something else lies over the terminal.
+    var isTerminalCovered: Bool { isStarting || (slot as? AxonTerminalSlot)?.isInCopyMode == true }
+    var onCoverChange: (() -> Void)?
+    /// The terminal goes on with another `terminalOutput`.
+    var onNewOutput: (() -> Void)?
+    var terminalView: NSView? { terminal }
+    var terminalOutput: TerminalOutput? { (terminal as? LinkTerminalView)?.output }
+
+    private weak var startView: AgentStartView?
+
+    /// Only while the terminal is empty. It goes with the first text, and the terminal has that by then.
+    func show(_ start: AgentStart, palette: NekoxThemePalette) {
+        guard !isStarting, let output = terminalOutput else { return }
+        let view = AgentStartView(start, palette: palette)
+        view.frame = clipView.bounds
+        view.autoresizingMask = [.width, .height]
+        clipView.addSubview(view)
+        startView = view
+        view.wait(for: output)
+        // Not for a picture that was gone before anybody has seen it.
+        view.onEnd = { [weak self] in self?.onCoverChange?() }
     }
 
     @available(*, unavailable)
