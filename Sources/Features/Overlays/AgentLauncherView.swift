@@ -260,7 +260,7 @@ public struct AgentLauncherView: View {
             }
             .background(alignment: .bottomTrailing) {
                 if room > 0 {
-                    SkinGlow(color: pictures.shown?.picture.color, palette: palette)
+                    SkinGlow(color: pictures.shown?.color, palette: palette)
                         .frame(width: room * 2.2, height: room * 1.8)
                         .offset(x: room * 0.55, y: room * 0.3)
                 }
