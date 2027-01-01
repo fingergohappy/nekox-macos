@@ -53,6 +53,7 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
 - **IME-Immune Full-Keyboard Workflow**: Physical `keyCode` matching for sidebar Vim navigation and non-text overlays so Chinese/Japanese/Korean input methods never block single-key shortcuts.
 - **Themes & Companion Pairing**:
   - 12 curated theme presets + ~485 built-in Ghostty themes synced across terminal, sidebar, and Settings, with independent Light/Dark pairing and configurable terminal focus glow.
+  - Characters: the black cat, or [a skin of your own](docs/skins.md), sits by the window for a new agent and, if you like, in the corner of the terminal.
   - Built-in QR code pairing for **[Nekox for iOS](https://apps.apple.com/app/id6849102298)** on the App Store.
 
 ## Download & Install
