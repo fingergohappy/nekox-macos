@@ -35,7 +35,7 @@ struct SkinSettingsSection: View {
             // Without a character there is nothing for them to change.
             if !isOff {
                 Toggle(L10n.s("终端右上角显示", "Show in the Corner of the Terminal"), isOn: Binding(get: { isInCorner }, set: { onCorner($0) }))
-                if isInCorner { Toggle(L10n.s("动画", "Animation"), isOn: Binding(get: { moves }, set: { onMove($0) })) }
+                Toggle(L10n.s("动画", "Animation"), isOn: Binding(get: { moves }, set: { onMove($0) }))
             }
             Button(L10n.s("打开文件夹", "Open Folder"), action: open)
         }

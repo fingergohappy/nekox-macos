@@ -5,6 +5,7 @@ struct LauncherWithSkin<Card: View>: View {
     let pictures: [Skin.Picture]
     let store: SkinPictures
     let width: CGFloat
+    var moves = false
     let palette: NekoxThemePalette
     @ViewBuilder let card: Card
 
@@ -40,7 +41,7 @@ struct LauncherWithSkin<Card: View>: View {
                     HStack(alignment: .bottom, spacing: 4) {
                         SkinAuthor(name: store.shown?.picture.author ?? "", palette: palette)
                             .padding(.bottom, Self.overlap + 6)
-                        SkinFigure(pictures: pictures, size: size, store: store)
+                        SkinFigure(pictures: pictures, size: size, store: store, moves: moves)
                     }
                     .padding(.horizontal, Self.side)
                     .offset(y: Self.overlap - size)

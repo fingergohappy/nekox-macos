@@ -117,7 +117,8 @@ final class SkinTests: XCTestCase {
         XCTAssertNotEqual(skin.character(for: .claude), cat)
         try put("no picture", "s/claude/awake.png")
         let shown = await SkinPicture.first(of: skin.pictures(for: .claude), height: 250)
-        XCTAssertEqual(shown?.picture, .init(file: cat.awake, author: ""))
+        XCTAssertEqual(shown?.picture.file, cat.awake)
+        XCTAssertEqual(shown?.picture.author, "")
     }
 
     func testTheCatIsThereForEveryModelAndHasNoAuthor() async throws {
@@ -144,6 +145,70 @@ final class SkinTests: XCTestCase {
         XCTAssertEqual(character.ask.map(\.lastPathComponent), ["ask-1.webp"])
         XCTAssertEqual(character.done, [])
         XCTAssertEqual(character.wakings.map(\.lastPathComponent), numbers.prefix(Skin.limit).map { "wake-\($0).png" })
+    }
+
+    func testPosesThatBelongTogetherAreOneAction() throws {
+        try put("{}", "s/skin.json")
+        for name in ["awake", "work", "work-2", "work-type-1", "work-type-2", "work-type-5", "work-type-x", "work-type-01", "work-3-1", "ask", "ask-wave-2", "ask-wave-1", "awake-blink-1", "awake-tail-1", "awake-tail-2", "sleep-a-1", "idle-2", "idle-yawn-1"] {
+            try put("x", "s/claude/\(name).png")
+        }
+        let character = try XCTUnwrap(SkinFolder(folder).skin("s")?.character(for: .claude))
+        func names(_ state: String) -> [[String]]? { character.actions[state]?.map { $0.poses.map { $0.deletingPathExtension().lastPathComponent } } }
+        XCTAssertEqual(names("work"), [["work-type-1", "work-type-2"]])
+        XCTAssertEqual(names("ask"), [["ask-wave-1", "ask-wave-2"]])
+        XCTAssertEqual(names("awake"), [["awake-blink-1"], ["awake-tail-1", "awake-tail-2"]])
+        XCTAssertEqual(names("done"), [])
+        XCTAssertNil(names("sleep"))
+        // Not with the one that has a number, nor with the one awake that steps in.
+        XCTAssertEqual(names("idle"), [])
+        // They are no pictures of their own.
+        XCTAssertEqual(character.work.map(\.lastPathComponent), ["work.png", "work-2.png"])
+        for state in ["idle", "work", "ask", "done", "awake"] {
+            for count in 1 ... Skin.Action.most {
+                let steps = Skin.Action(state, Array(repeating: character.awake, count: count)).steps
+                XCTAssertLessThan(steps.map(\.seconds).reduce(0, +), 1.5)
+                XCTAssertTrue(steps.allSatisfy { (0 ..< count).contains($0.pose) })
+            }
+        }
+    }
+
+    /// Each can be taken out by itself, so this counts none of them.
+    func testThePosesOfTheCatFitItsPictures() throws {
+        let cat = try XCTUnwrap(Skin.Character.cat)
+        for (state, actions) in cat.actions where !actions.isEmpty {
+            let still = try XCTUnwrap(SkinPicture(cat.awake.deletingLastPathComponent().appending(path: "\(state).webp")))
+            for file in actions.flatMap(\.poses) {
+                let pose = try XCTUnwrap(SkinPicture(file), file.lastPathComponent)
+                XCTAssertEqual(pose.width, pose.height, file.lastPathComponent)
+                XCTAssertTrue((1 ... 1.5).contains(Double(pose.height) / Double(still.height)), file.lastPathComponent)
+            }
+        }
+    }
+
+    func testTheCatMovesOnceWhenTheLauncherOpens() async throws {
+        let store = SkinPictures(), cat = Skin.cat.pictures(for: nil)
+        XCTAssertFalse(cat[0].actions.isEmpty)
+        UserActivity.forget()
+        let begun = ContinuousClock.now
+        await store.show(cat, height: 300, mayMove: true)
+        XCTAssertGreaterThan(store.beats, 0)
+        XCTAssertNil(store.pose)
+        XCTAssertGreaterThan(ContinuousClock.now - begun, SkinPictures.pause)
+        // Not again for the next one in the list.
+        let beats = store.beats
+        await store.show(cat, height: 200, mayMove: true)
+        XCTAssertEqual(store.beats, beats)
+        // Nor for somebody who goes on with a key, or who wants none of it.
+        let other = SkinPictures()
+        async let shown: Void = other.show(cat, height: 300, mayMove: true)
+        try await Task.sleep(for: .milliseconds(200))
+        UserActivity.noteKey()
+        await shown
+        XCTAssertEqual(other.beats, 0)
+        UserActivity.forget()
+        let still = SkinPictures()
+        await still.show(cat, height: 300)
+        XCTAssertEqual(still.beats, 0)
     }
 
     func testTheRhythmStaysWithinItsLimits() throws {

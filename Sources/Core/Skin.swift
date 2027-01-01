@@ -9,6 +9,7 @@ public struct Skin: Identifiable, Equatable, Sendable {
         public let file: URL
         /// Shown beside it. None for `default`, which is the cat of Nekox.
         public let author: String
+        var actions: [Action] = []
     }
 
     /// The pictures of one family. What is missing is left out when it is played.
@@ -24,13 +25,46 @@ public struct Skin: Identifiable, Equatable, Sendable {
         /// In the corner of a terminal whose agent has nothing to do, works, waits for the user, or is done and nobody has looked yet.
         /// Empty: as awake.
         public let idle, work, ask, done: [URL]
+        /// By what it does: `idle`, `work`, `ask` and `done` in the corner, `awake` in the launcher.
+        public let actions: [String: [Action]]
         public let author: String
         /// Another one as soon as one of the files is another one, also under the same name.
         let stamp: Int
     }
 
+    /// A small movement: a few pictures one after the other, with nothing in between, and then the still one again. All of them show the
+    /// character in the same place and with the same number of pixels. One with more room around it reaches beyond the still one.
+    public struct Action: Equatable, Sendable {
+        public let poses: [URL]
+        static let most = 4
+        /// The place in `poses`, and how long it is shown.
+        let steps: [Step]
+        struct Step: Equatable, Sendable { let pose: Int, seconds: Double }
+
+        init(_ state: String, _ poses: [URL]) {
+            self.poses = poses
+            let all = Array(poses.indices), last = poses.count - 1
+            steps = switch state {
+            // Left and right, and again.
+            case "ask": (all + all).map { Step(pose: $0, seconds: 0.18) }
+            case "done": all.map { Step(pose: $0, seconds: $0 == last ? 0.7 : 0.16) }
+            case "idle": all.map { Step(pose: $0, seconds: $0 == last ? 0.45 : 0.2) }
+            default: all.map { Step(pose: $0, seconds: 0.16) }
+            }
+        }
+    }
+
     /// What an agent does, in the corner of its terminal.
     public enum Mood: Sendable { case awake, work, ask, done }
+
+    static func state(of mood: Mood) -> String {
+        switch mood {
+        case .awake: "idle"
+        case .work: "work"
+        case .ask: "ask"
+        case .done: "done"
+        }
+    }
 
     /// In seconds.
     public struct Rhythm: Equatable, Sendable {
@@ -61,7 +95,7 @@ public struct Skin: Identifiable, Equatable, Sendable {
 
     /// Awake. The next one counts if one cannot be read.
     public func pictures(for family: ModelFamily?) -> [Picture] {
-        [family.flatMap { characters[$0] }, other, Character.cat].compactMap { $0 }.map { Picture(file: $0.awake, author: $0.author) }
+        [family.flatMap { characters[$0] }, other, Character.cat].compactMap { $0 }.map { Picture(file: $0.awake, author: $0.author, actions: $0.actions["awake"] ?? []) }
     }
 
     /// Of Nekox itself, for every model. It is there unless the user chooses something else, and steps in where a skin has no picture.
@@ -136,11 +170,23 @@ extension Skin.Character {
             }
             return numbers.sorted { $0 < $1 }.prefix(Skin.limit).compactMap { found[$0.1] }
         }
+        /// `work-type-1`, `work-type-2`: whatever is between the two says only which pictures belong together.
+        func actions(_ state: String) -> [Skin.Action] {
+            guard found[state] != nil else { return [] }
+            var poses: [Substring: [Int: URL]] = [:]
+            for (name, file) in found {
+                let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+                guard parts.count == 3, parts[0] == state, !parts[1].isEmpty, Int(parts[1]) == nil, let number = Int(parts[2]), (1 ... Skin.Action.most).contains(number), parts[2] == String(number) else { continue }
+                poses[parts[1], default: [:]][number] = file
+            }
+            return poses.sorted { $0.key < $1.key }.prefix(Skin.limit).map { entry in Skin.Action(state, entry.value.sorted { $0.key < $1.key }.map(\.value)) }
+        }
         /// The one without a number is one of them.
         func any(_ kind: String) -> [URL] { Array(([found[kind]].compactMap { $0 } + all(kind)).prefix(Skin.limit)) }
         self.init(
             awake: awake, sleep: found["sleep"], gestures: all("sleep"), half: found["half"], wakings: all("wake"),
-            idle: any("idle"), work: any("work"), ask: any("ask"), done: any("done"), author: author, stamp: SkinFile.stamp(of: found)
+            idle: any("idle"), work: any("work"), ask: any("ask"), done: any("done"),
+            actions: Dictionary(uniqueKeysWithValues: ["idle", "work", "ask", "done", "awake"].map { ($0, actions($0)) }), author: author, stamp: SkinFile.stamp(of: found)
         )
     }
 }
@@ -309,6 +355,8 @@ final class SkinPicture {
         let picture: Skin.Picture
         let image: CGImage
         let color: ThemeColorHex?
+        /// Of the file.
+        let pixels: Int
     }
 
     /// The first of them that can be read.
@@ -359,8 +407,8 @@ actor SkinDecoder {
 
     func first(of pictures: [Skin.Picture], height: Int) -> SkinPicture.Still? {
         for picture in pictures {
-            guard let image = open(picture.file)?.frame(height: height) else { continue }
-            return .init(picture: picture, image: image, color: SkinPicture.color(of: image))
+            guard let opened = open(picture.file), let image = opened.frame(height: height) else { continue }
+            return .init(picture: picture, image: image, color: SkinPicture.color(of: image), pixels: opened.height)
         }
         return nil
     }

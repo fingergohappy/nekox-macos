@@ -44,6 +44,11 @@ final class CornerTests: SplitTestCase {
 
     private func character() throws -> Skin.Character { try XCTUnwrap(SkinFolder(folder).skin("s")?.character(for: .claude)) }
 
+    private func picture(_ file: URL) async throws -> CornerPicture {
+        let found = await SkinDecoder.corner.picture(file, height: 144)
+        return try XCTUnwrap(found)
+    }
+
     private let tab = UUID()
 
     private func agent(_ mood: Skin.Mood, turns: [String: UInt64] = ["k": 1], key: String = "k") throws -> CornerCharacter.Agent {
@@ -63,7 +68,9 @@ final class CornerTests: SplitTestCase {
     private func make() -> CornerCharacter {
         let corner = CornerCharacter(defaults: defaults)
         corner.isSeen = { _ in true }
+        corner.idleSeconds = { 0 }
         corner.times = quick
+        UserActivity.forget()
         return corner
     }
 
@@ -84,6 +91,8 @@ final class CornerTests: SplitTestCase {
         (rig.main.appState.config.skin, rig.main.appState.config.cornerCharacter) = ("s", true)
         rig.main.showCorner()
         rig.stage.corner?.times = quick
+        rig.stage.corner?.idleSeconds = { 0 }
+        UserActivity.forget()
         try await wait("the skin") { rig.stage.cornerLook?.skin.id == "s" }
         return rig
     }
@@ -249,6 +258,296 @@ final class CornerTests: SplitTestCase {
         show(nil)
         XCTAssertNil(corner.view.superview)
         XCTAssertNil(corner.view.image)
+    }
+
+    // MARK: Actions
+
+    func testItWorksOnlyWhileItsAgentDoesAndSomebodyLooksOn() async throws {
+        let rig = try Rig(plan: .init(program: .blank))
+        defer {
+            UserActivity.forget()
+            rig.end()
+        }
+        for (name, color) in [("work-type-1", NSColor.red), ("work-type-2", .yellow)] { try put(color, "\(name).png") }
+        let (stage, cards) = try stage(rig), corner = make()
+        defer { corner.end() }
+        var isSeen = true, idle = 0.0, mayMove = true, isCovered = false
+        (corner.isSeen, corner.idleSeconds, corner.times.beat) = ({ _ in isSeen }, { idle }, .milliseconds(50))
+        func show(_ mood: Skin.Mood) throws { corner.show(try agent(mood), over: cards, in: stage, mayMove: mayMove) { _ in isCovered } }
+        func rests(_ why: String) async throws {
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertNil(corner.view.pose, why)
+            let before = corner.beats
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(corner.beats, before, why)
+        }
+        func works(_ why: String) async throws {
+            let before = corner.beats
+            try await wait(why) { corner.beats > before + 4 }
+        }
+        UserActivity.forget()
+        try show(.awake)
+        try await wait("the first picture") { corner.shown?.mood == .awake }
+        try await rests("nothing to do")
+        try show(.work)
+        try await works("works")
+        // All of it is there already, and nothing runs between two poses.
+        let decodes = CornerPictures.shared.decodes
+        try await works("goes on")
+        XCTAssertEqual(CornerPictures.shared.decodes, decodes)
+        XCTAssertEqual(corner.view.layer?.sublayers?.count, 3)
+        XCTAssertEqual(corner.view.layer?.sublayers?.flatMap { $0.animationKeys() ?? [] }, [])
+        XCTAssertEqual(corner.view.layer?.sublayers?.filter { !$0.isHidden }.count, 1)
+
+        for (why, stop, go) in [
+            ("nobody sees it", { isSeen = false }, { isSeen = true }),
+            ("the user is away", { idle = 61 }, { idle = 0 }),
+            ("something else is there", { isCovered = true; try? show(.work) }, { isCovered = false; try? show(.work) }),
+            ("without movement", { mayMove = false; try? show(.work) }, { mayMove = true; try? show(.work) }),
+        ] as [(String, () -> Void, () -> Void)] {
+            stop()
+            try await rests(why)
+            go()
+            try await works("again after: \(why)")
+        }
+        // At once with the first key.
+        try await wait("a pose") { corner.view.pose != nil }
+        try press("x", in: rig)
+        XCTAssertNil(corner.view.pose)
+        try await rests("somebody types")
+        try await works("nobody types any more")
+        try show(.ask)
+        try await wait("asks") { corner.shown?.mood == .ask }
+        try await rests("waits for the user")
+        try show(.work)
+        try await works("works again")
+    }
+
+    func testItCheersOnceAndWavesAgain() async throws {
+        let rig = try Rig(plan: .init(program: .blank))
+        defer {
+            UserActivity.forget()
+            rig.end()
+        }
+        for name in ["idle", "done-cheer-1", "done-cheer-2", "ask-wave-1", "ask-wave-2", "idle-yawn-1"] { try put(.red, "\(name).png") }
+        let (stage, cards) = try stage(rig), corner = make()
+        defer { corner.end() }
+        var isSeen = true
+        (corner.isSeen, corner.idleSeconds) = ({ _ in isSeen }, { 0 })
+        (corner.times.done, corner.times.again, corner.times.idle) = (.seconds(2), .seconds(2), 3 ... 3)
+        func show(_ mood: Skin.Mood, _ turn: UInt64) throws { corner.show(try agent(mood, turns: ["k": turn]), over: cards, in: stage, mayMove: true) { _ in false } }
+        UserActivity.forget()
+        try show(.work, 1)
+        try await wait("works") { corner.shown?.mood == .work }
+        try show(.awake, 2)
+        try await wait("cheers") { corner.view.pose == 1 }
+        try await wait("done") { corner.view.pose == nil }
+        XCTAssertEqual(corner.beats, 2)
+        try await wait("nothing to do") { corner.shown?.mood == .awake }
+        XCTAssertEqual(corner.beats, 2)
+        try await wait("yawns") { corner.beats == 3 }
+        let asked = ContinuousClock.now
+        try show(.ask, 2)
+        try await wait("waves") { corner.beats > 3 }
+        XCTAssertLessThan(ContinuousClock.now - asked, .milliseconds(1500), "at once, and not only after the first pause")
+        try await wait("waves") { corner.beats == 7 }
+        try await wait("and again") { corner.beats == 11 }
+        try await wait("and again") { corner.beats > 11 }
+
+        // What nobody could see is not made up for.
+        try show(.work, 2)
+        try await wait("works") { corner.shown?.mood == .work }
+        isSeen = false
+        try show(.awake, 3)
+        try await wait("done") { corner.shown?.mood == .done }
+        isSeen = true
+        let before = corner.beats
+        try await wait("nothing to do") { corner.shown?.mood == .awake }
+        XCTAssertEqual(corner.beats, before)
+    }
+
+    func testAnActionGoesOnlyWithItsOwnPicture() async throws {
+        let rig = try Rig(plan: .init(program: .blank))
+        defer { rig.end() }
+        for name in ["work-2", "work-type-1", "work-type-2"] { try put(.red, "\(name).png") }
+        let (stage, cards) = try stage(rig), corner = make()
+        defer { corner.end() }
+        (corner.idleSeconds, corner.times.beat) = ({ 0 }, .milliseconds(50))
+        UserActivity.forget()
+        var seen: Set<String> = []
+        for turn in 0 ..< 20 where seen.count < 2 {
+            corner.show(try agent(.ask), over: cards, in: stage, mayMove: true) { _ in false }
+            try await wait("asks") { corner.shown?.mood == .ask }
+            corner.show(try agent(.work), over: cards, in: stage, mayMove: true) { _ in false }
+            try await wait("works") { corner.shown?.mood == .work }
+            let name = try XCTUnwrap(corner.shown?.file.lastPathComponent), before = corner.beats
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(corner.beats > before, name == "work.png", "\(turn) \(name)")
+            seen.insert(name)
+        }
+        XCTAssertEqual(seen, ["work.png", "work-2.png"])
+    }
+
+    /// As it was before there were actions.
+    func testWithoutAWholeActionThePictureStaysStill() async throws {
+        let rig = try Rig(plan: .init(program: .blank))
+        defer { rig.end() }
+        try put(.red, "work-type-1.png")
+        for name in ["work-type-2", "ask-wave-1"] { try Data("broken".utf8).write(to: folder.appending(path: "s/claude/\(name).png")) }
+        let (stage, cards) = try stage(rig), corner = make()
+        defer { corner.end() }
+        (corner.idleSeconds, corner.times.beat, corner.times.again) = ({ 0 }, .milliseconds(50), .milliseconds(100))
+        UserActivity.forget()
+        for mood in [Skin.Mood.work, .ask] {
+            corner.show(try agent(mood), over: cards, in: stage, mayMove: true) { _ in false }
+            try await wait("\(mood)") { corner.shown?.mood == mood }
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(corner.beats, 0)
+            XCTAssertNil(corner.view.pose)
+            XCTAssertNotNil(corner.view.image)
+            // Nor is it read again and again.
+            let decodes = CornerPictures.shared.decodes
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(CornerPictures.shared.decodes, decodes)
+        }
+    }
+
+    func testAPoseThatIsNoSquareKeepsItsShapeInTheLauncher() async throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(NSColor.red.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+        let store = SkinPictures(), view = NSHostingView(rootView: SkinFigure(pictures: [Skin.Picture(file: try character().awake, author: "")], size: 100, store: store))
+        let window = show(view)
+        defer { window.orderOut(nil) }
+        try await wait("the picture") { store.shown != nil }
+        store.pose = .init(image: try XCTUnwrap(context.makeImage()), part: 1)
+        try await Task.sleep(for: .milliseconds(300))
+        let picture = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: picture)
+        func isRed(_ part: Double) -> Bool {
+            // It is in the middle of the window.
+            let y = (view.bounds.midY - 50 + part * 100) / view.bounds.height
+            let color = picture.colorAt(x: picture.pixelsWide / 2, y: Int(Double(picture.pixelsHigh) * y))?.usingColorSpace(.deviceRGB)
+            return (color?.redComponent ?? 0) > 0.8 && (color?.greenComponent ?? 1) < 0.4 && (color?.alphaComponent ?? 0) > 0.9
+        }
+        XCTAssertEqual([isRed(0.25), isRed(0.75)], [false, true], "only the lower half")
+    }
+
+    func testOnlyWhatIsShownNowIsOpened() async throws {
+        let rig = try Rig(plan: .init(program: .blank))
+        defer { rig.end() }
+        for name in ["work-a-1", "work-a-2", "work-b-1", "work-b-2", "ask-wave-1"] { try put(.red, "\(name).png") }
+        let (stage, cards) = try stage(rig), corner = make(), pictures = CornerPictures.shared
+        defer { corner.end() }
+        corner.times.beat = .milliseconds(50)
+        pictures.forget()
+        let before = pictures.decodes
+        corner.show(try agent(.work), over: cards, in: stage, mayMove: true) { _ in false }
+        try await wait("works") { corner.beats > 4 }
+        XCTAssertEqual(pictures.decodes - before, 3)
+        // Whoever goes on leaves no pose behind while the next picture is read.
+        try await wait("a pose") { corner.view.pose != nil }
+        corner.show(try agent(.ask, key: "other"), over: cards, in: stage, mayMove: true) { _ in false }
+        XCTAssertNil(corner.view.pose)
+
+        let still = try await picture(character().awake)
+        let files = (1 ... 4).map { folder.appending(path: "s/claude/work-\($0 < 3 ? "a" : "b")-\(($0 - 1) % 2 + 1).png") }
+        pictures.forget()
+        let old = pictures.decodes, task = Task { await pictures.poses(files, like: still) }
+        task.cancel()
+        _ = await task.value
+        XCTAssertEqual(pictures.decodes, old)
+    }
+
+    func testAPoseOfAnotherShapeIsNotShown() async throws {
+        let still = try await picture(character().awake)
+        for (width, height, fits) in [(200, 200, true), (240, 240, true), (300, 200, false), (200, 300, false), (400, 400, false)] {
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let file = folder.appending(path: "\(width)x\(height).png")
+            try XCTUnwrap(NSBitmapImageRep(cgImage: XCTUnwrap(context.makeImage())).representation(using: .png, properties: [:])).write(to: file)
+            let pose = await SkinDecoder.corner.pose(file, like: still)
+            XCTAssertEqual(pose != nil, fits, file.lastPathComponent)
+        }
+    }
+
+    /// Also where no terminal has asked for the keys yet.
+    func testTheFirstKeyEndsTheMovementInTheLauncherAtOnce() async throws {
+        let rig = try Rig(plan: .init(program: .blank)), store = SkinPictures()
+        defer {
+            UserActivity.forget()
+            rig.end()
+        }
+        UserActivity.forget()
+        UserActivity.unwatch()
+        let shown = Task { await store.show(Skin.cat.pictures(for: nil), height: 300, mayMove: true) }
+        try await wait("a pose") { store.pose != nil }
+        try press("j", in: rig)
+        XCTAssertNil(store.pose)
+        let beats = store.beats
+        await shown.value
+        XCTAssertEqual(store.beats, beats)
+    }
+
+    func testWhatCannotMoveNowTakesNoTurn() async throws {
+        let rig = try Rig(plan: .init(program: .blank))
+        defer {
+            UserActivity.forget()
+            rig.end()
+        }
+        let (stage, cards) = try stage(rig), corner = make()
+        defer { corner.end() }
+        var idle = 0.0
+        (corner.idleSeconds, corner.times.rest) = ({ idle }, .seconds(60))
+        func show(_ mood: Skin.Mood) async throws {
+            corner.show(try agent(mood), over: cards, in: stage, mayMove: true) { _ in false }
+            try await wait("\(mood)") { corner.shown?.mood == mood }
+        }
+        try await show(.awake)
+        let before = corner.moves
+        UserActivity.noteKey()
+        try await show(.ask)
+        XCTAssertEqual(corner.moves, before, "somebody types")
+        UserActivity.forget()
+        idle = 61
+        try await show(.work)
+        XCTAssertEqual(corner.moves, before, "nobody is there")
+        idle = 0
+        try await show(.ask)
+        XCTAssertEqual(corner.moves, before + 1)
+    }
+
+    func testAPoseWithMoreRoomShowsItAsLarge() async throws {
+        func picture(_ side: Int, pixels: Int) throws -> CornerPicture {
+            let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return CornerPicture(file: folder, image: try XCTUnwrap(context.makeImage()), isFilm: false, pixels: pixels)
+        }
+        let still = try picture(20, pixels: 200), view = CornerView(frame: NSRect(x: 0, y: 0, width: 72, height: 72))
+        view.set(still.image)
+        view.setPoses([try picture(22, pixels: 220)], like: still)
+        let frame = try XCTUnwrap(view.layer?.sublayers?.last?.frame)
+        XCTAssertEqual(frame.minX, -3.6, accuracy: 0.01)
+        XCTAssertEqual(frame.minY, 0, accuracy: 0.01)
+        XCTAssertEqual(frame.width, 79.2, accuracy: 0.01)
+    }
+
+    func testItWorksWithTheNewsOfTheTerminal() async throws {
+        for name in ["work-type-1", "work-type-2"] { try put(.red, "\(name).png") }
+        let rig = try await start(item("p-1", .claude, .running))
+        defer { rig.end() }
+        let corner = try XCTUnwrap(rig.stage.corner)
+        (corner.isSeen, corner.idleSeconds, corner.times.beat) = ({ _ in true }, { 0 }, .milliseconds(250))
+        UserActivity.forget()
+        try await wait("works") { corner.beats > 1 }
+        // It has nothing new.
+        let (beats, shared) = (corner.beats, corner.sharedBeats)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(corner.sharedBeats, shared)
+        XCTAssertTrue((6 ... 9).contains(corner.beats - beats), "\(corner.beats - beats)")
+        for _ in 0 ..< 40 {
+            rig.pane("p-1").write("\u{1B}[3;1Hx")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertGreaterThan(corner.sharedBeats - shared, 4)
     }
 
     func testAPictureThatIsMissingIsTheOneAwake() async throws {
@@ -768,6 +1067,16 @@ final class CornerTests: SplitTestCase {
         // Another Claude Code in the same pane, whose model is not told yet.
         try await tell(item("p-1", .claude, started: nil), item("p-2", .shell, started: 4), "gemini")
         try await tell(item("p-1", .claude, started: 7), item("p-2", .shell, started: 4), "claude")
+    }
+
+    func testTheFigureOfAnotherLauncherIsReadToo() async throws {
+        let first = SkinPictures(), second = SkinPictures(), pictures = [Skin.Picture(file: try character().awake, author: "")]
+        let view = NSHostingView(rootView: SkinFigure(pictures: pictures, size: 100, store: first))
+        let window = show(view)
+        defer { window.orderOut(nil) }
+        try await wait("the first") { first.shown != nil }
+        view.rootView = SkinFigure(pictures: pictures, size: 100, store: second)
+        try await wait("the second") { second.shown != nil }
     }
 
     func testTheSamePictureIsReadOnce() async throws {

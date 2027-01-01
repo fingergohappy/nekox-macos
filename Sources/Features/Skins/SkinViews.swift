@@ -12,15 +12,55 @@ final class SkinPictures {
         static func == (a: Shown, b: Shown) -> Bool { a.image === b.image }
     }
 
+    /// For a moment in place of the picture. `part` is how large it is, where the picture is 1.
+    struct Pose {
+        let image: CGImage
+        let part: CGFloat
+    }
+
+    var pose: Pose?
+    /// How many poses were shown.
+    private(set) var beats = 0
+    /// Once for each window.
+    private var hasMoved = false
+    static let pause = Duration.milliseconds(500)
+
     /// The one before stays until the next one is there.
     private(set) var shown: Shown?
     private(set) var hasFailed = false
 
-    func show(_ pictures: [Skin.Picture], height: Int) async {
+    func show(_ pictures: [Skin.Picture], height: Int, mayMove: Bool = false) async {
         let read = await SkinPicture.first(of: pictures, height: height)
         // The user is at another one by now.
         guard !Task.isCancelled else { return }
-        (shown, hasFailed) = (read.map { Shown(picture: $0.picture, image: $0.image, color: $0.color) }, read == nil)
+        (shown, hasFailed, pose) = (read.map { Shown(picture: $0.picture, image: $0.image, color: $0.color) }, read == nil, nil)
+        if mayMove, !hasMoved, let read { await move(read) }
+    }
+
+    /// Nobody waits for it: with the first key it is over.
+    private func move(_ still: SkinPicture.Still) async {
+        let begun = ContinuousClock.now
+        guard let action = still.picture.actions.randomElement() else { return }
+        // There may be no terminal yet that has asked for the keys.
+        UserActivity.watch()
+        let id = UUID()
+        UserActivity.onKey[id] = { [weak self] in self?.pose = nil }
+        defer { UserActivity.onKey[id] = nil }
+        let like = CornerPicture(file: still.picture.file, image: still.image, isFilm: false, pixels: still.pixels)
+        var poses: [Pose] = []
+        for file in action.poses {
+            guard let pose = await SkinDecoder.windows.pose(file, like: like) else { return }
+            poses.append(Pose(image: pose.image, part: CGFloat(pose.pixels) / CGFloat(still.pixels)))
+        }
+        guard (try? await Task.sleep(until: begun + Self.pause, clock: .continuous)) != nil else { return }
+        hasMoved = true
+        defer { pose = nil }
+        for step in action.steps {
+            guard !UserActivity.hasTyped(since: begun) else { return }
+            pose = poses[step.pose]
+            beats += 1
+            guard (try? await Task.sleep(for: .seconds(step.seconds), tolerance: .milliseconds(20))) != nil else { return }
+        }
     }
 }
 
@@ -29,6 +69,7 @@ struct SkinFigure: View {
     let pictures: [Skin.Picture]
     let size: CGFloat
     let store: SkinPictures
+    var moves = false
 
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,10 +77,12 @@ struct SkinFigure: View {
     private struct Wanted: Equatable {
         let pictures: [Skin.Picture]
         let height: Int
+        /// The launcher can open again while it is open. That one has its own.
+        let store: ObjectIdentifier
     }
 
     var body: some View {
-        let wanted = Wanted(pictures: pictures, height: Int((size * scale).rounded()))
+        let wanted = Wanted(pictures: pictures, height: Int((size * scale).rounded()), store: ObjectIdentifier(store))
         ZStack(alignment: .bottom) {
             if let shown = store.shown {
                 Image(decorative: shown.image, scale: scale)
@@ -47,13 +90,22 @@ struct SkinFigure: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(width: size, height: size, alignment: .bottom)
+                    .opacity(store.pose == nil ? 1 : 0)
                     .id(shown.picture.file)
                     .transition(.opacity)
+            }
+            if let pose = store.pose {
+                Image(decorative: pose.image, scale: scale)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: size * pose.part, height: size * pose.part, alignment: .bottom)
+                    .frame(width: size, height: size, alignment: .bottom)
             }
         }
         .frame(width: size, height: size, alignment: .bottom)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: store.shown)
-        .task(id: wanted) { await store.show(wanted.pictures, height: wanted.height) }
+        .task(id: wanted) { await store.show(wanted.pictures, height: wanted.height, mayMove: moves && !reduceMotion) }
         .accessibilityHidden(true)
     }
 }

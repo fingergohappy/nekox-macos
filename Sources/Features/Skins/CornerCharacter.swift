@@ -74,12 +74,25 @@ final class CornerCharacter {
         var calm = Duration.milliseconds(300), busy = Duration.seconds(3)
         /// From one movement in a tab to the next. What changes meanwhile changes only the picture.
         var rest = Duration.seconds(10)
+        /// While it works, from one pose to the next.
+        var beat = Duration.milliseconds(500)
+        /// Whoever still waits for the user waves again after this time, and whoever has nothing to do moves now and then.
+        var again = Duration.seconds(20), idle = 30.0 ... 60.0
+        /// The user has left the Mac alone for so long, in seconds.
+        var away = 60.0
         /// The place has to be free for so long.
         var clear = Duration.milliseconds(1500)
     }
 
     let view = CornerView()
     var times = Times()
+    var idleSeconds: @MainActor () -> Double = UserActivity.idleSeconds
+    /// How often another pose was shown, and how often of that together with news of the terminal.
+    private(set) var beats = 0, sharedBeats = 0
+    private var acting: Task<Void, Never>?
+    /// Waits for what the terminal shows next.
+    private var onNews: (() -> Void)?
+    private let id = UUID()
     private let defaults: UserDefaults
     private(set) var shown: (mood: Skin.Mood, file: URL)?
     private(set) var isFaint = false
@@ -124,11 +137,16 @@ final class CornerCharacter {
     /// else needs a place.
     func show(_ next: Agent?, over cards: [PaneCard], in stage: NSView, mayMove: Bool, isTaken: @escaping (NSRect) -> Bool) {
         guard let next, let parent = stage.superview else { return leave() }
+        let isSwitched = mayMove != self.mayMove
+        defer { if isSwitched, loading == nil { act(isEntry: false) } }
         (self.stage, self.mayMove, self.isTaken) = (stage, mayMove, isTaken)
         view.isAnimated = mayMove
         self.cards = cards.map { Card(card: $0) }
         let isNew = view.superview !== parent
-        if isNew { parent.addSubview(view, positioned: .above, relativeTo: stage) }
+        if isNew {
+            parent.addSubview(view, positioned: .above, relativeTo: stage)
+            UserActivity.onKey[id] = { [weak self] in self?.view.showPose(nil) }
+        }
         place(isFirst: isNew)
         guard let old = agent, next.tab == old.tab, next.key == old.key, next.character == old.character else {
             change?.cancel()
@@ -165,13 +183,14 @@ final class CornerCharacter {
     }
 
     private func leave() {
-        for task in [change, loading, looking] { task?.cancel() }
-        (change, loading, looking, goal, clearSince) = (nil, nil, nil, nil, nil)
+        for task in [change, loading, looking, acting] { task?.cancel() }
+        (change, loading, looking, acting, goal, clearSince, onNews) = (nil, nil, nil, nil, nil, nil, nil)
+        UserActivity.onKey[id] = nil
         below.forEach(ignore)
         (cards, below) = ([], [])
         view.removeFromSuperview()
         view.clear()
-        (agent, shown, isFaint, lastLook) = (nil, nil, false, nil)
+        (agent, shown, still, isFaint, lastLook) = (nil, nil, nil, false, nil)
     }
 
     // MARK: The place
@@ -230,6 +249,8 @@ final class CornerCharacter {
     private func load(moves: Bool) {
         guard let agent else { return }
         loading?.cancel()
+        acting?.cancel()
+        view.showPose(nil)
         loads += 1
         let mood = mood, last = shown?.file, height = Int(Self.size * (view.window?.backingScaleFactor ?? 2))
         let all = agent.character.pictures(for: mood), others = all.filter { $0 != last }
@@ -240,18 +261,125 @@ final class CornerCharacter {
             guard !Task.isCancelled, let self else { return }
             shown = found.map { (mood, $0.file) }
             view.set(found?.image)
-            if moves, let found { move(found) }
+            (still, loading) = (found, nil)
+            // Whoever works, or has nothing to do, has no movement for the beginning that the next one would have to wait for.
+            let isEntry = moves && (!hasAction || mood == .ask || mood == .done) && mayMoveNow()
+            if isEntry, let found, !hasAction {
+                if found.isFilm { view.play(found.file, height: found.image.height, then: found.image) } else { view.nudge() }
+            }
+            act(isEntry: isEntry)
         }
     }
 
-    private func move(_ found: CornerPicture) {
-        guard mayMove, !view.isCovered, !view.isDragging, isSeen(view.window), let tab = agent?.tab else { return }
+    private func mayMoveNow() -> Bool {
+        guard mayAct, let tab = agent?.tab else { return false }
         lastMoves = lastMoves.filter { .now - $0.value < times.rest }
-        guard lastMoves[tab] == nil else { return }
+        guard lastMoves[tab] == nil else { return false }
         lastMoves[tab] = .now
         moves += 1
-        guard found.isFilm else { return view.nudge() }
-        view.play(found.file, height: found.image.height, then: found.image)
+        return true
+    }
+
+    // MARK: Actions
+
+    private var still: CornerPicture?
+    /// They belong to the picture of the state without a number, and not to others or to one that stepped in.
+    private var actions: [Skin.Action] {
+        guard let agent, let still, agent.character.pictures(for: mood).first == still.file else { return [] }
+        return agent.character.actions[Skin.state(of: mood)] ?? []
+    }
+    private var hasAction: Bool { !actions.isEmpty }
+
+    /// Until the state is another one. Between two poses nothing is left that runs.
+    private func act(isEntry: Bool) {
+        acting?.cancel()
+        (acting, onNews) = (nil, nil)
+        view.setPoses([])
+        let actions = actions, mood = mood
+        guard let still, !actions.isEmpty, mayMove else { return }
+        acting = Task { [weak self, times] in
+            var good = actions
+            /// The first that can be read as a whole. No more are opened, and only now. Those that cannot be read are not tried again.
+            @MainActor func ready(_ actions: [Skin.Action]) async -> (action: Skin.Action, poses: [CornerPicture])? {
+                for action in actions where !Task.isCancelled {
+                    let poses = await CornerPictures.shared.poses(action.poses, like: still)
+                    if poses.count == action.poses.count, !Task.isCancelled { return (action, poses) }
+                    good.removeAll { $0 == action }
+                }
+                return nil
+            }
+            @MainActor func play() async {
+                guard self?.mayAct == true, let one = await ready(good.shuffled()) else { return }
+                await self?.play(one.action, one.poses, still)
+            }
+            switch mood {
+            case .work:
+                if let one = await ready(actions) { await self?.keepWorking(one.poses, still) }
+            case .done:
+                if isEntry { await play() }
+            case .ask:
+                if isEntry { await play() }
+                while !good.isEmpty, (try? await Task.sleep(for: times.again, tolerance: times.again * 0.05)) != nil { await play() }
+            case .awake:
+                while !good.isEmpty, (try? await Task.sleep(for: .seconds(Double.random(in: times.idle)), tolerance: .seconds(times.idle.lowerBound * 0.05))) != nil { await play() }
+            }
+        }
+    }
+
+    /// Once. Whatever stops it stops it at once, and it does not go on later.
+    private func play(_ action: Skin.Action, _ poses: [CornerPicture], _ still: CornerPicture) async {
+        let begun = ContinuousClock.now
+        guard mayAct else { return }
+        view.setPoses(poses, like: still)
+        for step in action.steps {
+            guard mayAct, !UserActivity.hasTyped(since: begun) else { break }
+            view.showPose(step.pose)
+            beats += 1
+            guard (try? await Task.sleep(for: .seconds(step.seconds), tolerance: .milliseconds(20))) != nil else { return }
+        }
+        view.showPose(nil)
+    }
+
+    private func keepWorking(_ poses: [CornerPicture], _ still: CornerPicture) async {
+        view.setPoses(poses, like: still)
+        var due = ContinuousClock.now, next = 0
+        while !Task.isCancelled {
+            guard mayAct else {
+                view.showPose(nil)
+                guard (try? await Task.sleep(for: .seconds(1), tolerance: .milliseconds(200))) != nil else { return }
+                continue
+            }
+            let beat = times.beat
+            due = max(due, .now - beat) + beat
+            guard (try? await Task.sleep(until: due - beat * 0.4, tolerance: beat * 0.1, clock: .continuous)) != nil else { return }
+            // The screen is drawn for the terminal anyway, if that has something new soon.
+            let isShared = await news(until: due)
+            guard !Task.isCancelled else { return }
+            guard mayAct else { continue }
+            view.showPose(next)
+            next = (next + 1) % poses.count
+            beats += 1
+            if isShared { sharedBeats += 1 }
+        }
+    }
+
+    private var mayAct: Bool {
+        mayMove && !view.isCovered && !view.isDragging && !view.isHidden && !UserActivity.isTyping && idleSeconds() < times.away && isSeen(view.window)
+    }
+
+    /// Whether the terminal has got something until then.
+    private func news(until due: ContinuousClock.Instant) async -> Bool {
+        await withCheckedContinuation { told in
+            var isOver = false
+            @MainActor func end(_ hasNews: Bool) {
+                guard !isOver else { return }
+                isOver = true
+                told.resume(returning: hasNews)
+            }
+            onNews = { end(true) }
+            listen()
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, (due - .now) / .seconds(1))) { MainActor.assumeIsolated { end(false) } }
+        }
     }
 
     // MARK: Text below it
@@ -260,7 +388,12 @@ final class CornerCharacter {
     private func listen() {
         for entry in below {
             entry.output?.whenOutputComes { [weak self] in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.textMayHaveChanged() } }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.onNews?()
+                        self?.textMayHaveChanged()
+                    }
+                }
             }
         }
     }
@@ -367,14 +500,27 @@ final class CornerPicture: @unchecked Sendable {
     let image: CGImage
     /// It moves by itself, and is over in a moment.
     let isFilm: Bool
+    /// Of the file, before it was made as small as it is shown.
+    let pixels: Int
 
-    init(file: URL, image: CGImage, isFilm: Bool) { (self.file, self.image, self.isFilm) = (file, image, isFilm) }
+    init(file: URL, image: CGImage, isFilm: Bool, pixels: Int) { (self.file, self.image, self.isFilm, self.pixels) = (file, image, isFilm, pixels) }
 }
 
 extension SkinDecoder {
     func picture(_ file: URL, height: Int) -> CornerPicture? {
         guard let picture = open(file), let image = picture.frame(height: height) else { return nil }
-        return CornerPicture(file: file, image: image, isFilm: picture.isShort)
+        return CornerPicture(file: file, image: image, isFilm: picture.isShort, pixels: picture.height)
+    }
+
+    /// At the scale of `still`, also if it is larger.
+    func pose(_ file: URL, like still: CornerPicture) -> CornerPicture? {
+        guard let picture = open(file) else { return nil }
+        let part = Double(picture.height) / Double(still.pixels)
+        // Of another shape it would be stretched, or be somewhere else.
+        let shape = Double(picture.width) / Double(picture.height) * Double(still.image.height) / Double(still.image.width)
+        // A wide one is in the middle and not on the lower edge, so a larger one would not be in the same place.
+        guard (0.5 ... 1.5).contains(part), part == 1 || picture.width <= picture.height, (0.98 ... 1.02).contains(shape), let image = picture.frame(height: Int((Double(still.image.height) * part).rounded())) else { return nil }
+        return CornerPicture(file: file, image: image, isFilm: false, pixels: picture.height)
     }
 }
 
@@ -382,9 +528,9 @@ extension SkinDecoder {
 @MainActor
 final class CornerPictures {
     static let shared = CornerPictures()
-    static let most = 8
+    static let most = 16
 
-    private struct Key: Hashable { let file: URL, height: Int }
+    private struct Key: Hashable { let file: URL, height: Int, still: URL? }
     /// The last one that was used is at the end.
     private var kept: [(key: Key, picture: CornerPicture)] = []
     private var reading: [Key: Task<CornerPicture?, Never>] = [:]
@@ -393,21 +539,32 @@ final class CornerPictures {
 
     func first(of files: [URL], height: Int) async -> CornerPicture? {
         for file in files where !Task.isCancelled {
-            if let picture = await picture(Key(file: file, height: height)) { return picture }
+            let key = Key(file: file, height: height, still: nil)
+            if let picture = await picture(key, { await SkinDecoder.corner.picture(file, height: height) }) { return picture }
         }
         return nil
     }
 
-    private func picture(_ key: Key) async -> CornerPicture? {
+    /// Without those that cannot be read.
+    func poses(_ files: [URL], like still: CornerPicture) async -> [CornerPicture] {
+        var found: [CornerPicture] = []
+        for file in files where !Task.isCancelled {
+            let key = Key(file: file, height: still.image.height, still: still.file)
+            if let pose = await picture(key, { await SkinDecoder.corner.pose(file, like: still) }) { found.append(pose) }
+        }
+        return found
+    }
+
+    private func picture(_ key: Key, _ read: @escaping @Sendable () async -> CornerPicture?) async -> CornerPicture? {
         if let index = kept.firstIndex(where: { $0.key == key }) {
             kept.append(kept.remove(at: index))
             return kept.last?.picture
         }
-        if let task = reading[key] { return await picture(key, from: task) }
+        if let task = reading[key] { return await picture(key, from: task, read) }
         decodes += 1
-        let task = Task(priority: .userInitiated) { await SkinDecoder.corner.picture(key.file, height: key.height) }
+        let task = Task(priority: .userInitiated) { await read() }
         reading[key] = task
-        let picture = await picture(key, from: task)
+        let picture = await picture(key, from: task, read)
         // Forgotten in the meantime: the file can be another one by now.
         guard reading[key] == task else { return picture }
         reading[key] = nil
@@ -417,9 +574,9 @@ final class CornerPictures {
     }
 
     /// Again if it was forgotten, and somebody still waits for it.
-    private func picture(_ key: Key, from task: Task<CornerPicture?, Never>) async -> CornerPicture? {
+    private func picture(_ key: Key, from task: Task<CornerPicture?, Never>, _ read: @escaping @Sendable () async -> CornerPicture?) async -> CornerPicture? {
         let picture = await task.value
-        return picture == nil && task.isCancelled && !Task.isCancelled ? await self.picture(key) : picture
+        return picture == nil && task.isCancelled && !Task.isCancelled ? await self.picture(key, read) : picture
     }
 
     /// The files can have changed, or nobody needs them any more.
@@ -434,6 +591,9 @@ final class CornerPictures {
 final class CornerView: NSView {
     private let figure = CALayer()
     private var film: (frames: Task<Void, Never>, end: Task<Void, Never>, still: CGImage)?
+    /// All poses of one action, ready, so that nothing has to be sent to the screen again when they take turns.
+    private var poses: [CALayer] = []
+    private(set) var pose: Int?
     private(set) var isCovered = false
     /// Without it all that changes changes at once.
     var isAnimated = true { didSet { if !isAnimated, oldValue { stop() } } }
@@ -475,6 +635,7 @@ final class CornerView: NSView {
         quiet {
             figure.bounds = bounds
             figure.position = CGPoint(x: bounds.midX, y: 0)
+            poses.forEach { $0.position = figure.position }
         }
     }
 
@@ -552,6 +713,34 @@ final class CornerView: NSView {
     // MARK: The picture
 
     var image: CGImage? { figure.contents.map { $0 as! CGImage } }
+
+    func setPoses(_ pictures: [CornerPicture], like still: CornerPicture? = nil) {
+        showPose(nil)
+        quiet {
+            poses.forEach { $0.removeFromSuperlayer() }
+            poses = pictures.map { picture in
+                let pose = CALayer(), part = CGFloat(picture.pixels) / CGFloat(still?.pixels ?? picture.pixels)
+                pose.anchorPoint = CGPoint(x: 0.5, y: 0)
+                pose.bounds = CGRect(x: 0, y: 0, width: bounds.width * part, height: bounds.height * part)
+                pose.position = CGPoint(x: bounds.midX, y: 0)
+                (pose.contentsGravity, pose.contents, pose.opacity, pose.isHidden) = (.resizeAspect, picture.image, figure.opacity, true)
+                layer?.addSublayer(pose)
+                return pose
+            }
+        }
+    }
+
+    /// At once. Nil: the still picture.
+    func showPose(_ next: Int?) {
+        let next = next.flatMap { poses.indices.contains($0) ? $0 : nil }
+        guard next != pose else { return }
+        quiet {
+            figure.isHidden = next != nil
+            for (index, layer) in poses.enumerated() where layer.isHidden != (index != next) { layer.isHidden = index != next }
+        }
+        pose = next
+    }
+
     /// As long as nothing else is there.
     private(set) var opacity: Float = 1
     /// How much of it the user sees.
@@ -560,6 +749,7 @@ final class CornerView: NSView {
     func set(_ image: CGImage?) {
         endFilm()
         quiet { figure.contents = image }
+        setPoses([])
     }
 
     func clear() {
@@ -576,24 +766,27 @@ final class CornerView: NSView {
     func setCovered(_ isCovered: Bool) {
         guard isCovered != self.isCovered else { return }
         self.isCovered = isCovered
+        if isCovered { showPose(nil) }
         fade()
     }
 
     func setOpacity(_ opacity: Float, isFaded: Bool) {
         guard opacity != self.opacity else { return }
         self.opacity = opacity
-        guard isFaded else { return quiet { figure.opacity = isCovered ? 0 : opacity } }
+        guard isFaded else { return setOpacityOfAll(isCovered ? 0 : opacity) }
         fade()
     }
+
+    private func setOpacityOfAll(_ opacity: Float) { quiet { ([figure] + poses).forEach { $0.opacity = opacity } } }
 
     private func fade() {
         let opacity = isCovered ? 0 : opacity
         guard opacity != figure.opacity else { return }
-        guard isAnimated else { return quiet { figure.opacity = opacity } }
+        guard isAnimated else { return setOpacityOfAll(opacity) }
         let fade = CABasicAnimation(keyPath: "opacity")
         (fade.fromValue, fade.toValue, fade.duration) = (figure.presentation()?.opacity ?? figure.opacity, opacity, 0.2)
         fade.preferredFrameRateRange = Self.calm
-        quiet { figure.opacity = opacity }
+        setOpacityOfAll(opacity)
         figure.add(fade, forKey: "nekox.corner.fade")
     }
 

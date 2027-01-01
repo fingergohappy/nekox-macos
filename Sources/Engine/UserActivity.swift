@@ -17,7 +17,20 @@ enum UserActivity {
     static var isTyping: Bool { lastKey.map { $0.duration(to: .now) < span } ?? false }
 
     static func note() { last = .now }
-    static func noteKey() { (last, lastKey) = (.now, .now) }
+    static func noteKey() {
+        (last, lastKey) = (.now, .now)
+        onKey.values.forEach { $0() }
+    }
+
+    /// For what has to stop with the first key.
+    static var onKey: [UUID: @MainActor () -> Void] = [:]
+    static func hasTyped(since start: ContinuousClock.Instant) -> Bool { lastKey.map { $0 > start } ?? false }
+
+    /// Seconds since the last key or movement of the mouse, in any app.
+    static func idleSeconds() -> Double {
+        let seconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0) ?? .null)
+        return seconds.isFinite && seconds >= 0 ? seconds : 0
+    }
     static func forget() { (last, lastKey) = (nil, nil) }
 
     static func watch() {

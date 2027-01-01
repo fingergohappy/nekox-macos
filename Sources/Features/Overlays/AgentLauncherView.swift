@@ -37,6 +37,8 @@ public final class AgentLauncherModel {
     public let axonHostID: String?
     /// The characters beside the list, if the user wants some.
     var skin: Skin?
+    var skinMoves = false
+    let pictures = SkinPictures()
     /// The cursor is on a window or session, not only on a host.
     public let hasPlace: Bool
     public let isOnline: Bool
@@ -215,7 +217,6 @@ public struct AgentLauncherView: View {
     public let onDeleteTemplate: (AgentTemplate) -> Void
     public let onOpenPresetSettings: () -> Void
     public let onDismiss: () -> Void
-    @State private var pictures = SkinPictures()
 
     private static let width: CGFloat = 460
 
@@ -223,7 +224,7 @@ public struct AgentLauncherView: View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
             if let skin = model.skin {
                 let found = skin.pictures(for: ModelFamily(command: model.selectedCommand))
-                LauncherWithSkin(pictures: found, store: pictures, width: Self.width, palette: palette) { card }
+                LauncherWithSkin(pictures: found, store: model.pictures, width: Self.width, moves: model.skinMoves, palette: palette) { card }
             } else {
                 card
                     .frame(maxWidth: Self.width)

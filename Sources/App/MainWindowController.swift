@@ -2212,6 +2212,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let skin = appState.config.skin, folder = skins
         if skin != SkinFolder.none {
             model.skin = skinReader.known(skin, in: folder) ?? .cat
+            model.skinMoves = appState.config.skinMotion
             Task { [weak model, skinReader] in
                 let read = await skinReader.read(skin, in: folder)
                 if model?.skin != read { model?.skin = read }

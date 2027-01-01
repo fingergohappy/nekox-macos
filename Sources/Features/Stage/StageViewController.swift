@@ -1258,6 +1258,7 @@ public final class StageViewController: NSViewController {
     }
 
     public func terminateAll() {
+        corner?.end()
         loadingDelayTask?.cancel()
         loadingDelayTask = nil
         reconnectingDelayTask?.cancel()
