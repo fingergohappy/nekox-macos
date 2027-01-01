@@ -47,7 +47,8 @@ final class SkinShots: SplitTestCase {
         let stage = main.map { Mirror(reflecting: $0.stageViewController) }
         let overlays = ["imagesPanelHost", "reconnectingPill", "notificationToast", "overlayHostView"].compactMap { stage?.descendant($0) as? NSView }
         let above = (views(AgentStartView.self, in: view) as [NSView] + overlays).filter { !$0.isHidden }
-        above.forEach { $0.isHidden = true }
+        // Not hidden: the corner would think that its place is free.
+        above.forEach { $0.alphaValue = 0 }
         view.cacheDisplay(in: view.bounds, to: picture)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: picture)
@@ -67,7 +68,7 @@ final class SkinShots: SplitTestCase {
             context.restoreGState()
         }
         for part in above {
-            part.isHidden = false
+            part.alphaValue = 1
             part.layoutSubtreeIfNeeded()
             guard let drawn = part.bitmapImageRepForCachingDisplay(in: part.bounds) else { continue }
             part.cacheDisplay(in: part.bounds, to: drawn)
@@ -183,6 +184,22 @@ final class SkinShots: SplitTestCase {
             try await wait("the connection") { pill.isHidden }
             XCTAssertEqual(rig.stage.corner?.view.isCovered, false)
             try await Task.sleep(for: .seconds(2))
+
+            // The cat, which is there without any skin.
+            main.appState.config.skin = ""
+            main.showCorner()
+            try await fill("p-1", free: 16)
+            for (name, state) in [("work", AgentState.running), ("ask", .waiting), ("done", .done), ("idle", .idle)] {
+                first.state = state
+                slot.updateMetadata(from: first)
+                rig.stage.updateCorner()
+                try await Task.sleep(for: .seconds(3))
+                try shoot("corner-cat-\(name)-dark", main.window, main)
+            }
+            first.state = .running
+            slot.updateMetadata(from: first)
+            main.appState.config.skin = skin.id
+            main.showCorner()
 
             // Three panes have one. It is that of the oldest agent, and says that another one waits for the user.
             rig.take(.split)
