@@ -2,79 +2,149 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// Characters that appear with the cat while an agent is chosen and starts. One folder with a `skin.json` and pictures.
+/// Characters that appear with the cat while an agent is chosen and starts. One folder with a `skin.json`, and one folder for each family of models:
+/// `claude`, `gpt`, … and `default` for the others. The names of the pictures say what they are for, so nothing has to be listed.
 public struct Skin: Identifiable, Equatable, Sendable {
     public struct Picture: Equatable, Sendable {
         public let file: URL
-        /// For a little light behind it.
-        public let color: ThemeColorHex?
-        /// Shown beside it. The cat is that of Nekox, so it has none unless the list names one.
+        /// Shown beside it. None for `default`, which is the cat of Nekox.
         public let author: String
     }
 
+    /// The pictures of one family. What is missing is left out when it is played.
+    public struct Character: Equatable, Sendable {
+        public let awake: URL
+        public let sleep: URL?
+        /// Small movements now and then while it sleeps.
+        public let gestures: [URL]
+        /// Just woken up.
+        public let half: URL?
+        /// How it can end when it wakes up.
+        public let wakings: [URL]
+        public let author: String
+    }
+
+    /// In seconds.
+    public struct Rhythm: Equatable, Sendable {
+        /// Between two small movements.
+        public var pause: ClosedRange<Double> = 5 ... 13
+        /// How long it is only half awake.
+        public var half = 0.8
+
+        static let pauses = 2.0 ... 600, halves = 0.1 ... 5
+    }
+
+    /// No more than so many of each kind.
+    static let limit = 12
+
     /// The name of the folder.
     public let id: String
+    public let folder: URL
     public let name: String
     public let author: String
     public let link: URL?
     public let license: String
-    private let models: [String: Picture]
-    private let cat: Picture?
+    public let rhythm: Rhythm
+    private let characters: [ModelFamily: Character]
+    private let other: Character?
 
-    /// For a model that is not known, or has no picture here, it is the cat. Nil if there is no such file either.
-    public func picture(for family: ModelFamily?) -> Picture? { pictures(for: family).first }
+    /// For a model that is not known, or has no folder here, it is `default`.
+    public func character(for family: ModelFamily?) -> Character? { family.flatMap { characters[$0] } ?? other }
 
-    /// The next one counts if one cannot be read.
+    /// Awake. The next one counts if one cannot be read.
     public func pictures(for family: ModelFamily?) -> [Picture] {
-        [family.flatMap { models[$0.rawValue] }, cat].compactMap { $0 }.filter { FileManager.default.fileExists(atPath: $0.file.path) }
+        [family.flatMap { characters[$0] }, other].compactMap { $0 }.map { Picture(file: $0.awake, author: $0.author) }
     }
 
-    /// Nil if the folder has no list that can be read.
+    /// Nil if the folder has no list that can be read. Reads no picture.
     public init?(folder: URL) {
-        struct Entry: Decodable {
-            let image: String
-            let color, author: String?
-
-            init(from decoder: any Decoder) throws {
-                if let name = try? decoder.singleValueContainer().decode(String.self) {
-                    (image, color, author) = (name, nil, nil)
-                    return
-                }
-                let values = try decoder.container(keyedBy: Key.self)
-                image = try values.decode(String.self, forKey: .image)
-                color = try? values.decodeIfPresent(String.self, forKey: .color)
-                author = try? values.decodeIfPresent(String.self, forKey: .author)
-            }
-
-            enum Key: String, CodingKey { case image, color, author }
+        /// A value that is wrong does not take the others with it.
+        struct Maybe<Value: Decodable>: Decodable {
+            let value: Value?
+            init(from decoder: any Decoder) throws { value = try? decoder.singleValueContainer().decode(Value.self) }
         }
-        /// One entry that is wrong does not take the others with it.
-        struct Maybe: Decodable {
-            let entry: Entry?
-            init(from decoder: any Decoder) throws { entry = try? Entry(from: decoder) }
-        }
+        struct Times: Decodable { let shortest, longest, half: Maybe<Double>? }
         struct List: Decodable {
-            let name, author, link, license: String?
-            let models: [String: Maybe]?
-            let cat: Maybe?
+            let name, author, link, license: Maybe<String>?
+            let rhythm: Maybe<Times>?
         }
-        let file = folder.appending(path: "skin.json")
-        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000,
-              let data = try? Data(contentsOf: file), let list = try? JSONDecoder().decode(List.self, from: data)
+        let root = folder.resolvingSymlinksInPath()
+        guard let file = SkinFile.find("skin.json", in: root, root: root), let data = SkinFile.read(file, limit: 1_000_000),
+              let list = try? JSONDecoder().decode(List.self, from: data)
         else { return nil }
-        func picture(_ maybe: Maybe?, by author: String) -> Picture? {
-            // Only files of the folder itself.
-            guard let entry = maybe?.entry, !entry.image.isEmpty, !entry.image.contains("/"), !entry.image.hasPrefix(".") else { return nil }
-            return Picture(file: folder.appending(path: entry.image), color: entry.color.flatMap { ThemeColorHex(parsing: $0) }, author: entry.author ?? author)
-        }
-        id = folder.lastPathComponent
-        name = list.name.flatMap { $0.isEmpty ? nil : $0 } ?? folder.lastPathComponent
-        let author = list.author ?? ""
+        (id, self.folder) = (folder.lastPathComponent, folder)
+        name = list.name?.value.flatMap { $0.isEmpty ? nil : $0 } ?? folder.lastPathComponent
+        let author = list.author?.value ?? ""
         self.author = author
-        link = list.link.flatMap { URL(string: $0) }.flatMap { ["https", "http"].contains($0.scheme?.lowercased()) ? $0 : nil }
-        license = list.license ?? ""
-        models = (list.models ?? [:]).compactMapValues { picture($0, by: author) }
-        cat = picture(list.cat, by: "")
+        link = (list.link?.value).flatMap { URL(string: $0) }.flatMap { ["https", "http"].contains($0.scheme?.lowercased()) ? $0 : nil }
+        license = list.license?.value ?? ""
+        rhythm = {
+            var rhythm = Rhythm()
+            let times = list.rhythm?.value
+            func within(_ range: ClosedRange<Double>, _ value: Double) -> Double { min(max(value, range.lowerBound), range.upperBound) }
+            let shortest = within(Rhythm.pauses, times?.shortest?.value ?? rhythm.pause.lowerBound)
+            rhythm.pause = shortest ... max(shortest, within(Rhythm.pauses, times?.longest?.value ?? rhythm.pause.upperBound))
+            rhythm.half = within(Rhythm.halves, times?.half?.value ?? rhythm.half)
+            return rhythm
+        }()
+        characters = Dictionary(uniqueKeysWithValues: ModelFamily.allCases.compactMap { family in
+            Character(folder: root.appending(path: family.rawValue), root: root, author: author).map { (family, $0) }
+        })
+        other = Character(folder: root.appending(path: "default"), root: root, author: "")
+    }
+}
+
+extension Skin.Character {
+    /// Nil if it has no picture of it awake.
+    init?(folder: URL, root: URL, author: String) {
+        let found = SkinFile.pictures(in: folder, root: root)
+        guard let awake = found["awake"] else { return nil }
+        func all(_ kind: String) -> [URL] {
+            let numbers = found.keys.compactMap { name -> (Int, String)? in
+                guard name.hasPrefix(kind + "-"), let number = Int(name.dropFirst(kind.count + 1)), number > 0 else { return nil }
+                return (number, name)
+            }
+            return numbers.sorted { $0 < $1 }.prefix(Skin.limit).compactMap { found[$0.1] }
+        }
+        self.init(awake: awake, sleep: found["sleep"], gestures: all("sleep"), half: found["half"], wakings: all("wake"), author: author)
+    }
+}
+
+/// Skins come from anywhere, so only ordinary files in the folder of the skin itself are opened.
+enum SkinFile {
+    /// Of several with one name the first counts.
+    static let kinds = ["webp", "png", "gif", "jpg", "jpeg"]
+    static let largest = 20_000_000
+
+    /// Where the file really is. Nil if that is outside of `root`, or if it is no ordinary file.
+    static func find(_ name: String, in folder: URL, root: URL) -> URL? {
+        let file = folder.appending(path: name).resolvingSymlinksInPath()
+        guard file.path.hasPrefix(root.path + "/"), let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size > 0, size <= largest
+        else { return nil }
+        return file
+    }
+
+    /// By their names without the ending.
+    static func pictures(in folder: URL, root: URL) -> [String: URL] {
+        var found: [String: (rank: Int, file: URL)] = [:]
+        for name in ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() where !name.hasPrefix(".") {
+            let path = name.lowercased() as NSString, key = path.deletingPathExtension
+            guard let rank = kinds.firstIndex(of: path.pathExtension), found[key].map({ rank < $0.rank }) ?? true,
+                  let file = find(name, in: folder, root: root) else { continue }
+            found[key] = (rank, file)
+        }
+        return found.mapValues(\.file)
+    }
+
+    /// It may have become something else since it was found.
+    static func read(_ file: URL, limit: Int = largest) -> Data? {
+        let number = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard number >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: number, closeOnDealloc: true)
+        var about = stat()
+        guard fstat(number, &about) == 0, about.st_mode & S_IFMT == S_IFREG, about.st_size > 0, about.st_size <= limit else { return nil }
+        return try? handle.read(upToCount: Int(about.st_size))
     }
 }
 
@@ -101,29 +171,107 @@ public struct SkinFolder: Sendable {
     }
 }
 
-enum SkinPicture {
-    /// As large as it is shown, in pixels. Takes some milliseconds, so not on the main thread.
-    static func read(_ file: URL, height: Int) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+/// A picture that is open. One that moves is read one frame after the other, and never as a whole.
+final class SkinPicture {
+    /// One that goes beyond this shows its first frame only.
+    static let mostFrames = 300, mostSeconds = 20.0, mostPerSecond = 31.0, largestMoving = 2048
+    static let largest = 4096
+
+    let width, height: Int
+    /// Seconds for each frame. Empty: it does not move.
+    let delays: [Double]
+    private let source: CGImageSource
+
+    /// Takes some milliseconds, so not on the main thread.
+    init?(_ file: URL) {
+        let kinds = ["org.webmproject.webp", "public.png", "com.compuserve.gif", "public.jpeg"]
+        guard let data = SkinFile.read(file),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let kind = CGImageSourceGetType(source) as String?, kinds.contains(kind),
               let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = values[kCGImagePropertyPixelWidth] as? Int, let full = values[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, full > 0, width <= 10000, full <= 10000
+              let width = values[kCGImagePropertyPixelWidth] as? Int, let height = values[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= Self.largest, height <= Self.largest
         else { return nil }
-        let longest = height * max(width, full) / full
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        (self.source, self.width, self.height) = (source, width, height)
+        let count = CGImageSourceGetCount(source)
+        guard count > 1, count <= Self.mostFrames, max(width, height) <= Self.largestMoving else {
+            delays = []
+            return
+        }
+        let all = (0 ..< count).map { Self.delay(of: source, at: $0) }, seconds = all.reduce(0, +)
+        delays = seconds <= Self.mostSeconds && Double(count) / seconds <= Self.mostPerSecond ? all : []
+    }
+
+    /// As browsers do it: what claims to be faster than can be shown takes a tenth of a second.
+    private static func delay(of source: CGImageSource, at index: Int) -> Double {
+        let values = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        for (kind, exact, other) in [
+            (kCGImagePropertyWebPDictionary, kCGImagePropertyWebPUnclampedDelayTime, kCGImagePropertyWebPDelayTime),
+            (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGDelayTime),
+            (kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFDelayTime),
+        ] {
+            guard let times = values?[kind] as? [CFString: Any], let time = (times[exact] ?? times[other]) as? Double else { continue }
+            return time.isFinite && time > 0.0105 ? time : 0.1
+        }
+        return 0.1
+    }
+
+    /// As large as it is shown, in pixels.
+    func frame(_ index: Int = 0, height shown: Int) -> CGImage? {
+        CGImageSourceCreateThumbnailAtIndex(source, index, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: min(longest, max(width, full)),
+            kCGImageSourceThumbnailMaxPixelSize: max(1, min(shown * max(width, height) / height, max(width, height))),
         ] as CFDictionary)
     }
 
+    struct Still: @unchecked Sendable {
+        let picture: Skin.Picture
+        let image: CGImage
+        let color: ThemeColorHex?
+    }
+
     /// The first of them that can be read.
-    static func first(of pictures: [Skin.Picture], height: Int) async -> (picture: Skin.Picture, image: CGImage)? {
+    static func first(of pictures: [Skin.Picture], height: Int) async -> Still? {
         await Task.detached(priority: .userInitiated) {
             for picture in pictures {
-                if let image = read(picture.file, height: height) { return (picture, image) }
+                if let image = SkinPicture(picture.file)?.frame(height: height) { return Still(picture: picture, image: image, color: color(of: image)) }
             }
             return nil
         }.value
+    }
+
+    /// The colour that it is known by, for a little light behind it. Nil if it is grey.
+    static func color(of image: CGImage) -> ThemeColorHex? {
+        let side = 32
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        let isDrawn = bytes.withUnsafeMutableBytes { buffer in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB), let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard isDrawn else { return nil }
+        // Strong colours count most, and each hue by itself: orange and blue together are not grey.
+        var hues = [(weight: Double, red: Double, green: Double, blue: Double)](repeating: (0, 0, 0, 0), count: 12)
+        for i in stride(from: 0, to: bytes.count, by: 4) where bytes[i + 3] > 127 {
+            let alpha = Double(bytes[i + 3]), red = Double(bytes[i]) / alpha, green = Double(bytes[i + 1]) / alpha, blue = Double(bytes[i + 2]) / alpha
+            let most = max(red, green, blue), range = most - min(red, green, blue)
+            guard range > 0.08 else { continue }
+            let turn = most == red ? (green - blue) / range + 6 : most == green ? (blue - red) / range + 2 : (red - green) / range + 4
+            let place = Int(turn * 2) % hues.count, weight = range * range
+            hues[place].weight += weight
+            hues[place].red += weight * red
+            hues[place].green += weight * green
+            hues[place].blue += weight * blue
+        }
+        guard let best = hues.max(by: { $0.weight < $1.weight }), best.weight > 0.5 else { return nil }
+        // As bright as a light.
+        let scale = 0.9 / max(best.red, best.green, best.blue)
+        let parts = [best.red, best.green, best.blue].map { Int((min(1, $0 * scale) * 255).rounded()) }
+        return ThemeColorHex(parsing: String(format: "#%02X%02X%02X", parts[0], parts[1], parts[2]))
     }
 }

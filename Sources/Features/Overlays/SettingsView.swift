@@ -1115,9 +1115,11 @@ public struct SettingsView: View {
             }
         }
 
-        SkinSettingsSection(folder: model.skins, selected: model.config.skin, palette: chrome) { id in
-            onUpdateConfig { $0.skin = id }
-        }
+        SkinSettingsSection(
+            folder: model.skins, selected: model.config.skin, moves: model.config.skinMotion, palette: chrome,
+            onSelect: { id in onUpdateConfig { $0.skin = id } },
+            onMove: { moves in onUpdateConfig { $0.skinMotion = moves } }
+        )
 
         Section(L10n.s("推荐自动适配搭配", "Recommended Adaptive Pairs")) {
             let columns = [

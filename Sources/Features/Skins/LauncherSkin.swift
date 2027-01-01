@@ -58,7 +58,7 @@ struct LauncherWithSkin<Card: View>: View {
                             .padding(.bottom, overlap + 6)
                         SkinFigure(pictures: pictures, size: size, store: store)
                             .background {
-                                SkinGlow(color: store.shown?.picture.color, palette: palette)
+                                SkinGlow(color: store.shown?.color, palette: palette)
                                     .frame(width: size * 1.9, height: size * 1.5)
                             }
                     }

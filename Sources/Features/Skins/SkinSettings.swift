@@ -3,8 +3,10 @@ import SwiftUI
 struct SkinSettingsSection: View {
     let folder: SkinFolder
     let selected: String
+    let moves: Bool
     let palette: NekoxThemePalette
     let onSelect: (String) -> Void
+    let onMove: (Bool) -> Void
     @State private var skins: [Skin] = []
 
     var body: some View {
@@ -19,8 +21,18 @@ struct SkinSettingsSection: View {
                         .font(.system(size: 11))
                 }
             }
+            Toggle(L10n.s("动画", "Animation"), isOn: Binding(get: { moves }, set: { onMove($0) }))
+                .disabled(shown == nil)
+            Button(L10n.s("打开文件夹", "Open Folder"), action: open)
         }
         .onAppear { skins = folder.all() }
+        // The user comes back from the Finder.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in skins = folder.all() }
+    }
+
+    private func open() {
+        try? FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        if let shown { NSWorkspace.shared.activateFileViewerSelecting([shown.folder]) } else { NSWorkspace.shared.open(folder.url) }
     }
 
     /// One that was taken out of the folder counts as none.

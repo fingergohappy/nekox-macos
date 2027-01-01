@@ -1,35 +1,26 @@
 import AppKit
 import SwiftUI
 
-/// The pictures of a window that is open, as large as they are shown there. They go with it.
+/// The picture that a window shows, as large as it is there. No other one is kept, and it goes with the window.
 @MainActor
 @Observable
 final class SkinPictures {
     struct Shown: Equatable {
         let picture: Skin.Picture
         let image: CGImage
+        let color: ThemeColorHex?
         static func == (a: Shown, b: Shown) -> Bool { a.image === b.image }
     }
 
     /// The one before stays until the next one is there.
     private(set) var shown: Shown?
     private(set) var hasFailed = false
-    @ObservationIgnored private var known: [URL: Shown] = [:]
-    @ObservationIgnored private var height = 0
 
     func show(_ pictures: [Skin.Picture], height: Int) async {
-        if height != self.height { known = [:] }
-        self.height = height
-        if let first = pictures.first, let ready = known[first.file] {
-            (shown, hasFailed) = (ready, false)
-            return
-        }
         let read = await SkinPicture.first(of: pictures, height: height)
         // The user is at another one by now.
         guard !Task.isCancelled else { return }
-        let new = read.map { Shown(picture: $0.picture, image: $0.image) }
-        if let new, let first = pictures.first { known[first.file] = new }
-        (shown, hasFailed) = (new, new == nil)
+        (shown, hasFailed) = (read.map { Shown(picture: $0.picture, image: $0.image, color: $0.color) }, read == nil)
     }
 }
 
@@ -171,7 +162,7 @@ struct AgentStartPicture: View {
                 VStack(spacing: 14) {
                     SkinFigure(pictures: start.pictures, size: size, store: store)
                         .background {
-                            SkinGlow(color: store.shown?.picture.color, palette: palette, strength: 0.7)
+                            SkinGlow(color: store.shown?.color, palette: palette, strength: 0.7)
                                 .frame(width: size * 2.2, height: size * 1.7)
                         }
                     Text(L10n.s("正在启动 \(start.name)", "Starting \(start.name)"))

@@ -208,6 +208,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var checksForUpdates = true
     /// The folder of the characters that appear with the agents. Empty: none.
     public var skin = ""
+    /// Whether they move.
+    public var skinMotion = true
 
     mutating func implyAxonSocket() {
         axonSocketPath = Self.defaultAxonSocketPath

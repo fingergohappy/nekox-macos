@@ -44,50 +44,192 @@ final class SkinTests: XCTestCase {
         for command in ["", "zsh", "env", "python a.py"] { XCTAssertFalse(ModelFamily.isAgent(command: command), command) }
     }
 
-    private func write(_ json: String, to name: String, pictures: [String] = []) throws {
-        let skin = folder.appending(path: name, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: skin, withIntermediateDirectories: true)
-        try Data(json.utf8).write(to: skin.appending(path: "skin.json"))
+    private func picture(_ color: NSColor = .orange, width: Int = 400, height: Int = 500) throws -> Data {
         let rep = try XCTUnwrap(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 500, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ))
-        for picture in pictures { try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: skin.appending(path: picture)) }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        color.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 
+    private func put(_ data: Data, _ path: String) throws {
+        let file = folder.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: file)
+    }
+
+    private func put(_ text: String, _ path: String) throws { try put(Data(text.utf8), path) }
+
     func testASkinIsAFolderAndWhatIsWrongInItDoesNotCount() async throws {
-        try write(#"{"name":"Girls","author":"A","link":"https://example.com/a","license":"L","models":{"claude":{"image":"c.png","color":"D97706"},"gpt":"g.png","gemini":{"image":"../b/x.png"},"deepseek":7},"cat":"cat.png"}"#, to: "b", pictures: ["c.png", "cat.png", "x.png"])
-        try write("{ not json", to: "broken")
-        try write(#"{"link":"file:///etc/passwd"}"#, to: "a")
-        try Data("x".utf8).write(to: folder.appending(path: "file"))
+        try put(#"{"name":"Girls","author":"A","link":"https://example.com/a","license":"L"}"#, "b/skin.json")
+        try put("{ not json", "broken/skin.json")
+        try put(#"{"name":7,"author":"B","link":"file:///etc/passwd"}"#, "a/skin.json")
+        try put("x", "file")
         let skins = SkinFolder(folder)
         XCTAssertEqual(skins.all().map(\.id), ["a", "b"])
-        XCTAssertNil(skins.skin("a")?.link)
+        XCTAssertEqual([skins.skin("a")?.name, skins.skin("a")?.author, skins.skin("a")?.link?.absoluteString], ["a", "B", nil])
         for none in ["", "broken", "missing", "../\(folder.lastPathComponent)/b", ".."] { XCTAssertNil(skins.skin(none), none) }
         XCTAssertEqual(SkinFolder(folder.appending(path: "nowhere")).all(), [])
 
+        for name in ["claude/awake.png", "default/awake.png", "gpt/sleep.png"] { try put(try picture(), "b/\(name)") }
         let skin = try XCTUnwrap(skins.skin("b"))
         XCTAssertEqual([skin.name, skin.author, skin.link?.absoluteString, skin.license], ["Girls", "A", "https://example.com/a", "L"])
-        func name(_ family: ModelFamily?) -> String? { skin.picture(for: family)?.file.lastPathComponent }
-        XCTAssertEqual(name(.claude), "c.png")
-        XCTAssertEqual(skin.picture(for: .claude)?.color, ThemeColorHex("D97706"))
-        XCTAssertEqual([skin.picture(for: .claude)?.author, skin.picture(for: nil)?.author], ["A", ""])
-        // Missing, outside of the folder, wrong, not listed, and not known.
-        for family in [.gpt, .gemini, .deepseek, .kimi, nil] as [ModelFamily?] { XCTAssertEqual(name(family), "cat.png") }
+        XCTAssertEqual(skin.character(for: .claude)?.author, "A")
+        // Not awake anywhere, no folder, and not known.
+        for family in [.gpt, .kimi, nil] as [ModelFamily?] {
+            XCTAssertEqual(skin.character(for: family)?.awake.deletingLastPathComponent().lastPathComponent, "default")
+            XCTAssertEqual(skin.character(for: family)?.author, "")
+        }
 
-        let image = await SkinPicture.first(of: skin.pictures(for: .claude), height: 250)?.image
-        XCTAssertEqual(image.map { [$0.width, $0.height] }, [200, 250])
+        let first = await SkinPicture.first(of: skin.pictures(for: .claude), height: 250)
+        XCTAssertEqual(first.map { [$0.image.width, $0.image.height] }, [200, 250])
         // One that cannot be read.
-        try Data("no picture".utf8).write(to: folder.appending(path: "b/c.png"))
-        let next = await SkinPicture.first(of: skin.pictures(for: .claude), height: 250)?.picture
-        XCTAssertEqual(next?.file.lastPathComponent, "cat.png")
+        try put("no picture", "b/claude/awake.png")
+        let next = await SkinPicture.first(of: skin.pictures(for: .claude), height: 250)
+        XCTAssertEqual(next?.picture.author, "")
+        // What is changed counts the next time.
+        try put(try picture(), "b/kimi/awake.png")
+        XCTAssertEqual(skins.skin("b")?.character(for: .kimi)?.author, "A")
+    }
+
+    func testTheNamesOfThePicturesSayWhatTheyAreFor() throws {
+        try put("{}", "s/skin.json")
+        let numbers = Array(1 ... 14)
+        for name in ["awake.jpg", "awake.gif", "awake.png", "Sleep.PNG", "sleep-0.png", "sleep-x.png", "sleep-10.png", "sleep-2.png", "sleep-2.webp", "half.txt", "notes.md", ".wake-1.png"] + numbers.map({ "wake-\($0).png" }) {
+            try put("x", "s/claude/\(name)")
+        }
+        let character = try XCTUnwrap(SkinFolder(folder).skin("s")?.character(for: .claude))
+        XCTAssertEqual(character.awake.lastPathComponent, "awake.png")
+        XCTAssertEqual(character.sleep?.lastPathComponent, "Sleep.PNG")
+        XCTAssertEqual(character.gestures.map(\.lastPathComponent), ["sleep-2.webp", "sleep-10.png"])
+        XCTAssertNil(character.half)
+        XCTAssertEqual(character.wakings.map(\.lastPathComponent), numbers.prefix(Skin.limit).map { "wake-\($0).png" })
+    }
+
+    func testTheRhythmStaysWithinItsLimits() throws {
+        func rhythm(_ json: String) throws -> Skin.Rhythm? {
+            try put(#"{"rhythm":"# + json + "}", "s/skin.json")
+            return SkinFolder(folder).skin("s")?.rhythm
+        }
+        for json in ["null", "7", "{}", #"{"shortest":"a","longest":null}"#] { XCTAssertEqual(try rhythm(json), Skin.Rhythm(), json) }
+        XCTAssertEqual(try rhythm(#"{"shortest":20,"longest":40,"half":1.5}"#), Skin.Rhythm(pause: 20 ... 40, half: 1.5))
+        XCTAssertEqual(try rhythm(#"{"shortest":-1,"longest":1e9,"half":0}"#), Skin.Rhythm(pause: 2 ... 600, half: 0.1))
+        XCTAssertEqual(try rhythm(#"{"shortest":30,"longest":3,"half":99}"#), Skin.Rhythm(pause: 30 ... 30, half: 5))
+    }
+
+    func testNothingOutsideOfTheSkinIsOpened() throws {
+        let files = FileManager.default
+        try put("{}", "s/skin.json")
+        try put(try picture(), "secret.png")
+        try put(try picture(), "other/awake.png")
+        try put(try picture(), "s/default/real.png")
+        func link(_ path: String, to target: String) throws { try files.createSymbolicLink(atPath: folder.appending(path: path).path, withDestinationPath: target) }
+        try link("s/default/awake.png", to: "real.png")
+        try link("s/default/sleep.png", to: folder.appending(path: "secret.png").path)
+        try link("s/default/half.png", to: "../../secret.png")
+        try link("s/default/wake-1.png", to: "nowhere.png")
+        try files.createDirectory(at: folder.appending(path: "s/default/wake-2.png"), withIntermediateDirectories: true)
+        XCTAssertEqual(mkfifo(folder.appending(path: "s/default/wake-3.png").path, 0o600), 0)
+        try link("s/claude", to: folder.appending(path: "other").path)
+        try files.createDirectory(at: folder.appending(path: "t"), withIntermediateDirectories: true)
+        try link("t/skin.json", to: folder.appending(path: "s/skin.json").path)
+
+        let skin = try XCTUnwrap(SkinFolder(folder).skin("s")), character = try XCTUnwrap(skin.character(for: .claude))
+        XCTAssertEqual(character.awake.lastPathComponent, "real.png")
+        XCTAssertEqual([character.sleep, character.half], [nil, nil])
+        XCTAssertEqual(character.wakings, [])
+        XCTAssertNil(SkinFolder(folder).skin("t"))
+        // It was an ordinary file when it was found.
+        try files.removeItem(at: character.awake)
+        try files.createSymbolicLink(at: character.awake, withDestinationURL: folder.appending(path: "secret.png"))
+        XCTAssertNil(SkinPicture(character.awake))
+    }
+
+    func testAPictureThatIsTooLargeOrOfAnotherKindIsNotRead() throws {
+        func read(_ data: Data) throws -> SkinPicture? {
+            try put(data, "a.png")
+            return SkinPicture(folder.appending(path: "a.png"))
+        }
+        XCTAssertNotNil(try read(picture(width: SkinPicture.largest, height: 10)))
+        XCTAssertNil(try read(picture(width: SkinPicture.largest + 1, height: 10)))
+        let tiff = try XCTUnwrap(NSBitmapImageRep(data: picture(width: 20, height: 20))?.tiffRepresentation)
+        XCTAssertNil(try read(tiff))
+        XCTAssertNil(try read(Data(count: SkinFile.largest + 1)))
+        XCTAssertNil(try read(Data()))
+    }
+
+    func testTheLightHasTheColourOfThePicture() async throws {
+        func color(_ of: NSColor) async throws -> ThemeColorHex? {
+            try put(try picture(of), "a.png")
+            return await SkinPicture.first(of: [.init(file: folder.appending(path: "a.png"), author: "")], height: 100)?.color
+        }
+        let orange = try await color(NSColor(srgbRed: 0.6, green: 0.3, blue: 0.1, alpha: 1))
+        let parts = try XCTUnwrap(orange)
+        XCTAssertGreaterThan(parts.red, 220)
+        XCTAssertGreaterThan(parts.green, parts.blue)
+        for none in [NSColor(white: 0.2, alpha: 1), .clear] {
+            let found = try await color(none)
+            XCTAssertNil(found)
+        }
+    }
+
+    // MARK: Pictures that move
+
+    /// Red on the left for 0.1 s. The second frame, for 0.25 s, is only the blue part that is new on the right.
+    private static let moving = [
+        "webp": "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAJwAAMQAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAA8AADEAAGQAAAJWUDhMDwAAAC8PQAwABxD9j/4HIqL/AQBBTk1GKAAAAAwAAAoAAA8AAAkAAPoAAABWUDhMDwAAAC8PQAIABxDR//4HIqL/AQA=",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACgAAAAyCAYAAAAus5mQAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAoAAAAMgAAAAAAAAAAAAEACgABCGUgJwAAAFZJREFUeJztzrERwDAMAzEp++/sjJACTvfoyfs9M2fAzqzsvzx/nt9QoCpQFagKVAWqAlWBqkBVoCpQFagKVAWqAlWBqkBVoCpQFagKVAWqAlWBqkD1AiZBAmTxYdF6AAAAGmZjVEwAAAABAAAAEAAAAAoAAAAYAAAAFAABAAQAASFlR2cAAAAdZmRBVAAAAAJ4nGNkYPj/n4ECwESJ5lEDRg2AAQAkLAISzIrNVgAAAABJRU5ErkJggg==",
+        "gif": "R0lGODlhKAAyAIEAAAAAAP8AAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFCgAAACwAAAAAKAAyAAAInQADCBxIsGAAAAgTKlzIMKHBhwMbSpwIEeLEiwsrPsTIEYBGgx0xfiwY8uJIgiUpnhSYUuJKli0ZvjwYM+PLmjZX4lQ4c6fDmz49AvXZM2hRokN3HlWaFOdSp01rPpUaNeZUq1VbXtWaNeVWr11LfhUbNuRYs2U7nlWbluNat21FxjU5V6VOo3Vd5m34Vu5dpH+ZBoY6mGphrIdbBgQAIfkEBRkAAAAsGAAUABAACgCBAAAA/wAAAAD/AAAACBcABQgcSLCgwYMIEypcyLChw4cQIx4MCAA7",
+    ]
+
+    func testAPictureThatMovesTellsItsFramesAndTimes() throws {
+        for (kind, text) in Self.moving {
+            try put(try XCTUnwrap(Data(base64Encoded: text)), "a.\(kind)")
+            let picture = try XCTUnwrap(SkinPicture(folder.appending(path: "a.\(kind)")), kind)
+            XCTAssertEqual(picture.delays.count, 2, kind)
+            for (delay, right) in zip(picture.delays, [0.1, 0.25]) { XCTAssertEqual(delay, right, accuracy: 0.001, kind) }
+            // Each frame is whole, in any order, and as large as it is shown.
+            for (index, isBlue) in [(1, true), (0, false), (1, true)] {
+                let image = try XCTUnwrap(picture.frame(index, height: 25), kind), rep = NSBitmapImageRep(cgImage: image)
+                XCTAssertEqual([image.width, image.height], [20, 25], kind)
+                XCTAssertGreaterThan(rep.colorAt(x: 3, y: 12)?.redComponent ?? 0, 0.8, kind)
+                XCTAssertEqual((rep.colorAt(x: 16, y: 12)?.alphaComponent ?? 0) > 0.9, isBlue, "\(kind) \(index)")
+            }
+        }
+    }
+
+    func testOneThatGoesBeyondTheLimitsStandsStill() throws {
+        func delays(_ count: Int, _ seconds: Double, width: Int = 20) throws -> Int? {
+            let data = NSMutableData()
+            let image = try XCTUnwrap(NSBitmapImageRep(data: picture(width: width, height: 20))?.cgImage)
+            let target = try XCTUnwrap(CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, count, nil))
+            for _ in 0 ..< count { CGImageDestinationAddImage(target, image, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: seconds]] as CFDictionary) }
+            XCTAssertTrue(CGImageDestinationFinalize(target))
+            try put(data as Data, "a.gif")
+            let picture = SkinPicture(folder.appending(path: "a.gif"))
+            XCTAssertNotNil(picture?.frame(height: 20))
+            return picture?.delays.count
+        }
+        XCTAssertEqual(try delays(3, 0.1), 3)
+        XCTAssertEqual(try delays(1, 0.1), 0)
+        XCTAssertEqual(try delays(SkinPicture.mostFrames + 1, 0.05), 0)
+        XCTAssertEqual(try delays(3, 9), 0)
+        XCTAssertEqual(try delays(3, 0.02), 0)
+        XCTAssertEqual(try delays(3, 0.1, width: SkinPicture.largestMoving + 1), 0)
     }
 
     func testTheConfigKeepsTheSkinAndSaysNothingWithoutOne() throws {
         var config = NekoxConfig.defaults()
         XCTAssertFalse(ConfigStore.serialize(config).contains("skin"))
-        config.skin = "a \"b\""
-        XCTAssertEqual(try ConfigStore.parse(tomlString: ConfigStore.serialize(config)).skin, config.skin)
+        (config.skin, config.skinMotion) = ("a \"b\"", false)
+        let read = try ConfigStore.parse(tomlString: ConfigStore.serialize(config))
+        XCTAssertEqual(read.skin, config.skin)
+        XCTAssertFalse(read.skinMotion)
     }
 
     func testOnlyTextThatCanBeReadCountsAsTheStart() {
