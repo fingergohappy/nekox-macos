@@ -137,14 +137,13 @@ final class PushedUpdatesTests: XCTestCase {
         await pause(700)
         let before = server.asked
         for key in ["mac:p-1", "far:p-1"] {
-            func tell(_ sleep: AxonPaneSleep.State?, error: String? = nil, unsent: String? = nil) async {
-                var payload: [String: Any] = ["paneKey": key, "sleep": NSNull(), "unsent": NSNull()]
+            func tell(_ sleep: AxonPaneSleep.State?, error: String? = nil) async {
+                var payload: [String: Any] = ["paneKey": key, "sleep": NSNull()]
                 if let sleep { payload["sleep"] = ["state": sleep.rawValue, "error": error ?? NSNull(), "cols": 90, "rows": 30] as [String: Any] }
-                if let unsent { payload["unsent"] = ["text": unsent, "at": "2026-12-31T10:00:00Z"] }
                 server.change([("pane.sleep", payload)])
                 await wait("\(key): \(sleep?.rawValue ?? "awake")", seconds: 1) {
                     let item = self.item(key, in: state)
-                    return item != nil && item?.sleep?.state == sleep && item?.sleep?.error == error && item?.unsent?.text == unsent
+                    return item != nil && item?.sleep?.state == sleep && item?.sleep?.error == error
                 }
             }
             // It is about to end, and stays after all.
@@ -155,7 +154,6 @@ final class PushedUpdatesTests: XCTestCase {
             await tell(.waking)
             await tell(.failed, error: "no such file")
             await tell(.waking)
-            await tell(nil, unsent: "abc")
             await tell(nil)
         }
         XCTAssertEqual(server.asked, before)
@@ -389,28 +387,6 @@ final class PushedUpdatesTests: XCTestCase {
         await client.setOnUpdate { snapshots, _ in told.withLock { $0 += snapshots.flatMap(\.items).count } }
         XCTAssertEqual(told.withLock { $0 }, 1)
         await client.stopEventStream()
-    }
-
-    /// It forgets what is on screen here when the connection is gone.
-    func testAxonIsToldWhatIsOnScreen() async throws {
-        for isRemote in [false, true] {
-            let server = try PushingAxon(isRemote: isRemote)
-            servers.append(server)
-            server.change { $0 = Self.topology([Self.pane("mac:p-1")]) }
-            let client = AxonControlClient(endpoint: server.endpoint)
-            await client.show(["mac:p-1"])
-            await client.startEventStream()
-            await wait("what was there before") { server.shown == [["mac:p-1"]] }
-            await client.show(["mac:p-1"])
-            await client.show(["mac:p-2", "far:p-1"])
-            await wait("another tab") { server.shown == [["mac:p-1"], ["far:p-1", "mac:p-2"]] }
-            server.hangUp()
-            await wait("once more", seconds: 10) { server.shown.count == 3 }
-            XCTAssertEqual(server.shown.last, ["far:p-1", "mac:p-2"])
-            await client.show([])
-            await wait("nothing any more") { server.shown.last == [] }
-            await client.stopEventStream()
-        }
     }
 
     func testAStreamThatIsStartedAgainAndAgain() async throws {

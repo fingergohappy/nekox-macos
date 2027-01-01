@@ -1,34 +1,98 @@
 import AppKit
 import QuartzCore
 
-/// What the user has typed for an agent that is not up yet, as it is shown meanwhile. The keys themselves wait elsewhere.
-struct HeldText: Equatable {
-    private(set) var text = ""
+/// What the user types for an agent that is not up yet. Only this window has it: Axon does not know of it.
+struct SleepBox {
+    enum Piece: Equatable {
+        /// Letters, and the keys that only go about in the text.
+        case text(Data)
+        case paste(String)
+        /// Any other key. What comes after it can be for something else than the input box.
+        case key(Data)
 
-    mutating func type(_ data: Data) {
+        var bytes: Data {
+            switch self {
+            case let .text(data), let .key(data): data
+            case let .paste(text): TypeAhead.bytes(ofPaste: text, isMarked: true)
+            }
+        }
+    }
+
+    /// For a few lines. Who has more waits until the agent is there.
+    static let limit = 2000
+    private(set) var pieces: [Piece] = []
+    /// As it is shown meanwhile.
+    private(set) var text = ""
+    /// Something was too much. From then on nothing is taken, or the next Return would send only the beginning.
+    private(set) var isFull = false
+    var isEmpty: Bool { pieces.isEmpty }
+
+    /// False if it does not take that.
+    mutating func type(_ data: Data) -> Bool {
+        guard hasRoom(for: data.count) else { return false }
         var rest = data[...]
         while let first = rest.first {
             if first == 0x1B {
                 let (sign, length) = Self.sign(ofEscape: rest)
                 text += sign
+                let key = Data(rest.prefix(length))
+                pieces.append("←→↑↓".contains(sign) ? .text(key) : .key(key))
                 rest = rest.dropFirst(length)
             } else if first == 0x7F || first == 0x08 {
                 // After a key that is no character, nobody knows here what it takes away.
                 if let last = text.last, !Self.signs.contains(last) { text.removeLast() } else { text += "⌫" }
+                pieces.append(.text(Data([first])))
                 rest = rest.dropFirst()
             } else if first < 0x20 {
                 text += first == 0x0D ? "⏎" : first == 0x0A ? "↵" : first == 0x09 ? "⇥" : "⌃" + String(UnicodeScalar(first + 0x40))
+                pieces.append(.key(Data([first])))
                 rest = rest.dropFirst()
             } else {
                 let run = rest.prefix { $0 >= 0x20 && $0 != 0x7F }
                 text += String(decoding: run, as: UTF8.self)
+                pieces.append(.text(Data(run)))
                 rest = rest.dropFirst(run.count)
             }
         }
+        return true
     }
 
-    mutating func paste(_ pasted: String) {
+    mutating func paste(_ pasted: String) -> Bool {
+        guard hasRoom(for: pasted.utf8.count) else { return false }
         text += pasted.replacingOccurrences(of: "\r\n", with: "\n").map { $0.isNewline ? "↵" : String($0) }.joined()
+        pieces.append(.paste(pasted))
+        return true
+    }
+
+    private mutating func hasRoom(for count: Int) -> Bool {
+        if pieces.reduce(count, { $0 + $1.bytes.count }) > Self.limit { isFull = true }
+        return !isFull
+    }
+
+    /// What can go at once: all up to the next key that may switch something, or that key alone.
+    var next: ArraySlice<Piece> {
+        let run = pieces.prefix { if case .key = $0 { false } else { true } }
+        return run.isEmpty ? pieces.prefix(1) : run
+    }
+
+    mutating func remove(_ count: Int) { pieces.removeFirst(count) }
+
+    /// As text that the user can read and copy. Return is a new line, and other keys are left out.
+    var readable: String {
+        pieces.reduce(into: "") { text, piece in
+            switch piece {
+            case let .paste(pasted): text += pasted
+            case let .text(data), let .key(data):
+                switch data.first {
+                case 0x1B?: break
+                case 0x0D?, 0x0A?: text += "\n"
+                case 0x09?: text += "\t"
+                case 0x7F?, 0x08?: _ = text.popLast()
+                case let first? where first < 0x20: break
+                default: text += String(decoding: data, as: UTF8.self)
+                }
+            }
+        }
     }
 
     private static let signs: Set<Character> = ["⏎", "⇥", "⌫", "←", "→", "↑", "↓", "⎋", "⌥"]
@@ -85,6 +149,7 @@ final class SleepCover: NSView {
     private var palette: NekoxThemePalette?
     private(set) var typed = ""
     private(set) var composed = ""
+    private(set) var isFull = false
     private var textWidth: CGFloat = 0
 
     /// The cat that stretches is higher than its place.
@@ -175,7 +240,6 @@ final class SleepCover: NSView {
             veil.backgroundColor = back.withAlphaComponent(0.62).cgColor
             glow.colors = [back.withAlphaComponent(new.isDark ? 0.91 : 0.95).cgColor, back.withAlphaComponent(0).cgColor]
             box.layer?.backgroundColor = new.bgElevated.nsColor.cgColor
-            box.layer?.borderColor = new.borderSubtle.nsColor.cgColor
             caret.backgroundColor = new.cursorColor.nsColor.cgColor
             let blue = new.borderFocusSidebar, white = ThemeColorHex("#FFFFFF")
             let onBlue = (white.contrastRatio(against: blue) >= 3 ? white : new.textOnAccent).nsColor
@@ -289,15 +353,19 @@ final class SleepCover: NSView {
     var isMoving: Bool { cats.values.contains { !($0.animationKeys() ?? []).isEmpty } }
 
     /// `composed` is what the input method has not settled yet.
-    func show(typed: String, composed: String) {
-        guard typed != self.typed || composed != self.composed else { return }
-        (self.typed, self.composed) = (typed, composed)
+    func show(_ typed: SleepBox, composed: String) {
+        guard typed.text != self.typed || composed != self.composed || typed.isFull != isFull else { return }
+        (self.typed, self.composed, isFull) = (typed.text, composed, typed.isFull)
         write()
     }
 
     private func write() {
         guard let palette else { return }
-        box.isHidden = typed.isEmpty && composed.isEmpty
+        box.isHidden = typed.isEmpty && composed.isEmpty && !isFull
+        // It takes no more.
+        box.layer?.borderColor = (isFull ? palette.stateWaiting : palette.borderSubtle).nsColor.cgColor
+        box.layer?.borderWidth = isFull ? 1.5 : 0.7
+        caret.isHidden = isFull
         let color = palette.textPrimary.nsColor
         // More than there is room for is never seen.
         let text = NSMutableAttributedString(string: String(typed.suffix(200)), attributes: [.font: Self.font, .foregroundColor: color])

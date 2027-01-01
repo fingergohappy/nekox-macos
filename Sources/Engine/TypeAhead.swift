@@ -29,8 +29,6 @@ final class TypeAhead: @unchecked Sendable {
     private enum Content {
         case keys(Data)
         case paste(String, isAllowed: Bool)
-        /// Files that are still on their way to the host. What follows waits for their paths.
-        case files
     }
 
     private struct Item {
@@ -78,7 +76,6 @@ final class TypeAhead: @unchecked Sendable {
     /// So many characters may not have arrived. None if it was only a key such as Return.
     private var doubt: @Sendable (Int) -> Void = { _ in }
     private var _paneKey: String?
-    private var _agent: AgentProvider?
     private var held: [Item] = []
     /// The pane takes keys.
     private var isOpen = false
@@ -102,10 +99,6 @@ final class TypeAhead: @unchecked Sendable {
     private var connection = 0
     /// Files that are being sent to the host of the pane. Their paths come later.
     private var files = 0
-    /// Their paths go where they were put, and not to the end.
-    private var keepsPlaceOfFiles = false
-    /// What was around these is gone, and their paths go with it.
-    private var filesInDoubt: Set<Int> = []
     /// The end of the last output, in which a word can have begun.
     private var tail = Data()
     private var line = LineEnd()
@@ -146,22 +139,6 @@ final class TypeAhead: @unchecked Sendable {
         return new
     }
 
-    /// For an agent that has to wake up first. Axon keeps what it gets for it until then, so nothing has to wait here once there is a
-    /// connection. Every agent can tell a paste from keys.
-    static func agent(_ paneKey: String, _ agent: AgentProvider) -> TypeAhead {
-        let new = TypeAhead { $1(.notSent) }
-        new._paneKey = paneKey
-        new._agent = agent
-        new.isReading = true
-        new.knowsPastes = true
-        new.keepsPlaceOfFiles = true
-        return new
-    }
-
-    var isForAgent: Bool { lock.withLock { keepsPlaceOfFiles } }
-    /// Only this one may get it. Nil if it is for whatever runs there.
-    var agent: AgentProvider? { lock.withLock { _agent } }
-
     /// Something that was typed before can still come.
     var isWaitingForMore: Bool { lock.withLock { isWaiting } }
 
@@ -197,14 +174,11 @@ final class TypeAhead: @unchecked Sendable {
                 held = all + theirs
                 files += other.files
                 knowsPastes = knowsPastes || other.knowsPastes
-                keepsPlaceOfFiles = keepsPlaceOfFiles || other.keepsPlaceOfFiles
-                _agent = _agent ?? other._agent
-                filesInDoubt.formUnion(other.filesInDoubt)
                 isReading = isReading || other.isReading
                 isWaiting = isWaiting && other.isWaiting
                 if let last = held.lastIndex(where: \.isDue) {
                     for index in 0 ..< last {
-                        if isRunningLines(held[index]) || isFiles(held[index]) { break }
+                        if isRunningLines(held[index]) { break }
                         held[index].isDue = true
                     }
                 }
@@ -234,8 +208,7 @@ final class TypeAhead: @unchecked Sendable {
     func hold(_ data: Data) -> Bool {
         let isHeld = lock.withLock {
             guard !isOver, !isAnswer(data) else { return false }
-            // An agent that wakes up has nothing yet that could be stopped. All goes in its order there.
-            if !keepsPlaceOfFiles, data.count == 1, Self.stops.contains(data[data.startIndex]) {
+            if data.count == 1, Self.stops.contains(data[data.startIndex]) {
                 // It does not wait, and what was typed before goes first. A paste that could run would not be stopped by it.
                 let end = held.firstIndex { isRunningLines($0) } ?? held.count
                 for index in 0 ..< end { held[index].isDue = true }
@@ -260,34 +233,24 @@ final class TypeAhead: @unchecked Sendable {
         return isHeld
     }
 
-    /// Files are sent to the pane's host. As long as that takes, this does not end. The number is for `filesCame`. Nil if it has ended
-    /// before.
-    func expectFiles() -> Int? {
+    /// Files are sent to the pane's host. As long as that takes, this does not end. False if it has ended before.
+    func expectFiles() -> Bool {
         lock.withLock {
-            guard !isOver else { return nil }
-            files += 1
-            let item = Item(.files)
-            if keepsPlaceOfFiles { held.append(item) }
-            return item.number
+            if !isOver { files += 1 }
+            return !isOver
         }
     }
 
     /// They are there, or not. Nobody gets the paths if `giveUp` was before.
-    func filesCame(_ paths: String?, for number: Int) {
+    func filesCame(_ paths: String?) {
         let successor = lock.withLock {
             if !isOver {
                 files -= 1
-                let place = held.firstIndex { $0.number == number }
-                switch (paths.flatMap { $0.isEmpty ? nil : Content.paste($0, isAllowed: false) }, place) {
-                case let (content?, place?): held[place].content = content
-                case let (content?, nil): if filesInDoubt.remove(number) == nil { held.append(Item(content)) }
-                case let (nil, place?): held.remove(at: place)
-                case (nil, nil): break
-                }
+                if let paths, !paths.isEmpty { held.append(Item(.paste(paths, isAllowed: false))) }
             }
             return self.successor
         }
-        if let successor { successor.filesCame(paths, for: number) } else { advance() }
+        if let successor { successor.filesCame(paths) } else { advance() }
     }
 
     /// Whether the pane takes keys: it is connected, and the user may type there.
@@ -339,36 +302,12 @@ final class TypeAhead: @unchecked Sendable {
     /// How many characters are still here.
     var unsent: Int { lock.withLock { Self.characters(of: held) } }
 
-    /// The same as text that the user can read and copy. Return is a new line, and other keys are left out.
-    var unsentText: String {
-        lock.withLock {
-            held.reduce(into: "") { text, item in
-                switch item.content {
-                case let .paste(pasted, _): text += pasted
-                case let .keys(data) where data.first == 0x1B: break
-                case let .keys(data):
-                    for character in String(decoding: data, as: UTF8.self) {
-                        switch character {
-                        case "\r", "\n", "\r\n": text += "\n"
-                        case "\t": text += "\t"
-                        case "\u{7F}", "\u{8}": _ = text.popLast()
-                        case let other where other.unicodeScalars.contains { $0.value < 0x20 }: break
-                        case let other: text.append(other)
-                        }
-                    }
-                case .files: break
-                }
-            }
-        }
-    }
-
     private static func characters(of items: [Item]) -> Int {
         items.reduce(0) { sum, item in
             switch item.content {
             // An arrow key is no text.
             case let .keys(data): sum + (data.first == 0x1B ? 0 : String(decoding: data, as: UTF8.self).unicodeScalars.count { $0.value >= 0x20 && $0.value != 0x7F })
             case let .paste(text, _): sum + text.count
-            case .files: sum
             }
         }
     }
@@ -385,10 +324,6 @@ final class TypeAhead: @unchecked Sendable {
     private func isRunningLines(_ item: Item) -> Bool {
         guard !knowsPastes, case let .paste(text, isAllowed: false) = item.content else { return false }
         return text.contains { $0.isNewline }
-    }
-
-    private func isFiles(_ item: Item) -> Bool {
-        if case .files = item.content { true } else { false }
     }
 
     private func wait(until time: DispatchTime) {
@@ -439,7 +374,6 @@ final class TypeAhead: @unchecked Sendable {
             // Nothing is there if it was given up meanwhile. The user has heard of it then.
             case .delivery(.unknown) where held.contains { numbers.contains($0.number) }:
                 let count = Self.characters(of: held)
-                filesInDoubt.formUnion(held.filter(isFiles).map(\.number))
                 held = []
                 if isOpen, connection == self.connection {
                     isBreaking = true
@@ -473,7 +407,7 @@ final class TypeAhead: @unchecked Sendable {
         guard isOpen, !isBreaking, !isBusy, !isWaiting, !isOver else { return nil }
         var data = Data()
         for item in held {
-            guard isReading || item.isDue, !item.isAway, !isFiles(item) else { break }
+            guard isReading || item.isDue, !item.isAway else { break }
             if isRunningLines(item) {
                 if !underWay.isEmpty { break }
                 guard case let .paste(text, _) = item.content else { break }
@@ -483,7 +417,6 @@ final class TypeAhead: @unchecked Sendable {
             switch item.content {
             case let .keys(keys): data.append(keys)
             case let .paste(text, _): data.append(Self.bytes(ofPaste: text, isMarked: knowsPastes))
-            case .files: break
             }
             underWay.insert(item.number)
         }

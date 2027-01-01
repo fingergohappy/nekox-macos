@@ -698,7 +698,6 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var hasFailed = false
     /// Its process is not there, or is only just starting. Nil: it is awake.
     public var sleep: AxonPaneSleep?
-    public var unsent: AxonUnsentText?
 
     /// Whether Axon can end its process and start it again with its conversation. It has the last word.
     var canSleep: Bool {

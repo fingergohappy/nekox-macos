@@ -5,11 +5,11 @@ import XCTest
 /// Notices in the real window. A test has no notifications of the system, and its window is never in view by itself.
 @MainActor
 final class NoticeWindowTests: XCTestCase {
-    private func makeWindow() -> MainWindowController {
+    private func makeWindow(socket: String = "") -> MainWindowController {
         var config = NekoxConfig.defaults()
         config.hosts = []
         config.muteMobilePushWhenDesktopActive = false
-        config.axonSocketPath = ""
+        config.axonSocketPath = socket
         config.axonURL = ""
         let window = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
         _ = window.stageViewController.view
@@ -47,34 +47,24 @@ final class NoticeWindowTests: XCTestCase {
     ]
 
     /// Axon may put an agent to sleep that is in no window on screen. It does not matter in which app the user works.
-    func testWhatIsOnScreenIsTold() async throws {
-        let server = try PushingAxon(), window = makeWindow()
-        defer { server.stop() }
+    func testWhatIsOnScreenIsTold() throws {
+        let window = makeWindow(socket: "/tmp/unused-axon.sock")
         defer { window.shutdown() }
-        let client = AxonControlClient(endpoint: server.endpoint)
-        window.appState.axonClient = client
-        await client.startEventStream()
-        func told(_ keys: [String], _ why: String) async throws {
-            try await settle { server.shown.last == keys }
-            XCTAssertEqual(server.shown.last, keys, why)
-        }
-        try await told([], "nothing is open")
         var isOnScreen = true
         window.isWindowOnScreen = { isOnScreen }
         window.canSeeWindow = { false }
         window.tabPool.commit(item: item("p1"), activate: true)
-        try await told(["h1:p1"], "a tab")
-        window.tabPool.commit(item: item("p2"), activate: true)
-        try await told(["h1:p2"], "another one is in front of it")
+        let slot = try XCTUnwrap(window.tabPool.activeTab?.tmuxSlot as? AxonTerminalSlot)
+        XCTAssertTrue(slot.isInSight)
         for (why, name) in [
             ("in the Dock", NSWindow.didMiniaturizeNotification), ("covered", NSWindow.didChangeOcclusionStateNotification),
         ] {
             isOnScreen = false
             NotificationCenter.default.post(name: name, object: nil)
-            try await told([], why)
+            XCTAssertFalse(slot.isInSight, why)
             isOnScreen = true
             NotificationCenter.default.post(name: name, object: nil)
-            try await told(["h1:p2"], "back from that")
+            XCTAssertTrue(slot.isInSight, "back from that")
         }
     }
 

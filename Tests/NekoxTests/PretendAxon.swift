@@ -96,7 +96,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         private var _plan: Plan
         private var _sizes: [[Int]] = []
         private var _fate: Fate?
-        private var _typed = Data()
+        private var _typed = Data(), _parts: [String] = [], _shown: [Bool] = []
+        private var _instance = "i-1", _breaksAt: String?
         private var isOfPhone = false
         private var lastOfOurs: [Int] = []
         /// Of a shared one: the size that each has given it, and who was the last.
@@ -160,7 +161,20 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
 
         /// All that the program was sent.
         var typed: String { lock.withLock { String(decoding: _typed, as: UTF8.self) } }
-        fileprivate func take(_ input: Data) { lock.withLock { _typed.append(input) } }
+        /// The same, as it came.
+        var parts: [String] { lock.withLock { _parts } }
+        fileprivate func take(_ input: Data) {
+            lock.withLock {
+                _typed.append(input)
+                _parts.append(String(decoding: input, as: UTF8.self))
+            }
+        }
+        /// Whether the terminal is on a screen, each time that it has told.
+        var shown: [Bool] { lock.withLock { _shown } }
+        fileprivate func hear(_ isShown: Bool) { lock.withLock { _shown.append(isShown) } }
+        var instance: String { get { lock.withLock { _instance } } set { lock.withLock { _instance = newValue } } }
+        /// The connection breaks while this is sent, and nobody knows whether it has arrived.
+        var breaksAt: String? { get { lock.withLock { _breaksAt } } set { lock.withLock { _breaksAt = newValue } } }
         /// The program writes this.
         func write(_ text: String) { connection?.queue.async { [weak connection] in connection?.answer(.output(Data(text.utf8))) } }
 
@@ -221,6 +235,11 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
         if lock.withLock({ isStuck }) { try await waitUntilClosed() }
         if case .resize = frame.payload, pane.takeFate(.failed) != nil { throw AxonQuicError.streamClosed }
+        if case let .input(data) = frame.payload, pane.breaksAt == String(decoding: data, as: UTF8.self) {
+            pane.breaksAt = nil
+            close()
+            throw AxonQuicError.streamClosed
+        }
         if case .input = frame.payload, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys) {
             if fate != .lostKeys, fate != .brokenBeforeKeys { after(0) { [weak self] in self?.take(frame) } }
             if fate == .stuckKeys { lock.withLock { isStuck = true } }
@@ -265,13 +284,13 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
 
     fileprivate func loseLease() {
         mayType = false
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: false, leaseGen: nil)))
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.instance, leaseGranted: false, leaseGen: nil, hearsShown: true)))
     }
 
     fileprivate func grant(_ number: UInt64) {
         let isGranted = !pane.plan.isReadOnly
         mayType = isGranted
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, leaseGranted: isGranted, leaseGen: isGranted ? number : nil)))
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.instance, leaseGranted: isGranted, leaseGen: isGranted ? number : nil, hearsShown: true)))
     }
 
     private func take(_ frame: AxonTermFrame) {
@@ -279,6 +298,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case let .subscribe(wanted):
             stream = frame.streamID
             key = wanted.paneKey
+            pane.hear(!wanted.hidden)
             pane.host.connect(self, to: key, wantsKeys: wanted.isOwner)
             // The size is that of whoever types.
             if wanted.isOwner || pane.sizes.isEmpty { _ = pane.resize(to: [Int(wanted.cols), Int(wanted.rows)], isSubscription: true, by: self) }
@@ -296,6 +316,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             case .unanswered?: _ = pane.resize(to: [Int(cols), Int(rows)], isSubscription: false, by: self); size = (pane.size[0], pane.size[1])
             default: break
             }
+        case let .shown(isShown): pane.hear(isShown)
         case .pause: loseLease()
         case .resume:
             guard pane.plan.resuming == 0 else { return after(pane.plan.resuming) { [weak self] in self?.resume() } }

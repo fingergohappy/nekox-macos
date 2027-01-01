@@ -857,9 +857,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Axon puts no agent to sleep that is on a screen.
     func tellShownPanes() {
-        guard let client = appState.axonClient else { return }
-        let keys = isWindowOnScreen() ? tabPool.visibleItemKeys.subtracting(panesToSleep) : []
-        Task { await client.show(keys) }
+        let isSeen = isWindowOnScreen()
+        tabPool.tellShown { isSeen && !panesToSleep.contains($0) }
     }
 
     private func sightChanged() {
@@ -4900,6 +4899,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     return
                 }
                 self?.panesToSleep.insert(item.key)
+                // The cat comes first, so that no key goes to a process that ends.
+                self?.tabPool.cover(item.key, true)
                 self?.tellShownPanes()
                 defer {
                     self?.panesToSleep.remove(item.key)
@@ -4907,6 +4908,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
                 try await client.putToSleep(paneKey: item.key)
             } catch {
+                if !wakes { self?.tabPool.cover(item.key, false) }
                 self?.stageViewController.showNotificationToast(
                     NotificationEvent(
                         itemKey: item.key,

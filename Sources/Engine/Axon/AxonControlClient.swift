@@ -9,17 +9,19 @@ public struct AxonSleepers: Sendable {
     let wake: @Sendable (AxonEndpoint, String, AxonEnvChange?) async throws -> AxonWakeAnswer
     /// As many rows as it has, with their colours.
     let screen: @Sendable (AxonEndpoint, String, Int) async throws -> String
-    /// The user has dealt with what may not have arrived.
-    let seen: @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void
+    /// Whether the empty input box of this launch takes what was typed for this conversation.
+    let takesText: @Sendable (AxonEndpoint, String, _ instance: String, _ conversation: String) async throws -> Bool
 
     public init(
         wake: @escaping @Sendable (AxonEndpoint, String, AxonEnvChange?) async throws -> AxonWakeAnswer = {
             try await AxonControlClient(endpoint: $0).wake(paneKey: $1, despite: $2)
         },
         screen: @escaping @Sendable (AxonEndpoint, String, Int) async throws -> String = { try await AxonControlClient(endpoint: $0).peekPane(paneKey: $1, lines: $2, ansi: true) },
-        seen: @escaping @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void = { try await AxonControlClient(endpoint: $0).unsentIsSeen(paneKey: $1, at: $2.at) }
+        takesText: @escaping @Sendable (AxonEndpoint, String, String, String) async throws -> Bool = {
+            try await AxonControlClient(endpoint: $0).takesText(paneKey: $1, instance: $2, conversation: $3)
+        }
     ) {
-        (self.wake, self.screen, self.seen) = (wake, screen, seen)
+        (self.wake, self.screen, self.takesText) = (wake, screen, takesText)
     }
 }
 
@@ -160,8 +162,6 @@ public actor AxonControlClient {
     func setPace(_ pace: Pace) { self.pace = pace }
     private var activeUDSStream: AxonRawFD?
     private var activeWSStream: URLSessionWebSocketTask?
-    private var shownPanes: Set<String> = []
-    private let shownQueue = DispatchQueue(label: "nekox.axon.shown", qos: .utility)
     private var onUpdate: (@Sendable ([HostSnapshot], [String: AxonWindowSummary]) -> Void)?
     private var onDispatchesUpdate: (@Sendable ([AxonDispatchEdge]) -> Void)?
     private var onWorkersUpdate: (@Sendable ([AxonWorker]) -> Void)?
@@ -991,9 +991,11 @@ public actor AxonControlClient {
         return try JSONDecoder().decode(AxonWakeAnswer.self, from: data)
     }
 
-    public func unsentIsSeen(paneKey: String, at: String) async throws {
-        let k = Self.escapePathSegment(paneKey)
-        _ = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/unsent/seen", body: JSONEncoder().encode(["at": at]))
+    /// Axon keeps nothing of this, so the answer holds for the moment.
+    public func takesText(paneKey: String, instance: String, conversation: String) async throws -> Bool {
+        struct Answer: Decodable { let takesText: Bool }
+        let k = Self.escapePathSegment(paneKey), body = try JSONEncoder().encode(["instance": instance, "conversation": conversation])
+        return try await JSONDecoder().decode(Answer.self, from: request(method: "POST", pathAndQuery: "/v1/panes/\(k)/box", body: body)).takesText
     }
 
     /// Why an agent cannot sleep now, in the words of Nekox.
@@ -1001,7 +1003,11 @@ public actor AxonControlClient {
         guard let why = whyAwake(error) else { return extractServerErrorMessage(from: error) }
         return switch why {
         case "busy": L10n.s("它在干活，或者在等你回答", "It works, or it waits for your answer")
-        case "task", "child": L10n.s("它还有后台任务在跑", "It still has something running in the background")
+        case "child":
+            if let program = refusal(error)?["program"] as? String {
+                L10n.s("它启动的 \(program) 还在运行，认不准能不能结束", "\(program), which it has started, is still running and may be in use")
+            } else { L10n.s("它还有后台任务在跑", "It still has something running in the background") }
+        case "task": L10n.s("它还有后台任务在跑", "It still has something running in the background")
         case "request": L10n.s("它在等你确认", "It waits for your approval")
         case "queue": L10n.s("还有消息没送到", "Messages are still waiting for it")
         case "dispatch": L10n.s("它接的活还没做完", "A task that was given to it is still open")
@@ -1013,9 +1019,11 @@ public actor AxonControlClient {
         }
     }
 
-    private static func whyAwake(_ error: Error) -> String? {
+    private static func whyAwake(_ error: Error) -> String? { refusal(error)?["awake"] as? String }
+
+    private static func refusal(_ error: Error) -> [String: Any]? {
         guard case let AxonTransportError.httpStatus(_, body) = error else { return nil }
-        return (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])?["awake"] as? String
+        return try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
     }
 
     private struct SleepSetting: Codable { var after: Int? }
@@ -1228,25 +1236,6 @@ public actor AxonControlClient {
         activeWSStream = nil
     }
 
-    /// The panes that are on screen here. Axon puts no agent to sleep that somebody can see, and uses this for nothing else. It forgets
-    /// them with the connection.
-    func show(_ keys: Set<String>) {
-        guard keys != shownPanes else { return }
-        shownPanes = keys
-        tellShown()
-    }
-
-    private func tellShown() {
-        guard let data = try? JSONEncoder().encode(ShownPanes(paneKeys: shownPanes.sorted())) else { return }
-        if let stream = activeUDSStream { shownQueue.async { try? stream.sendWSFrame(opcode: 0x01, payload: data) } }
-        activeWSStream?.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
-    }
-
-    private struct ShownPanes: Encodable {
-        var type = "client.state"
-        let paneKeys: [String]
-    }
-
     private func runWebSocketLoop() async throws {
         // Another snapshot than the one that was asked for here can have come last.
         let afterSeq = projector.latestSeq
@@ -1281,7 +1270,6 @@ public actor AxonControlClient {
         guard !Task.isCancelled else { return fd.close() }
         activeUDSStream = fd
         isStreamOpen = true
-        tellShown()
         askForMissedHosts()
         defer {
             fd.close()
@@ -1375,7 +1363,6 @@ public actor AxonControlClient {
             }
         }
         wsTask.resume()
-        tellShown()
 
         while !Task.isCancelled {
             let message = try await wsTask.receive()
