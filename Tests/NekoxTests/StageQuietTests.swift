@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 @testable import Nekox
 import XCTest
 
@@ -41,7 +42,7 @@ private final class LostFactory: TabSurfaceSlotFactory {
     func makeTmuxSlot(item: AgentItem, deckID: String) -> any TmuxSlotHandle { LostSlot(target: item, deckID: deckID) }
 }
 
-/// The stage leaves nothing running that cannot be seen.
+/// The stage leaves nothing running that cannot be seen, and nothing in old colors.
 @MainActor
 final class StageQuietTests: XCTestCase {
     private func main(theme: String = "auto") throws -> (MainWindowController, NSView) {
@@ -81,5 +82,30 @@ final class StageQuietTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertTrue(all(ReconnectingPillView.self, in: content).allSatisfy(\.isHidden))
         XCTAssertEqual(turning(), [], "what is hidden does not turn on")
+    }
+
+    private func find<T>(_: T.Type, in value: Any, _ depth: Int = 0) -> T? {
+        if let found = value as? T { return found }
+        guard depth < 8 else { return nil }
+        for child in Mirror(reflecting: value).children { if let found = find(T.self, in: child.value, depth + 1) { return found } }
+        return nil
+    }
+
+    func testAnOpenOverlayFollowsTheSystemIntoTheDark() async throws {
+        let before = NSApp.appearance
+        defer { NSApp.appearance = before }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let (main, content) = try main()
+        // The empty stage behind it is hosted in the same way and has colors of its own.
+        func shown() -> Bool? {
+            all(NSHostingView<AnyView>.self, in: content).compactMap { find(AttentionQueueView.self, in: $0.rootView) }.first?.palette.isDark
+        }
+        main.toggleAttentionQueue()
+        XCTAssertTrue(main.isShowingOverlay)
+        try await wait("it is light") { shown() == false }
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        try await wait("it is dark") { shown() == true }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try await wait("it is light again") { shown() == false }
     }
 }

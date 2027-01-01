@@ -4970,6 +4970,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.stageViewController.applyTheme()
                 self.loadedQuickTerminal?.applyTheme()
                 self.loadedDocuments?.applyTheme()
+                self.renderActiveOverlay()
                 self.refreshSidebar()
                 self.onPaletteDidChange?(self.themeRegistry.activePalette)
             }
