@@ -2755,9 +2755,9 @@ public struct AxonTopologyProjector: Sendable {
                     return lhs.paneId < rhs.paneId
                 }
                 .map { pane in
-                    let sessionID = sessionsByKey["\(host.id):\(pane.session)"]?.sessionId
-                        ?? windowsByKey["\(host.id):\(pane.windowId)"]?.sessionId
-                        ?? ""
+                    // Two sessions can have the same name, so the window knows better.
+                    let window = windowsByKey["\(host.id):\(pane.windowId)"]?.sessionId ?? ""
+                    let sessionID = window.isEmpty ? sessionsByKey["\(host.id):\(pane.session)"]?.sessionId ?? "" : window
                     return pane.toAgentItem(hostLabel: hostLabel, sessionID: sessionID)
                 }
 

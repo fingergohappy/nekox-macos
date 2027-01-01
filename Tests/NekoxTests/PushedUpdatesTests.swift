@@ -748,6 +748,21 @@ final class PushedUpdatesTests: XCTestCase {
         XCTAssertEqual([count("work"), projector.sessionsByKey["far:work"]?.windowCount], [1, 1])
     }
 
+    func testTwoSessionsWithTheSameName() throws {
+        var projector = AxonTopologyProjector()
+        var topology = Self.topology([Self.pane("mac:p-1"), Self.pane("mac:p-2")])
+        topology.sessions.append(AxonSessionSummary(hostId: "mac", sessionId: "s-2", name: "work", windowCount: 1))
+        topology.windows[1].sessionId = "s-2"
+        projector.replace(with: topology)
+        func ids() -> [String] { projector.makeSnapshots().flatMap(\.items).sorted { $0.key < $1.key }.map(\.pane.sessionID) }
+        XCTAssertEqual(ids(), ["s-1", "s-2"])
+        for (seq, key) in [(11, "mac:p-1"), (12, "mac:p-2")] {
+            let panes = try JSONSerialization.jsonObject(with: JSONEncoder().encode([Self.pane(key, state: .waiting)]))
+            projector.take(try event(Int64(seq), "topology.delta", ["upsertedPanes": panes, "removedPaneKeys": [] as [String], "reason": "x"]))
+            XCTAssertEqual(ids(), ["s-1", "s-2"])
+        }
+    }
+
     /// All of its panes are told to be gone, one by one, and nothing of the window itself.
     func testAWindowWithSeveralPanesIsClosed() throws {
         var projector = AxonTopologyProjector()
