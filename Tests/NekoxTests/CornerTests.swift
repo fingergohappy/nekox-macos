@@ -74,7 +74,7 @@ final class CornerTests: SplitTestCase {
 
     func testTheCatIsThereWithoutASkin() throws {
         let cat = try XCTUnwrap(Skin.Character.cat)
-        for mood in [Skin.Mood.work, .ask, .done] {
+        for mood in [Skin.Mood.awake, .work, .ask, .done] {
             let files = cat.pictures(for: mood)
             XCTAssertEqual(files.count, 1)
             XCTAssertNotEqual(files, [cat.awake])
