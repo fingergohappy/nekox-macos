@@ -21,6 +21,8 @@ public struct Skin: Identifiable, Equatable, Sendable {
         public let half: URL?
         /// How it can end when it wakes up.
         public let wakings: [URL]
+        /// In the corner of a terminal whose agent works, waits for the user, or is done and nobody has looked yet. Empty: as awake.
+        public let work, ask, done: [URL]
         public let author: String
     }
 
@@ -106,7 +108,12 @@ extension Skin.Character {
             }
             return numbers.sorted { $0 < $1 }.prefix(Skin.limit).compactMap { found[$0.1] }
         }
-        self.init(awake: awake, sleep: found["sleep"], gestures: all("sleep"), half: found["half"], wakings: all("wake"), author: author)
+        /// The one without a number is one of them.
+        func any(_ kind: String) -> [URL] { Array(([found[kind]].compactMap { $0 } + all(kind)).prefix(Skin.limit)) }
+        self.init(
+            awake: awake, sleep: found["sleep"], gestures: all("sleep"), half: found["half"], wakings: all("wake"),
+            work: any("work"), ask: any("ask"), done: any("done"), author: author
+        )
     }
 }
 

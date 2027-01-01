@@ -100,7 +100,7 @@ final class SkinTests: XCTestCase {
     func testTheNamesOfThePicturesSayWhatTheyAreFor() throws {
         try put("{}", "s/skin.json")
         let numbers = Array(1 ... 14)
-        for name in ["awake.jpg", "awake.gif", "awake.png", "Sleep.PNG", "sleep-0.png", "sleep-x.png", "sleep-10.png", "sleep-2.png", "sleep-2.webp", "half.txt", "notes.md", ".wake-1.png"] + numbers.map({ "wake-\($0).png" }) {
+        for name in ["awake.jpg", "awake.gif", "awake.png", "Sleep.PNG", "sleep-0.png", "sleep-x.png", "sleep-10.png", "sleep-2.png", "sleep-2.webp", "half.txt", "notes.md", ".wake-1.png", "work-3.png", "work.gif", "ask-1.webp"] + numbers.map({ "wake-\($0).png" }) {
             try put("x", "s/claude/\(name)")
         }
         let character = try XCTUnwrap(SkinFolder(folder).skin("s")?.character(for: .claude))
@@ -108,6 +108,9 @@ final class SkinTests: XCTestCase {
         XCTAssertEqual(character.sleep?.lastPathComponent, "Sleep.PNG")
         XCTAssertEqual(character.gestures.map(\.lastPathComponent), ["sleep-2.webp", "sleep-10.png"])
         XCTAssertNil(character.half)
+        XCTAssertEqual(character.work.map(\.lastPathComponent), ["work.gif", "work-3.png"])
+        XCTAssertEqual(character.ask.map(\.lastPathComponent), ["ask-1.webp"])
+        XCTAssertEqual(character.done, [])
         XCTAssertEqual(character.wakings.map(\.lastPathComponent), numbers.prefix(Skin.limit).map { "wake-\($0).png" })
     }
 
