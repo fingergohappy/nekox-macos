@@ -63,6 +63,7 @@ struct SkinGlow: View {
     let color: ThemeColorHex?
     let palette: NekoxThemePalette
     var strength = 1.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let color {
@@ -70,7 +71,7 @@ struct SkinGlow: View {
                 colors: [color.swiftUIColor.opacity((palette.isDark ? 0.30 : 0.20) * strength), color.swiftUIColor.opacity(0)],
                 center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5
             )
-            .animation(.easeOut(duration: 0.16), value: color)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: color)
             .allowsHitTesting(false)
         }
     }

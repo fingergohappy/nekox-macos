@@ -2,6 +2,7 @@ import AppKit
 import GhosttyTerminal
 import ImageIO
 @testable import Nekox
+import SwiftUI
 import XCTest
 
 /// The character of a tab, which is in the corner until the user puts it somewhere else.
@@ -233,7 +234,14 @@ final class CornerTests: SplitTestCase {
         try await wait("work") { corner.shown?.mood == .work }
         XCTAssertEqual(corner.moves, before + 1)
 
-        // Without movement only the picture changes.
+        // Without movement only the picture changes, and at once.
+        try show(agent(.work, turns: ["k": 2]))
+        corner.view.nudge()
+        try show(agent(.work, turns: ["k": 2]), mayMove: false)
+        XCTAssertEqual(corner.view.layer?.sublayers?.first?.animationKeys() ?? [], [])
+        corner.view.setOpacity(0.5, isFaded: true)
+        XCTAssertEqual(corner.view.seen, 0.5)
+        XCTAssertEqual(corner.view.layer?.sublayers?.first?.animationKeys() ?? [], [])
         try show(agent(.ask, turns: ["k": 2]), mayMove: false)
         try await wait("asks") { corner.shown?.mood == .ask }
         XCTAssertEqual(corner.moves, before + 1)
@@ -411,7 +419,9 @@ final class CornerTests: SplitTestCase {
         defer { rig.end() }
         let corner = try XCTUnwrap(rig.stage.corner), card = try XCTUnwrap(stage(rig).cards.first), terminal = try XCTUnwrap(card.terminalView as? LinkTerminalView)
         try await wait("the picture") { corner.view.image != nil }
-        try await wait("a size") { (card.terminalOutput?.columns ?? 0) > 0 }
+        // The window comes up with a narrow one first.
+        let most = Int(card.bounds.width / 12)
+        try await wait("its whole width") { (card.terminalOutput?.columns ?? 0) > most }
         let columns = try XCTUnwrap(card.terminalOutput?.columns), before = try XCTUnwrap(card.terminalOutput)
         rig.stage.show(try XCTUnwrap(AgentStart(command: "claude", name: "Claude", skin: .cat)), in: first)
         XCTAssertTrue(card.isStarting)
@@ -450,6 +460,8 @@ final class CornerTests: SplitTestCase {
         try await wait("a size") { pane.size.count == 2 }
         // A phone has it now, so here it is small and at the top left.
         let size = [pane.size[0] / 2, pane.size[1] / 2]
+        // Whoever has just been here would get the size back.
+        UserActivity.forget()
         pane.phoneTakes(size)
         try await wait("small") { card.terminalOutput?.columns == size[0] && (card.terminalView?.frame.width ?? .infinity) < card.bounds.width * 0.7 }
         let before = corner.looks
@@ -457,9 +469,11 @@ final class CornerTests: SplitTestCase {
         try await wait("has looked") { corner.looks > before }
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertFalse(corner.isFaint)
+        XCTAssertEqual(pane.size, size)
         // On the text it is faint.
         try drag(corner, to: NSPoint(x: corner.view.frame.minX - card.bounds.width * 0.6, y: corner.view.frame.minY), in: rig)
         try await wait("faint") { corner.isFaint }
+        XCTAssertEqual(pane.size, size)
     }
 
     // MARK: Files that change
@@ -753,6 +767,21 @@ final class CornerTests: SplitTestCase {
         XCTAssertEqual(stage.corner?.view.isCovered, true)
         rig.pane("p-1").write("Welcome")
         try await wait("the agent is there") { stage.corner?.view.isCovered == false }
+
+        // And behind all that the user opens over the terminals.
+        stage.setOverlayView(AnyView(Color.red))
+        XCTAssertEqual(stage.corner?.view.isCovered, true)
+        stage.setOverlayView(nil)
+        try await wait("the overlay is gone") { stage.corner?.view.isCovered == false }
+        // And in copy mode, but not beside that.
+        let slot = try XCTUnwrap(rig.slots.first)
+        try await wait("a size") { stage.corner != nil && rig.pane("p-1").size.count == 2 }
+        slot.beginCopyMode(ansi: "text") { ThemePresets.crispDark }
+        XCTAssertTrue(slot.isInCopyMode)
+        XCTAssertEqual(stage.corner?.view.isCovered, true)
+        XCTAssertFalse(try XCTUnwrap(stage.corner?.view).isDrawn(at: NSPoint(x: 54, y: 54)))
+        slot.endCopyMode()
+        XCTAssertEqual(stage.corner?.view.isCovered, false)
 
         // At the lower left it is in nobody's way.
         try drag(XCTUnwrap(stage.corner), to: NSPoint(x: 20, y: 20), in: rig)

@@ -56,6 +56,7 @@ final class PaneCard: NSView {
             self?.startView?.end()
             self?.onRead?()
         }
+        (slot as? AxonTerminalSlot)?.onCopyMode = { [weak self] in self?.onCoverChange?() }
         (terminal as? LinkTerminalView)?.onNewOutput = { [weak self] in
             guard let self else { return }
             if let output = terminalOutput { startView?.wait(for: output) }
@@ -66,7 +67,9 @@ final class PaneCard: NSView {
     /// The user has scrolled or typed, so something else can be there now.
     var onRead: (() -> Void)?
     var isStarting: Bool { startView?.superview != nil }
-    var onStarted: (() -> Void)?
+    /// Something else lies over the terminal.
+    var isTerminalCovered: Bool { isStarting || (slot as? AxonTerminalSlot)?.isInCopyMode == true }
+    var onCoverChange: (() -> Void)?
     /// The terminal goes on with another `terminalOutput`.
     var onNewOutput: (() -> Void)?
     var terminalView: NSView? { terminal }
@@ -84,7 +87,7 @@ final class PaneCard: NSView {
         startView = view
         view.wait(for: output)
         // Not for a picture that was gone before anybody has seen it.
-        view.onEnd = { [weak self] in self?.onStarted?() }
+        view.onEnd = { [weak self] in self?.onCoverChange?() }
     }
 
     @available(*, unavailable)

@@ -1,5 +1,6 @@
 import AppKit
 @testable import Nekox
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -201,12 +202,40 @@ final class SkinTests: XCTestCase {
             last?.cancel()
             let file = folder.appending(path: "\(number).png")
             last = Task { await store.show([.init(file: file, author: ""), .init(file: file, author: "")], height: 400) }
-            try await Task.sleep(for: .milliseconds(2))
+            // It has begun before the next one comes, on a Mac of any speed.
+            for _ in 0 ..< 3 { await Task.yield() }
         }
         await last?.value
         XCTAssertEqual(store.shown?.picture.file.lastPathComponent, "11.png")
         let count = await SkinDecoder.windows.count - before
         XCTAssertLessThan(count, 6)
+    }
+
+    func testTheLauncherHasRoomForEverythingAtAnyWidth() async throws {
+        let store = SkinPictures(), name = String(repeating: "a long name ", count: 12)
+        try put(try picture(.orange), "a.png")
+        let pictures = [Skin.Picture(file: folder.appending(path: "a.png"), author: name)]
+        await store.show(pictures, height: 300)
+        /// The columns in which something is drawn over the card, and how dark the light is at the very edge.
+        func columns(_ width: CGFloat, _ height: CGFloat = 700) throws -> ClosedRange<Int>? {
+            let view = NSHostingView(rootView: LauncherWithSkin(pictures: pictures, store: store, width: 460, palette: ThemePresets.crispDark) { Color.clear.frame(height: 200) }.frame(width: width, height: height))
+            view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            view.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / width
+            func alpha(_ x: Int, _ y: Int) -> CGFloat { rep.colorAt(x: x, y: y)?.alphaComponent ?? 0 }
+            for x in stride(from: 0, to: rep.pixelsWide, by: 8) { XCTAssertLessThan(alpha(x, 0), 0.02, "the light is cut off at the top, \(width) wide") }
+            let found = (0 ..< rep.pixelsWide).filter { x in (0 ..< Int(190 * scale)).contains { alpha(x, $0) > 0.6 } }
+            return found.first.map { Int(CGFloat($0) / scale) ... Int(CGFloat(found.last ?? 0) / scale) }
+        }
+        for width in [1000, 460, 340, 290] as [CGFloat] {
+            let found = try XCTUnwrap(columns(width), "\(width)"), card = (width - min(460, width - 48)) / 2
+            XCTAssertGreaterThanOrEqual(CGFloat(found.lowerBound), card, "\(width)")
+            XCTAssertLessThanOrEqual(CGFloat(found.upperBound), width - card, "\(width)")
+        }
+        XCTAssertNil(try columns(220))
+        XCTAssertNil(try columns(1000, 560))
     }
 
     func testNothingOutsideOfTheSkinIsOpened() throws {

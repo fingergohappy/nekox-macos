@@ -125,6 +125,7 @@ final class CornerCharacter {
     func show(_ next: Agent?, over cards: [PaneCard], in stage: NSView, mayMove: Bool, isTaken: @escaping (NSRect) -> Bool) {
         guard let next, let parent = stage.superview else { return leave() }
         (self.stage, self.mayMove, self.isTaken) = (stage, mayMove, isTaken)
+        view.isAnimated = mayMove
         self.cards = cards.map { Card(card: $0) }
         let isNew = view.superview !== parent
         if isNew { parent.addSubview(view, positioned: .above, relativeTo: stage) }
@@ -199,7 +200,7 @@ final class CornerCharacter {
             let part = card.convert(view.bounds, from: view).intersection(card.bounds)
             return part.isEmpty ? nil : Below(card: card, output: card.terminalOutput, part: part)
         }
-        view.setCovered(isTaken(frame) || found.contains { $0.card?.isStarting == true })
+        view.setCovered(isTaken(frame))
         guard found != below else { return }
         below.forEach(ignore)
         below = found
@@ -425,6 +426,8 @@ final class CornerView: NSView {
     private let figure = CALayer()
     private var film: Task<Void, Never>?
     private(set) var isCovered = false
+    /// Without it all that changes changes at once.
+    var isAnimated = true { didSet { if !isAnimated, oldValue { [layer, figure].forEach { $0?.removeAllAnimations() } } } }
 
     /// Where it may be, in the coordinates of its superview.
     var area: () -> NSRect? = { nil }
@@ -572,6 +575,7 @@ final class CornerView: NSView {
     private func fade() {
         let opacity = isCovered ? 0 : opacity
         guard opacity != figure.opacity else { return }
+        guard isAnimated else { return quiet { figure.opacity = opacity } }
         let fade = CABasicAnimation(keyPath: "opacity")
         (fade.fromValue, fade.toValue, fade.duration) = (figure.presentation()?.opacity ?? figure.opacity, opacity, 0.2)
         fade.preferredFrameRateRange = Self.calm

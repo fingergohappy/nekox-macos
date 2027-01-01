@@ -877,6 +877,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         // There can be one for every frame, and a window that closes is still there.
         on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification]) { $0.checkSightSoon() }
         on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
+        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.accessibilityDisplayOptionsDidChangeNotification]) { $0.stageViewController.updateCorner() }
         screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
     }
 

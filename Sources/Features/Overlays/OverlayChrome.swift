@@ -568,6 +568,9 @@ private final class FocusReportingTextField: NSTextField {
 final class OverlayHostView: NSView {
     /// Nothing in it may take the focus any more: that is with the terminal already, and would be nowhere once the overlay is gone.
     var isLeaving = false
+    /// It comes or goes.
+    var onShow: (() -> Void)?
+    override var isHidden: Bool { didSet { if isHidden != oldValue { onShow?() } } }
 
     static func isLeaving(with view: NSView) -> Bool {
         var view: NSView? = view

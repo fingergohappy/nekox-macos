@@ -8,11 +8,13 @@ struct SkinSettingsSection: View {
     let moves: Bool
     let isInCorner: Bool
     let palette: NekoxThemePalette
+    /// The closed window keeps its views.
+    let isOwnWindow: (Any?) -> Bool
     let onSelect: (String) -> Void
     let onMove: (Bool) -> Void
     let onCorner: (Bool) -> Void
     @State private var found: [Skin]?
-    /// Goes up when the user comes back from the Finder.
+    /// Goes up each time that the user comes to the window: they may have changed the folder.
     @State private var visits = 0
     private var skins: [Skin] { found ?? [known].compactMap { $0 }.filter { !$0.id.isEmpty } }
 
@@ -32,7 +34,7 @@ struct SkinSettingsSection: View {
             // Without a character there is nothing for them to change.
             if !isOff {
                 Toggle(L10n.s("终端右上角显示", "Show in the Corner of the Terminal"), isOn: Binding(get: { isInCorner }, set: { onCorner($0) }))
-                Toggle(L10n.s("动画", "Animation"), isOn: Binding(get: { moves }, set: { onMove($0) }))
+                if isInCorner { Toggle(L10n.s("动画", "Animation"), isOn: Binding(get: { moves }, set: { onMove($0) })) }
             }
             Button(L10n.s("打开文件夹", "Open Folder"), action: open)
         }
@@ -40,7 +42,7 @@ struct SkinSettingsSection: View {
             let all = await SkinReader.all(in: folder)
             if !Task.isCancelled { found = all }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in visits += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { if isOwnWindow($0.object) { visits += 1 } }
     }
 
     private func open() {

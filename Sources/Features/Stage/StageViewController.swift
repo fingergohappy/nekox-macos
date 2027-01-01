@@ -1035,8 +1035,13 @@ public final class StageViewController: NSViewController {
         )
     }
 
-    /// The pictures, the notices and the word of a lost connection come to the top right of the stage. `place` is one of `view`.
+    /// Whether something else needs the place of the character. All of that is here. `place` is one of `view`.
     private func isCornerTaken(_ place: NSRect) -> Bool {
+        // What the user has opened over the terminals has them all behind it.
+        if !overlayHostView.isHidden { return true }
+        let busy = cards.values.contains { $0.isTerminalCovered && !$0.isHiddenOrHasHiddenAncestor && $0.convert($0.bounds, to: view).intersects(place) }
+        if busy { return true }
+        // The pictures, the notices and the word of a lost connection come to the top right.
         let panel = imagesPanelHost.map { $0.convert($0.cardArea, to: view) }
         let notices = [reconnectingPill, notificationToast].filter { !$0.isHidden }.map { $0.convert($0.bounds, to: view) }
         return ([panel].compactMap { $0 } + notices).contains { area in
@@ -1724,6 +1729,7 @@ public final class StageViewController: NSViewController {
         overlayHostView.wantsLayer = true
         overlayHostView.translatesAutoresizingMaskIntoConstraints = false
         overlayHostView.isHidden = true
+        overlayHostView.onShow = { [weak self] in self?.corner?.place() }
 
         view.addSubview(headerContainer)
         view.addSubview(stageHost)
@@ -2337,7 +2343,7 @@ public final class StageViewController: NSViewController {
         cards.removeValue(forKey: slot.id)?.removeFromSuperview()
         let card = PaneCard(slot: slot, contentView: contentView)
         card.willResize = { [weak self] in self?.hold($0) }
-        card.onStarted = { [weak self] in self?.updateCorner() }
+        card.onCoverChange = { [weak self] in self?.updateCorner() }
         card.onNewOutput = { [weak self] in self?.corner?.place() }
         let id = slot.id
         card.onMouseDown = { [weak self] in
