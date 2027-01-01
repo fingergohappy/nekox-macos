@@ -48,6 +48,9 @@ targets:
       - path: Resources/DocumentViewer
         buildPhase: resources
         type: folder
+      - path: Resources/Corner
+        buildPhase: resources
+        type: folder
     info:
       path: Resources/Info.plist
       properties:

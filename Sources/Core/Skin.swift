@@ -101,7 +101,7 @@ public struct Skin: Identifiable, Equatable, Sendable {
 
 extension Skin.Character {
     /// For whoever has no skin, and for models that the skin has no picture for.
-    static let cat = Bundle.main.resourceURL.map { $0.appending(path: "Corner").resolvingSymlinksInPath() }.flatMap { Skin.Character(folder: $0, root: $0, author: "") }
+    static let cat = Bundle.main.resourceURL.map { $0.appending(path: "Corner").resolvingSymlinksInPath() }.flatMap { Skin.Character(folder: $0, root: $0, author: "", needsAwake: false) }
 
     func pictures(for mood: Skin.Mood) -> [URL] {
         let own = switch mood {
@@ -113,10 +113,11 @@ extension Skin.Character {
         return own.isEmpty ? [awake] : own
     }
 
-    /// Nil if it has no picture of it awake.
-    init?(folder: URL, root: URL, author: String) {
+    /// Nil if it has no picture of it awake. Without the need for one, nothing is shown then.
+    init?(folder: URL, root: URL, author: String, needsAwake: Bool = true) {
         let found = SkinFile.pictures(in: folder, root: root)
-        guard let awake = found["awake"] else { return nil }
+        guard !found.isEmpty, found["awake"] != nil || !needsAwake else { return nil }
+        let awake = found["awake"] ?? folder.appending(path: "awake.webp")
         func all(_ kind: String) -> [URL] {
             let numbers = found.keys.compactMap { name -> (Int, String)? in
                 guard name.hasPrefix(kind + "-"), let number = Int(name.dropFirst(kind.count + 1)), number > 0 else { return nil }

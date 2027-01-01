@@ -72,6 +72,17 @@ final class CornerTests: SplitTestCase {
         XCTAssertNil(family(.claude, "llama-4"))
     }
 
+    func testTheCatIsThereWithoutASkin() throws {
+        let cat = try XCTUnwrap(Skin.Character.cat)
+        XCTAssertEqual(cat.author, "")
+        for mood in [Skin.Mood.work, .ask, .done] {
+            let files = cat.pictures(for: mood)
+            XCTAssertEqual(files.count, 1)
+            XCTAssertNotEqual(files, [cat.awake])
+            XCTAssertNotNil(SkinPicture(files[0])?.frame(height: 144), "\(mood)")
+        }
+    }
+
     func testTextCountsOnlyInTheCorner() {
         // Ten columns and ten rows of 10 points. The corner is two of each.
         func isText(_ rows: [String]) -> Bool {
