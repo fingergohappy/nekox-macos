@@ -225,7 +225,7 @@ public struct AgentLauncherView: View {
             if let skin = model.skin {
                 let found = skin.pictures(for: ModelFamily(command: model.selectedCommand))
                 LauncherWithSkin(
-                    place: skinPlace, pictures: found, author: skin.author, store: pictures, width: Self.width, palette: palette
+                    place: skinPlace, pictures: found, store: pictures, width: Self.width, palette: palette
                 ) { room in card(room: room) }
             } else {
                 card(room: 0)

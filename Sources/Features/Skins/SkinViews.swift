@@ -109,7 +109,6 @@ struct SkinAuthor: View {
 @MainActor
 struct AgentStart {
     let name: String
-    let skin: Skin
     let pictures: [Skin.Picture]
 
     /// Nil for a shell, which has nothing to wait for.
@@ -117,7 +116,7 @@ struct AgentStart {
         guard let skin, ModelFamily.isAgent(command: command) else { return nil }
         let pictures = skin.pictures(for: ModelFamily(command: command))
         guard !pictures.isEmpty else { return nil }
-        (self.name, self.skin, self.pictures) = (name, skin, pictures)
+        (self.name, self.pictures) = (name, pictures)
     }
 }
 
@@ -182,7 +181,7 @@ struct AgentStartPicture: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottomTrailing) { SkinAuthor(name: start.skin.author, palette: palette).padding(10) }
+                .overlay(alignment: .bottomTrailing) { SkinAuthor(name: store.shown?.picture.author ?? "", palette: palette).padding(10) }
                 .opacity(store.shown == nil ? 0 : 1)
             }
         }

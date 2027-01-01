@@ -8,6 +8,8 @@ public struct Skin: Identifiable, Equatable, Sendable {
         public let file: URL
         /// For a little light behind it.
         public let color: ThemeColorHex?
+        /// Shown beside it. The cat is that of Nekox, so it has none unless the list names one.
+        public let author: String
     }
 
     /// The name of the folder.
@@ -31,19 +33,20 @@ public struct Skin: Identifiable, Equatable, Sendable {
     public init?(folder: URL) {
         struct Entry: Decodable {
             let image: String
-            let color: String?
+            let color, author: String?
 
             init(from decoder: any Decoder) throws {
                 if let name = try? decoder.singleValueContainer().decode(String.self) {
-                    (image, color) = (name, nil)
+                    (image, color, author) = (name, nil, nil)
                     return
                 }
                 let values = try decoder.container(keyedBy: Key.self)
                 image = try values.decode(String.self, forKey: .image)
                 color = try? values.decodeIfPresent(String.self, forKey: .color)
+                author = try? values.decodeIfPresent(String.self, forKey: .author)
             }
 
-            enum Key: String, CodingKey { case image, color }
+            enum Key: String, CodingKey { case image, color, author }
         }
         /// One entry that is wrong does not take the others with it.
         struct Maybe: Decodable {
@@ -59,18 +62,19 @@ public struct Skin: Identifiable, Equatable, Sendable {
         guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000,
               let data = try? Data(contentsOf: file), let list = try? JSONDecoder().decode(List.self, from: data)
         else { return nil }
-        func picture(_ maybe: Maybe?) -> Picture? {
+        func picture(_ maybe: Maybe?, by author: String) -> Picture? {
             // Only files of the folder itself.
             guard let entry = maybe?.entry, !entry.image.isEmpty, !entry.image.contains("/"), !entry.image.hasPrefix(".") else { return nil }
-            return Picture(file: folder.appending(path: entry.image), color: entry.color.flatMap { ThemeColorHex(parsing: $0) })
+            return Picture(file: folder.appending(path: entry.image), color: entry.color.flatMap { ThemeColorHex(parsing: $0) }, author: entry.author ?? author)
         }
         id = folder.lastPathComponent
         name = list.name.flatMap { $0.isEmpty ? nil : $0 } ?? folder.lastPathComponent
-        author = list.author ?? ""
+        let author = list.author ?? ""
+        self.author = author
         link = list.link.flatMap { URL(string: $0) }.flatMap { ["https", "http"].contains($0.scheme?.lowercased()) ? $0 : nil }
         license = list.license ?? ""
-        models = (list.models ?? [:]).compactMapValues(picture)
-        cat = picture(list.cat)
+        models = (list.models ?? [:]).compactMapValues { picture($0, by: author) }
+        cat = picture(list.cat, by: "")
     }
 }
 

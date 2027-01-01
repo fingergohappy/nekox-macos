@@ -71,6 +71,7 @@ final class SkinTests: XCTestCase {
         func name(_ family: ModelFamily?) -> String? { skin.picture(for: family)?.file.lastPathComponent }
         XCTAssertEqual(name(.claude), "c.png")
         XCTAssertEqual(skin.picture(for: .claude)?.color, ThemeColorHex("D97706"))
+        XCTAssertEqual([skin.picture(for: .claude)?.author, skin.picture(for: nil)?.author], ["A", ""])
         // Missing, outside of the folder, wrong, not listed, and not known.
         for family in [.gpt, .gemini, .deepseek, .kimi, nil] as [ModelFamily?] { XCTAssertEqual(name(family), "cat.png") }
 

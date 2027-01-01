@@ -15,7 +15,6 @@ enum SkinPlace {
 struct LauncherWithSkin<Card: View>: View {
     let place: SkinPlace
     let pictures: [Skin.Picture]
-    let author: String
     let store: SkinPictures
     let width: CGFloat
     let palette: NekoxThemePalette
@@ -44,8 +43,7 @@ struct LauncherWithSkin<Card: View>: View {
 
     /// The list needs the height more in a low window.
     private func size(above height: CGFloat) -> CGFloat {
-        let size = min(height * 0.24, 156).rounded()
-        return size < 100 ? 0 : size
+        height < 600 ? 0 : min(height * 0.24, 156).rounded()
     }
 
     private func above(size: CGFloat) -> some View {
@@ -56,7 +54,7 @@ struct LauncherWithSkin<Card: View>: View {
             .overlay(alignment: .topTrailing) {
                 if size > 0 {
                     HStack(alignment: .bottom, spacing: 4) {
-                        SkinAuthor(name: author, palette: palette)
+                        SkinAuthor(name: store.shown?.picture.author ?? "", palette: palette)
                             .padding(.bottom, overlap + 6)
                         SkinFigure(pictures: pictures, size: size, store: store)
                             .background {
@@ -81,7 +79,7 @@ struct LauncherWithSkin<Card: View>: View {
             .overlay(alignment: .bottomTrailing) {
                 if room > 0 {
                     SkinFigure(pictures: pictures, size: room + 22, store: store)
-                        .overlay(alignment: .topLeading) { SkinAuthor(name: author, palette: palette).fixedSize().offset(y: -4) }
+                        .overlay(alignment: .topLeading) { SkinAuthor(name: store.shown?.picture.author ?? "", palette: palette).fixedSize().offset(y: -18) }
                         .offset(x: 28, y: -OverlayFooter.height + 4)
                         .allowsHitTesting(false)
                 }
