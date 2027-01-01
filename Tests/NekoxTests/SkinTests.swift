@@ -238,6 +238,45 @@ final class SkinTests: XCTestCase {
         XCTAssertNil(try columns(1000, 560))
     }
 
+    func testAChangeDuringAReadIsSeenByWhoeverAsksAfterIt() async throws {
+        try put("{}", "s/skin.json")
+        try put(try picture(), "s/claude/awake.png")
+        let reader = SkinReader(), skins = SkinFolder(folder)
+        let first = Task { await reader.read("s", in: skins) }
+        for _ in 0 ..< 3 { await Task.yield() }
+        // It has read all, and has not come back with it.
+        func hold() { Thread.sleep(forTimeInterval: 0.3) }
+        hold()
+        try put(try picture(), "s/gpt/awake.png")
+        let second = await reader.read("s", in: skins), before = await first.value
+        XCTAssertEqual(before?.character(for: .gpt), Skin.Character.cat)
+        XCTAssertEqual(second?.character(for: .gpt)?.awake.lastPathComponent, "awake.png")
+        XCTAssertNotEqual(second?.character(for: .gpt), Skin.Character.cat)
+        XCTAssertEqual(reader.known("s", in: skins), second)
+    }
+
+    func testHoweverOftenSomebodyAsksNoMoreThanOneReadWaits() async throws {
+        try put("{}", "s/skin.json")
+        try put(try picture(), "s/claude/awake.png")
+        let reader = SkinReader(), skins = SkinFolder(folder)
+        let all = (0 ..< 20).map { _ in Task { await reader.all(in: skins).map(\.id) } }
+        for task in all {
+            let found = await task.value
+            XCTAssertEqual(found, ["s"])
+        }
+        XCTAssertLessThanOrEqual(reader.reads, 2)
+    }
+
+    func testTheNumberOfAFileCanBeOfAnySize() {
+        var hasher = Hasher(), about = stat()
+        about.st_ino = .max
+        SkinFile.add(about, to: &hasher)
+        about.st_ino = 1
+        var other = Hasher()
+        SkinFile.add(about, to: &other)
+        XCTAssertNotEqual(hasher.finalize(), other.finalize())
+    }
+
     func testNothingOutsideOfTheSkinIsOpened() throws {
         let files = FileManager.default
         try put("{}", "s/skin.json")

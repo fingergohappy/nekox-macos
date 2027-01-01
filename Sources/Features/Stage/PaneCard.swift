@@ -79,7 +79,7 @@ final class PaneCard: NSView {
 
     /// Only while the terminal is empty. It goes with the first text, and the terminal has that by then.
     func show(_ start: AgentStart, palette: NekoxThemePalette) {
-        guard startView == nil, let output = terminalOutput else { return }
+        guard !isStarting, let output = terminalOutput else { return }
         let view = AgentStartView(start, palette: palette)
         view.frame = clipView.bounds
         view.autoresizingMask = [.width, .height]

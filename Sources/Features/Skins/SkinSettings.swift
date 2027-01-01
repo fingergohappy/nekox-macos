@@ -8,6 +8,7 @@ struct SkinSettingsSection: View {
     let moves: Bool
     let isInCorner: Bool
     let palette: NekoxThemePalette
+    let reader: SkinReader
     /// The closed window keeps its views.
     let isOwnWindow: (Any?) -> Bool
     let onSelect: (String) -> Void
@@ -39,7 +40,7 @@ struct SkinSettingsSection: View {
             Button(L10n.s("打开文件夹", "Open Folder"), action: open)
         }
         .task(id: visits) {
-            let all = await SkinReader.all(in: folder)
+            let all = await reader.all(in: folder)
             if !Task.isCancelled { found = all }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { if isOwnWindow($0.object) { visits += 1 } }

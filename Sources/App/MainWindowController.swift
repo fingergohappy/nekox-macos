@@ -2433,8 +2433,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let winName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "agent"
             : preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The launcher is gone before the pane is there.
-        let start = AgentStart(command: preset.command, name: preset.name, skin: model.skin)
+        let skin = appState.config.skin, folder = skins
 
         Task { @MainActor [weak self, weak model] in
             guard let self else { return }
@@ -2487,6 +2486,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 } else {
                     await self.appState.refreshNow()
                 }
+                // The launcher can have had the cat only until the skin was read. One that is still not read by now has no picture.
+                let start = AgentStart(command: preset.command, name: preset.name, skin: self.skinReader.known(skin, in: folder))
                 if stillActive { self.showCreatedItem(key: createdKey, start: start) }
             } catch {
                 model?.isSubmitting = false

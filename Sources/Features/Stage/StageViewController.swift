@@ -1039,8 +1039,9 @@ public final class StageViewController: NSViewController {
     private func isCornerTaken(_ place: NSRect) -> Bool {
         // What the user has opened over the terminals has them all behind it.
         if !overlayHostView.isHidden { return true }
-        let busy = cards.values.contains { $0.isTerminalCovered && !$0.isHiddenOrHasHiddenAncestor && $0.convert($0.bounds, to: view).intersects(place) }
-        if busy { return true }
+        // Those of the tab before are still seen for a moment.
+        let shown = pool.activeSurfaceSlots().compactMap { cards[$0.id] }
+        if shown.contains(where: { $0.isTerminalCovered && $0.window != nil && $0.convert($0.bounds, to: view).intersects(place) }) { return true }
         // The pictures, the notices and the word of a lost connection come to the top right.
         let panel = imagesPanelHost.map { $0.convert($0.cardArea, to: view) }
         let notices = [reconnectingPill, notificationToast].filter { !$0.isHidden }.map { $0.convert($0.bounds, to: view) }

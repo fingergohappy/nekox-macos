@@ -392,7 +392,7 @@ final class CornerPictures {
     private(set) var decodes = 0
 
     func first(of files: [URL], height: Int) async -> CornerPicture? {
-        for file in files {
+        for file in files where !Task.isCancelled {
             if let picture = await picture(Key(file: file, height: height)) { return picture }
         }
         return nil
@@ -403,11 +403,11 @@ final class CornerPictures {
             kept.append(kept.remove(at: index))
             return kept.last?.picture
         }
-        if let task = reading[key] { return await task.value }
+        if let task = reading[key] { return await picture(key, from: task) }
         decodes += 1
         let task = Task(priority: .userInitiated) { await SkinDecoder.corner.picture(key.file, height: key.height) }
         reading[key] = task
-        let picture = await task.value
+        let picture = await picture(key, from: task)
         // Forgotten in the meantime: the file can be another one by now.
         guard reading[key] == task else { return picture }
         reading[key] = nil
@@ -416,18 +416,33 @@ final class CornerPictures {
         return picture
     }
 
+    /// Again if it was forgotten, and somebody still waits for it.
+    private func picture(_ key: Key, from task: Task<CornerPicture?, Never>) async -> CornerPicture? {
+        let picture = await task.value
+        return picture == nil && task.isCancelled && !Task.isCancelled ? await self.picture(key) : picture
+    }
+
     /// The files can have changed, or nobody needs them any more.
-    func forget() { (kept, reading) = ([], [:]) }
+    func forget() {
+        reading.values.forEach { $0.cancel() }
+        (kept, reading) = ([], [:])
+    }
 }
 
 /// Only what is drawn takes the mouse, and nothing ever takes the keyboard.
 @MainActor
 final class CornerView: NSView {
     private let figure = CALayer()
-    private var film: Task<Void, Never>?
+    private var film: (frames: Task<Void, Never>, end: Task<Void, Never>, still: CGImage)?
     private(set) var isCovered = false
     /// Without it all that changes changes at once.
-    var isAnimated = true { didSet { if !isAnimated, oldValue { [layer, figure].forEach { $0?.removeAllAnimations() } } } }
+    var isAnimated = true { didSet { if !isAnimated, oldValue { stop() } } }
+
+    /// All that moves, at once.
+    private func stop() {
+        [layer, figure].forEach { $0?.removeAllAnimations() }
+        endFilm()
+    }
 
     /// Where it may be, in the coordinates of its superview.
     var area: () -> NSRect? = { nil }
@@ -543,8 +558,7 @@ final class CornerView: NSView {
     var seen: Float { figure.opacity }
 
     func set(_ image: CGImage?) {
-        film?.cancel()
-        film = nil
+        endFilm()
         quiet { figure.contents = image }
     }
 
@@ -601,28 +615,43 @@ final class CornerView: NSView {
 
     /// Once, one frame after the other. No more of them are in memory than the one that is shown.
     func play(_ file: URL, height: Int, then still: CGImage) {
-        film?.cancel()
-        let last = Still(image: still)
-        film = Task.detached(priority: .userInitiated) { [weak self] in
+        endFilm()
+        let last = Still(image: still), end = ContinuousClock.now + Self.longest
+        let frames = Task.detached(priority: .userInitiated) { [weak self] in
             // The file can be another one than when it was looked at.
             guard let picture = SkinPicture(file), picture.isShort else { return }
             var next = ContinuousClock.now
-            let end = next + .milliseconds(1500)
             for (index, delay) in picture.delays.enumerated() {
                 let frame = picture.frame(index, height: height).map(Still.init)
-                guard !Task.isCancelled, await self?.take(frame) != nil else { return }
+                guard !Task.isCancelled, .now < end, await self?.take(frame) != nil else { break }
                 next += .seconds(delay)
-                guard next < end, .now < end else { break }
+                guard next < end else { break }
                 guard (try? await Task.sleep(until: next, tolerance: .milliseconds(5), clock: .continuous)) != nil else { return }
             }
             await self?.take(last)
         }
+        // Also if a frame is late.
+        film = (frames, Task { [weak self] in
+            guard (try? await Task.sleep(until: end, clock: .continuous)) != nil else { return }
+            self?.endFilm()
+        }, still)
+    }
+
+    private static let longest = Duration.milliseconds(1500)
+
+    /// What was there before it is there again.
+    private func endFilm() {
+        guard let film else { return }
+        self.film = nil
+        film.frames.cancel()
+        film.end.cancel()
+        quiet { figure.contents = film.still }
     }
 
     private struct Still: @unchecked Sendable { let image: CGImage }
 
     private func take(_ frame: Still?) {
-        guard film?.isCancelled == false, let frame else { return }
+        guard film?.frames.isCancelled == false, let frame else { return }
         quiet { figure.contents = frame.image }
     }
 

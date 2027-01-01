@@ -160,7 +160,9 @@ final class AgentStartView: NSView {
                 DispatchQueue.main.async { [weak self] in self?.end() }
             }
         }
-        if output.viewportText?.contains(where: { !$0.isWhitespace }) == true { end() }
+        // Most are new and have had none. To look takes the terminal a moment, so whoever types gets no picture instead.
+        guard output.hasHadText else { return }
+        if UserActivity.isTyping || output.viewportText?.contains(where: { !$0.isWhitespace }) == true { end() }
     }
 
     /// At once: it may not lie over text.

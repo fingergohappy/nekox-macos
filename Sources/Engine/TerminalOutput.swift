@@ -66,6 +66,11 @@ final class TerminalOutput: @unchecked Sendable {
     // MARK: The first text
 
     private var firstText: (watch: TextWatch, tell: @Sendable () -> Void)?
+    /// Nil: there has been text.
+    private var anyText: TextWatch? = TextWatch()
+
+    /// Whether the terminal has ever got something that can be read. Without that nobody has to look at it.
+    var hasHadText: Bool { lock.withLock { anyText == nil } }
 
     /// Calls `tell` once, as soon as the terminal has got something that can be read, on the thread that brought it. Nil: nobody waits.
     func whenTextComes(_ tell: (@Sendable () -> Void)?) {
@@ -79,6 +84,7 @@ final class TerminalOutput: @unchecked Sendable {
     private func tellWhoWaits(for data: Data) {
         let (first, next): ((@Sendable () -> Void)?, (@Sendable () -> Void)?) = lock.withLock {
             defer { nextOutput = nil }
+            if anyText?.findsText(in: data) == true { anyText = nil }
             guard firstText?.watch.findsText(in: data) == true else { return (nil, nextOutput) }
             defer { firstText = nil }
             return (firstText?.tell, nextOutput)

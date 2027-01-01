@@ -173,9 +173,17 @@ enum SkinFile {
             var about = stat()
             hasher.combine(name)
             guard stat(file.path, &about) == 0 else { continue }
-            for value in [Int64(about.st_ino), about.st_size, Int64(about.st_mtimespec.tv_sec), Int64(about.st_mtimespec.tv_nsec)] { hasher.combine(value) }
+            add(about, to: &hasher)
         }
         return hasher.finalize()
+    }
+
+    /// As they come: the number of a file can be too large for an `Int`.
+    static func add(_ about: stat, to hasher: inout Hasher) {
+        hasher.combine(about.st_ino)
+        hasher.combine(about.st_size)
+        hasher.combine(about.st_mtimespec.tv_sec)
+        hasher.combine(about.st_mtimespec.tv_nsec)
     }
 
     /// Where the file really is. Nil if that is outside of `root`, or if it is no ordinary file.
@@ -367,9 +375,9 @@ actor SkinDecoder {
 /// Reads the folders where nobody waits for it: they can be large, or on a disk that is slow.
 @MainActor
 final class SkinReader {
-    private static let queue = DispatchQueue(label: "nekox.skins", qos: .userInitiated, attributes: .concurrent)
-    /// Each only once at a time.
-    private var reading: [URL: Task<Skin?, Never>] = [:]
+    private var skins: [URL: Turns<Skin?>] = [:], folders: [URL: Turns<[Skin]>] = [:]
+    /// How often a folder has been read.
+    private(set) var reads = 0
     private var last: (place: URL, skin: Skin?)?
 
     private static func place(_ id: String, in folder: SkinFolder) -> URL { folder.url.appending(path: id) }
@@ -385,18 +393,42 @@ final class SkinReader {
     func read(_ id: String, in folder: SkinFolder) async -> Skin? {
         guard !id.isEmpty, id != SkinFolder.none else { return folder.chosen(id) }
         let place = Self.place(id, in: folder)
-        if let task = reading[place] { return await task.value }
-        let task = Task { await Self.away { folder.chosen(id) } }
-        reading[place] = task
-        let skin = await task.value
-        reading[place] = nil
+        let turns = skins[place] ?? Turns()
+        skins[place] = turns
+        let skin = await turns.next(begins: { self.reads += 1 }) { folder.chosen(id) }
         last = (place, skin)
         return skin
     }
 
-    static func all(in folder: SkinFolder) async -> [Skin] { await away { folder.all() } }
-
-    private static func away<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
-        await withCheckedContinuation { done in queue.async { done.resume(returning: work()) } }
+    func all(in folder: SkinFolder) async -> [Skin] {
+        let turns = folders[folder.url] ?? Turns()
+        folders[folder.url] = turns
+        return await turns.next(begins: { self.reads += 1 }) { folder.all() }
     }
+
+    /// One reads, and no more than one waits to read after it. So whoever asks gets what was there after they had asked, and nothing piles
+    /// up however often they do.
+    @MainActor
+    private final class Turns<Value: Sendable> {
+        private var running: Task<Value, Never>?, waiting: Task<Value, Never>?
+
+        func next(begins: @escaping @MainActor () -> Void, _ work: @escaping @Sendable () -> Value) async -> Value {
+            if let waiting { return await waiting.value }
+            let before = running
+            let task = Task {
+                if let before {
+                    _ = await before.value
+                    (running, waiting) = (waiting, nil)
+                }
+                begins()
+                let value = await withCheckedContinuation { done in SkinReader.queue.async { done.resume(returning: work()) } }
+                if waiting == nil { running = nil }
+                return value
+            }
+            if before == nil { running = task } else { waiting = task }
+            return await task.value
+        }
+    }
+
+    private nonisolated static let queue = DispatchQueue(label: "nekox.skins", qos: .userInitiated, attributes: .concurrent)
 }

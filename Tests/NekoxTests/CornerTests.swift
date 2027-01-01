@@ -452,6 +452,34 @@ final class CornerTests: SplitTestCase {
         XCTAssertFalse(output.isWatchedForText)
     }
 
+    func testWhoeverTypesIsNotKeptWaitingByAnAgentThatStarts() async throws {
+        let first = item("p-1", .claude), rig = try await start(first)
+        defer { rig.end() }
+        let card = try XCTUnwrap(stage(rig).cards.first), output = try XCTUnwrap(card.terminalOutput), start = try XCTUnwrap(AgentStart(command: "claude", name: "Claude", skin: .cat))
+        func shows() -> Bool {
+            (card.terminalView as? LinkTerminalView)?.onUse?()
+            rig.stage.show(start, in: first)
+            return card.isStarting
+        }
+        defer { UserActivity.forget() }
+        // Nothing was there yet, so nobody has to look. The key that has started it counts as typing too.
+        XCTAssertFalse(output.hasHadText)
+        UserActivity.noteKey()
+        XCTAssertTrue(shows())
+        func isEmpty() -> Bool { output.viewportText?.allSatisfy(\.isWhitespace) != false }
+        output.receive(Data("text".utf8))
+        XCTAssertTrue(output.hasHadText)
+        XCTAssertFalse(card.isStarting)
+        try await wait("the text") { !isEmpty() }
+        output.receive(Data("\u{1B}[2J\u{1B}[H".utf8))
+        try await wait("it is empty") { isEmpty() }
+        // Nobody knows that without looking, and that has to wait.
+        UserActivity.noteKey()
+        XCTAssertFalse(shows())
+        UserActivity.forget()
+        XCTAssertTrue(shows())
+    }
+
     func testTextCountsWhereATerminalOfAnotherSizeShowsIt() async throws {
         let rig = try await start(item("p-1", .claude))
         defer { rig.end() }
@@ -518,6 +546,15 @@ final class CornerTests: SplitTestCase {
         view.play(file, height: 60, then: still)
         try await wait("it plays") { view.image !== still }
         try await wait("it is over") { view.image === still }
+        // Without movement it is over at once, and does not go on.
+        view.play(file, height: 60, then: still)
+        try await wait("it plays again") { view.image !== still }
+        view.isAnimated = false
+        for _ in 0 ..< 20 {
+            XCTAssertTrue(view.image === still)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        view.isAnimated = true
         try film(16)
         view.play(file, height: 60, then: still)
         for _ in 0 ..< 20 {
@@ -745,6 +782,37 @@ final class CornerTests: SplitTestCase {
         pictures.forget()
         _ = await pictures.first(of: [file], height: 144)
         XCTAssertEqual(pictures.decodes, 2)
+
+        // Who still waits gets it nevertheless.
+        pictures.forget()
+        let waits = Task { await pictures.first(of: [file], height: 144) }
+        for _ in 0 ..< 3 { await Task.yield() }
+        pictures.forget()
+        let late = await waits.value
+        XCTAssertNotNil(late)
+    }
+
+    func testWhatIsForgottenIsNotOpened() async throws {
+        let pictures = CornerPictures(), last = try character().awake
+        var files: [URL] = []
+        for number in 0 ..< 12 {
+            let data = NSMutableData(), target = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+            let context = try XCTUnwrap(CGContext(data: nil, width: 2000, height: 2000, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(CGColor(gray: CGFloat(number) / 12, alpha: 1))
+            context.fill([CGRect(x: 0, y: 0, width: 2000, height: 2000)])
+            CGImageDestinationAddImage(target, try XCTUnwrap(context.makeImage()), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(target))
+            files.append(folder.appending(path: "\(number).png"))
+            try (data as Data).write(to: files[number])
+        }
+        let before = await SkinDecoder.corner.count
+        let passed = files.map { file in Task { await pictures.first(of: [file, last], height: 144) } }
+        for _ in 0 ..< 3 { await Task.yield() }
+        passed.forEach { $0.cancel() }
+        pictures.forget()
+        for task in passed { _ = await task.value }
+        let count = await SkinDecoder.corner.count - before
+        XCTAssertLessThan(count, 4)
     }
 
     func testTheStageShowsItOnlyIfItIsWantedAndMakesRoom() async throws {
@@ -798,6 +866,27 @@ final class CornerTests: SplitTestCase {
         rig.main.appState.config.cornerCharacter = false
         rig.main.showCorner()
         XCTAssertNil(stage.corner)
+    }
+
+    func testOnlyWhatIsOpenInItsOwnTabCountsForIt() async throws {
+        let rig = try await start(item("p-1", .claude, .running)), stage = rig.stage, pool = rig.main.tabPool
+        defer { rig.end() }
+        try await wait("the character") { stage.corner?.view.image != nil && rig.pane("p-1").size.count == 2 }
+        let first = try XCTUnwrap(pool.activeTab?.id)
+        stage.commitTmuxItem(item("p-2", .codex, .running))
+        try await wait("the other tab") { pool.activeTab?.id != first && rig.factory.panes["host-p-2:p-2"]?.size.count == 2 }
+        let second = try XCTUnwrap(pool.activeTab?.id)
+        stage.activateTab(id: first)
+        rig.slot("p-1").beginCopyMode(ansi: "text") { ThemePresets.crispDark }
+        XCTAssertEqual(stage.corner?.view.isCovered, true)
+        // The one before is still there for a moment.
+        stage.activateTab(id: second)
+        stage.refreshTabBar()
+        XCTAssertEqual(stage.corner?.view.isCovered, false)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(stage.corner?.view.isCovered, false)
+        stage.activateTab(id: first)
+        XCTAssertEqual(stage.corner?.view.isCovered, true)
     }
 
     func testTheConfigKeepsIt() throws {

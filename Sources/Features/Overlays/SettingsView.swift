@@ -1118,7 +1118,7 @@ public struct SettingsView: View {
 
         SkinSettingsSection(
             folder: model.skins, known: model.skinReader.known(model.config.skin, in: model.skins), selected: model.config.skin, moves: model.config.skinMotion,
-            isInCorner: model.config.cornerCharacter, palette: chrome, isOwnWindow: { $0 as? NSWindow === model.settingsWindow },
+            isInCorner: model.config.cornerCharacter, palette: chrome, reader: model.skinReader, isOwnWindow: { $0 as? NSWindow === model.settingsWindow },
             onSelect: { id in onUpdateConfig { $0.skin = id } },
             onMove: { moves in onUpdateConfig { $0.skinMotion = moves } },
             onCorner: { isShown in onUpdateConfig { $0.cornerCharacter = isShown } }
