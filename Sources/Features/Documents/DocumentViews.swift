@@ -32,6 +32,9 @@ struct DocumentHeader: View {
                     }
                     button("pencil", tab.isEditing ? L10n.s("完成编辑", "Stop Editing") : L10n.s("编辑", "Edit"), key: "⌘/", isOn: tab.isEditing) { actions?.toggleEditing() }
                     button("terminal", "Neovim", isOn: false) { actions?.perform(.nvim) }
+                    if let program = model.program(for: tab) {
+                        button("arrow.up.forward.app", L10n.s("用 \(program) 打开", "Open with \(program)"), key: "o", isOn: false) { actions?.perform(.command) }
+                    }
                 }
                 if model.selected?.notes?.isEmpty == false {
                     button("sidebar.right", L10n.s("批注", "Notes"), isOn: model.showsNotes) { actions?.toggleNotes() }
@@ -225,6 +228,7 @@ struct DocumentNotice: View {
     var body: some View {
         if let notice = model.notice {
             Text(notice)
+                .lineLimit(1)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(model.palette.textPrimary.swiftUIColor)
                 .padding(.horizontal, 14)

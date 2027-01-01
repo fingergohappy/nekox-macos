@@ -133,6 +133,12 @@ public struct ConfigStore: Sendable {
         if let checksForUpdates = try optionalBool(table, key: "check_for_updates") {
             config.checksForUpdates = checksForUpdates
         }
+        if let markdownCommand = try optionalString(table, key: "markdown_command") {
+            config.markdownCommand = markdownCommand
+        }
+        if let opensMarkdownWithCommand = try optionalBool(table, key: "open_markdown_with_command") {
+            config.opensMarkdownWithCommand = opensMarkdownWithCommand
+        }
         if let glowEnabled = try optionalBool(table, key: "terminal_focus_glow") {
             config.terminalFocusGlow = glowEnabled
         }
@@ -288,6 +294,12 @@ public struct ConfigStore: Sendable {
         }
         if !normalized.checksForUpdates {
             lines.append("check_for_updates = false")
+        }
+        if !normalized.markdownCommand.isEmpty {
+            lines.append("markdown_command = \(tomlQuote(normalized.markdownCommand))")
+        }
+        if normalized.opensMarkdownWithCommand {
+            lines.append("open_markdown_with_command = true")
         }
         if !normalized.terminalFocusGlow {
             lines.append("terminal_focus_glow = false")

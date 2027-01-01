@@ -206,6 +206,9 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var desktopControl = false
     /// Once a day. Nothing is loaded or installed by that.
     public var checksForUpdates = true
+    /// It stays when the user goes back to the window of Nekox.
+    public var markdownCommand = ""
+    public var opensMarkdownWithCommand = false
 
     mutating func implyAxonSocket() {
         axonSocketPath = Self.defaultAxonSocketPath

@@ -168,11 +168,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let loadedDocuments { return loadedDocuments }
         let controller = DocumentWindowController(theme: themeRegistry) { [appState] in appState.documentSource }
         controller.openInNvim = { [weak self] in try await self?.openInNvim($0) }
+        controller.model.command = documentOpener.command
+        controller.model.isLocal = documentOpener.isLocal
+        controller.openWithCommand = { [documentOpener] location async throws(OpenCommand.Problem) in try await documentOpener.start(with: location) }
+        controller.onLateProblem = { [documentOpener] in documentOpener.onProblem(.init(location: $0), $1) }
         controller.agents = documentAgents
         controller.mainFrame = { [weak self] in self?.window.flatMap { $0.isVisible && !$0.isMiniaturized ? $0.frame : nil } }
         use(controller)
         return controller
     }
+
+    private(set) lazy var documentOpener: DocumentOpener = {
+        let opener = DocumentOpener(
+            config: { [appState] in appState.config }, isLocal: { [appState] in appState.isLocalHost($0) }, source: { [appState] in appState.documentSource }
+        )
+        opener.openHere = { [weak self] in self?.documents.open($0.location, fallback: $0.fallback, loaded: $0.loaded) }
+        opener.onProblem = { [weak self] document, problem in
+            self?.showOpenFailure(of: document.location.name, reason: problem.message) { [weak self] in self?.documentOpener.open(document, here: true) }
+        }
+        return opener
+    }()
 
     func use(_ controller: DocumentWindowController) {
         controller.onSelect = { [weak self] in self?.documentWasSelected() }
@@ -311,10 +326,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             initialViewportProvider: {
                 poolBox.pool?.lastKnownSinglePaneViewport
             },
-            isLocalAxonHost: { [weak state] hostID in
-                guard let state else { return false }
-                return state.resolveHostConfig(hostID: state.canonicalHostID(for: hostID))?.local ?? false
-            }
+            isLocalAxonHost: { [weak state] in state?.isLocalHost($0) ?? false }
         )
         let pool = TabSurfacePool(
             slotFactory: slotFactoryOverride ?? slotFactory,
@@ -1052,6 +1064,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    /// The command of the user did not open it.
+    func showOpenFailure(of name: String, reason: String, openHere: @escaping () -> Void) {
+        stageViewController.showNotificationToast(
+            NotificationEvent(itemKey: "", title: L10n.s("没有打开 \(name)", "\(name) did not open"), body: reason, reason: .waiting, paneID: ""),
+            durationMs: 12000,
+            action: (L10n.s("用内置窗口打开", "Open in Nekox"), openHere)
+        )
+    }
+
     private func scrollActivePane(up: Bool) {
         if case .overlay = focusZone { return }
         guard let tab = tabPool.activeTab else { return }
@@ -1509,12 +1530,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         appState.paneDocuments.markSeen(item.key)
         presentOverlay(.documents(model))
-        Task { await model.load(from: appState.documentSource) }
+        Task { await model.load(from: documentOpener.source()) }
     }
 
-    private func open(_ entry: DocumentPickerModel.Entry) {
+    private func open(_ entry: DocumentPickerModel.Entry, here: Bool = false) {
         dismissOverlay()
-        documents.open(entry.location, fallback: entry.fallback)
+        documentOpener.open(.init(location: entry.location, fallback: entry.fallback), here: here)
     }
 
     /// One opens at once. Among several, the user chooses.
@@ -1523,20 +1544,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let sent = appState.paneDocuments.documents(in: item.key)
         guard sent.count == 1 else { return openDocumentPicker(for: item, query: "") }
         appState.paneDocuments.markSeen(item.key)
-        documents.open(sent[0].location, fallback: sent[0].source == nil ? nil : sent[0].copy)
+        documentOpener.open(.init(location: sent[0].location, fallback: sent[0].source == nil ? nil : sent[0].copy))
     }
 
     /// Opens a path from the terminal. If there is no such file, the picker shows what comes close.
     private func openDocument(_ path: String, inPane key: String) {
-        guard let item = axonItem(key), let source = appState.documentSource else { return }
+        guard let item = axonItem(key), let source = documentOpener.source() else { return }
         Task {
             for candidate in DocumentPath.candidates(for: path, in: item.pane.cwd) {
                 do {
                     let document = try await source.load(.file(hostID: item.pane.hostID, path: candidate), nil)
-                    documents.open(document.location, loaded: document)
+                    documentOpener.open(.init(location: document.location, loaded: document))
                     return
                 } catch DocumentError.notFound {
                     continue
+                } catch DocumentError.tooLarge where documentOpener.usesCommand && candidate.hasPrefix("/") {
+                    // Only for the window of Nekox.
+                    documentOpener.open(.init(location: .file(hostID: item.pane.hostID, path: candidate)))
+                    return
                 } catch {
                     showNote(title: (path as NSString).lastPathComponent, body: (error as? DocumentError)?.message ?? error.localizedDescription)
                     return
@@ -2533,6 +2558,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.desktop = desktopCenter?.control
             model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }
             model.updates = updates
+            model.markdown.tryOut = { [appState, documentOpener] command async throws(OpenCommand.Problem) in
+                try await documentOpener.tryOut(command, host: appState.resolveLocalAxonHostID() ?? NekoxConfig.shortHostname())
+            }
             model.onOpenTerminal = { [weak self] in self?.openTerminal(on: $0, running: $1) }
             let controller = SettingsWindowController(
                 model: model,
@@ -2708,6 +2736,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
         applySwitches()
         model?.sync(config: current, activeSelection: themeRegistry.selection)
+        loadedDocuments?.model.command = documentOpener.command
         sidebarNav.sync(with: appState.projection)
         if AxonEndpoint.fromConfig(previous) != AxonEndpoint.fromConfig(current) {
             templatesByHost.removeAll()
@@ -2901,7 +2930,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         case let .pullPane(model):
             stageViewController.setOverlayView(AnyView(PullPaneOverlayView(model: model, palette: palette, onAction: onAction)))
         case let .documents(model):
-            stageViewController.setOverlayView(AnyView(DocumentPickerView(model: model, palette: palette, onAction: onAction)))
+            stageViewController.setOverlayView(AnyView(DocumentPickerView(model: model, palette: palette, usesCommand: documentOpener.usesCommand, onAction: onAction)))
         case let .pickText(model):
             stageViewController.setOverlayView(AnyView(
                 PickView(
@@ -4229,6 +4258,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             switch activeOverlay {
             case .search, .globalSearch: insertIDInSearch()
             case .pickText: performInPicker(action)
+            case let .documents(model):
+                if let entry = model.selected { open(entry, here: true) }
             case let .sessionHistory(model):
                 if let session = model.sessionForKey() { jumpToLiveHistorySession(session, model: model) }
             default: break

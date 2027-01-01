@@ -190,6 +190,7 @@ final class DocumentsTests: XCTestCase {
             (kVK_ANSI_N, [], .findStep(1)), (kVK_ANSI_N, [.shift], .findStep(-1)),
             (kVK_ANSI_W, [.command], .closeTab), (kVK_ANSI_3, [.command], .selectTab(2)),
             (kVK_ANSI_RightBracket, [.command, .shift], .cycleTab(1)), (kVK_ANSI_0, [.command], .zoom(0)),
+            (kVK_ANSI_O, [], .command),
         ]
         for (code, mods, command) in single { XCTAssertEqual(read(&keys, code, mods), .command(command)) }
 
@@ -217,7 +218,7 @@ final class DocumentsTests: XCTestCase {
         func edit(_ code: Int, _ mods: NSEvent.ModifierFlags = []) -> DocumentKeys.Outcome {
             keys.read(KeyEventSnapshot(keyCode: UInt16(code), modifierFlags: mods), isTyping: false, isEditing: true, time: 0)
         }
-        for code in [kVK_ANSI_E, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_G, kVK_ANSI_Q, kVK_ANSI_Slash, kVK_Escape, kVK_Return, kVK_Space] {
+        for code in [kVK_ANSI_E, kVK_ANSI_I, kVK_ANSI_O, kVK_ANSI_J, kVK_ANSI_G, kVK_ANSI_Q, kVK_ANSI_Slash, kVK_Escape, kVK_Return, kVK_Space] {
             XCTAssertEqual(edit(code), .ignored)
         }
         for code in [kVK_ANSI_D, kVK_ANSI_F, kVK_ANSI_R, kVK_ANSI_E] { XCTAssertEqual(edit(code, [.control]), .ignored) }
@@ -255,7 +256,7 @@ final class DocumentsTests: XCTestCase {
 
     func testKeysWhileTyping() {
         var keys = DocumentKeys()
-        for code in [kVK_ANSI_J, kVK_ANSI_G, kVK_ANSI_N, kVK_ANSI_Slash, kVK_Space, kVK_ANSI_Q] {
+        for code in [kVK_ANSI_J, kVK_ANSI_G, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_Slash, kVK_Space, kVK_ANSI_Q] {
             XCTAssertEqual(read(&keys, code, typing: true), .ignored)
         }
         XCTAssertEqual(read(&keys, kVK_Return, typing: true), .command(.confirmFind))

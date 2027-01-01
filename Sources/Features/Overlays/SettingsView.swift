@@ -147,6 +147,7 @@ public final class SettingsViewModel {
     /// Its page needs desktop control also while that is off.
     var onDesktopPage: () -> Void = {}
     var updates: Updates?
+    let markdown = MarkdownSettingsModel()
     /// Runs a command on a host, in a window of its own.
     var onOpenTerminal: (HostConfig, String) -> Void = { _, _ in }
 
@@ -171,6 +172,7 @@ public final class SettingsViewModel {
         self.axonToken = config.axonToken
         self.axonQuicAddr = config.axonQuicAddr
         self.axonPreferQuic = config.axonPreferQuic
+        markdown.read(from: config)
         let initialPairingURL = config.axonURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? config.siligodURL.trimmingCharacters(in: .whitespacesAndNewlines)
             : config.axonURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -208,6 +210,7 @@ public final class SettingsViewModel {
         // Not every time, or a change of something else would take away what the user is typing.
         let saved = [self.config, config].map { [$0.axonSocketPath, $0.axonURL, $0.axonToken, $0.axonQuicAddr, "\($0.axonPreferQuic)"] }
         if saved[0] != saved[1] { readAxon(from: config) }
+        if (self.config.markdownCommand, self.config.opensMarkdownWithCommand) != (config.markdownCommand, config.opensMarkdownWithCommand) { markdown.read(from: config) }
         self.config = config
         self.activeSelection = activeSelection
         if !showsHub, Self.hasHub(config) {
@@ -1671,6 +1674,8 @@ public struct SettingsView: View {
             }
             .pickerStyle(.menu)
         }
+
+        MarkdownSettingsSection(model: model.markdown, config: model.config, palette: chrome, onUpdateConfig: onUpdateConfig)
 
         Section {
             Toggle(

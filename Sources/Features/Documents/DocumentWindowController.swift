@@ -74,12 +74,21 @@ final class DocumentWindowModel {
     /// The note in the field of the page.
     var writing: DocumentNoteWriting?
     var agents = DocumentAgents()
+    /// What the user opens documents with, if it is not this window.
+    var command: OpenCommand?
+    @ObservationIgnored var isLocal: (String) -> Bool = { _ in false }
 
     fileprivate init(palette: NekoxThemePalette) {
         self.palette = palette
     }
 
     var selected: DocumentTab? { tabs.first { $0.id == selectedID } }
+
+    /// The program that can open this one as well.
+    func program(for tab: DocumentTab) -> String? {
+        guard let command, tab.hasContent, command.takes(tab.location, isLocal: isLocal) else { return nil }
+        return command.name
+    }
 
     /// The name, with the folder as well where two have the same.
     func title(of tab: DocumentTab) -> String {
@@ -149,6 +158,10 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     var mainFrame: () -> NSRect? = { nil }
     /// Opens a window with Neovim for the document.
     var openInNvim: ((DocumentLocation) async throws -> Void)?
+    /// Starts the command of the user.
+    var openWithCommand: ((DocumentLocation) async throws(OpenCommand.Problem) -> Void)?
+    /// It did not open the document, which has no tab here any more.
+    var onLateProblem: (DocumentLocation, OpenCommand.Problem) -> Void = { _, _ in }
     /// Asks the user, with a sheet on the window.
     lazy var ask: (DocumentQuestion) async -> DocumentAnswer = { [weak self] in await self?.askWithSheet($0) ?? .cancel }
     let drafts: DocumentDrafts
@@ -408,6 +421,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             find.trailingAnchor.constraint(equalTo: notes.leadingAnchor),
             notice.bottomAnchor.constraint(equalTo: footer.topAnchor),
             notice.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            notice.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
         ])
         window.contentView = content
         self.window = window
@@ -548,7 +562,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     func perform(_ command: DocumentCommand, isRepeat: Bool = false) {
         switch command {
         // They leave the place of the note, so it is done.
-        case .keepNote, .find, .findStep, .selectTab, .cycleTab, .closeTab, .edit, .nvim: finishWriting()
+        case .keepNote, .find, .findStep, .selectTab, .cycleTab, .closeTab, .edit, .nvim, .command: finishWriting()
         default: break
         }
         switch command {
@@ -596,6 +610,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
             if let tab = model.selected, tab.isEditing { Task { await save(tab) } }
         case .nvim:
             if let tab = model.selected { startNvim(for: tab) }
+        case .command:
+            if !isRepeat, let tab = model.selected { startCommand(for: tab) }
         case .keepNote: break
         case .note: writeNote()
         case .editNote: editNote()
