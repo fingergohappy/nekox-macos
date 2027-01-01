@@ -508,6 +508,8 @@ private struct TabChipView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(statusLabel)
                 .accessibilityHidden(statusLabel.isEmpty)
+                // A tab that is opened is no longer unread. Its cat goes at once, and does not fade with the rest of the tab.
+                .animation(nil, value: tab.status)
                 .opacity(showCommandBadges && tabIndex != nil ? 0.15 : 1.0)
 
             Text(tab.title)
