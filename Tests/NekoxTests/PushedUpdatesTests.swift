@@ -391,6 +391,28 @@ final class PushedUpdatesTests: XCTestCase {
         await client.stopEventStream()
     }
 
+    /// It forgets what is on screen here when the connection is gone.
+    func testAxonIsToldWhatIsOnScreen() async throws {
+        for isRemote in [false, true] {
+            let server = try PushingAxon(isRemote: isRemote)
+            servers.append(server)
+            server.change { $0 = Self.topology([Self.pane("mac:p-1")]) }
+            let client = AxonControlClient(endpoint: server.endpoint)
+            await client.show(["mac:p-1"])
+            await client.startEventStream()
+            await wait("what was there before") { server.shown == [["mac:p-1"]] }
+            await client.show(["mac:p-1"])
+            await client.show(["mac:p-2", "far:p-1"])
+            await wait("another tab") { server.shown == [["mac:p-1"], ["far:p-1", "mac:p-2"]] }
+            server.hangUp()
+            await wait("once more", seconds: 10) { server.shown.count == 3 }
+            XCTAssertEqual(server.shown.last, ["far:p-1", "mac:p-2"])
+            await client.show([])
+            await wait("nothing any more") { server.shown.last == [] }
+            await client.stopEventStream()
+        }
+    }
+
     func testAStreamThatIsStartedAgainAndAgain() async throws {
         for isRemote in [false, true] {
             let server = try PushingAxon(isRemote: isRemote)

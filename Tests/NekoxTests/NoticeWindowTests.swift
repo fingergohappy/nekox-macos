@@ -46,6 +46,38 @@ final class NoticeWindowTests: XCTestCase {
         ("another window of Nekox", .default, NSWindow.didBecomeKeyNotification),
     ]
 
+    /// Axon may put an agent to sleep that is in no window on screen. It does not matter in which app the user works.
+    func testWhatIsOnScreenIsTold() async throws {
+        let server = try PushingAxon(), window = makeWindow()
+        defer { server.stop() }
+        defer { window.shutdown() }
+        let client = AxonControlClient(endpoint: server.endpoint)
+        window.appState.axonClient = client
+        await client.startEventStream()
+        func told(_ keys: [String], _ why: String) async throws {
+            try await settle { server.shown.last == keys }
+            XCTAssertEqual(server.shown.last, keys, why)
+        }
+        try await told([], "nothing is open")
+        var isOnScreen = true
+        window.isWindowOnScreen = { isOnScreen }
+        window.canSeeWindow = { false }
+        window.tabPool.commit(item: item("p1"), activate: true)
+        try await told(["h1:p1"], "a tab")
+        window.tabPool.commit(item: item("p2"), activate: true)
+        try await told(["h1:p2"], "another one is in front of it")
+        for (why, name) in [
+            ("in the Dock", NSWindow.didMiniaturizeNotification), ("covered", NSWindow.didChangeOcclusionStateNotification),
+        ] {
+            isOnScreen = false
+            NotificationCenter.default.post(name: name, object: nil)
+            try await told([], why)
+            isOnScreen = true
+            NotificationCenter.default.post(name: name, object: nil)
+            try await told(["h1:p2"], "back from that")
+        }
+    }
+
     /// The report of the user: on the way back there were two.
     func testNothingInTheAppWhileItIsNotSeen() {
         let window = makeWindow()

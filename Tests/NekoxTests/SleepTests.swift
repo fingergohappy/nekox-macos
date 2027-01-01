@@ -10,12 +10,10 @@ final class SleepTests: XCTestCase {
     /// What Axon says when it is asked for a pane that sleeps.
     private final class Asked: @unchecked Sendable {
         private let lock = NSLock()
-        private var _seen: [String] = [], _refuses = false, _isWanted = true
+        private var _seen: [String] = [], _refuses = false
         /// When the texts were typed that the user has seen.
         var seen: [String] { lock.withLock { _seen } }
         var refuses: Bool { get { lock.withLock { _refuses } } set { lock.withLock { _refuses = newValue } } }
-        /// Whether agents go to sleep by themselves.
-        var isWanted: Bool { get { lock.withLock { _isWanted } } set { lock.withLock { _isWanted = newValue } } }
         private var _wakes = 0, _screens = 0, _isHeld = false, _answer: Result<AxonPaneSleep.State?, Error> = .success(.waking)
         private var _change: AxonEnvChange?, _accepted: [String?] = []
         /// Why it cannot wake up, and what the user has accepted with each try.
@@ -40,7 +38,7 @@ final class SleepTests: XCTestCase {
             }, seen: { _, _, unsent in
                 if self.refuses { throw URLError(.notConnectedToInternet) }
                 self.lock.withLock { self._seen.append(unsent.at) }
-            }, isWanted: { _, _ in self.isWanted })
+            })
         }
     }
 
@@ -603,28 +601,16 @@ final class SleepTests: XCTestCase {
 
     // MARK: - Letting it sleep
 
-    func testATerminalThatNobodyLooksAtStepsBack() async throws {
-        let limit = AxonTerminalSlot.hiddenLimit
-        defer { AxonTerminalSlot.hiddenLimit = limit }
-        AxonTerminalSlot.hiddenLimit = .milliseconds(200)
+    func testAHiddenTerminalStaysConnected() async throws {
         let rig = try makeRig(nil)
         try await wait("it runs") { rig.slot.leaseMachine.canSendInteractive }
-        try await pause(400)
-        XCTAssertFalse(rig.slot.leaseMachine.isPaused, "it is looked at")
-        // Nobody has asked for that, so all stays as it was without sleep.
-        rig.asked.isWanted = false
         rig.slot.setVisible(false)
         try await pause(600)
         XCTAssertFalse(rig.slot.leaseMachine.isPaused)
-        rig.asked.isWanted = true
-        try await wait("it steps back") { rig.slot.leaseMachine.isPaused }
         rig.slot.setVisible(true)
-        try await wait("it is back") { rig.slot.leaseMachine.canSendInteractive }
-
-        await rig.slot.stepBack()
-        XCTAssertTrue(rig.slot.leaseMachine.isPaused)
-        rig.slot.comeBack()
-        try await wait("Axon did not let it sleep") { rig.slot.leaseMachine.canSendInteractive }
+        type("a", rig)
+        XCTAssertTrue(rig.slot.leaseMachine.canSendInteractive, "from the first key on")
+        try await wait("Axon has it") { rig.pane.typed == "a" }
     }
 
     /// One that is not known to sleep is like every other terminal: what it may not send yet is not kept for later.

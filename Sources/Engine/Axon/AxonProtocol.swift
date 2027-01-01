@@ -1409,6 +1409,8 @@ public struct AxonSubscribePayload: Codable, Sendable, Equatable {
     public var cols: UInt16
     public var rows: UInt16
     public var isOwner: Bool
+    /// Which panes are on screen is told apart from this, by `AxonControlClient.show`.
+    public var tellsShown = true
 
     public init(paneKey: String, cols: UInt16, rows: UInt16, isOwner: Bool) {
         self.paneKey = paneKey

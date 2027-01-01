@@ -461,11 +461,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Typed for an agent that is not there any more, and that nothing has got. By pane: another terminal can show that next.
     private static var leftovers: [String: (text: String, isDoubtful: Bool)] = [:]
     private let sleepers: AxonSleepers
-    private var hiddenSince: Task<Void, Never>?
-    /// Counts what Axon says of the stream.
-    private var streamStates = 0
-    /// A terminal that nobody has looked at for this long lets its agent go to sleep. It is still there, and comes back with a snapshot.
-    static var hiddenLimit: Duration = .seconds(30 * 60)
 
     public init(
         id: UUID = UUID(),
@@ -754,7 +749,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let sameKey = (target.key == item.key)
         let wasAgent = target.provider.isAgent
         target = item
-        if wasAgent != item.provider.isAgent { letSleepWhenHidden() }
         if sameKey { interactiveTerminalView.output?.follow(item) }
         follow(item.sleep, isOtherPane: !sameKey)
         showUnsent()
@@ -779,7 +773,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func setVisible(_ visible: Bool) {
         isVisibleNow = visible
         terminalView.setSurfaceVisible(visible)
-        letSleepWhenHidden()
         if visible {
             typeAhead?.askAgain()
             terminalView.fitToSize()
@@ -1100,7 +1093,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func terminate() {
         guard !didTerminate else { return }
         didTerminate = true
-        hiddenSince?.cancel()
         dropUnsentInput()
         uncover(slowly: false)
         resumePaneWaiters()
@@ -1398,43 +1390,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         } else {
             interactiveTerminalView.holdsPaste = typeAhead.map { ahead in { [weak ahead] in ahead?.hold(paste: $0) == true } }
         }
-    }
-
-    // MARK: Letting it sleep
-
-    /// Axon takes a pane that a terminal is connected to for one that is used.
-    private func letSleepWhenHidden() {
-        if isVisibleNow || !target.provider.isAgent {
-            hiddenSince?.cancel()
-            hiddenSince = nil
-        } else if hiddenSince == nil {
-            hiddenSince = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: Self.hiddenLimit)
-                guard !Task.isCancelled, let self, !isVisibleNow else { return }
-                // Without that setting everything stays as it is.
-                let isWanted = await sleepers.isWanted(endpoint, target.pane.hostID)
-                guard !Task.isCancelled else { return }
-                guard isWanted, !isHoldingInput, !isSendingInput else {
-                    hiddenSince = nil
-                    return letSleepWhenHidden()
-                }
-                await pauseStream()
-            }
-        }
-    }
-
-    /// Returns when Axon has heard that nobody looks at it here.
-    func stepBack() async {
-        guard leaseMachine.activeStreamID != 0, !leaseMachine.isPaused else { return }
-        let before = streamStates, end = ContinuousClock.now + .seconds(2)
-        await pauseStream()
-        while streamStates == before, .now < end { try? await Task.sleep(for: .milliseconds(10)) }
-    }
-
-    /// It has not gone to sleep after all.
-    func comeBack() {
-        guard isVisibleNow, leaseMachine.isPaused else { return }
-        Task { @MainActor [weak self] in await self?.resumeStream() }
     }
 
     // MARK: - Private Helpers
@@ -2004,7 +1959,6 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         switch frame.payload {
         case let .streamState(state):
             leaseMachine.apply(state: state, streamID: frame.streamID)
-            streamStates &+= 1
             switch state.state {
             case .connected:
                 setConnectionState(.connected)

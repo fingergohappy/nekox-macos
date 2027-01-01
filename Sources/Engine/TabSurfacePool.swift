@@ -388,6 +388,8 @@ public final class TabSurfacePool {
     var onUnsentFiles: (() -> Void)?
     /// The terminal of a preview has left one pane for another.
     var onPaneShown: (() -> Void)?
+    /// Other terminals can be on screen now.
+    var onVisibility: (() -> Void)?
 
     @ObservationIgnored
     private let slotFactory: any TabSurfaceSlotFactory
@@ -1397,6 +1399,7 @@ public final class TabSurfacePool {
         for slot in previewSlotsByHost.values where seen.insert(slot.id).inserted {
             slot.setVisible(activeIDs.contains(slot.id))
         }
+        onVisibility?()
     }
 
     @discardableResult
@@ -2031,13 +2034,6 @@ public final class TabSurfacePool {
     /// The user has opened this pane, also if the keyboard was there already.
     func wake(_ key: String) {
         for slot in slots(showing: key) { slot.wakeForUser() }
-    }
-
-    /// Nobody looks at this pane here any more, as Axon sees it, so its agent can go to sleep. The result takes that back.
-    func letSleep(_ key: String) async -> @MainActor () -> Void {
-        let shown = slots(showing: key)
-        for slot in shown { await slot.stepBack() }
-        return { shown.forEach { $0.comeBack() } }
     }
 
     /// Where the focus went when the pane with this key closed.

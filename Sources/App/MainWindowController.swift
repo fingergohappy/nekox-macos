@@ -68,6 +68,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var sightCheck: Task<Void, Never>?
     /// The user sees the window. A test has none in view.
     lazy var canSeeWindow: () -> Bool = { [weak self] in self?.canUserSeeMainWindow ?? false }
+    /// Also while the user works in another app.
+    lazy var isWindowOnScreen: () -> Bool = { [weak self] in WindowSight(self?.window).isSeen }
+    /// The user wants these to sleep, though they are on screen.
+    private var panesToSleep: Set<String> = []
     /// Where other windows of Nekox cover it.
     lazy var coveredAreas: () -> [NSRect] = { [weak self] in
         guard let self else { return [] }
@@ -463,6 +467,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stage.canUserSeeToasts = { [weak self] in self?.notices.canSee() ?? false }
         stage.onToastsUnseen = { [weak self] in self?.notices.send($0) }
         observeSight()
+        tabPool.onVisibility = { [weak self] in self?.tellShownPanes() }
 
         stage.paneImages = appState.paneImages
         stage.paneDocuments = appState.paneDocuments
@@ -850,6 +855,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         isAppActive && isScreenOn && window.isSeen
     }
 
+    /// Axon puts no agent to sleep that is on a screen.
+    func tellShownPanes() {
+        guard let client = appState.axonClient else { return }
+        let keys = isWindowOnScreen() ? tabPool.visibleItemKeys.subtracting(panesToSleep) : []
+        Task { await client.show(keys) }
+    }
+
+    private func sightChanged() {
+        notices.sightChanged()
+        tellShownPanes()
+    }
+
     /// All that can bring the window into the user's view, or out of it.
     private func observeSight() {
         func on(_ center: NotificationCenter, _ names: [Notification.Name], _ handler: @escaping @MainActor (MainWindowController) -> Void) {
@@ -865,10 +882,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             // Those of the other windows too: they can cover the toasts.
             NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-        ]) { $0.notices.sightChanged() }
+        ]) { $0.sightChanged() }
         // There can be one for every frame, and a window that closes is still there.
         on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification]) { $0.checkSightSoon() }
-        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
+        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.sightChanged() }
         screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
     }
 
@@ -878,7 +895,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         sightCheck = Task { [weak self] in
             guard (try? await Task.sleep(for: .milliseconds(200))) != nil, let self else { return }
             sightCheck = nil
-            notices.sightChanged()
+            sightChanged()
         }
     }
 
@@ -4627,6 +4644,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Chrome Refresh
 
     private func refreshAllChrome() {
+        tellShownPanes()
         stageViewController.axonNotice = appState.axonNotice
         let projection = appState.projection
         stageViewController.attentionCount = projection.attentionCount
@@ -4881,12 +4899,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                     try await client.wake(paneKey: item.key)
                     return
                 }
-                // As long as its terminal is shown here, Axon takes it for one that is used.
-                let resume = await self?.tabPool.letSleep(item.key)
-                do { try await client.putToSleep(paneKey: item.key) } catch {
-                    resume?()
-                    throw error
+                self?.panesToSleep.insert(item.key)
+                self?.tellShownPanes()
+                defer {
+                    self?.panesToSleep.remove(item.key)
+                    self?.tellShownPanes()
                 }
+                try await client.putToSleep(paneKey: item.key)
             } catch {
                 self?.stageViewController.showNotificationToast(
                     NotificationEvent(

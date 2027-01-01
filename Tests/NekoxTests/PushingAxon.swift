@@ -14,6 +14,8 @@ final class PushingAxon: @unchecked Sendable {
         var listened = 0
         var isStopped = false
         var refusesListeners = false
+        /// What each listener said is on its screen.
+        var shown: [[String]] = []
         /// Answers with what there was when the request came, but this much later.
         var delay = 0.0
         /// So many of the next requests for everything get an error.
@@ -42,6 +44,7 @@ final class PushingAxon: @unchecked Sendable {
     var asked: Int { state.withLock { $0.asked } }
     /// How often somebody began to listen.
     var listened: Int { state.withLock { $0.listened } }
+    var shown: [[String]] { state.withLock { $0.shown } }
     var isHeard: Bool { listeners > 0 }
     var listeners: Int { state.withLock { $0.listeners.count } }
     var refusesListeners: Bool {
@@ -195,6 +198,10 @@ final class PushingAxon: @unchecked Sendable {
                 while frame.count >= 6 {
                     let start = frame.startIndex, size = Int(frame[start + 1] & 0x7F), mask = Array(frame[start + 2 ..< start + 6])
                     let payload = frame.dropFirst(6).prefix(size).enumerated().map { $1 ^ mask[$0 % 4] }
+                    if frame[start] == 0x81, let said = try? JSONSerialization.jsonObject(with: Data(payload)) as? [String: Any],
+                       said["type"] as? String == "client.state", said["state"] == nil, let keys = said["paneKeys"] as? [String] {
+                        state.withLock { $0.shown.append(keys) }
+                    }
                     if frame[start] == 0x89 {
                         state.withLock { if $0.listeners.contains(one) { Self.write(Data([0x8A, UInt8(size)] + payload), to: one) } }
                     }
