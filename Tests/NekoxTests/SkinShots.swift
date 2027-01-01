@@ -37,15 +37,16 @@ final class SkinShots: SplitTestCase {
     private func views<T: NSView>(_ kind: T.Type, in view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap { views(kind, in: $0) } }
 
     /// The window with what Ghostty has drawn, and above that the character of a start and the overlay.
-    private func shoot(_ name: String, _ window: NSWindow?, _ main: MainWindowController? = nil) throws {
+    private func shoot(_ name: String, _ window: NSWindow?, _ main: MainWindowController? = nil, corner: Corner? = nil) throws {
         let shots = try folders().shots
         let view = try XCTUnwrap(window?.contentView)
         view.layoutSubtreeIfNeeded()
         let size = view.bounds.size
         let picture = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         picture.size = size
-        let overlay = main.flatMap { Mirror(reflecting: $0.stageViewController).descendant("overlayHostView") as? NSView }
-        let above = (views(AgentStartView.self, in: view) as [NSView] + [overlay].compactMap { $0 }).filter { !$0.isHidden }
+        let stage = main.map { Mirror(reflecting: $0.stageViewController) }
+        let overlays = ["imagesPanelHost", "reconnectingPill", "notificationToast", "overlayHostView"].compactMap { stage?.descendant($0) as? NSView }
+        let above = (views(AgentStartView.self, in: view) as [NSView] + overlays).filter { !$0.isHidden }
         above.forEach { $0.isHidden = true }
         view.cacheDisplay(in: view.bounds, to: picture)
         NSGraphicsContext.saveGraphicsState()
@@ -58,6 +59,7 @@ final class SkinShots: SplitTestCase {
         for terminal in terminals(in: view) {
             if let drawn = self.picture(of: terminal) { NSGraphicsContext.current?.cgContext.draw(drawn, in: place(terminal)) }
         }
+        if let corner { draw(corner, in: place(corner.card)) }
         for part in above {
             part.isHidden = false
             part.layoutSubtreeIfNeeded()
@@ -65,8 +67,145 @@ final class SkinShots: SplitTestCase {
             part.cacheDisplay(in: part.bounds, to: drawn)
             drawn.draw(in: place(part), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
         }
+        if let corner, corner.isMarked {
+            let mark = NSBezierPath(rect: Self.corner(of: place(corner.card)))
+            mark.lineWidth = 1.5
+            mark.setLineDash([5, 3], count: 2, phase: 0)
+            NSColor.systemRed.setStroke()
+            mark.stroke()
+        }
         NSGraphicsContext.restoreGraphicsState()
         try XCTUnwrap(picture.representation(using: .png, properties: [:])).write(to: URL(filePath: "\(shots)/\(name).png"))
+    }
+
+    // MARK: In the corner of a terminal. Only a sketch for the user: the app does not do this.
+
+    private struct Corner {
+        let card: NSView
+        let image: CGImage
+        var opacity = 1.0
+        /// Shows its place also where something else covers it.
+        var isMarked = false
+    }
+
+    /// In a picture, where up is more.
+    private static func corner(of card: NSRect) -> NSRect { NSRect(x: card.maxX - 82, y: card.maxY - 82, width: 72, height: 72) }
+
+    private func draw(_ corner: Corner, in card: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.setAlpha(corner.opacity)
+        context.interpolationQuality = .high
+        context.draw(corner.image, in: Self.corner(of: card))
+        context.restoreGState()
+    }
+
+    /// As Claude Code looks in the middle of its work, with text up to the right edge.
+    private static func screen(_ columns: Int, _ rows: Int) -> String {
+        let text = [
+            ("1", "● I found it: the coupon is read before the cart has been restored, so after a reload the discount is computed from an empty list of items."),
+            ("", ""),
+            ("32", "● Update(src/cart/restore.ts)"),
+            ("2", "  ⎿  Updated src/cart/restore.ts with 9 additions and 4 removals"),
+            ("", "     41    export async function restoreCart(session: Session, store: CartStore, coupons: CouponService): Promise<RestoredCart> {"),
+            ("31", "     42 -    const coupon = await coupons.current(session.customerId, { includeExpired: false, currency: session.currency });"),
+            ("31", "     43 -    const items = await store.load(session.cartId);"),
+            ("32", "     42 +    const items = await store.load(session.cartId, { withPrices: true, withStock: true, currency: session.currency });"),
+            ("32", "     43 +    const coupon = items.length > 0 ? await coupons.current(session.customerId, { includeExpired: false }) : undefined;"),
+            ("", "     44      const subtotal = items.reduce((sum, item) => sum + item.price.amount * item.quantity, 0);"),
+            ("", "     45      return { items, coupon, subtotal, discount: coupon ? discountFor(coupon, items, subtotal) : zero(session.currency) };"),
+            ("", ""),
+            ("32", "● Bash(npm test -- cart --reporter=verbose --coverage --changed-since=main --fail-on-missing-snapshots)"),
+            ("2", "  ⎿  PASS src/cart/restore.test.ts   PASS src/cart/discount.test.ts   PASS src/cart/coupon.test.ts   PASS src/cart/stock.test.ts"),
+            ("2", "     Tests: 48 passed, 48 total     Snapshots: 6 passed, 6 total     Time: 3.812 s, estimated 4 s     Ran all test suites."),
+            ("", ""),
+        ]
+        func cut(_ style: String, _ line: String) -> String { "\u{1B}[\(style)m\(line.prefix(columns))\u{1B}[m" }
+        let rule = String(repeating: "─", count: columns)
+        let lines = (0 ..< max(0, rows - 5)).map { cut(text[$0 % text.count].0, text[$0 % text.count].1) }
+            + [cut("38;5;173", "✻ Simmering… (42s · ↓ 1.8k tokens · esc to interrupt)"), cut("2", rule), "❯ ", cut("2", rule), cut("2", "  ? for shortcuts")]
+        return "\u{1B}[2J\u{1B}[H" + lines.joined(separator: "\r\n") + "\u{1B}[3;1H\u{1B}[\(max(1, rows - 2));3H"
+    }
+
+    func testCornerPictures() async throws {
+        executionTimeAllowance = 240
+        let (_, _, skin) = try folders()
+        let found = await SkinPicture.first(of: skin.pictures(for: .claude), height: 144)
+        let image = try XCTUnwrap(found?.image)
+        let was = L10n.shared.language
+        defer { L10n.shared.language = was }
+        for mode in ["dark", "light"] {
+            let first = AgentItem(
+                key: "host-p-1:p-1",
+                pane: PaneInfo(hostID: "host-p-1", hostLabel: "mac", paneID: "p-1", session: "main", windowName: "购物车优惠", cwd: "/tmp", backendKind: .native, windowID: "w-p-1"),
+                provider: .claude, state: .running, displayName: "购物车优惠"
+            )
+            let rig = try Rig(plan: .init(program: .blank), item: first, hasTheme: true), main = rig.main
+            defer { rig.end() }
+            L10n.shared.language = .zhHans
+            dress(main, mode)
+            try await Task.sleep(for: .seconds(2))
+
+            func fill(_ name: String) async throws {
+                let size = rig.pane(name).size
+                guard size.count == 2 else { return XCTFail("no size") }
+                rig.pane(name).write(Self.screen(size[0], size[1]))
+                try await Task.sleep(for: .milliseconds(700))
+            }
+            func cards() -> [PaneCard] { views(PaneCard.self, in: rig.stage.view).filter { !$0.isHiddenOrHasHiddenAncestor && $0.window != nil } }
+            try await fill("p-1")
+            let card = try XCTUnwrap(cards().first)
+            if mode == "dark" { try shoot("corner-1-full-dark", main.window, main, corner: Corner(card: card, image: image)) }
+            try shoot("corner-2-faint-\(mode)", main.window, main, corner: Corner(card: card, image: image, opacity: 0.25))
+            guard mode == "dark" else { continue }
+
+            // Who else wants to be there.
+            let marked = Corner(card: card, image: image, opacity: 0.25, isMarked: true)
+            rig.stage.showNotificationToast(NotificationEvent(itemKey: "mac:p-8", title: "搜索排序", body: "测试都过了，等你看一下改动。", reason: .unreadDone, paneID: "p-8"), durationMs: 60000)
+            try await Task.sleep(for: .milliseconds(900))
+            try shoot("corner-taken-toast-dark", main.window, main, corner: marked)
+            main.stageViewController.dismissToastForTesting()
+
+            let sent = PaneImage(id: "a", name: "cart.png", url: "/a", date: Date()), data = try picture()
+            let model = main.appState.paneImages
+            model.connect(to: .init(images: { _ in [sent] }, paneKey: { _ in first.key }, data: { _ in data }))
+            model.focus(paneKey: first.key)
+            try await Task.sleep(for: .milliseconds(500))
+            if !model.isOpen { model.toggle() }
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertTrue(model.isOpen)
+            try shoot("corner-taken-pictures-dark", main.window, main, corner: marked)
+            model.toggle()
+
+            let pill = try XCTUnwrap(Mirror(reflecting: rig.stage).descendant("reconnectingPill") as? NSView)
+            for _ in 0 ..< 5 where pill.isHidden {
+                rig.pane("p-1").disconnect()
+                for _ in 0 ..< 30 where pill.isHidden { try await Task.sleep(for: .milliseconds(50)) }
+            }
+            if pill.isHidden { print("SKINNOTE no reconnect notice") } else {
+                try await Task.sleep(for: .milliseconds(300))
+                try shoot("corner-taken-reconnect-dark", main.window, main, corner: marked)
+            }
+            try await Task.sleep(for: .seconds(2))
+
+            rig.take(.split)
+            try await Task.sleep(for: .seconds(2))
+            for name in ["p-1", "p-2"] { try await fill(name) }
+            let both = cards()
+            XCTAssertEqual(both.count, 2)
+            let focused = both.first { card in (main.window?.firstResponder as? NSView)?.isDescendant(of: card) == true }
+            try shoot("corner-3-split-dark", main.window, main, corner: Corner(card: try XCTUnwrap(focused), image: image))
+        }
+    }
+
+    private func picture() throws -> Data {
+        let size = NSSize(width: 640, height: 400)
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGradient(starting: .systemTeal, ending: .systemIndigo)?.draw(in: NSRect(origin: .zero, size: size), angle: 60)
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 
     private func dress(_ main: MainWindowController, _ mode: String) {
