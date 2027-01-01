@@ -100,6 +100,25 @@ final class SplitTmuxTests: SplitTestCase {
         return found
     }
 
+    func testClosedPanesAreReleased() async throws {
+        final class Weak {
+            weak var it: TmuxCCSlot?
+            weak var view: NSView?
+            init(_ it: TmuxCCSlot, view: NSView) { (self.it, self.view) = (it, view) }
+        }
+        let (rig, tmux) = try await start("cat")
+        try take(.split, rig, tmux)
+        func open() -> [Weak] { rig.main.tabPool.activeSurfaceSlots().compactMap { $0 as? TmuxCCSlot }.map { Weak($0, view: $0.terminalView) } }
+        try await wait("there are two") { open().count == 2 }
+        try await Task.sleep(for: .milliseconds(500))
+        let all = open()
+        try take(.close, rig, tmux)
+        try await wait("one is closed") { open().count == 1 }
+        XCTAssertEqual(open().first?.it?.isRunning, true)
+        for id in rig.main.tabPool.tabs.map(\.id) { rig.main.tabPool.closeTab(id: id) }
+        try await wait("both are gone") { all.allSatisfy { $0.it == nil && $0.view == nil } }
+    }
+
     func testTextCanBePicked() async throws {
         let address = "https://example.com/" + String(repeating: "abcdefghij/", count: 30) + "end"
         let (rig, tmux) = try await start("cat")

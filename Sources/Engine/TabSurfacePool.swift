@@ -2531,10 +2531,11 @@ public final class TabSurfacePool {
         }
     }
 
+    /// The terminal has these, so none of them may hold it. Otherwise it is never released.
     private func wireLocalSlotCallbacks(_ slot: any SurfaceSlotHandle, in tab: ManagedTab) {
         (slot as? LocalTerminalSlot)?.onUnsentInput = { [weak self] count in if let self, !isEnding { onUnsentInput?(count) } }
-        slot.onTitleChange = { [weak self, weak tab] _ in
-            guard let self, let tab else { return }
+        slot.onTitleChange = { [weak self, weak tab, weak slot] _ in
+            guard let self, let tab, let slot else { return }
             if tab.isDockedComposite {
                 if tab.dockedSplitTree?.focusedPaneID == slot.id {
                     tab.title = slot.title
@@ -2545,16 +2546,16 @@ public final class TabSurfacePool {
                 self.onTitleChange?()
             }
         }
-        slot.onFocusChange = { [weak self, weak tab] focused in
-            guard focused, let self, let tab else { return }
+        slot.onFocusChange = { [weak self, weak tab, weak slot] focused in
+            guard focused, let self, let tab, let slot else { return }
             if tab.isDockedComposite {
                 self.focusDockedPane(paneID: slot.id, in: tab.id)
             } else {
                 self.focusLocalPane(paneID: slot.id, in: tab.id)
             }
         }
-        slot.onExit = { [weak self, weak tab] _ in
-            guard let self, let tab else { return }
+        slot.onExit = { [weak self, weak tab, weak slot] _ in
+            guard let self, let tab, let slot else { return }
             if tab.isDockedComposite {
                 self.undockPane(paneID: slot.id, in: tab.id)
             } else {
