@@ -281,7 +281,11 @@ final class CornerView: NSView {
         set(nil)
         figure.removeAllAnimations()
         isCovered = false
-        quiet { (figure.opacity, layer?.opacity) = (1, 1) }
+        layer?.removeAllAnimations()
+        quiet {
+            figure.opacity = 1
+            layer?.opacity = 1
+        }
     }
 
     /// Something else is there.
