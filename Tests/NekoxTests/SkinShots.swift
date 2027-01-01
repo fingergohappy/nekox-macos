@@ -84,7 +84,7 @@ final class SkinShots: SplitTestCase {
         executionTimeAllowance = 240
         let (_, skins, skin) = try folders()
         let was = L10n.shared.language
-        defer { L10n.shared.language = was; SkinPlace.chosen = .beside }
+        defer { L10n.shared.language = was; SkinPlace.chosen = .above }
         for mode in ["dark", "light"] {
             let rig = try Rig(command: Self.script, hasTheme: true), main = rig.main
             defer { rig.end() }
@@ -105,7 +105,7 @@ final class SkinShots: SplitTestCase {
             _ = try open(Self.presets, skin: "")
             try await Task.sleep(for: .milliseconds(700))
             try shoot("off-\(mode)", main.window, main)
-            for place in [SkinPlace.beside, .inside] {
+            for place in [SkinPlace.above, .inside] {
                 SkinPlace.chosen = place
                 let model = try open(Self.presets, skin: skin.id)
                 for (index, name) in ["claude", "codex", "agy", "pi"].enumerated() {
@@ -126,7 +126,7 @@ final class SkinShots: SplitTestCase {
                 try shoot("launcher-\(place)-templates-\(mode)", main.window, main)
             }
             // A window that is too narrow for both.
-            SkinPlace.chosen = .beside
+            SkinPlace.chosen = .above
             main.window?.setFrame(NSRect(x: 0, y: 0, width: 860, height: 560), display: true)
             _ = try open(Self.presets, skin: skin.id)
             try await Task.sleep(for: .milliseconds(700))

@@ -33,12 +33,10 @@ final class SkinPictures {
     }
 }
 
-/// A character with the cat. It fades out at the bottom, so that it stands in what is there and not on top of it.
+/// A character with the cat, on the lower edge of a square.
 struct SkinFigure: View {
     let pictures: [Skin.Picture]
-    let height: CGFloat
-    /// The part at the bottom that fades.
-    var fade: CGFloat = 0.2
+    let size: CGFloat
     let store: SkinPictures
 
     @Environment(\.displayScale) private var scale
@@ -50,20 +48,19 @@ struct SkinFigure: View {
     }
 
     var body: some View {
-        let wanted = Wanted(pictures: pictures, height: Int((height * scale).rounded()))
+        let wanted = Wanted(pictures: pictures, height: Int((size * scale).rounded()))
         ZStack(alignment: .bottom) {
             if let shown = store.shown {
                 Image(decorative: shown.image, scale: scale)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .frame(height: height)
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 1 - fade), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                    .frame(width: size, height: size, alignment: .bottom)
                     .id(shown.picture.file)
                     .transition(.opacity)
             }
         }
-        .frame(height: height, alignment: .bottom)
+        .frame(width: size, height: size, alignment: .bottom)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: store.shown)
         .task(id: wanted) { await store.show(wanted.pictures, height: wanted.height) }
         .accessibilityHidden(true)
@@ -170,27 +167,23 @@ struct AgentStartPicture: View {
 
     var body: some View {
         GeometryReader { place in
-            let height = min(place.size.height * 0.86, place.size.width * 0.9, 620).rounded()
-            if height > 160 {
-                ZStack(alignment: .bottomTrailing) {
-                    SkinGlow(color: store.shown?.picture.color, palette: palette, strength: 0.7)
-                        .frame(width: height * 1.5, height: height * 1.2)
-                        .offset(x: height * 0.28, y: height * 0.2)
-                    HStack(alignment: .bottom, spacing: 20) {
-                        VStack(alignment: .trailing, spacing: 6) {
-                            Text(L10n.s("正在启动 \(start.name)", "Starting \(start.name)"))
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.textPrimary.swiftUIColor)
-                                .lineLimit(1)
-                            SkinAuthor(name: start.skin.author, palette: palette)
+            let size = min(place.size.height * 0.42, place.size.width * 0.5, 240).rounded()
+            if size >= 90 {
+                VStack(spacing: 14) {
+                    SkinFigure(pictures: start.pictures, size: size, store: store)
+                        .background {
+                            SkinGlow(color: store.shown?.picture.color, palette: palette, strength: 0.7)
+                                .frame(width: size * 2.2, height: size * 1.7)
                         }
-                        .padding(.bottom, 26)
-                        SkinFigure(pictures: start.pictures, height: height, fade: 0.14, store: store)
-                            .padding(.trailing, 24)
-                    }
-                    .opacity(store.shown == nil ? 0 : 1)
+                    Text(L10n.s("正在启动 \(start.name)", "Starting \(start.name)"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.textPrimary.swiftUIColor)
+                        .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottomTrailing) { SkinAuthor(name: start.skin.author, palette: palette).padding(10) }
+                .opacity(store.shown == nil ? 0 : 1)
             }
         }
     }

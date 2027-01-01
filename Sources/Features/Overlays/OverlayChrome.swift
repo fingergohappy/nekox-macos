@@ -263,6 +263,8 @@ struct OverlayFooter: View {
     var count: (() -> Int)?
     let palette: NekoxThemePalette
 
+    static let height: CGFloat = 36
+
     var body: some View {
         VStack(spacing: 0) {
             OverlayDivider(palette: palette)
@@ -282,7 +284,7 @@ struct OverlayFooter: View {
                 }
             }
             .padding(.horizontal, 14)
-            .frame(height: 36)
+            .frame(height: Self.height)
             .background(palette.bgHeader.swiftUIColor.opacity(0.65))
         }
     }
