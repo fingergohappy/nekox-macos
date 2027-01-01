@@ -67,7 +67,7 @@ final class PaneCard: NSView {
             if Thread.isMainThread {
                 MainActor.assumeIsolated { view?.end() }
             } else {
-                DispatchQueue.main.async { view?.end() }
+                DispatchQueue.main.async { [weak view] in view?.end() }
             }
         }
         // What came before nobody has told.

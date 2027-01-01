@@ -10,7 +10,7 @@ struct SkinSettingsSection: View {
     var body: some View {
         Section(L10n.s("角色皮肤", "Character Skin")) {
             VStack(alignment: .leading, spacing: 4) {
-                Picker(L10n.s("皮肤", "Skin"), selection: Binding(get: { shown?.id ?? "" }, set: onSelect)) {
+                Picker(L10n.s("皮肤", "Skin"), selection: Binding(get: { shown?.id ?? "" }, set: { onSelect($0) })) {
                     Text(L10n.s("无", "None")).tag("")
                     ForEach(skins) { Text($0.name).tag($0.id) }
                 }

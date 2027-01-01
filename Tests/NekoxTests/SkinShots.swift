@@ -38,6 +38,7 @@ final class SkinShots: SplitTestCase {
 
     /// The window with what Ghostty has drawn, and above that the character of a start and the overlay.
     private func shoot(_ name: String, _ window: NSWindow?, _ main: MainWindowController? = nil) throws {
+        let shots = try folders().shots
         let view = try XCTUnwrap(window?.contentView)
         view.layoutSubtreeIfNeeded()
         let size = view.bounds.size
@@ -65,7 +66,7 @@ final class SkinShots: SplitTestCase {
             drawn.draw(in: place(part), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
         }
         NSGraphicsContext.restoreGraphicsState()
-        try XCTUnwrap(picture.representation(using: .png, properties: [:])).write(to: URL(filePath: "\(try folders().shots)/\(name).png"))
+        try XCTUnwrap(picture.representation(using: .png, properties: [:])).write(to: URL(filePath: "\(shots)/\(name).png"))
     }
 
     private func dress(_ main: MainWindowController, _ mode: String) {

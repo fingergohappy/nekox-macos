@@ -22,7 +22,7 @@ public enum ModelFamily: String, CaseIterable, Sendable {
         let name = model.lowercased().split(separator: "/", omittingEmptySubsequences: false).last ?? ""
         let words = name.split { !($0.isLetter || $0.isNumber) }
         for word in words {
-            if let family = Self.allCases.first(where: { $0.names.contains(where: word.hasPrefix) }) {
+            if let family = Self.allCases.first(where: { $0.names.contains { word.hasPrefix($0) } }) {
                 self = family
                 return
             }
