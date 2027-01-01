@@ -658,10 +658,12 @@ final class SleepTests: XCTestCase {
     }
 
     func testAxonsReasonIsToldInTheWordsOfNekox() {
-        for code in ["busy", "task", "child", "request", "queue", "dispatch", "shown", "draft", "changed", "no_agent", "conversation", "again"] {
+        for code in ["busy", "task", "child", "request", "queue", "dispatch", "shown", "draft", "changed", "no_agent", "conversation", "again", "options"] {
             let text = AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(code: 409, body: #"{"error":"RAW","awake":"\#(code)"}"#))
             XCTAssertFalse(text.contains("RAW"), code)
         }
+        func told(_ code: String) -> String { AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(code: 409, body: #"{"awake":"\#(code)"}"#)) }
+        XCTAssertNotEqual(told("options"), told("again"), "its conversation is all right")
         let child = AxonTransportError.httpStatus(code: 409, body: #"{"error":"RAW","awake":"child","program":"npm exec x"}"#)
         XCTAssertTrue(AxonControlClient.sleepRefusal(child).contains("npm exec x"))
         XCTAssertEqual(AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(code: 404, body: #"{"error":"RAW"}"#)), "RAW")

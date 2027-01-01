@@ -1013,6 +1013,7 @@ public actor AxonControlClient {
         case "dispatch": L10n.s("它接的活还没做完", "A task that was given to it is still open")
         case "shown": L10n.s("它正在别的电脑或手机上打开着", "It is open on another computer or phone")
         case "draft": L10n.s("输入框里可能有没发的字", "Its input box may hold text that was not sent")
+        case "options": L10n.s("认不准它的启动参数", "Its start options cannot be told for certain")
         case "changed": L10n.s("它刚刚有新动静", "Something has just happened there")
         case "no_agent": L10n.s("这个窗口里没有 Agent", "There is no agent in this window")
         default: L10n.s("醒来后没法接着原来的对话", "It could not go on with its conversation afterwards")
