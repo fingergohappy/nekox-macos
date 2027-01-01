@@ -45,6 +45,7 @@ Nekox is a native macOS workbench for managing multiple coding agents (Claude Co
   - `⌘O`, `⌘`-click on a path in the terminal, or `axon send <file.md>` from an agent opens a document: tables, highlighted code, Mermaid and LaTeX, in the colors of the theme. It follows changes of the file.
   - `i` edits it with Vim keys, and `:w` saves it on its own host.
   - `c` writes a note on a paragraph or a selection, and `⌘↵` sends all notes to the agent that wrote the document.
+  - **Settings → General → Markdown** opens documents with a command of yours instead, such as `markpad {host}:{path}`. `{host}` is the name of the machine in Axon and `{path}` the absolute path; without `{host}` the command only gets files of this Mac. No shell is involved. `⌘↵` in the list of `⌘O` still opens the window of Nekox, and `o` there opens the document with the command.
 - **Cluster Search, History & Persistence**:
   - **`⇧⌘F`**: Axon cross-node global search across screens, conversations, and metadata.
   - **`⇧⌘H`**: Session history search and one-click resume.

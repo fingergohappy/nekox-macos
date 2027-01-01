@@ -103,6 +103,8 @@ final class DocumentPickerModel {
 struct DocumentPickerView: View {
     let model: DocumentPickerModel
     let palette: NekoxThemePalette
+    /// Documents open with the command of the user.
+    var usesCommand = false
     let onAction: (FocusAction) -> Void
 
     var body: some View {
@@ -115,7 +117,10 @@ struct DocumentPickerView: View {
                 placeholder: L10n.s("打开文档", "Open Document"),
                 palette: palette
             ),
-            hints: { _ in [.init("↵", L10n.s("打开", "Open"), action: { onAction(.overlayConfirm) })] },
+            hints: { _ in
+                [.init("↵", L10n.s("打开", "Open"), action: { onAction(.overlayConfirm) })]
+                    + (usesCommand ? [.init("⌘↵", L10n.s("用内置窗口打开", "Open in Nekox"), action: { onAction(.overlayAlternative) })] : [])
+            },
             count: { model.results.count },
             onAction: onAction
         ) { place in

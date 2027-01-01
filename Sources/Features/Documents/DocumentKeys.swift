@@ -20,6 +20,8 @@ enum DocumentCommand: Equatable {
     case save
     /// The document in the user's own Neovim.
     case nvim
+    /// The document with the command of the user.
+    case command
     /// About the selected text, or the paragraph.
     case note
     /// The one in the field is done.
@@ -113,6 +115,7 @@ struct DocumentKeys {
         case (kVK_ANSI_Q, []): .closeTab
         case (kVK_ANSI_E, []), (kVK_ANSI_I, []): .edit
         case (kVK_ANSI_E, [.shift]): .nvim
+        case (kVK_ANSI_O, []): .command
         case (kVK_ANSI_C, []): .note
         case (kVK_ANSI_B, []): .toggleNotes
         case (kVK_ANSI_A, []): .chooseAgent

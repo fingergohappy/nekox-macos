@@ -25,7 +25,7 @@ public struct HelpOverlayView: View {
 
     public var body: some View {
         let global = Self.globalSections(shortcuts: shortcuts, showsVoice: showsVoice) + [Self.copyModeSection]
-        let others = Self.sidebarSections + [Self.overlaySection(shortcuts: shortcuts)]
+        let others = Self.sidebarSections + [Self.overlaySection(shortcuts: shortcuts), Self.documentSection]
         OverlayBackdrop(palette: palette, alignment: .center, onDismiss: onDismiss) {
             OverlayGlassCard(palette: palette) {
                 VStack(spacing: 0) {
@@ -223,6 +223,13 @@ extension HelpOverlayView {
             Row(keys: ["/", "?"], text: L10n.s("向下 / 向上搜索", "Search Down / Up")),
             Row(keys: ["n", "N"], text: L10n.s("下一个 / 上一个匹配", "Next / Previous Match")),
             Row(keys: ["y", "q"], text: L10n.s("复制 / 退出", "Copy / Exit")),
+        ])
+    }
+
+    static var documentSection: Section {
+        Section(title: "Markdown", rows: [
+            Row(keys: ["⌘↵"], text: L10n.s("打开文档：用内置窗口打开", "Open Document: Open in Nekox")),
+            Row(keys: ["o"], text: L10n.s("文档窗口：用命令打开", "Document Window: Open with the Command")),
         ])
     }
 

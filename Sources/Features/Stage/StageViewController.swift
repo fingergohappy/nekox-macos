@@ -351,6 +351,8 @@ private final class NotificationToastView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
     private let closeButton = NSButton()
+    private let actionButton = NSButton()
+    private var action: (() -> Void)?
     private var dismissTask: Task<Void, Never>?
     private var animationGeneration: UInt64 = 0
     private var currentEvent: NotificationEvent?
@@ -398,10 +400,18 @@ private final class NotificationToastView: NSView {
         bodyLabel.isSelectable = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let textStack = NSStackView(views: [titleLabel, bodyLabel])
+        actionButton.bezelStyle = .rounded
+        actionButton.controlSize = .small
+        actionButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        actionButton.target = self
+        actionButton.action = #selector(handleAction)
+        actionButton.isHidden = true
+
+        let textStack = NSStackView(views: [titleLabel, bodyLabel, actionButton])
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 2
+        textStack.setCustomSpacing(8, after: bodyLabel)
         textStack.translatesAutoresizingMaskIntoConstraints = false
 
         closeButton.bezelStyle = .inline
@@ -476,8 +486,11 @@ private final class NotificationToastView: NSView {
         }
     }
 
-    func present(event: NotificationEvent, palette: NekoxThemePalette, durationMs: Int = 5500) {
+    func present(event: NotificationEvent, palette: NekoxThemePalette, durationMs: Int = 5500, action: (title: String, run: () -> Void)? = nil) {
         currentEvent = event
+        self.action = action?.run
+        actionButton.title = action?.title ?? ""
+        actionButton.isHidden = action == nil
         titleLabel.stringValue = event.title
         bodyLabel.stringValue = event.body
         applyTheme(palette: palette)
@@ -572,6 +585,12 @@ private final class NotificationToastView: NSView {
             return
         }
         handleCardClick()
+    }
+
+    @objc private func handleAction() {
+        let action = action
+        dismiss(animated: true)
+        action?()
     }
 
     @objc private func handleCardClick() {
@@ -1276,7 +1295,7 @@ public final class StageViewController: NSViewController {
         notificationToast.dismiss(animated: false)
     }
 
-    public func showNotificationToast(_ event: NotificationEvent, durationMs: Int = 5500) {
+    public func showNotificationToast(_ event: NotificationEvent, durationMs: Int = 5500, action: (title: String, run: () -> Void)? = nil) {
         guard isViewLoaded else { return }
         // A short note must not swallow an alert. Show the alert again afterwards.
         if event.itemKey.isEmpty, let covered = notificationToast.visibleEvent, !covered.itemKey.isEmpty {
@@ -1291,7 +1310,7 @@ public final class StageViewController: NSViewController {
         notificationToast.onClick = { [weak self] itemKey in
             self?.onNotificationToastClicked?(itemKey)
         }
-        notificationToast.present(event: event, palette: themeRegistry.activePalette, durationMs: durationMs)
+        notificationToast.present(event: event, palette: themeRegistry.activePalette, durationMs: durationMs, action: action)
     }
 
     /// Until the end of it, the panes keep their sizes for themselves.

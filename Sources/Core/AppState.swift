@@ -858,6 +858,9 @@ public final class AppState {
         return rawHostID
     }
 
+    /// Whether this is the Mac that Nekox runs on.
+    func isLocalHost(_ hostID: String) -> Bool { resolveHostConfig(hostID: canonicalHostID(for: hostID))?.local ?? false }
+
     /// The keys of all panes that share the window of this one, itself first.
     func keysInWindow(of item: AgentItem) -> [String] {
         guard let window = item.pane.windowKey else { return [item.key] }

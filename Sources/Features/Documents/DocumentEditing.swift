@@ -146,15 +146,19 @@ extension DocumentWindowController {
             await edit(tab)
             return tab.isEditing
         }
+        guard await settleText(of: tab) else { return false }
+        return await leave(tab)
+    }
+
+    /// Asks what becomes of the changes, also of those that the page has not told about yet. Returns false if they have to stay.
+    private func settleText(of tab: DocumentTab) async -> Bool {
         repeat {
             await waitForTheText(of: tab)
             if await askWhetherDirty(tab) == true { tab.isDirty = true }
         } while tab.saving != nil
-        if tab.isDirty {
-            // Who has gone on to another document is not brought back for the question.
-            guard tab.id == model.selectedID, await settle(tab) else { return false }
-        }
-        return await leave(tab)
+        // Who has gone on to another document is not brought back for the question.
+        guard tab.isDirty else { return true }
+        return tab.id == model.selectedID ? await settle(tab) : false
     }
 
     /// The letters that the input method still holds stay in the text as they are.
@@ -516,6 +520,21 @@ extension DocumentWindowController {
         Task {
             do { try await openInNvim(tab.location) } catch {
                 notify(error as? DocumentError ?? .other(error.localizedDescription), in: tab)
+            }
+        }
+    }
+
+    // MARK: The command of the user
+
+    func startCommand(for tab: DocumentTab) {
+        guard model.program(for: tab) != nil, let openWithCommand else { return }
+        finishComposition()
+        Task {
+            // It reads the file, so that has to have everything.
+            guard await settleText(of: tab) else { return }
+            let location = tab.location
+            do throws(OpenCommand.Problem) { try await openWithCommand(location) } catch {
+                if isOpen(tab) { notify(.other(error.message), in: tab) } else { onLateProblem(location, error) }
             }
         }
     }

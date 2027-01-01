@@ -864,6 +864,70 @@ final class DocumentEditingTests: XCTestCase {
         try await wait { controller.model.notice == DocumentError.noEditor.message }
     }
 
+    func testTheCommandOfTheUser() async throws {
+        let tab = try await edit("one\n")
+        var opened: [DocumentLocation] = [], onDisk: [String?] = []
+        var problem: OpenCommand.Problem?
+        controller.openWithCommand = { [self] location async throws(OpenCommand.Problem) in
+            if let problem { throw problem }
+            onDisk.append(await disk())
+            opened.append(location)
+        }
+        controller.perform(.command)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(opened, [], "there is no command")
+
+        controller.model.command = try OpenCommand("/opt/Mark.app/Contents/MacOS/mark {path}")
+        XCTAssertNil(controller.model.program(for: tab), "the file is on another machine")
+        controller.perform(.command)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(opened, [])
+
+        controller.model.isLocal = { $0 == "h" }
+        XCTAssertEqual(controller.model.program(for: tab), "Mark")
+        controller.perform(.command)
+        try await wait { opened == [tab.location] }
+        XCTAssertEqual(questions, [])
+        controller.perform(.command, isRepeat: true)
+
+        // What is not saved stays, unless the user says something else.
+        try await write("x", in: tab)
+        answers = [.cancel]
+        controller.perform(.command)
+        try await wait { questions == [.save(name: "a.md")] }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertTrue(tab.isDirty)
+        answers = [.save]
+        controller.perform(.command)
+        try await wait { opened.count == 2 }
+        XCTAssertEqual(onDisk, ["one\n", "xone\n"], "the program reads what was just saved")
+
+        try await ex("q")
+        try await wait { !tab.isEditing && tab.load == nil }
+        problem = .ended("Mark", code: 1, text: "no")
+        controller.perform(.command)
+        try await wait { controller.model.notice == problem?.message }
+
+        var late: [DocumentLocation] = []
+        controller.onLateProblem = { location, _ in late.append(location) }
+        controller.openWithCommand = { [self] _ async throws(OpenCommand.Problem) in
+            controller.close()
+            throw .noProgram("Mark")
+        }
+        controller.perform(.command)
+        try await wait { late == [.file(hostID: "h", path: "/w/a.md")] }
+    }
+
+    func testACopyStaysInTheWindow() async throws {
+        controller.model.command = try OpenCommand("mark {host}:{path}")
+        await files.fail(nil)
+        controller.open(.copy(url: "/v1/media/1", name: "a.md"))
+        let tab = try XCTUnwrap(controller.model.selected)
+        try await wait { tab.hasContent }
+        XCTAssertNil(controller.model.program(for: tab))
+    }
+
     func testAWindowWithNeovimEnds() {
         func snapshot(_ online: Bool, _ keys: [String]) -> HostSnapshot {
             let items = keys.map { AgentItem(key: $0, pane: PaneInfo(hostID: "h", paneID: String($0.dropFirst(2))), provider: .shell, state: .idle, displayName: $0) }
