@@ -86,6 +86,7 @@ public enum FocusAction: Equatable, Sendable {
     case pageUp
     case pageDown
     case toggleActivePersist
+    case toggleActiveSleep
     case openSearchPalette
     case openGlobalSearch
     case openSessionHistory
@@ -437,6 +438,9 @@ public final class FocusRouter {
             }
             if keyCode == kVK_ANSI_P || lowerChar == "p" {
                 return .toggleActivePersist
+            }
+            if keyCode == kVK_ANSI_S || lowerChar == "s" {
+                return .toggleActiveSleep
             }
             return nil
         }

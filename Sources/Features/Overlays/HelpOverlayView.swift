@@ -115,6 +115,7 @@ extension HelpOverlayView {
         (.tabsSplits, [.pickText]),
         (.tabsSplits, [.copyPaneID]),
         (.tabsSplits, [.togglePersist]),
+        (.tabsSplits, [.toggleSleep]),
         (.app, [.quickTerminal]),
         (.app, [.voice]),
         (.app, [.openSettings]),

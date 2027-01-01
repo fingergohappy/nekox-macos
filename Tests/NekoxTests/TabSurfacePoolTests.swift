@@ -1248,5 +1248,21 @@ final class TabSurfacePoolTests: XCTestCase {
         for (field, other) in changed {
             XCTAssertFalse(bar().hasSameContent(as: other), field)
         }
+        var item = AgentItem(
+            key: "h:p-1", pane: PaneInfo(hostID: "h", hostLabel: "h", local: true, paneID: "p-1", session: "s", windowName: "w", cwd: "/tmp", backendKind: .native),
+            provider: .claude, state: .idle, displayName: "w"
+        )
+        var awake = bar(), asleep = bar()
+        awake.sleepSwitch = SleepSwitch(item)
+        item.sleep = AxonPaneSleep(state: .asleep, cols: 60, rows: 12)
+        asleep.sleepSwitch = SleepSwitch(item)
+        XCTAssertFalse(bar().hasSameContent(as: awake), "sleepSwitch")
+        XCTAssertFalse(awake.hasSameContent(as: asleep), "sleepSwitch")
+        var ending = bar(), rebound = bar()
+        item.sleep = AxonPaneSleep(state: .ending, cols: 60, rows: 12)
+        ending.sleepSwitch = SleepSwitch(item)
+        XCTAssertFalse(ending.hasSameContent(as: asleep), "isReady")
+        rebound.sleepShortcut = ShortcutActionID.togglePersist.defaultBinding
+        XCTAssertFalse(bar().hasSameContent(as: rebound), "sleepShortcut")
     }
 }

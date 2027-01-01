@@ -227,6 +227,7 @@ control_mode = true
 | `⌘/` | In the document window: switch between reading and editing |
 | `c` · `n` / `N` · `⌘↵` | In the document window: write a note on the selected text, or on the current paragraph · next / previous note · send them all to the agent that wrote the document. With a note selected, `e` edits and `x` deletes it, and `⌘Z` brings it back; `a` changes the agent, `b` hides the list |
 | `⇧⌘P` | Toggle agent persistence |
+| `⇧⌘S` | Put the current agent to sleep, or wake it |
 | `⌘,` | Open Settings |
 
 ### Sidebar Navigation

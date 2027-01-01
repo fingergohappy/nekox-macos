@@ -479,6 +479,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private static var leftovers: [String: (text: String, isDoubtful: Bool)] = [:]
     static func forgetLeftoversForTesting() { leftovers = [:] }
     private let sleepers: AxonSleepers
+    /// The user looks at it, and wants it to sleep. So the focus alone does not wake it, only a click or a key.
+    private var isPutToSleep = false
 
     public init(
         id: UUID = UUID(),
@@ -957,7 +959,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         if !hadFocus {
             userCame()
             // It is really opened now, and not only passed by in the list.
-            wakeForUser()
+            if !isPutToSleep { wakeForUser() }
         }
         if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
@@ -1131,6 +1133,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         guard didStart, !didTerminate else { return }
         if isOtherPane {
             uncover(slowly: false)
+            isPutToSleep = false
             lastWake += 1
             conversation = nil
             sleep = next
@@ -1155,6 +1158,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// The user wants that, so the cat comes before Axon has heard of it.
     func goesToSleep() {
         guard didStart, !didTerminate, sleep == nil else { return }
+        isPutToSleep = true
         sleep = AxonPaneSleep(state: .ending, cols: 0, rows: 0)
         present()
     }
@@ -1292,6 +1296,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     private func wokeUp() {
         waking = nil
+        isPutToSleep = false
         guard cover != nil else { return }
         discardHeldOutput()
         hasLastScreen = false
@@ -2085,7 +2090,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 subscribedAsOwner = false
                 leaseMachine.markDisconnected()
                 // The list tells what it really is.
-                if sleep == nil { sleep = AxonPaneSleep(state: .asleep, cols: 0, rows: 0) }
+                if sleep == nil || sleep?.state == .ending && !isSleepListed { sleep = AxonPaneSleep(state: .asleep, cols: 0, rows: 0) }
                 leaveOut()
                 // The user has come back and typed before this was known.
                 if !box.isEmpty { wakeForUser() }

@@ -63,6 +63,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
     case pickText = "pick_text"
     case copyPaneID = "copy_pane_id"
     case togglePersist = "toggle_persist"
+    case toggleSleep = "toggle_sleep"
     case quickTerminal = "quick_terminal"
     case voice
     case openSettings = "open_settings"
@@ -106,6 +107,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pickText: "挑选文字"
         case .copyPaneID: "复制当前 Pane ID"
         case .togglePersist: "切换 Agent 持久化"
+        case .toggleSleep: "休眠 / 唤醒 Agent"
         case .quickTerminal: "临时终端，开在当前机器上（任何应用中可用）"
         case .voice: "语音，按住说话（任何应用中可用）"
         case .openSettings: "打开设置"
@@ -150,6 +152,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pickText: L10n.s("挑选文字", "Pick Text")
         case .copyPaneID: L10n.s("复制当前 Pane ID", "Copy Current Pane ID")
         case .togglePersist: L10n.s("切换 Agent 持久化", "Toggle Agent Persistence")
+        case .toggleSleep: L10n.s("休眠 / 唤醒 Agent", "Put Agent to Sleep / Wake It")
         case .quickTerminal: L10n.s("临时终端，开在当前机器上（任何应用中可用）", "Quick Terminal on the current host (from any app)")
         case .voice: L10n.s("语音，按住说话（任何应用中可用）", "Voice, hold to talk (from any app)")
         case .openSettings: L10n.s("打开设置", "Open Settings")
@@ -164,7 +167,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .newLocalTab, .closeCurrentPaneOrTab, .previousTab, .nextTab,
              .splitHorizontal, .splitVertical,
              .focusSplitLeft, .focusSplitDown, .focusSplitUp, .focusSplitRight,
-             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .pageUp, .pageDown, .copyMode, .pickText, .copyPaneID, .togglePersist:
+             .closeSplitPane, .toggleSplitZoom, .pullPane, .undockSplitPane, .pageUp, .pageDown, .copyMode, .pickText, .copyPaneID, .togglePersist, .toggleSleep:
             .tabsSplits
         case .quickTerminal, .voice, .openSettings:
             .app
@@ -243,6 +246,8 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
             KeyShortcut(keyCode: UInt16(kVK_ANSI_Y), command: true)
         case .togglePersist:
             KeyShortcut(keyCode: UInt16(kVK_ANSI_P), command: true, shift: true)
+        case .toggleSleep:
+            KeyShortcut(keyCode: UInt16(kVK_ANSI_S), command: true, shift: true)
         case .quickTerminal:
             KeyShortcut(keyCode: UInt16(kVK_Space), option: true)
         case .voice:
@@ -289,6 +294,7 @@ public enum ShortcutActionID: String, CaseIterable, Identifiable, Sendable, Coda
         case .pickText: .pickText
         case .copyPaneID: .copyActivePaneID
         case .togglePersist: .toggleActivePersist
+        case .toggleSleep: .toggleActiveSleep
         case .quickTerminal: .toggleQuickTerminal
         case .voice: .toggleVoice
         case .openSettings: .openSettings
