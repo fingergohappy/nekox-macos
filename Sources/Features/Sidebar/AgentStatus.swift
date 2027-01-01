@@ -3,10 +3,14 @@ import SwiftUI
 
 /// What there is to see of an agent. The one place for the sidebar, the tabs, the menu, the lists and the graph.
 ///
-/// On its icon: a ring while it works, and no color while it has nothing to do. A cat comes only when there is something for the user.
+/// On its icon: a ring while it works, and no color while it has nothing to do. A cat comes only when there is something for the user,
+/// and a moon takes its place while the agent sleeps.
 /// None of it moves. Whatever moves in a window, however small, makes macOS put the whole screen together again for every frame.
 public enum AgentStatus: Equatable, Sendable, CaseIterable {
     case running, waiting, done, failed, idle
+    /// Its process is not there: with nothing for the user, with a result that is not read yet, with something to do for the user.
+    case asleep, asleepUnread, asleepWaiting
+    case cannotWake, waking
 
     init(_ state: AgentState, unreadDone: Bool = false, hasFailed: Bool = false) {
         self = switch state {
@@ -22,9 +26,19 @@ public enum AgentStatus: Equatable, Sendable, CaseIterable {
     init?(_ item: AgentItem) {
         guard item.provider.isAgent else { return nil }
         self.init(item.state, unreadDone: item.unreadDone, hasFailed: item.hasFailed)
+        switch item.sleep?.state {
+        case nil: break
+        case .waking: self = .waking
+        case .failed: self = .cannotWake
+        default: self = self == .waiting || self == .failed ? .asleepWaiting : self == .done ? .asleepUnread : .asleep
+        }
     }
 
     var hasCat: Bool { self == .waiting || self == .done || self == .failed }
+    var hasMoon: Bool { [.asleep, .asleepUnread, .asleepWaiting, .cannotWake].contains(self) }
+    var hasWarning: Bool { self == .asleepWaiting || self == .cannotWake }
+    var hasRing: Bool { self == .running || self == .waking }
+    var isGray: Bool { self == .idle || hasMoon }
 
     @MainActor var title: String {
         switch self {
@@ -33,6 +47,11 @@ public enum AgentStatus: Equatable, Sendable, CaseIterable {
         case .done: AgentState.done.title
         case .failed: L10n.s("失败", "Failed")
         case .idle: AgentState.idle.title
+        case .asleep: L10n.s("休眠中", "Asleep")
+        case .asleepUnread: L10n.s("休眠中，未读", "Asleep, Unread")
+        case .asleepWaiting: L10n.s("休眠中，待处理", "Asleep, Waiting")
+        case .cannotWake: L10n.s("无法唤醒", "Cannot Wake Up")
+        case .waking: L10n.s("唤醒中", "Waking Up")
         }
     }
 }
@@ -41,11 +60,15 @@ extension NekoxThemePalette {
     func color(of status: AgentStatus) -> ThemeColorHex {
         switch status {
         case .waiting: color(of: AgentState.waiting)
-        case .running: color(of: AgentState.running)
+        case .running, .waking: color(of: AgentState.running)
         case .done: color(of: AgentState.done)
         case .failed: readable(stateWaiting)
-        case .idle: color(of: AgentState.idle)
+        case .idle, .asleep, .asleepUnread, .asleepWaiting, .cannotWake: color(of: AgentState.idle)
         }
+    }
+
+    var moon: ThemeColorHex {
+        ThemeColorHex(isDark ? "#A5B4FC" : "#6366F1").ensuringContrast(against: bgSidebar, minRatio: 3, preferLight: isDark)
     }
 }
 
@@ -69,7 +92,7 @@ struct AgentStatusRing: ViewModifier {
 
     func body(content: Content) -> some View {
         content.overlay {
-            if status == .running {
+            if status?.hasRing == true {
                 RoundedRectangle(cornerRadius: cornerRadius + 1.5, style: .continuous)
                     .strokeBorder(palette.color(of: .running as AgentStatus).swiftUIColor, style: StrokeStyle(lineWidth: 1.6, dash: isWorker ? [3, 2.2] : []))
                     .padding(-1.5)
@@ -85,7 +108,7 @@ extension View {
 }
 
 /// The head of a cat: with a red dot while the agent waits, glad when it is done, with its ears down when it has failed.
-/// Nothing in the other states.
+/// A moon while it sleeps, and nothing in the other states.
 struct AgentStatusCat: View {
     let status: AgentStatus?
     let palette: NekoxThemePalette
@@ -102,6 +125,8 @@ struct AgentStatusCat: View {
             }
             .frame(width: size, height: size)
             .accessibilityHidden(true)
+        } else if let status, status.hasMoon {
+            AgentStatusMoon(status: status, palette: palette, size: size)
         }
     }
 
@@ -129,5 +154,30 @@ struct AgentStatusCat: View {
         default: for x in [4.5, 9.5] { hole(CGRect(x: x - 1.25, y: 6.7, width: 2.5, height: 3.1)) }
         }
         if status == .waiting { hole(CGRect(x: 8.3, y: -0.9, width: 6.6, height: 6.6)) }
+    }
+}
+
+/// The moon of an agent that sleeps: with a dot if its last result is not read yet, with a triangle if the user has to do something.
+struct AgentStatusMoon: View {
+    let status: AgentStatus
+    let palette: NekoxThemePalette
+    var size: CGFloat = 14
+
+    var body: some View {
+        let unit = size / 14
+        HStack(spacing: 3 * unit) {
+            if status == .asleepUnread { Circle().fill(palette.color(of: .done as AgentStatus).swiftUIColor).frame(width: 5 * unit, height: 5 * unit) }
+            Image(systemName: "moon.fill")
+                .font(.system(size: 10.5 * unit, weight: .medium))
+                .foregroundStyle(palette.moon.swiftUIColor)
+            if status.hasWarning {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 11 * unit, weight: .medium))
+                    .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
+            }
+        }
+        .frame(height: 12 * unit)
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 }

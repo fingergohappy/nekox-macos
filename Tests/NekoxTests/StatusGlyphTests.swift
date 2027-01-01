@@ -96,6 +96,14 @@ final class StatusGlyphTests: XCTestCase {
         XCTAssertEqual(AgentStatus(item(.idle, unread: true, failed: true)), .failed)
         XCTAssertNil(AgentStatus(item(.idle, provider: .shell)), "a terminal looks as always")
         XCTAssertEqual(AgentStatus.allCases.filter(\.hasCat), [.waiting, .done, .failed])
+        func asleep(_ state: AgentState, unread: Bool = false, _ sleep: AxonPaneSleep.State = .asleep) -> AgentStatus? {
+            var item = item(state, unread: unread)
+            item.sleep = AxonPaneSleep(state: sleep, cols: 80, rows: 24)
+            return AgentStatus(item)
+        }
+        XCTAssertEqual([asleep(.idle), asleep(.idle, .ending), asleep(.idle, unread: true), asleep(.waiting), asleep(.idle, .failed), asleep(.idle, .waking)],
+                       [.asleep, .asleep, .asleepUnread, .asleepWaiting, .cannotWake, .waking])
+        for status in AgentStatus.allCases where status.hasMoon { XCTAssertTrue(status.isGray && !status.hasCat && !status.hasRing, "\(status)") }
     }
 
     func testWhatIsReadOut() {
@@ -112,7 +120,8 @@ final class StatusGlyphTests: XCTestCase {
         for palette in [ThemePresets.crispDark, ThemePresets.crispLight] {
             let covers = try AgentStatus.allCases.map { ($0, try cover(sign($0, palette)).values) }
             for (at, one) in covers.enumerated() {
-                for other in covers.dropFirst(at + 1) {
+                // Who wakes up has the ring of who works, and both are told apart by the cat in the terminal.
+                for other in covers.dropFirst(at + 1) where !(one.0.hasRing && other.0.hasRing) {
                     // In points of the screen. A cat has about 100.
                     let difference = zip(one.1, other.1).map { abs($0 - $1) }.reduce(0, +) / 4
                     XCTAssertGreaterThan(difference, 12, "\(one.0) and \(other.0), dark: \(palette.isDark)")

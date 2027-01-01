@@ -388,6 +388,8 @@ public final class TabSurfacePool {
     var onUnsentFiles: (() -> Void)?
     /// The terminal of a preview has left one pane for another.
     var onPaneShown: (() -> Void)?
+    /// Other terminals can be on screen now.
+    var onVisibility: (() -> Void)?
 
     @ObservationIgnored
     private let slotFactory: any TabSurfaceSlotFactory
@@ -1411,6 +1413,7 @@ public final class TabSurfacePool {
         for slot in previewSlotsByHost.values where seen.insert(slot.id).inserted {
             slot.setVisible(activeIDs.contains(slot.id))
         }
+        onVisibility?()
     }
 
     @discardableResult
@@ -2031,10 +2034,27 @@ public final class TabSurfacePool {
     }
 
     /// Also those that nobody sees any more.
-    private func slots(showing key: String) -> [AxonTerminalSlot] {
+    private var axonSlots: [AxonTerminalSlot] {
         let all = tabs.flatMap { tab in Array(tab.dockedSlots.values) + Array(tab.tmuxPaneSlots.values) + [tab.tmuxSlot].compactMap { $0 } } + Array(previewSlotsByHost.values) + Array(leaving.values)
         var seen: Set<UUID> = []
-        return all.compactMap { $0 as? AxonTerminalSlot }.filter { !$0.isAwaitingPane && $0.target.key == key && seen.insert($0.id).inserted }
+        return all.compactMap { $0 as? AxonTerminalSlot }.filter { seen.insert($0.id).inserted }
+    }
+
+    private func slots(showing key: String) -> [AxonTerminalSlot] { axonSlots.filter { !$0.isAwaitingPane && $0.target.key == key } }
+
+    /// Which terminals the user can see. Axon puts no agent to sleep that is on a screen.
+    func tellShown(inSight isInSight: (String) -> Bool) {
+        for slot in axonSlots { slot.isInSight = isInSight(slot.target.key) }
+    }
+
+    /// The user wants this one to sleep, or that was refused.
+    func cover(_ key: String, _ isCovered: Bool) {
+        for slot in slots(showing: key) { if isCovered { slot.goesToSleep() } else { slot.staysAwake() } }
+    }
+
+    /// The user has opened this pane, also if the keyboard was there already.
+    func wake(_ key: String) {
+        for slot in slots(showing: key) { slot.wakeForUser() }
     }
 
     /// Where the focus went when the pane with this key closed.

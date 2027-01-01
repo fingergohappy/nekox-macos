@@ -27,6 +27,7 @@ public struct SidebarContextActions {
     public var onMarkItemRead: (AgentItem) -> Void
     public var onTogglePinItem: (AgentItem) -> Void
     public var onTogglePersistItem: (AgentItem) -> Void
+    var onSleepItem: (AgentItem) -> Void
     public var onRenameItem: (AgentItem) -> Void
     public var onCopyItemID: (AgentItem) -> Void
     public var onToggleHideItem: (AgentItem) -> Void
@@ -40,6 +41,7 @@ public struct SidebarContextActions {
         onMarkItemRead: @escaping (AgentItem) -> Void = { _ in },
         onTogglePinItem: @escaping (AgentItem) -> Void = { _ in },
         onTogglePersistItem: @escaping (AgentItem) -> Void = { _ in },
+        onSleepItem: @escaping (AgentItem) -> Void = { _ in },
         onRenameItem: @escaping (AgentItem) -> Void = { _ in },
         onCopyItemID: @escaping (AgentItem) -> Void = { _ in },
         onToggleHideItem: @escaping (AgentItem) -> Void = { _ in },
@@ -52,6 +54,7 @@ public struct SidebarContextActions {
         self.onMarkItemRead = onMarkItemRead
         self.onTogglePinItem = onTogglePinItem
         self.onTogglePersistItem = onTogglePersistItem
+        self.onSleepItem = onSleepItem
         self.onRenameItem = onRenameItem
         self.onCopyItemID = onCopyItemID
         self.onToggleHideItem = onToggleHideItem

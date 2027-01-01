@@ -42,6 +42,9 @@ targets:
       - path: Resources/Providers
         buildPhase: resources
         type: folder
+      - path: Resources/Sleep
+        buildPhase: resources
+        type: folder
       - path: Resources/Fonts
         buildPhase: resources
         type: folder

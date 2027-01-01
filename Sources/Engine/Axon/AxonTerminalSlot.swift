@@ -186,6 +186,42 @@ private final class AxonInteractiveTerminalView: LinkTerminalView {
     var onPasteboard: ((NSPasteboard, _ isDrop: Bool) -> Bool)?
     /// Agents bind Ctrl+V to "paste image", which reads the clipboard of the remote host.
     var controlVPastesImage: (() -> Bool)?
+    /// Shift and Return while the program that would tell how it wants to hear of that is not there. True if somebody took it.
+    var onLineBreak: (() -> Bool)?
+    /// What the input method has not settled yet has changed.
+    var onComposition: ((String) -> Void)?
+    /// Where the text goes while something lies over the terminal, in the window.
+    var placeOfText: (() -> NSRect?)?
+
+    override func keyDown(with event: NSEvent) {
+        if [36, 76].contains(event.keyCode), event.modifierFlags.intersection([.command, .shift, .option, .control]) == .shift,
+           !hasMarkedText(), onLineBreak?() == true
+        {
+            onAct?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onComposition?((string as? NSAttributedString)?.string ?? string as? String ?? "")
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        onComposition?("")
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        onComposition?("")
+    }
+
+    override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        if let window, let place = placeOfText?() { return window.convertToScreen(place) }
+        return super.firstRect(forCharacterRange: range, actualRange: actualRange)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.type == .keyDown, window?.firstResponder === self,
@@ -277,7 +313,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public var isRunning: Bool { !didTerminate }
     public var takesInput: Bool {
         guard !didTerminate, leaseMachine.streamStatus != .exited else { return false }
-        return typeAhead?.takesInput == true || leaseMachine.canSendInteractive && outboundSender != nil
+        // One that sleeps wakes up for it.
+        return cover != nil || typeAhead?.takesInput == true || leaseMachine.canSendInteractive && outboundSender != nil
     }
 
     public var onTitleChange: ((String) -> Void)?
@@ -397,6 +434,52 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// Nobody sees it any more, so nobody can be asked there.
     private var isLeft = false
 
+    /// Its process is not there, as far as is known here. Whoever connects to it as the owner wakes it, so nothing may do that by itself.
+    private(set) var sleep: AxonPaneSleep? { didSet { conversation = sleep?.conversation ?? conversation } }
+    /// The list has told of it, too, and not only the stream.
+    private var isSleepListed = false
+    private var waking: Task<Void, Never>?
+    /// The number of the last try. An earlier one can still answer, for the same pane as well.
+    private var lastWake = 0
+    /// Its connection has been left out because it sleeps.
+    private var isLeftOut = false
+    /// It is up, and the next snapshot is its new screen.
+    private var awaitsScreen = false
+    private var hasLastScreen = false
+    private(set) var cover: SleepCover?
+    private var box = SleepBox()
+    /// The agent is up, and what is in the box goes there, through this stream.
+    private var delivery: (epoch: UInt64, stream: UInt32)?
+    /// A part of it is on its way.
+    private var isWriting = false
+    /// How often the user has got the rest back.
+    private var givenBack = 0
+    /// The one of the box that it goes on with.
+    private var conversation: String?
+    /// The launch that the stream is of.
+    private var instance: String?
+    private var hearsShown = false
+    /// The stream has sent its first one.
+    private var hasPicture = false
+    /// What Axon was told last.
+    private var toldShown = false
+    /// The window is on a screen, and the user does not want the agent to sleep just now.
+    var isInSight = true { didSet { tellShown() } }
+    private var composed = ""
+    /// The colours of what lies over the terminal.
+    var palette: NekoxThemePalette? {
+        didSet {
+            if let palette { cover?.paint(palette) }
+            showUnsent()
+        }
+    }
+
+    private(set) var unsentBar: UnsentBar?
+    /// Typed for an agent that slept, and not sent, as nobody knows whether it would be right there. By pane: another terminal can show that next.
+    private static var leftovers: [String: (text: String, isDoubtful: Bool)] = [:]
+    static func forgetLeftoversForTesting() { leftovers = [:] }
+    private let sleepers: AxonSleepers
+
     public init(
         id: UUID = UUID(),
         deckID: String = "",
@@ -409,8 +492,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         uploader: @escaping AxonAttachmentUploader = { endpoint, paneKey, files in
             try await AxonControlClient(endpoint: endpoint).uploadAttachments(paneKey: paneKey, files: files)
         },
+        sleepers: AxonSleepers = .init(),
         transportFactory: @escaping @Sendable (AxonEndpoint) -> any AxonTermTransport = makeAxonTermTransport
     ) {
+        self.sleepers = sleepers
         self.isLocalHost = isLocalHost
         self.uploader = uploader
         self.id = id
@@ -462,6 +547,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         viewportContainerView.onBoundsChange = { [weak self] in
             self?.handleContainerBoundsChanged()
         }
+        interactiveTerminalView.onLineBreak = { [weak self] in self?.holdPaste("\n") == true }
+        interactiveTerminalView.onComposition = { [weak self] text in
+            guard let self else { return }
+            composed = text
+            cover?.show(box, composed: composed)
+        }
+        interactiveTerminalView.placeOfText = { [weak self] in self?.cover.map { $0.convert($0.place, to: nil) } }
     }
 
     // MARK: - Lifecycle
@@ -473,6 +565,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         configureInMemorySession()
         setLoading(true)
         setConnectionState(.reconnecting)
+        sleep = target.sleep
+        isSleepListed = sleep != nil
+        if sleep != nil { present() }
+        showUnsent()
 
         restartConnectionLoop(isReconnect: false)
     }
@@ -502,7 +598,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             // At once, and so in order also with what goes past it.
             MainActor.assumeIsolated { Self.transmit(data, of: typeAhead, through: self, done) }
         })
-        interactiveTerminalView.holdsPaste = { [weak typeAhead] in typeAhead?.hold(paste: $0) == true }
+        settlePastes()
         typeAhead.paneIsOpen(leaseMachine.canSendInteractive)
     }
 
@@ -521,7 +617,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     func giveUnsentInput() -> TypeAhead? {
         guard let typeAhead, typeAhead.isHolding, typeAhead.paneKey != nil else { return nil }
         self.typeAhead = nil
-        interactiveTerminalView.holdsPaste = nil
+        settlePastes()
         return typeAhead
     }
 
@@ -567,7 +663,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func dropUnsentInput() {
         let lost = typeAhead?.giveUp() ?? (characters: 0, files: 0, isDoubtful: false)
         typeAhead = nil
-        interactiveTerminalView.holdsPaste = nil
+        settlePastes()
         if lost.isDoubtful { onDoubtfulInput?(lost.characters) } else if lost.characters > 0 { onUnsentInput?(lost.characters) }
         if lost.files > 0 { onUnsentFiles?() }
     }
@@ -582,6 +678,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func switchTarget(to item: AgentItem) async {
         guard !didTerminate else { return }
         let sameKey = (target.key == item.key), wasAwaitingPane = isAwaitingPane
+        if !sameKey { giveBack() }
+        // The picture of one that sleeps has no cursor.
+        let cursor = cover == nil ? Data() : Self.cursorOn
         adopt(item)
         if !sameKey {
             dropUnsentInput()
@@ -601,6 +700,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             }
             return
         }
+        if sameKey, isAsleep { return leaveOut() }
 
         switchEpoch &+= 1
         let myEpoch = switchEpoch
@@ -618,11 +718,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         if !sameKey {
             discardHeldOutput()
-            interactiveTerminalView.output?.begin(item, reset: Self.paneSwitchModeResetBytes)
+            interactiveTerminalView.output?.begin(item, reset: Self.paneSwitchModeResetBytes + cursor)
             onPaneShown?()
         }
-
-        setLoading(true)
+        if isAsleep { return leaveOut() }
+        if sleep != nil { present() } else { setLoading(true) }
         if let sender = outboundSender {
             _ = await sendSubscribe(for: item, on: sender, epoch: connectionEpoch, switchEpoch: myEpoch, forceObserver: false)
         } else {
@@ -647,6 +747,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         let wasAgent = target.provider.isAgent
         target = item
         if sameKey { interactiveTerminalView.output?.follow(item) }
+        follow(item.sleep, isOtherPane: !sameKey)
+        showUnsent()
         if sameKey && wasAgent && !item.provider.isAgent {
             receiveInOrder(Self.keyboardProtocolResetBytes)
         }
@@ -668,10 +770,13 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     public func setVisible(_ visible: Bool) {
         isVisibleNow = visible
         terminalView.setSurfaceVisible(visible)
+        tellShown()
         if visible {
             typeAhead?.askAgain()
             terminalView.fitToSize()
-            if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
+            if isLeftOut, !isAsleep {
+                connect()
+            } else if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
                 Task { @MainActor [weak self] in
                     await self?.resumeStream()
                 }
@@ -695,7 +800,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     /// Gives the server the size at once, and calls back when the pane can be seen with it. A later call ends this one.
     public func syncViewportNowAndWait(onSettled: (@MainActor () -> Void)? = nil) {
-        guard !didTerminate else {
+        guard !didTerminate, cover == nil else {
             onSettled?()
             return
         }
@@ -849,7 +954,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             window.makeFirstResponder(terminalView)
         }
         // The stage also gives the focus where it is already, as after each new title.
-        if !hadFocus { userCame() }
+        if !hadFocus {
+            userCame()
+            // It is really opened now, and not only passed by in the list.
+            wakeForUser()
+        }
         if leaseMachine.isPaused || (isOwner && !subscribedAsOwner && leaseMachine.activeStreamID != 0) {
             Task { @MainActor [weak self] in
                 await self?.resumeStream()
@@ -873,6 +982,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     public func sendInput(_ data: Data) {
         guard !didTerminate, !data.isEmpty else { return }
+        if cover != nil { return holdKeys(data) }
         if let typeAhead, !Self.isFromNobody(data), typeAhead.hold(data) { return }
         transmit(data)
     }
@@ -914,6 +1024,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         let endpoint = endpoint
         let uploader = uploader
+        if cover != nil { wakeForUser() }
+        let waking = waking
         // Of the pane that is here now, also when Axon has not made it yet.
         if let typeAhead, typeAhead.expectFiles() {
             Task {
@@ -921,7 +1033,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 guard let paneKey = typeAhead.paneKey else { return }
                 do {
                     let paths = try await uploader(endpoint, paneKey, files).map(AxonAttachmentFile.shellEscaped).joined(separator: " ")
-                    // Among what was typed, whichever terminal has that now.
+                    // After what was typed meanwhile, whichever terminal has that now.
                     typeAhead.filesCame(paths)
                 } catch {
                     typeAhead.filesCame(nil)
@@ -932,6 +1044,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
         let paneKey = target.key
         Task { @MainActor [weak self] in
+            await waking?.value
             guard let self, !didTerminate else { return }
             do {
                 let paths = try await uploader(endpoint, paneKey, files)
@@ -947,7 +1060,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     private func pasteUploadedPaths(_ paths: [String]) {
         guard !paths.isEmpty else { return }
-        terminalView.pasteWithProtection(text: paths.map(AxonAttachmentFile.shellEscaped).joined(separator: " "))
+        let text = paths.map(AxonAttachmentFile.shellEscaped).joined(separator: " ")
+        if !holdPaste(text) { terminalView.pasteWithProtection(text: text) }
     }
 
     private func reportUploadError(_ error: Error) {
@@ -966,8 +1080,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     public func terminate() {
         guard !didTerminate else { return }
+        giveBack()
         didTerminate = true
         dropUnsentInput()
+        uncover(slowly: false)
         resumePaneWaiters()
         endCopyMode()
         discardHeldOutput()
@@ -1002,6 +1118,319 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 }
                 active.close()
             }
+        }
+    }
+
+    // MARK: - Sleep
+
+    /// Nothing may connect to it by itself.
+    private var isAsleep: Bool { sleep.map { $0.state != .waking } ?? false }
+
+    /// What the list says of the pane now.
+    private func follow(_ next: AxonPaneSleep?, isOtherPane: Bool) {
+        guard didStart, !didTerminate else { return }
+        if isOtherPane {
+            uncover(slowly: false)
+            lastWake += 1
+            conversation = nil
+            sleep = next
+            isSleepListed = next != nil
+            (waking, isLeftOut, hasLastScreen) = (nil, false, false)
+            return
+        }
+        if next != nil { isSleepListed = true } else if !isSleepListed { return }
+        guard next != sleep else { return }
+        sleep = next
+        guard let next else {
+            isSleepListed = false
+            return wokeUp()
+        }
+        present()
+        // Something else has woken it, such as a message.
+        if next.state == .waking, isVisibleNow || !box.isEmpty { connect() }
+        // The user has typed something while it still ended.
+        if next.state == .asleep, !box.isEmpty { wake() }
+    }
+
+    /// The user wants that, so the cat comes before Axon has heard of it.
+    func goesToSleep() {
+        guard didStart, !didTerminate, sleep == nil else { return }
+        sleep = AxonPaneSleep(state: .ending, cols: 0, rows: 0)
+        present()
+    }
+
+    /// Axon has refused it, and the list has never told of it.
+    func staysAwake() {
+        guard !isSleepListed, sleep?.state == .ending, waking == nil else { return }
+        sleep = nil
+        wokeUp()
+    }
+
+    private func leaveOut() {
+        isLeftOut = true
+        present()
+        setLoading(false)
+        setConnectionState(.disconnected)
+    }
+
+    /// Shows how it is, over its last screen.
+    private func present() {
+        guard let sleep, !didTerminate else { return }
+        let cover = self.cover ?? {
+            endCopyMode()
+            let new = SleepCover(frame: viewportContainerView.bounds)
+            new.onRetry = { [weak self] in
+                guard let self else { return }
+                self.wake(despite: self.cover?.change)
+                self.focus(in: self.viewportContainerView.window)
+            }
+            new.onMouseDown = { [weak self] in
+                guard let self else { return }
+                self.focus(in: self.viewportContainerView.window)
+                self.wakeForUser()
+            }
+            viewportContainerView.addSubview(new, positioned: .above, relativeTo: terminalView)
+            new.takeDrops(for: terminalView)
+            new.show(box, composed: composed)
+            if let palette { new.paint(palette) }
+            self.cover = new
+            settlePastes()
+            return new
+        }()
+        awaitsScreen = false
+        if sleep.state == .failed { giveBack() }
+        cover.show(waking != nil || sleep.state == .waking ? .waking : sleep.state == .failed ? .cannot : .asleep, because: sleep.change)
+        setLoading(false)
+        showLastScreen(of: sleep)
+    }
+
+    private func showLastScreen(of sleep: AxonPaneSleep) {
+        guard !hasLastScreen, sleep.cols > 1, sleep.rows > 1, sleep.state != .ending else { return }
+        hasLastScreen = true
+        let key = target.key, endpoint = endpoint, sleepers = sleepers
+        Task { @MainActor [weak self] in
+            guard let text = try? await sleepers.screen(endpoint, key, sleep.rows) else {
+                if self?.target.key == key { self?.hasLastScreen = false }
+                return
+            }
+            guard let self, target.key == key, cover != nil, !awaitsScreen, !didTerminate else { return }
+            serverViewportSize = (sleep.cols, sleep.rows)
+            applyTerminalViewportLayout()
+            let lines = text.replacingOccurrences(of: "\r", with: "").split(separator: "\n", omittingEmptySubsequences: false).prefix(sleep.rows)
+            heldOutput = HeldOutput(snapshot: Self.paneSwitchModeResetBytes + Data(("\u{1B}[?25l\u{1B}[0m\u{1B}[H\u{1B}[2J" + lines.joined(separator: "\r\n")).utf8))
+            flushHeldOutputSoon()
+        }
+    }
+
+    private static let cursorOn = Data("\u{1B}[?25h".utf8)
+
+    /// The user has really opened it, or does something there. If it could not wake up, only the button tries that again.
+    func wakeForUser() {
+        if sleep?.state == .asleep || sleep?.state == .ending { wake() }
+    }
+
+    /// The user wants it back. Its terminal is shown when Axon says that it can be typed into.
+    /// `despite`: the user has just read that its environment has changed in this way.
+    func wake(despite change: AxonEnvChange? = nil) {
+        guard !didTerminate, waking == nil, isAsleep else { return }
+        let key = target.key, endpoint = endpoint, sleepers = sleepers
+        lastWake += 1
+        let number = lastWake
+        waking = Task { @MainActor [weak self] in
+            let answer: AxonWakeAnswer
+            do { answer = try await sleepers.wake(endpoint, key, change) } catch {
+                NSLog("Nekox axon cannot wake %@: %@", key, "\(error)")
+                answer = AxonWakeAnswer(sleep: .failed, change: nil)
+            }
+            guard let self, number == lastWake, !didTerminate else { return }
+            waking = nil
+            // The list can be faster.
+            guard sleep != nil else { return }
+            guard let state = answer.sleep else {
+                sleep = nil
+                return wokeUp()
+            }
+            sleep?.state = state
+            sleep?.change = answer.change
+            present()
+            if state == .waking { connect() }
+        }
+        present()
+    }
+
+    /// What is left in the box does not go anywhere by itself any more. The user has it to look at.
+    private func giveBack(isDoubtful: Bool? = nil) {
+        guard !box.isEmpty else { return }
+        let text = box.readable, isDoubtful = isDoubtful ?? isWriting
+        givenBack += 1
+        box = SleepBox()
+        cover?.show(box, composed: composed)
+        if !text.isEmpty {
+            let before = Self.leftovers[target.key]
+            Self.leftovers[target.key] = ((before?.text ?? "") + text, isDoubtful || before?.isDoubtful == true)
+        }
+        showUnsent()
+    }
+
+    private func showUnsent() {
+        let key = target.key
+        guard didStart, !didTerminate, let leftover = Self.leftovers[key] else {
+            unsentBar?.removeFromSuperview()
+            unsentBar = nil
+            return
+        }
+        let bar = unsentBar ?? UnsentBar()
+        bar.show(leftover.text, isDoubtful: leftover.isDoubtful, in: palette)
+        bar.onClose = { [weak self] in
+            Self.leftovers[key] = nil
+            self?.showUnsent()
+        }
+        guard unsentBar == nil else { return }
+        bar.attach(to: viewportContainerView)
+        unsentBar = bar
+    }
+
+    private func wokeUp() {
+        waking = nil
+        guard cover != nil else { return }
+        discardHeldOutput()
+        hasLastScreen = false
+        if leaseMachine.activeStreamID != 0 {
+            awaitsScreen = true
+            // The first picture is still on its way, and has all of it.
+            guard hasPicture else { return }
+            // For a picture of all that is there now.
+            Task { @MainActor [weak self] in
+                await self?.pauseStream()
+                await self?.resumeStream()
+            }
+        } else if isVisibleNow || !box.isEmpty {
+            awaitsScreen = true
+            connect()
+        } else {
+            // Nobody has seen the new screen yet, and the old one is not to come back until then.
+            uncover(slowly: false)
+            isLeftOut = true
+            receiveInOrder(Self.paneSwitchModeResetBytes + Self.cursorOn + Data("\u{1B}[0m\u{1B}[H\u{1B}[2J".utf8))
+            setLoading(true)
+        }
+    }
+
+    private func uncover(slowly: Bool = true) {
+        guard let cover else { return }
+        self.cover = nil
+        awaitsScreen = false
+        box = SleepBox()
+        if slowly { cover.leave() } else { cover.removeFromSuperview() }
+        settlePastes()
+    }
+
+    private func connect() {
+        guard didStart, !didTerminate, leaseMachine.activeStreamID == 0 else { return }
+        isLeftOut = false
+        guard let sender = outboundSender else { return restartConnectionLoop(isReconnect: false) }
+        switchEpoch &+= 1
+        let mine = switchEpoch, epoch = connectionEpoch, item = target
+        Task { @MainActor [weak self] in
+            await self?.sendSubscribe(for: item, on: sender, epoch: epoch, switchEpoch: mine)
+        }
+    }
+
+    // MARK: What is typed meanwhile
+
+    /// Shift and Return, in the two ways to write them. Not every agent knows both, and a line end that is pasted is the same to all.
+    private static let lineBreaks: Set<Data> = [Data("\u{1B}[27;2;13~".utf8), Data("\u{1B}[13;2u".utf8)]
+
+    private func holdKeys(_ data: Data) {
+        guard !Self.isFromNobody(data) else { return }
+        if Self.lineBreaks.contains(data) {
+            _ = holdPaste("\n")
+            return
+        }
+        typed { $0.type(data) }
+    }
+
+    /// The terminal knows nothing of the agent yet, and would write a paste as keys: each line end would send it.
+    private func holdPaste(_ text: String) -> Bool {
+        guard cover != nil else { return false }
+        typed { $0.paste(text) }
+        return true
+    }
+
+    private func typed(_ put: (inout SleepBox) -> Bool) {
+        // If it cannot wake up, only the button tries that again, and nothing is taken for it until then.
+        if sleep?.state == .failed && waking == nil || !put(&box) { NSSound.beep() }
+        cover?.show(box, composed: composed)
+        wakeForUser()
+    }
+
+    private static let betweenKeys = Duration.milliseconds(50)
+    /// An agent takes a Return that comes right after text for a part of that.
+    private static let beforeReturn = Duration.milliseconds(300)
+
+    /// Its new screen is there. What is in the box goes first, and only if it is certain that it is for this input box.
+    private func deliver() {
+        guard !box.isEmpty else { return uncover() }
+        let mine = (epoch: connectionEpoch, stream: leaseMachine.activeStreamID)
+        if let delivery, delivery == mine { return }
+        delivery = mine
+        let key = target.key, agent = target.provider, endpoint = endpoint, sleepers = sleepers
+        let instance = instance, conversation = conversation, number = givenBack
+        /// Everything is still as it was when this began, and the box is still for this launch.
+        func isSame() -> Bool {
+            !didTerminate && sleep == nil && target.key == key && target.provider == agent && givenBack == number
+                && delivery.map { $0 == mine } == true && connectionEpoch == mine.epoch && self.instance == instance && leaseMachine.canSendInteractive
+        }
+        Task { @MainActor in
+            var isKnown = false, hasText = false
+            while !box.isEmpty {
+                if !isKnown {
+                    guard let instance, let conversation, (try? await sleepers.takesText(endpoint, key, instance, conversation)) == true else { break }
+                    isKnown = true
+                }
+                let next = box.next, isKey = if case .key? = next.first { true } else { false }
+                if isKey, hasText { try? await Task.sleep(for: Self.beforeReturn) }
+                guard isSame() else { break }
+                isWriting = true
+                let fate = await write(next.reduce(into: Data()) { $0 += $1.bytes })
+                isWriting = false
+                guard givenBack == number else { break }
+                if fate == .sent { box.remove(next.count) } else {
+                    giveBack(isDoubtful: fate == .unknown)
+                    break
+                }
+                hasText = !isKey
+                // It can have opened something, and what follows is no answer to that.
+                if isKey {
+                    isKnown = false
+                    try? await Task.sleep(for: Self.betweenKeys)
+                }
+            }
+            if givenBack == number { giveBack() }
+            guard let delivery, delivery == mine else { return }
+            self.delivery = nil
+            // It can sleep again by now.
+            if sleep == nil { uncover() }
+        }
+    }
+
+    private func write(_ data: Data) async -> Delivery {
+        await withCheckedContinuation { done in transmit(data) { done.resume(returning: $0) } }
+    }
+
+    /// Axon puts no agent to sleep whose terminal is on a screen.
+    private func tellShown() {
+        let isShown = isVisibleNow && isInSight
+        guard hearsShown, isShown != toldShown, leaseMachine.activeStreamID != 0, let sender = outboundSender else { return }
+        toldShown = isShown
+        sender.enqueue(AxonTermFrame(streamID: leaseMachine.activeStreamID, payload: .shown(isShown)))
+    }
+
+    private func settlePastes() {
+        if cover != nil {
+            interactiveTerminalView.holdsPaste = { [weak self] in self?.holdPaste($0) == true }
+        } else {
+            interactiveTerminalView.holdsPaste = typeAhead.map { ahead in { [weak ahead] in ahead?.hold(paste: $0) == true } }
         }
     }
 
@@ -1057,7 +1486,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     /// None while keys are on their way: that they do not get through can be why this connection ends, and it would wait for them.
-    private var streamToLeave: UInt32 { isSendingInput ? 0 : leaseMachine.activeStreamID }
+    private var streamToLeave: UInt32 { isSendingInput || isWriting ? 0 : leaseMachine.activeStreamID }
 
     private func restartConnectionLoop(isReconnect: Bool = false) {
         guard !didTerminate else { return }
@@ -1099,6 +1528,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         var backoffMs: UInt64 = 250
         var isReconnect = initialIsReconnect
         while !didTerminate && !Task.isCancelled && connectionEpoch == epoch {
+            if isAsleep { return leaveOut() }
             let conn = transportFactory(endpoint)
             var currentSender: AxonOutboundSender?
             do {
@@ -1129,7 +1559,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                     for: target,
                     on: sender,
                     epoch: epoch,
-                    forceObserver: (isReconnect || isLate) && !isVisibleNow && !isHoldingInput
+                    forceObserver: (isReconnect || isLate) && !isVisibleNow && !isHoldingInput && box.isEmpty
                 )
                 guard !didTerminate, !Task.isCancelled, connectionEpoch == epoch else {
                     sender.stopAndDiscard()
@@ -1212,12 +1642,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         streamPaneKey = item.key
         interactiveTerminalView.output?.follow(item)
         leaseMachine.beginSubscription(streamID: streamID)
-        let sub = AxonSubscribePayload(
+        var sub = AxonSubscribePayload(
             paneKey: item.key,
             cols: cols,
             rows: rows,
             isOwner: wantOwner
         )
+        (hearsShown, toldShown, instance, hasPicture) = (false, isVisibleNow && isInSight, nil, false)
+        sub.hidden = !toldShown
         let ok = await sender.sendAndWait(AxonTermFrame(streamID: streamID, payload: .subscribe(sub)))
         guard !didTerminate, connectionEpoch == epoch else { return false }
         if let expectedSwitchEpoch, switchEpoch != expectedSwitchEpoch {
@@ -1419,6 +1851,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             interactiveTerminalView.output?.receive(bytes)
         }
         setLoading(false)
+        if awaitsScreen { deliver() }
     }
 
     /// Writes to the terminal, after anything that is still held.
@@ -1572,6 +2005,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             leaseMachine.apply(state: state, streamID: frame.streamID)
             switch state.state {
             case .connected:
+                (instance, hearsShown) = (state.instanceId, state.hearsShown == true)
+                tellShown()
                 setConnectionState(.connected)
                 syncViewportToServerIfNeeded()
                 return (.continue, true)
@@ -1595,6 +2030,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             // except once for a focus that came before this snapshot.
             let size = (columns: Int(cols), rows: Int(rows))
             let isFirst = serverViewportSize == nil
+            hasPicture = true
             // The same picture can come twice. That says nothing new about the size.
             if serverViewportSize.map({ $0 == size }) != true { isSizeOfAnother = !isFromHere(size) }
             serverViewportSize = size
@@ -1610,14 +2046,17 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             }
             // The room can have changed since the subscription.
             if isFirst { syncViewportToServerIfNeeded() }
+            // It only starts. The last screen stays until the new one is there.
+            if cover != nil, !awaitsScreen { return (.continue, true) }
             // A snapshot repaints everything, so it replaces whatever is still held.
-            heldOutput = HeldOutput(snapshot: rawBytes)
+            heldOutput = HeldOutput(snapshot: awaitsScreen ? Self.cursorOn + rawBytes : rawBytes)
             flushHeldOutputSoon()
             typeAhead?.saw(rawBytes, isPicture: true)
             // While output is held, `flushHeldOutput` ends the loading state.
             if heldOutput == nil { setLoading(false) }
             return (.continue, true)
         case let .output(bytes):
+            if cover != nil, delivery == nil, heldOutput == nil || !awaitsScreen { return (.continue, false) }
             receiveInOrder(bytes)
             typeAhead?.saw(bytes)
             if isLoading, heldOutput == nil {
@@ -1638,6 +2077,19 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 forgetSentSizes()
                 endWithPane()
                 return (.exited, false)
+            case "pane_asleep":
+                // The pane is still there, and so is this connection.
+                outboundSender?.discardPending(forStreamID: frame.streamID)
+                serverViewportSize = nil
+                forgetSentSizes()
+                subscribedAsOwner = false
+                leaseMachine.markDisconnected()
+                // The list tells what it really is.
+                if sleep == nil { sleep = AxonPaneSleep(state: .asleep, cols: 0, rows: 0) }
+                leaveOut()
+                // The user has come back and typed before this was known.
+                if !box.isEmpty { wakeForUser() }
+                return (.continue, true)
             default:
                 outboundSender?.discardPending(forStreamID: frame.streamID)
                 serverViewportSize = nil

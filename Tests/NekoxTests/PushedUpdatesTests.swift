@@ -131,6 +131,34 @@ final class PushedUpdatesTests: XCTestCase {
         XCTAssertEqual(server.asked, before + 1)
     }
 
+    /// The answer of the server stays as it was, so only the events can have told it.
+    func testSleepIsSeenWithoutAsking() async throws {
+        let (server, state) = try await start([Self.pane("mac:p-1", state: .idle), Self.pane("far:p-1", state: .idle)])
+        await pause(700)
+        let before = server.asked
+        for key in ["mac:p-1", "far:p-1"] {
+            func tell(_ sleep: AxonPaneSleep.State?, error: String? = nil) async {
+                var payload: [String: Any] = ["paneKey": key, "sleep": NSNull()]
+                if let sleep { payload["sleep"] = ["state": sleep.rawValue, "error": error ?? NSNull(), "cols": 90, "rows": 30] as [String: Any] }
+                server.change([("pane.sleep", payload)])
+                await wait("\(key): \(sleep?.rawValue ?? "awake")", seconds: 1) {
+                    let item = self.item(key, in: state)
+                    return item != nil && item?.sleep?.state == sleep && item?.sleep?.error == error
+                }
+            }
+            // It is about to end, and stays after all.
+            await tell(.ending)
+            await tell(nil)
+            await tell(.ending)
+            await tell(.asleep)
+            await tell(.waking)
+            await tell(.failed, error: "no such file")
+            await tell(.waking)
+            await tell(nil)
+        }
+        XCTAssertEqual(server.asked, before)
+    }
+
     func testWhatNobodyToldIsFoundLater() async throws {
         let (server, state) = try await start([Self.pane("mac:p-1")], pace: .init(snapshot: .seconds(2)))
         await pause(300)

@@ -168,7 +168,7 @@ public struct AgentRowView: View {
                     // It has no window: only an outline.
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(
-                            palette.textSecondary.swiftUIColor.opacity(status == .running ? 0 : 0.55),
+                            palette.textSecondary.swiftUIColor.opacity(status?.hasRing == true ? 0 : 0.55),
                             style: StrokeStyle(lineWidth: 1, dash: [2.5, 2])
                         )
                 } else {
@@ -219,6 +219,7 @@ public struct AgentRowView: View {
                         .truncationMode(.tail)
                 }
             }
+            .opacity(status?.hasMoon == true ? 0.6 : 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 

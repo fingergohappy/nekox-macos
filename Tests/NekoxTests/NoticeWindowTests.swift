@@ -5,11 +5,11 @@ import XCTest
 /// Notices in the real window. A test has no notifications of the system, and its window is never in view by itself.
 @MainActor
 final class NoticeWindowTests: XCTestCase {
-    private func makeWindow() -> MainWindowController {
+    private func makeWindow(socket: String = "") -> MainWindowController {
         var config = NekoxConfig.defaults()
         config.hosts = []
         config.muteMobilePushWhenDesktopActive = false
-        config.axonSocketPath = ""
+        config.axonSocketPath = socket
         config.axonURL = ""
         let window = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
         _ = window.stageViewController.view
@@ -45,6 +45,28 @@ final class NoticeWindowTests: XCTestCase {
         ("covered", .default, NSWindow.didChangeOcclusionStateNotification),
         ("another window of Nekox", .default, NSWindow.didBecomeKeyNotification),
     ]
+
+    /// Axon may put an agent to sleep that is in no window on screen. It does not matter in which app the user works.
+    func testWhatIsOnScreenIsTold() throws {
+        let window = makeWindow(socket: "/tmp/unused-axon.sock")
+        defer { window.shutdown() }
+        var isOnScreen = true
+        window.isWindowOnScreen = { isOnScreen }
+        window.canSeeWindow = { false }
+        window.tabPool.commit(item: item("p1"), activate: true)
+        let slot = try XCTUnwrap(window.tabPool.activeTab?.tmuxSlot as? AxonTerminalSlot)
+        XCTAssertTrue(slot.isInSight)
+        for (why, name) in [
+            ("in the Dock", NSWindow.didMiniaturizeNotification), ("covered", NSWindow.didChangeOcclusionStateNotification),
+        ] {
+            isOnScreen = false
+            NotificationCenter.default.post(name: name, object: nil)
+            XCTAssertFalse(slot.isInSight, why)
+            isOnScreen = true
+            NotificationCenter.default.post(name: name, object: nil)
+            XCTAssertTrue(slot.isInSight, "back from that")
+        }
+    }
 
     /// The report of the user: on the way back there were two.
     func testNothingInTheAppWhileItIsNotSeen() {

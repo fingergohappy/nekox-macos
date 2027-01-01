@@ -140,7 +140,7 @@ public struct ProviderIconView: View {
     }
 
     public var body: some View {
-        let isIdle = status == .idle
+        let isIdle = status?.isGray == true
         let fg = isIdle ? palette.textSecondary.swiftUIColor : kind.foregroundColor(in: palette)
         let brandImage = isIdle ? ProviderIconAssets.gray(kind) : ProviderIconAssets.image(for: kind)
         icon(brandImage: brandImage, color: fg, opacity: isIdle ? palette.isDark ? 0.8 : 0.55 : 1)

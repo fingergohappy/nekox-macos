@@ -531,6 +531,10 @@ private struct TabChipView: View {
                     .fixedSize()
             }
 
+            if let status = tab.status, status.hasMoon {
+                AgentStatusMoon(status: status, palette: palette)
+            }
+
             if tab.kind != .localNative && tab.backendKind != .tmux {
                 Image(systemName: "bolt.horizontal.fill")
                     .font(.system(size: 8.5, weight: .semibold))

@@ -68,6 +68,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var sightCheck: Task<Void, Never>?
     /// The user sees the window. A test has none in view.
     lazy var canSeeWindow: () -> Bool = { [weak self] in self?.canUserSeeMainWindow ?? false }
+    /// Also while the user works in another app.
+    lazy var isWindowOnScreen: () -> Bool = { [weak self] in WindowSight(self?.window).isSeen }
+    /// The user wants these to sleep, though they are on screen.
+    private var panesToSleep: Set<String> = []
     /// Where other windows of Nekox cover it.
     lazy var coveredAreas: () -> [NSRect] = { [weak self] in
         guard let self else { return [] }
@@ -481,6 +485,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         stage.canUserSeeToasts = { [weak self] in self?.notices.canSee() ?? false }
         stage.onToastsUnseen = { [weak self] in self?.notices.send($0) }
         observeSight()
+        tabPool.onVisibility = { [weak self] in self?.tellShownPanes() }
 
         stage.paneImages = appState.paneImages
         stage.paneDocuments = appState.paneDocuments
@@ -868,6 +873,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         isAppActive && isScreenOn && window.isSeen
     }
 
+    /// Axon puts no agent to sleep that is on a screen.
+    func tellShownPanes() {
+        let isSeen = isWindowOnScreen()
+        tabPool.tellShown { isSeen && !panesToSleep.contains($0) }
+    }
+
+    private func sightChanged() {
+        notices.sightChanged()
+        tellShownPanes()
+    }
+
     /// All that can bring the window into the user's view, or out of it.
     private func observeSight() {
         func on(_ center: NotificationCenter, _ names: [Notification.Name], _ handler: @escaping @MainActor (MainWindowController) -> Void) {
@@ -883,12 +899,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             // Those of the other windows too: they can cover the toasts.
             NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-        ]) { $0.notices.sightChanged() }
+        ]) { $0.sightChanged() }
         // The user can have changed the pictures in the Finder.
         on(.default, [NSApplication.didBecomeActiveNotification]) { if $0.appState.config.cornerCharacter { $0.showCorner() } }
         // There can be one for every frame, and a window that closes is still there.
         on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification]) { $0.checkSightSoon() }
-        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
+        on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.sightChanged() }
         on(NSWorkspace.shared.notificationCenter, [NSWorkspace.accessibilityDisplayOptionsDidChangeNotification]) { $0.stageViewController.updateCorner() }
         screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
     }
@@ -917,7 +933,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         sightCheck = Task { [weak self] in
             guard (try? await Task.sleep(for: .milliseconds(200))) != nil, let self else { return }
             sightCheck = nil
-            notices.sightChanged()
+            sightChanged()
         }
     }
 
@@ -2597,6 +2613,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             model.skins = skins
             model.skinReader = skinReader
             model.voice = voice
+            if appState.axonClient != nil {
+                let state = appState
+                model.sleep = SleepSetting(
+                    hosts: { state.axonSnapshots.filter(\.online).map(\.host.id) },
+                    read: { try await state.axonClient?.sleepsAfter(hostID: $0) },
+                    write: { try await state.axonClient?.setSleepsAfter($0, hostID: $1) }
+                )
+            }
             model.desktop = desktopCenter?.control
             model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }
             model.updates = updates
@@ -4650,6 +4674,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             stageViewController.attentionCount = appState.projection.attentionCount
             focusTerminal()
+            tabPool.wake(item.key)
         case let .openInBackground(item):
             stageViewController.commitTmuxItem(item, activate: false, focusTerminal: false)
             if syncAxonLayoutsIfNeeded() {
@@ -4692,6 +4717,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Chrome Refresh
 
     private func refreshAllChrome() {
+        tellShownPanes()
         stageViewController.axonNotice = appState.axonNotice
         let projection = appState.projection
         stageViewController.attentionCount = projection.attentionCount
@@ -4847,6 +4873,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 onTogglePersistItem: { [weak self] item in
                     self?.togglePersist(for: item)
                 },
+                onSleepItem: { [weak self] item in
+                    self?.sleepOrWake(item)
+                },
                 onRenameItem: { [weak self] item in
                     self?.presentOverlay(.textPrompt(TextPromptModel(kind: .renameAgent(item: item))))
                 },
@@ -4932,6 +4961,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         return sidebarNav.selectedItem
+    }
+
+    private func sleepOrWake(_ item: AgentItem) {
+        guard let client = appState.axonClient else { return }
+        let wakes = item.sleep != nil
+        Task { @MainActor [weak self] in
+            do {
+                if wakes {
+                    try await client.wake(paneKey: item.key)
+                    return
+                }
+                self?.panesToSleep.insert(item.key)
+                // The cat comes first, so that no key goes to a process that ends.
+                self?.tabPool.cover(item.key, true)
+                self?.tellShownPanes()
+                defer {
+                    self?.panesToSleep.remove(item.key)
+                    self?.tellShownPanes()
+                }
+                try await client.putToSleep(paneKey: item.key)
+            } catch {
+                if !wakes { self?.tabPool.cover(item.key, false) }
+                self?.stageViewController.showNotificationToast(
+                    NotificationEvent(
+                        itemKey: item.key,
+                        title: wakes ? L10n.s("无法唤醒", "Cannot Wake Up") : L10n.s("现在不能休眠", "Cannot Sleep Now"),
+                        body: AxonControlClient.sleepRefusal(error),
+                        reason: .waiting,
+                        paneID: item.pane.paneID
+                    ),
+                    durationMs: 3200
+                )
+            }
+        }
     }
 
     private func togglePersist(for item: AgentItem) {

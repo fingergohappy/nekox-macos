@@ -707,6 +707,13 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var hasFailed = false
     /// The one that answers, as Axon names it. Empty: not known.
     public var model = ""
+    /// Its process is not there, or is only just starting. Nil: it is awake.
+    public var sleep: AxonPaneSleep?
+
+    /// Whether Axon can end its process and start it again with its conversation. It has the last word.
+    var canSleep: Bool {
+        isAxonBacked && !isWorker && [.claude, .codex, .agy, .pi].contains(provider)
+    }
 
     public var canPersist: Bool {
         isAxonBacked && provider.isAgent && !isWorker

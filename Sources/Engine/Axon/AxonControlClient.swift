@@ -3,6 +3,28 @@ import Foundation
 import os
 import UniformTypeIdentifiers
 
+/// What a terminal asks of Axon for a pane that sleeps.
+public struct AxonSleepers: Sendable {
+    /// The last one is the change that the user has seen and accepts.
+    let wake: @Sendable (AxonEndpoint, String, AxonEnvChange?) async throws -> AxonWakeAnswer
+    /// As many rows as it has, with their colours.
+    let screen: @Sendable (AxonEndpoint, String, Int) async throws -> String
+    /// Whether the empty input box of this launch takes what was typed for this conversation.
+    let takesText: @Sendable (AxonEndpoint, String, _ instance: String, _ conversation: String) async throws -> Bool
+
+    public init(
+        wake: @escaping @Sendable (AxonEndpoint, String, AxonEnvChange?) async throws -> AxonWakeAnswer = {
+            try await AxonControlClient(endpoint: $0).wake(paneKey: $1, despite: $2)
+        },
+        screen: @escaping @Sendable (AxonEndpoint, String, Int) async throws -> String = { try await AxonControlClient(endpoint: $0).peekPane(paneKey: $1, lines: $2, ansi: true) },
+        takesText: @escaping @Sendable (AxonEndpoint, String, String, String) async throws -> Bool = {
+            try await AxonControlClient(endpoint: $0).takesText(paneKey: $1, instance: $2, conversation: $3)
+        }
+    ) {
+        (self.wake, self.screen, self.takesText) = (wake, screen, takesText)
+    }
+}
+
 public typealias AxonAttachmentUploader = @Sendable (AxonEndpoint, String, [AxonAttachmentFile]) async throws -> [String]
 
 /// A file taken from the pasteboard, to be stored on the pane's host.
@@ -941,6 +963,79 @@ public actor AxonControlClient {
             pathAndQuery: "/v1/panes/\(k)/interrupt",
             body: AxonInterruptRequest(kind: kind)
         )
+    }
+
+    /// Ends the process of an agent that nobody uses. Axon refuses it when something is under way there.
+    /// Axon answers when the process has ended, or when the new one is there. That one can have to wait for the end of the other.
+    private static let sleepTimeoutSeconds: TimeInterval = 30
+
+    public func putToSleep(paneKey: String) async throws {
+        let k = Self.escapePathSegment(paneKey)
+        let end = ContinuousClock.now + .seconds(2)
+        while true {
+            do {
+                _ = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/sleep", body: Data("{}".utf8), timeoutSeconds: Self.sleepTimeoutSeconds)
+                return
+            } catch where Self.whyAwake(error) == "shown" && .now < end {
+                // That it is not on screen here any more has another way, and can come later.
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    /// Returns once its new process is there. That it can be typed into comes with `pane.sleep`.
+    @discardableResult
+    public func wake(paneKey: String, despite change: AxonEnvChange? = nil) async throws -> AxonWakeAnswer {
+        let k = Self.escapePathSegment(paneKey), body = try JSONEncoder().encode(change.map { ["despite": $0.code] } ?? [:])
+        let data = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/wake", body: body, timeoutSeconds: Self.sleepTimeoutSeconds)
+        return try JSONDecoder().decode(AxonWakeAnswer.self, from: data)
+    }
+
+    /// Axon keeps nothing of this, so the answer holds for the moment.
+    public func takesText(paneKey: String, instance: String, conversation: String) async throws -> Bool {
+        struct Answer: Decodable { let takesText: Bool }
+        let k = Self.escapePathSegment(paneKey), body = try JSONEncoder().encode(["instance": instance, "conversation": conversation])
+        return try await JSONDecoder().decode(Answer.self, from: request(method: "POST", pathAndQuery: "/v1/panes/\(k)/box", body: body)).takesText
+    }
+
+    /// Why an agent cannot sleep now, in the words of Nekox.
+    @MainActor static func sleepRefusal(_ error: Error) -> String {
+        guard let why = whyAwake(error) else { return extractServerErrorMessage(from: error) }
+        return switch why {
+        case "busy": L10n.s("它在干活，或者在等你回答", "It works, or it waits for your answer")
+        case "child":
+            if let program = refusal(error)?["program"] as? String {
+                L10n.s("它启动的 \(program) 还在运行，认不准能不能结束", "\(program), which it has started, is still running and may be in use")
+            } else { L10n.s("它还有后台任务在跑", "It still has something running in the background") }
+        case "task": L10n.s("它还有后台任务在跑", "It still has something running in the background")
+        case "request": L10n.s("它在等你确认", "It waits for your approval")
+        case "queue": L10n.s("还有消息没送到", "Messages are still waiting for it")
+        case "dispatch": L10n.s("它接的活还没做完", "A task that was given to it is still open")
+        case "shown": L10n.s("它正在别的电脑或手机上打开着", "It is open on another computer or phone")
+        case "draft": L10n.s("输入框里可能有没发的字", "Its input box may hold text that was not sent")
+        case "options": L10n.s("认不准它的启动参数", "Its start options cannot be told for certain")
+        case "changed": L10n.s("它刚刚有新动静", "Something has just happened there")
+        case "no_agent": L10n.s("这个窗口里没有 Agent", "There is no agent in this window")
+        default: L10n.s("醒来后没法接着原来的对话", "It could not go on with its conversation afterwards")
+        }
+    }
+
+    private static func whyAwake(_ error: Error) -> String? { refusal(error)?["awake"] as? String }
+
+    private static func refusal(_ error: Error) -> [String: Any]? {
+        guard case let AxonTransportError.httpStatus(_, body) = error else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+    }
+
+    private struct SleepSetting: Codable { var after: Int? }
+
+    /// After how many seconds without use the agents of a machine go to sleep. Nil: never.
+    public func sleepsAfter(hostID: String) async throws -> Int? {
+        try await getJSON(SleepSetting.self, pathAndQuery: "/v1/machines/\(Self.escapePathSegment(hostID))/sleep").after
+    }
+
+    public func setSleepsAfter(_ seconds: Int?, hostID: String) async throws {
+        _ = try await sendJSON(method: "POST", pathAndQuery: "/v1/machines/\(Self.escapePathSegment(hostID))/sleep", body: SleepSetting(after: seconds))
     }
 
     public func fetchPaneProcesses(paneKey: String) async throws -> AxonProcessesResponse {

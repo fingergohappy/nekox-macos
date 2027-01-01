@@ -316,6 +316,53 @@ public struct AxonWindowSummary: Codable, Sendable, Equatable {
     }
 }
 
+/// The process of an agent was ended to free its memory, or is just being started again. Its pane and its conversation stay.
+public struct AxonPaneSleep: Codable, Sendable, Equatable, Hashable {
+    public enum State: String, Codable, Sendable {
+        case ending, asleep, waking, failed
+    }
+
+    public var state: State
+    /// Why it did not wake up.
+    public var error: String?
+    /// If that is because of this, the user can want it all the same.
+    public var change: AxonEnvChange?
+    /// The one that it goes on with.
+    public var conversation: String?
+    /// The size of the screen that a peek gives.
+    public var cols: Int
+    public var rows: Int
+
+    public init(state: State, error: String? = nil, change: AxonEnvChange? = nil, conversation: String? = nil, cols: Int = 80, rows: Int = 24) {
+        self.state = state
+        self.error = error
+        self.change = change
+        self.conversation = conversation
+        self.cols = cols
+        self.rows = rows
+    }
+}
+
+/// In what the environment of an agent would differ from the one that it had.
+public struct AxonEnvChange: Codable, Sendable, Equatable, Hashable {
+    /// The variables. None if it could not be read.
+    public var names: [String]
+    /// Stands for just this change.
+    public var code: String
+}
+
+/// How it is once somebody has asked for it. `sleep` is nil if it was awake already.
+public struct AxonWakeAnswer: Decodable, Sendable {
+    public var sleep: AxonPaneSleep.State?
+    public var change: AxonEnvChange?
+}
+
+/// `sleep` is nil: its agent is awake.
+struct AxonPaneSleepEvent: Decodable {
+    let paneKey: String
+    let sleep: AxonPaneSleep?
+}
+
 public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var key: String
     public var backend: AxonPaneBackend
@@ -354,13 +401,14 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
     public var persisted: Bool
     public var attached: Bool
     public var parentPaneKey: String?
+    public var sleep: AxonPaneSleep?
 
     enum CodingKeys: String, CodingKey {
         case key, backend, paneId, instanceId, session, windowId, windowIndex, windowName
         case paneIndex, windowPaneCount, panePid, paneTty, fgCommand, launchCommand, startedAt, cwd, title
         case provider, state, unreadDone, doneRev, readThrough, hookMsg
         case displayName, dirName, summary, ctxPct, modelId, modelLabel, quotaText, quotaPct
-        case pinned, persisted, attached, parentPaneKey
+        case pinned, persisted, attached, parentPaneKey, sleep
     }
 
     public init(from decoder: any Decoder) throws {
@@ -400,6 +448,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
         self.persisted = try c.decodeIfPresent(Bool.self, forKey: .persisted) ?? false
         self.attached = try c.decodeIfPresent(Bool.self, forKey: .attached) ?? false
         self.parentPaneKey = try c.decodeIfPresent(String.self, forKey: .parentPaneKey)
+        self.sleep = try c.decodeIfPresent(AxonPaneSleep.self, forKey: .sleep)
     }
 
     public init(
@@ -538,6 +587,7 @@ public struct AxonPaneSummary: Codable, Sendable, Equatable {
             parentPaneKey: parentPaneKey
         )
         item.model = modelId
+        item.sleep = sleep
         return item
     }
 }
@@ -1352,6 +1402,8 @@ public struct AxonSubscribePayload: Codable, Sendable, Equatable {
     public var cols: UInt16
     public var rows: UInt16
     public var isOwner: Bool
+    /// The terminal is not on a screen. A frame tells when that changes.
+    public var hidden = false
 
     public init(paneKey: String, cols: UInt16, rows: UInt16, isOwner: Bool) {
         self.paneKey = paneKey
@@ -1367,6 +1419,8 @@ public struct AxonStreamState: Codable, Sendable, Equatable {
     public var instanceId: String?
     public var leaseGranted: Bool?
     public var leaseGen: UInt64?
+    /// It takes the news whether the terminal is on a screen.
+    public var hearsShown: Bool?
     public var reason: String?
 
     public init(
@@ -1375,6 +1429,7 @@ public struct AxonStreamState: Codable, Sendable, Equatable {
         instanceId: String? = nil,
         leaseGranted: Bool? = nil,
         leaseGen: UInt64? = nil,
+        hearsShown: Bool? = nil,
         reason: String? = nil
     ) {
         self.state = state
@@ -1382,6 +1437,7 @@ public struct AxonStreamState: Codable, Sendable, Equatable {
         self.instanceId = instanceId
         self.leaseGranted = leaseGranted
         self.leaseGen = leaseGen
+        self.hearsShown = hearsShown
         self.reason = reason
     }
 }
@@ -1411,6 +1467,8 @@ public enum AxonTermPayload: Sendable, Equatable {
     case resume
     case resize(cols: UInt16, rows: UInt16)
     case input(Data)
+    /// Whether the terminal is on a screen now.
+    case shown(Bool)
     case hydrateSnapshot(cursorX: UInt16, cursorY: UInt16, cols: UInt16, rows: UInt16, rawBytes: Data)
     case output(Data)
     case streamState(AxonStreamState)
@@ -1436,6 +1494,7 @@ public struct AxonTermFrame: Sendable, Equatable {
     public static let typeResume: UInt8 = 0x04
     public static let typeResize: UInt8 = 0x05
     public static let typeInput: UInt8 = 0x06
+    public static let typeShown: UInt8 = 0x07
     public static let typeHydrateSnapshot: UInt8 = 0x10
     public static let typeOutput: UInt8 = 0x11
     public static let typeStreamState: UInt8 = 0x12
@@ -1484,6 +1543,9 @@ public struct AxonTermFrame: Sendable, Equatable {
         case let .input(data):
             frameType = Self.typeInput
             body = data
+        case let .shown(isShown):
+            frameType = Self.typeShown
+            body = Data([isShown ? 1 : 0])
         case let .hydrateSnapshot(cursorX, cursorY, cols, rows, rawBytes):
             try Self.validateSnapshot(cursorX: cursorX, cursorY: cursorY, cols: cols, rows: rows, rawBytes: rawBytes)
             frameType = Self.typeHydrateSnapshot
@@ -1543,6 +1605,8 @@ public struct AxonTermFrame: Sendable, Equatable {
             validLength = payloadLen == 0
         case typeResize:
             validLength = payloadLen == 4
+        case typeShown:
+            validLength = payloadLen == 1
         case typeHydrateSnapshot:
             validLength = payloadLen >= 8
         case typeSubscribe, typeStreamState, typeError, typeInput, typeOutput:
@@ -1593,6 +1657,8 @@ public struct AxonTermFrame: Sendable, Equatable {
             payload = .resize(cols: cols, rows: rows)
         case typeInput:
             payload = .input(Data(body))
+        case typeShown:
+            payload = .shown(body[base] != 0)
         case typeHydrateSnapshot:
             let cx = readUInt16BE(body, at: base)
             let cy = readUInt16BE(body, at: base + 2)
@@ -2106,7 +2172,7 @@ public struct AxonTopologyProjector: Sendable {
 
     /// All others are about what is said in a conversation.
     static let listEvents: Set<String> = [
-        "resync.required", "host.status", "topology.delta", "pane.state", "pane.layout", "pane.exited", "pane.read", "pane.meta",
+        "resync.required", "host.status", "topology.delta", "pane.state", "pane.layout", "pane.exited", "pane.read", "pane.meta", "pane.sleep",
         "dispatch.status", "window.renamed", "session.renamed", "session.created", "session.upsert", "session.remove",
     ]
 
@@ -2304,6 +2370,10 @@ public struct AxonTopologyProjector: Sendable {
                 agentSessions.removeValue(forKey: pane.key)
             }
             return put(filled(pane))
+        case "pane.sleep":
+            guard let payload = try? event.payload.decode(AxonPaneSleepEvent.self), var pane = panesByKey[payload.paneKey] else { return .none }
+            pane.sleep = payload.sleep
+            return put(pane)
         case "pane.layout":
             guard let payload = try? event.payload.decode(AxonPaneLayoutEvent.self) else { return .none }
             let winKey = "\(payload.hostId):\(payload.windowId)"
