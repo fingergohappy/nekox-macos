@@ -1,20 +1,65 @@
 import AppKit
 
-/// A small character in the corner of the terminal that the user is in. What it does tells what the agent does.
+/// Where the character is: how far from the left and from the top, each from 0 to 1 of the room it has. So it is never outside, whatever
+/// the size of the window.
+struct CornerSpot: Equatable {
+    var x = 1.0, y = 0.0
+
+    /// At the top right.
+    static let usual = CornerSpot()
+    private static let key = "nekox.corner.v1"
+
+    /// The same one for all tabs.
+    @MainActor static func read(_ defaults: UserDefaults) -> CornerSpot {
+        guard let values = defaults.array(forKey: key) as? [Double], values.count == 2, values.allSatisfy(\.isFinite) else { return .usual }
+        return CornerSpot(x: min(max(values[0], 0), 1), y: min(max(values[1], 0), 1))
+    }
+
+    @MainActor func write(_ defaults: UserDefaults) {
+        if self == .usual { defaults.removeObject(forKey: Self.key) } else { defaults.set([x, y], forKey: Self.key) }
+    }
+
+    /// Where the lower left of it can be. `area` is not flipped.
+    private static func room(in area: NSRect) -> NSRect {
+        let inner = area.insetBy(dx: CornerCharacter.margin, dy: CornerCharacter.margin), size = CornerCharacter.size
+        return NSRect(x: inner.minX, y: inner.minY, width: max(0, inner.width - size), height: max(0, inner.height - size))
+    }
+
+    func frame(in area: NSRect) -> NSRect {
+        let room = Self.room(in: area)
+        return NSRect(x: (room.minX + room.width * x).rounded(), y: (room.maxY - room.height * y).rounded(), width: CornerCharacter.size, height: CornerCharacter.size)
+    }
+
+    /// Where it was let go. Near an edge it goes to the edge.
+    init(of frame: NSRect, in area: NSRect) {
+        func part(_ place: Double, _ length: Double) -> Double {
+            if length <= 0 || place < CornerCharacter.snap { return 0 }
+            return place > length - CornerCharacter.snap ? 1 : place / length
+        }
+        let room = Self.room(in: area)
+        (x, y) = (part(frame.minX - room.minX, room.width), part(room.maxY - frame.minY, room.height))
+    }
+
+    init(x: Double = 1, y: Double = 0) { (self.x, self.y) = (x, y) }
+}
+
+/// A small character over the terminals of a tab, one for the whole tab. What it does tells what the agents there do.
 /// It moves for a moment when that changes, and otherwise stands still: whatever moves all the time keeps WindowServer busy.
+/// The user can put it somewhere else.
 @MainActor
 final class CornerCharacter {
-    static let size: CGFloat = 72, margin: CGFloat = 10
-    /// Smaller terminals have no room for it.
+    nonisolated static let size: CGFloat = 72, margin: CGFloat = 10, snap: CGFloat = 24
+    /// Smaller stages have no room for it.
     static let smallest = NSSize(width: 320, height: 200)
     static let faint: Float = 0.25
 
-    /// The agent in the terminal.
+    /// Who stands for a tab, and what all agents of the tab do together.
     struct Agent: Equatable {
+        let tab: UUID
         let key: String
         let mood: Skin.Mood
-        /// How many turns it has finished.
-        let turns: UInt64
+        /// How many turns each agent of the tab has finished, by its key.
+        let turns: [String: UInt64]
         let character: Skin.Character
     }
 
@@ -25,45 +70,56 @@ final class CornerCharacter {
         /// The user who looks on has read at once what is done, so it is shown for so long.
         var done = Duration.seconds(6)
         var look = Duration.milliseconds(400)
-        /// The corner has to be free for so long.
+        /// The place has to be free for so long.
         var clear = Duration.milliseconds(1500)
     }
 
     let view = CornerView()
     var times = Times()
+    private let defaults: UserDefaults
     private(set) var shown: (mood: Skin.Mood, file: URL)?
     private(set) var isFaint = false
     /// How often it has moved.
     private(set) var moves = 0
-    private weak var card: PaneCard?
+    /// How often it has asked for a picture.
+    private(set) var loads = 0
     private var agent: Agent?
     private var mood = Skin.Mood.awake
-    /// How many of its turns have been shown as done.
-    private var turns: UInt64 = 0
+    /// Those that have been shown as done, or were there before.
+    private var turns: [String: UInt64] = [:]
     private var mayMove = false
+    private weak var stage: NSView?
+    private var isTaken: (NSRect) -> Bool = { _ in false }
     private var change: Task<Void, Never>?, loading: Task<Void, Never>?
     private var looking: Task<Void, Never>?, clearing: Task<Void, Never>?
     var isSeen: (NSWindow?) -> Bool = { WindowSight($0).isSeen && ScreenWatch.shared.isOn }
 
-    /// Nil for the agent or the card: there is none. `isCovered`: something else needs the place.
-    func show(_ next: Agent?, on card: PaneCard?, isCovered: Bool, mayMove: Bool) {
-        guard let next, let card else { return leave() }
-        self.mayMove = mayMove
-        view.setCovered(isCovered || card.isStarting)
-        guard card === self.card, next.key == agent?.key, next.character == agent?.character else {
-            leave()
-            (self.card, agent, mood, turns) = (card, next, next.mood, next.turns)
-            card.place(view, size: Self.size, margin: Self.margin)
-            card.onRead = { [weak self] in self?.textMayHaveChanged() }
-            view.setCovered(isCovered || card.isStarting)
-            listen()
-            look(isFirst: true)
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        view.area = { [weak self] in self?.stage?.frame }
+        view.onDrop = { [weak self] in self?.drop(at: $0) }
+        view.onAttention = { [weak self] in self?.showOpacity(isFaded: true) }
+    }
+
+    /// Nil: there is none. `cards` are the panes that are seen, `stage` is the view with all of them, and `isTaken` says whether something
+    /// else needs a place.
+    func show(_ next: Agent?, over cards: [PaneCard], in stage: NSView, mayMove: Bool, isTaken: @escaping (NSRect) -> Bool) {
+        guard let next, let parent = stage.superview else { return leave() }
+        (self.stage, self.mayMove, self.isTaken) = (stage, mayMove, isTaken)
+        self.cards = cards.map { Card(card: $0) }
+        let isNew = view.superview !== parent
+        if isNew { parent.addSubview(view, positioned: .above, relativeTo: stage) }
+        place(isFirst: isNew)
+        guard let old = agent, next.tab == old.tab, next.key == old.key, next.character == old.character else {
+            change?.cancel()
+            (agent, mood, turns) = (next, next.mood, next.turns)
             return load(moves: false)
         }
-        let old = agent
         agent = next
-        guard next.mood != old?.mood || next.turns != old?.turns else { return }
-        let isDone = next.mood == .awake && next.turns > turns
+        // Panes that came or went have not finished anything.
+        turns = Dictionary(uniqueKeysWithValues: next.turns.map { ($0.key, turns[$0.key] ?? $0.value) })
+        guard next.mood != old.mood || next.turns != old.turns else { return }
+        let isDone = next.mood == .awake && next.turns.contains { $0.value > turns[$0.key] ?? $0.value }
         change?.cancel()
         change = Task { [weak self, times] in
             guard (try? await Task.sleep(for: times.settle)) != nil else { return }
@@ -75,6 +131,8 @@ final class CornerCharacter {
         }
     }
 
+    func end() { leave() }
+
     private func become(_ next: Skin.Mood) {
         if next == .done { turns = agent?.turns ?? turns }
         guard next != mood else { return }
@@ -85,30 +143,70 @@ final class CornerCharacter {
     private func leave() {
         for task in [change, loading, looking, clearing] { task?.cancel() }
         (change, loading, looking, clearing) = (nil, nil, nil, nil)
-        output?.whenOutputComes(nil)
-        card?.onRead = nil
+        below.forEach { ignore($0.card) }
+        (cards, below) = ([], [])
         view.removeFromSuperview()
         view.clear()
-        (card, agent, shown, isFaint) = (nil, nil, nil, false)
+        (agent, shown, isFaint) = (nil, nil, false)
+    }
+
+    // MARK: The place
+
+    private struct Card { weak var card: PaneCard? }
+    private struct Below: Equatable {
+        weak var card: PaneCard?
+        /// The part of the card that it lies on, from the top left.
+        let part: NSRect
+        static func == (a: Below, b: Below) -> Bool { a.card === b.card && a.part == b.part }
+    }
+
+    private var cards: [Card] = []
+    private var below: [Below] = []
+
+    /// Again after the panes or the window have another size.
+    func place(isFirst: Bool = false) {
+        guard let stage, view.superview != nil, !view.isDragging else { return }
+        let area = stage.frame, frame = CornerSpot.read(defaults).frame(in: area)
+        if view.frame != frame { view.frame = frame }
+        view.isHidden = area.width < Self.smallest.width || area.height < Self.smallest.height
+        let found = cards.compactMap { entry -> Below? in
+            guard let card = entry.card, card.window != nil else { return nil }
+            let part = card.convert(view.bounds, from: view).intersection(card.bounds)
+            guard !part.isEmpty else { return nil }
+            return Below(card: card, part: NSRect(x: part.minX, y: card.isFlipped ? part.minY : card.bounds.maxY - part.maxY, width: part.width, height: part.height))
+        }
+        view.setCovered(isTaken(frame) || found.contains { $0.card?.isStarting == true })
+        guard found != below else { return }
+        for old in below where !found.contains(where: { $0.card === old.card }) { ignore(old.card) }
+        below = found
+        for entry in below { entry.card?.onRead = { [weak self] in self?.textMayHaveChanged() } }
+        listen()
+        if isFirst { look(isFirst: true) } else { textMayHaveChanged() }
+    }
+
+    /// Nil: where it usually is.
+    private func drop(at frame: NSRect?) {
+        guard let area = stage?.frame else { return }
+        let old = view.frame
+        (frame.map { CornerSpot(of: $0, in: area) } ?? .usual).write(defaults)
+        place()
+        if mayMove { view.glide(from: old) }
+        showOpacity(isFaded: true)
     }
 
     // MARK: The picture
 
-    /// Reads it where nobody waits for it. Only the one that is shown is kept.
+    /// Reads it where nobody waits for it.
     private func load(moves: Bool) {
         guard let agent else { return }
         loading?.cancel()
-        let mood = mood, last = shown?.file, height = Int(Self.size * (card?.window?.backingScaleFactor ?? 2))
+        loads += 1
+        let mood = mood, last = shown?.file, height = Int(Self.size * (view.window?.backingScaleFactor ?? 2))
         let all = agent.character.pictures(for: mood), others = all.filter { $0 != last }
         // The next one counts if one cannot be read.
         let files = [(others.isEmpty ? all : others).randomElement(), agent.character.awake].compactMap { $0 } + (Skin.Character.cat?.pictures(for: mood) ?? [])
         loading = Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { () -> Found? in
-                for file in files {
-                    if let picture = SkinPicture(file), let image = picture.frame(height: height) { return Found(file: file, image: image, isFilm: picture.isShort) }
-                }
-                return nil
-            }.value
+            let found = await CornerPictures.shared.first(of: files, height: height)
             guard !Task.isCancelled, let self else { return }
             shown = found.map { (mood, $0.file) }
             view.set(found?.image)
@@ -116,15 +214,8 @@ final class CornerCharacter {
         }
     }
 
-    private struct Found: @unchecked Sendable {
-        let file: URL
-        let image: CGImage
-        /// It moves by itself, and is over in a moment.
-        let isFilm: Bool
-    }
-
-    private func move(_ found: Found) {
-        guard mayMove, !view.isCovered, isSeen(view.window) else { return }
+    private func move(_ found: CornerPicture) {
+        guard mayMove, !view.isCovered, !view.isDragging, isSeen(view.window) else { return }
         moves += 1
         guard found.isFilm else { return view.nudge() }
         view.play(found.file, height: found.image.height, then: found.image)
@@ -132,17 +223,22 @@ final class CornerCharacter {
 
     // MARK: Text below it
 
-    private var output: TerminalOutput? { card?.terminalOutput }
-
     /// Only once for each look: a program that writes all the time is not looked at each time.
     private func listen() {
-        output?.whenOutputComes { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.textMayHaveChanged() } }
+        for entry in below {
+            entry.card?.terminalOutput?.whenOutputComes { [weak self] in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.textMayHaveChanged() } }
+            }
         }
     }
 
+    private func ignore(_ card: PaneCard?) {
+        card?.terminalOutput?.whenOutputComes(nil)
+        card?.onRead = nil
+    }
+
     private func textMayHaveChanged() {
-        guard looking == nil, card != nil else { return }
+        guard looking == nil, view.superview != nil else { return }
         looking = Task { [weak self, times] in
             guard (try? await Task.sleep(for: times.look)) != nil, let self else { return }
             looking = nil
@@ -168,24 +264,36 @@ final class CornerCharacter {
     private func setFaint(_ isFaint: Bool, isFirst: Bool) {
         guard isFaint != self.isFaint else { return }
         self.isFaint = isFaint
-        view.setOpacity(isFaint ? Self.faint : 1, isFaded: !isFirst)
+        showOpacity(isFaded: !isFirst)
+    }
+
+    /// Clear as long as the user is at it.
+    private func showOpacity(isFaded: Bool) {
+        view.setOpacity(isFaint && !view.isHovered && !view.isDragging ? Self.faint : 1, isFaded: isFaded)
     }
 
     private var isTextBelow: Bool {
-        guard let output, let card, let text = output.viewportText else { return false }
-        return Self.isText(text, below: Self.size + Self.margin, of: card.bounds.size, columns: output.columns)
+        below.contains { entry in
+            guard let card = entry.card, let output = card.terminalOutput, let text = output.viewportText else { return false }
+            return Self.isText(text, in: entry.part, of: card.bounds.size, columns: output.columns)
+        }
     }
 
-    /// Whether the square of `reach` in the corner at the top right has text. `text` has one line for each row.
-    nonisolated static func isText(_ text: String, below reach: CGFloat, of size: NSSize, columns: Int) -> Bool {
+    /// Whether there is text in `part` of a terminal, which is measured from its top left. `text` has one line for each row.
+    nonisolated static func isText(_ text: String, in part: NSRect, of size: NSSize, columns: Int) -> Bool {
         let rows = text.split(separator: "\n", omittingEmptySubsequences: false)
         guard columns > 0, size.width > 0, size.height > 0 else { return false }
-        let count = Int((reach / size.height * CGFloat(rows.count)).rounded(.up)), first = columns - Int((reach / size.width * CGFloat(columns)).rounded(.up))
-        return rows.prefix(count).contains { row in
+        func range(_ start: CGFloat, _ end: CGFloat, _ whole: CGFloat, _ count: Int) -> Range<Int> {
+            let first = min(count, max(0, Int((start / whole * CGFloat(count) + 0.001).rounded(.down))))
+            return first ..< max(first, min(count, Int((end / whole * CGFloat(count) - 0.001).rounded(.up))))
+        }
+        let seen = range(part.minX, part.maxX, size.width, columns)
+        return rows[range(part.minY, part.maxY, size.height, rows.count)].contains { row in
             var column = 0
             for scalar in row.unicodeScalars {
+                guard column < seen.upperBound else { return false }
                 column += width(of: scalar)
-                if column > first, !scalar.properties.isWhitespace { return true }
+                if column > seen.lowerBound, !scalar.properties.isWhitespace { return true }
             }
             return false
         }
@@ -205,43 +313,92 @@ final class CornerCharacter {
     }
 }
 
-/// Takes no clicks.
+/// A picture at the size it has on the screen.
+final class CornerPicture: @unchecked Sendable {
+    let file: URL
+    let image: CGImage
+    /// It moves by itself, and is over in a moment.
+    let isFilm: Bool
+
+    init(file: URL, image: CGImage, isFilm: Bool) { (self.file, self.image, self.isFilm) = (file, image, isFilm) }
+}
+
+/// The few pictures that come again and again, each read once for all tabs and windows. One takes 80 KB.
+@MainActor
+final class CornerPictures {
+    static let shared = CornerPictures()
+    static let most = 8
+
+    private struct Key: Hashable { let file: URL, height: Int }
+    /// The last one that was used is at the end.
+    private var kept: [(key: Key, picture: CornerPicture)] = []
+    private var reading: [Key: Task<CornerPicture?, Never>] = [:]
+    /// How many have been decoded.
+    private(set) var decodes = 0
+
+    func first(of files: [URL], height: Int) async -> CornerPicture? {
+        for file in files {
+            if let picture = await picture(Key(file: file, height: height)) { return picture }
+        }
+        return nil
+    }
+
+    private func picture(_ key: Key) async -> CornerPicture? {
+        if let index = kept.firstIndex(where: { $0.key == key }) {
+            kept.append(kept.remove(at: index))
+            return kept.last?.picture
+        }
+        if let task = reading[key] { return await task.value }
+        decodes += 1
+        let task = Task.detached(priority: .userInitiated) { () -> CornerPicture? in
+            guard let picture = SkinPicture(key.file), let image = picture.frame(height: key.height) else { return nil }
+            return CornerPicture(file: key.file, image: image, isFilm: picture.isShort)
+        }
+        reading[key] = task
+        let picture = await task.value
+        // Forgotten in the meantime: the file can be another one by now.
+        guard reading[key] == task else { return picture }
+        reading[key] = nil
+        if let picture { kept.append((key, picture)) }
+        if kept.count > Self.most { kept.removeFirst() }
+        return picture
+    }
+
+    /// The files can have changed, or nobody needs them any more.
+    func forget() { (kept, reading) = ([], [:]) }
+}
+
+/// Only what is drawn takes the mouse, and nothing ever takes the keyboard.
 @MainActor
 final class CornerView: NSView {
     private let figure = CALayer()
     private var film: Task<Void, Never>?
     private(set) var isCovered = false
 
+    /// Where it may be, in the coordinates of its superview.
+    var area: () -> NSRect? = { nil }
+    /// The user has put it somewhere. Nil: back to where it usually is.
+    var onDrop: (NSRect?) -> Void = { _ in }
+    /// The mouse came or went.
+    var onAttention: () -> Void = {}
+    private(set) var isHovered = false { didSet { if isHovered != oldValue { onAttention() } } }
+    private(set) var isDragging = false { didSet { if isDragging != oldValue { onAttention() } } }
+    /// Where in it the mouse went down, and where that was.
+    private var grip: (inside: NSPoint, start: NSPoint)?
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.zPosition = 42
         figure.anchorPoint = CGPoint(x: 0.5, y: 0)
         figure.contentsGravity = .resizeAspect
         layer?.addSublayer(figure)
         setAccessibilityElement(false)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
     }
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    override func hitTest(_: NSPoint) -> NSView? { nil }
-
-    override func viewDidMoveToSuperview() {
-        super.viewDidMoveToSuperview()
-        hideIfCramped()
-    }
-
-    override func resize(withOldSuperviewSize oldSize: NSSize) {
-        super.resize(withOldSuperviewSize: oldSize)
-        hideIfCramped()
-    }
-
-    private func hideIfCramped() {
-        guard let room = superview?.bounds.size else { return }
-        isHidden = room.width < CornerCharacter.smallest.width || room.height < CornerCharacter.smallest.height
     }
 
     override func layout() {
@@ -251,6 +408,75 @@ final class CornerView: NSView {
             figure.position = CGPoint(x: bounds.midX, y: 0)
         }
     }
+
+    // MARK: The mouse
+
+    override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+
+    /// The terminal below gets all but the left button, and that too where nothing is drawn.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        switch NSApp.currentEvent?.type {
+        case .scrollWheel, .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .magnify, .swipe: return nil
+        default: return isDrawn(at: convert(point, from: superview)) ? self : nil
+        }
+    }
+
+    func isDrawn(at point: NSPoint) -> Bool {
+        guard !isHidden, !isCovered, bounds.contains(point), let image else { return false }
+        let scale = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
+        let size = NSSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        guard let context = CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+        ), let alpha = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        alpha.pointee = 0
+        // The point that is asked for comes to lie in the middle of the only pixel.
+        context.draw(image, in: NSRect(x: bounds.midX - size.width / 2 - point.x + 0.5, y: bounds.midY - size.height / 2 - point.y + 0.5, width: size.width, height: size.height))
+        return alpha.pointee > 30
+    }
+
+    override func mouseEntered(with _: NSEvent) { isHovered = true }
+    override func mouseExited(with _: NSEvent) { isHovered = false }
+
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount < 2, let superview else {
+            grip = nil
+            return onDrop(nil)
+        }
+        let point = superview.convert(event.locationInWindow, from: nil)
+        grip = (NSPoint(x: point.x - frame.minX, y: point.y - frame.minY), point)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let grip, let superview, let area = area() else { return }
+        let point = superview.convert(event.locationInWindow, from: nil)
+        // A hand that clicks is not quite still.
+        guard isDragging || hypot(point.x - grip.start.x, point.y - grip.start.y) >= 3 else { return }
+        isDragging = true
+        setFrameOrigin(NSPoint(
+            x: min(max(point.x - grip.inside.x, area.minX), max(area.minX, area.maxX - frame.width)),
+            y: min(max(point.y - grip.inside.y, area.minY), max(area.minY, area.maxY - frame.height))
+        ))
+    }
+
+    override func mouseUp(with _: NSEvent) {
+        grip = nil
+        guard isDragging else { return }
+        isDragging = false
+        onDrop(frame)
+    }
+
+    /// The last bit to the edge.
+    func glide(from old: NSRect) {
+        guard old.origin != frame.origin else { return }
+        let glide = CABasicAnimation(keyPath: "position")
+        (glide.fromValue, glide.toValue) = (NSPoint(x: old.minX - frame.minX, y: old.minY - frame.minY), NSPoint.zero)
+        (glide.isAdditive, glide.duration, glide.timingFunction) = (true, 0.16, CAMediaTimingFunction(name: .easeOut))
+        layer?.add(glide, forKey: "nekox.corner.glide")
+    }
+
+    // MARK: The picture
 
     var image: CGImage? { figure.contents.map { $0 as! CGImage } }
     var opacity: Float { figure.opacity }
@@ -263,8 +489,9 @@ final class CornerView: NSView {
 
     func clear() {
         set(nil)
+        (grip, isCovered) = (nil, false)
+        (isDragging, isHovered) = (false, false)
         figure.removeAllAnimations()
-        isCovered = false
         layer?.removeAllAnimations()
         quiet {
             figure.opacity = 1
@@ -280,6 +507,7 @@ final class CornerView: NSView {
     }
 
     func setOpacity(_ opacity: Float, isFaded: Bool) {
+        guard opacity != figure.opacity else { return }
         guard isFaded else { return quiet { figure.opacity = opacity } }
         fade(figure, to: opacity)
     }

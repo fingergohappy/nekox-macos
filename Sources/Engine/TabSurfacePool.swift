@@ -1331,6 +1331,20 @@ public final class TabSurfacePool {
         return Set(activeSurfaceSlots().compactMap { ($0 as? any TmuxSlotHandle)?.target.key })
     }
 
+    /// What is known of the panes of a tab, also of those behind a zoomed one. None for a local terminal.
+    func items(of tab: ManagedTab) -> [AgentItem] {
+        let slots: [(any SurfaceSlotHandle)?] = if let tree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {
+            tree.root.paneIDs.map { tab.dockedSlots[$0] }
+        } else if tab.tmuxPaneSlots.isEmpty {
+            [activeSlot(for: tab)]
+        } else {
+            tab.tmuxPaneSlots.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }.map(\.value)
+        }
+        let items = slots.compactMap { ($0 as? any TmuxSlotHandle)?.target }
+        // The terminal of a preview follows a moment after the tab.
+        return items.isEmpty ? [tab.item].compactMap { $0 } : items
+    }
+
     public func activeSurfaceSlots() -> [any SurfaceSlotHandle] {
         guard let tab = activeTab else { return [] }
         if let tree = tab.dockedSplitTree, !tab.dockedSlots.isEmpty {

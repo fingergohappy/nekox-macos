@@ -64,13 +64,6 @@ final class PaneCard: NSView {
     var onStarted: (() -> Void)?
     var terminalOutput: TerminalOutput? { (terminal as? LinkTerminalView)?.output }
 
-    /// In the corner at the top right, above the terminal and below its frame.
-    func place(_ view: NSView, size: CGFloat, margin: CGFloat) {
-        view.frame = NSRect(x: clipView.bounds.maxX - size - margin, y: clipView.bounds.maxY - size - margin, width: size, height: size)
-        view.autoresizingMask = [.minXMargin, .minYMargin]
-        clipView.addSubview(view)
-    }
-
     private weak var startView: AgentStartView?
 
     /// Only while the terminal is empty. It goes with the first text, and the terminal has that by then.

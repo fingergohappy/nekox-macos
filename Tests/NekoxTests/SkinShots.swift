@@ -109,8 +109,8 @@ final class SkinShots: SplitTestCase {
     func testCornerPictures() async throws {
         executionTimeAllowance = 240
         let (_, skins, skin) = try folders()
-        let was = L10n.shared.language
-        defer { L10n.shared.language = was }
+        let was = L10n.shared.language, suite = "nekox-shots-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { L10n.shared.language = was; defaults.removePersistentDomain(forName: suite) }
         for mode in ["dark", "light"] {
             var first = AgentItem(
                 key: "host-p-1:p-1",
@@ -122,6 +122,7 @@ final class SkinShots: SplitTestCase {
             L10n.shared.language = .zhHans
             dress(main, mode)
             main.skins = skins
+            rig.stage.cornerDefaults = defaults
             (main.appState.config.skin, main.appState.config.cornerCharacter) = (skin.id, true)
             main.showCorner()
             try await Task.sleep(for: .seconds(2))
@@ -182,15 +183,24 @@ final class SkinShots: SplitTestCase {
             }
             try await Task.sleep(for: .seconds(2))
 
+            // Three panes have one. It is that of the oldest agent, and says that another one waits for the user.
             rig.take(.split)
+            try await wait("the second pane") { rig.isSplit }
+            _ = main.tabPool.dockPane(item: rig.item("p-3"), position: .bottom, in: try XCTUnwrap(main.tabPool.activeTab).id)
+            rig.stage.refreshUI()
             try await Task.sleep(for: .seconds(2))
             var second = rig.slot("p-2").target
-            (second.provider, second.state) = (.codex, .running)
+            (second.provider, second.state) = (.codex, .waiting)
             rig.slot("p-2").updateMetadata(from: second)
             rig.stage.updateCorner()
-            for name in ["p-1", "p-2"] { try await fill(name, free: 16) }
+            for name in ["p-1", "p-2", "p-3"] { try await fill(name, free: 16) }
             XCTAssertEqual(views(CornerView.self, in: rig.stage.view).count, 1)
-            try shoot("corner-split-dark", main.window, main)
+            try shoot("corner-three-panes-dark", main.window, main)
+            CornerSpot(x: 0, y: 1).write(defaults)
+            rig.stage.updateCorner()
+            try await Task.sleep(for: .seconds(2))
+            try shoot("corner-lower-left-dark", main.window, main)
+            CornerSpot.usual.write(defaults)
         }
     }
 

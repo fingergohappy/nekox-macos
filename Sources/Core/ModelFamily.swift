@@ -130,4 +130,10 @@ extension Skin.Mood {
     init(of item: AgentItem) {
         self = item.isWaitingForConfirmation ? .ask : item.isUnreadCompletion ? .done : item.state == .running ? .work : .awake
     }
+
+    /// Of several together: what the user has to do comes first, then what is not over yet.
+    init(ofAll items: [AgentItem]) {
+        let moods = items.map { Self(of: $0) }
+        self = [.ask, .work, .done].first { moods.contains($0) } ?? .awake
+    }
 }

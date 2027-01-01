@@ -922,6 +922,7 @@ public final class StageViewController: NSViewController {
     override public func viewDidLayout() {
         super.viewDidLayout()
         moveLoadingOverlay()
+        corner?.place()
         let size = stageHost.bounds.size
         guard size.width > 10, size.height > 10, size != lastFittedStageSize else { return }
         if isHoldingStageReflow || view.window?.inLiveResize == true {
@@ -987,38 +988,55 @@ public final class StageViewController: NSViewController {
     var cornerLook: CornerLook? { didSet { updateCorner() } }
     private(set) var corner: CornerCharacter?
 
+    /// Tests have their own.
+    var cornerDefaults = UserDefaults.standard
+    /// Who stands for a tab. It stays the same one until it is gone, whatever pane the user is in.
+    private var tabAgents: [UUID: (key: String, provider: AgentProvider, family: ModelFamily?)] = [:]
+
     func updateCorner() {
         guard let cornerLook else {
-            corner?.show(nil, on: nil, isCovered: false, mayMove: false)
+            corner?.end()
             corner = nil
+            tabAgents = [:]
             return
         }
         guard isViewLoaded else { return }
-        let corner = corner ?? CornerCharacter()
+        let corner = corner ?? CornerCharacter(defaults: cornerDefaults)
         self.corner = corner
-        let slot = pool.activeTab.flatMap { pool.activeSlot(for: $0) }
-        let item = (slot as? any TmuxSlotHandle)?.target, card = slot.flatMap { cards[$0.id] }
-        let agent = item.flatMap { item -> CornerCharacter.Agent? in
-            let family = ModelFamily(running: item)
-            guard item.provider.isAgent, let character = cornerLook.skin.character(for: family) else { return nil }
-            return .init(key: item.key, mood: Skin.Mood(of: item), turns: item.pane.doneRev, character: character)
-        }
         corner.show(
-            agent, on: card, isCovered: card.map(isCornerTaken) ?? false,
-            mayMove: cornerLook.moves && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            pool.activeTab.flatMap { cornerAgent(of: $0, skin: cornerLook.skin) },
+            over: pool.activeSurfaceSlots().compactMap { cards[$0.id] }, in: stageHost,
+            mayMove: cornerLook.moves && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            isTaken: { [weak self] in self?.isCornerTaken($0) ?? false }
         )
     }
 
-    /// The pictures, the notices and the word of a lost connection all come to the corner of the stage.
-    private func isCornerTaken(of card: PaneCard) -> Bool {
-        let all: [NSView?] = [imagesPanelHost, reconnectingPill, notificationToast], others = all.compactMap { $0 }.filter { !$0.isHidden }
-        guard !others.isEmpty else { return false }
-        let area = card.convert(card.bounds, to: view), reach = CornerCharacter.size + CornerCharacter.margin
-        let place = NSRect(x: area.maxX - reach, y: view.isFlipped ? area.minY : area.maxY - reach, width: reach, height: reach)
-        return others.contains { other in
+    private func cornerAgent(of tab: ManagedTab, skin: Skin) -> CornerCharacter.Agent? {
+        let agents = pool.items(of: tab).filter(\.provider.isAgent), known = tabAgents[tab.id]
+        // The one that was started first.
+        guard let first = agents.first(where: { $0.key == known?.key }) ?? agents.min(by: { $0.pane.startedAt ?? .distantFuture < $1.pane.startedAt ?? .distantFuture }) else {
+            tabAgents[tab.id] = nil
+            return nil
+        }
+        var family = ModelFamily(running: first)
+        // Its model is not told for a moment.
+        if first.model.isEmpty, let known, known.key == first.key, known.provider == first.provider { family = known.family }
+        if known == nil { tabAgents = tabAgents.filter { entry in pool.tabs.contains { $0.id == entry.key } } }
+        tabAgents[tab.id] = (first.key, first.provider, family)
+        guard let character = skin.character(for: family) else { return nil }
+        return .init(
+            tab: tab.id, key: first.key, mood: Skin.Mood(ofAll: agents),
+            turns: Dictionary(agents.map { ($0.key, $0.pane.doneRev) }, uniquingKeysWith: max), character: character
+        )
+    }
+
+    /// The pictures, the notices and the word of a lost connection come to the top right of the stage. `place` is one of `view`.
+    private func isCornerTaken(_ place: NSRect) -> Bool {
+        let panel = imagesPanelHost.map { $0.convert($0.cardArea, to: view) }
+        let notices = [reconnectingPill, notificationToast].filter { !$0.isHidden }.map { $0.convert($0.bounds, to: view) }
+        return ([panel].compactMap { $0 } + notices).contains { area in
             // It can still grow, and that always from the corner.
-            let other = other.convert(other.bounds, to: view).union(NSRect(x: stageHost.frame.maxX - 1, y: view.isFlipped ? stageHost.frame.minY : stageHost.frame.maxY - 1, width: 1, height: 1))
-            return other.intersects(place)
+            area.union(NSRect(x: stageHost.frame.maxX - 1, y: stageHost.frame.maxY - 1, width: 1, height: 1)).intersects(place)
         }
     }
 
@@ -2275,7 +2293,10 @@ public final class StageViewController: NSViewController {
                 guard let self, isHoldingStageReflow else { return }
                 endStageReflowTransition()
             }
-            panes.onPlaced = { [weak self] in self?.moveLoadingOverlay() }
+            panes.onPlaced = { [weak self] in
+                self?.moveLoadingOverlay()
+                self?.corner?.place()
+            }
             panes.translatesAutoresizingMaskIntoConstraints = false
             stageHost.addSubview(panes)
             panes.frame = stageHost.bounds
@@ -2797,6 +2818,9 @@ public final class StageViewController: NSViewController {
                 }
             }
             if let panel = self.imagesPanelHost, panel.isOnCard(panel.convert(location, from: nil)) {
+                return event
+            }
+            if let character = self.corner?.view, character.superview != nil, character.isDrawn(at: character.convert(location, from: nil)) {
                 return event
             }
             let pointInStage = self.stageHost.convert(location, from: nil)

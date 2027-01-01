@@ -880,6 +880,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Reads the folder of the skin again, and only if its character is wanted.
     func showCorner() {
+        CornerPictures.shared.forget()
         let config = appState.config
         stageViewController.cornerLook = config.cornerCharacter ? skins.chosen(config.skin).map { .init(skin: $0, moves: config.skinMotion) } : nil
     }

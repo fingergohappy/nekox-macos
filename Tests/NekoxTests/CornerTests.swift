@@ -2,17 +2,21 @@ import AppKit
 @testable import Nekox
 import XCTest
 
-/// The character in the corner of a terminal.
+/// The character of a tab, which is in the corner until the user puts it somewhere else.
 final class CornerTests: SplitTestCase {
     private var folder = URL(filePath: "/")
+    private var defaults = UserDefaults.standard
+    private let suite = "nekox-corner-\(UUID().uuidString)"
 
     override func setUp() async throws {
         try await super.setUp()
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         folder = FileManager.default.temporaryDirectory.appending(path: "nekox-corner-\(UUID().uuidString)", directoryHint: .isDirectory).resolvingSymlinksInPath()
         for (name, color) in [("awake", NSColor.gray), ("work", .blue), ("ask", .orange), ("done", .green)] { try put(color, "\(name).png") }
     }
 
     override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
         try FileManager.default.removeItem(at: folder)
         try await super.tearDown()
     }
@@ -26,7 +30,9 @@ final class CornerTests: SplitTestCase {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
         color.setFill()
-        NSRect(x: 0, y: 0, width: 200, height: 200).fill()
+        // Nothing is drawn in the quarter at the lower left.
+        NSRect(x: 0, y: 100, width: 200, height: 100).fill()
+        NSRect(x: 100, y: 0, width: 100, height: 200).fill()
         let place = folder.appending(path: "s/\(family)")
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: place.appending(path: name))
@@ -35,20 +41,52 @@ final class CornerTests: SplitTestCase {
 
     private func character() throws -> Skin.Character { try XCTUnwrap(SkinFolder(folder).skin("s")?.character(for: .claude)) }
 
-    private func agent(_ mood: Skin.Mood, turns: UInt64 = 1, key: String = "k") throws -> CornerCharacter.Agent {
-        .init(key: key, mood: mood, turns: turns, character: try character())
+    private let tab = UUID()
+
+    private func agent(_ mood: Skin.Mood, turns: [String: UInt64] = ["k": 1], key: String = "k") throws -> CornerCharacter.Agent {
+        .init(tab: tab, key: key, mood: mood, turns: turns, character: try character())
     }
 
-    private func card(_ rig: Rig) throws -> PaneCard {
+    private func stage(_ rig: Rig) throws -> (view: NSView, cards: [PaneCard]) {
         func all(_ view: NSView) -> [PaneCard] { (view as? PaneCard).map { [$0] } ?? view.subviews.filter { !$0.isHidden }.flatMap(all) }
-        return try XCTUnwrap(all(rig.stage.view).first)
+        let cards = all(rig.stage.view)
+        var host = try XCTUnwrap(cards.first) as NSView
+        while let next = host.superview, next !== rig.stage.view { host = next }
+        return (host, cards)
     }
+
+    private let quick = CornerCharacter.Times(settle: .milliseconds(150), done: .milliseconds(400), look: .milliseconds(50), clear: .milliseconds(200))
 
     private func make() -> CornerCharacter {
-        let corner = CornerCharacter()
+        let corner = CornerCharacter(defaults: defaults)
         corner.isSeen = { _ in true }
-        corner.times = .init(settle: .milliseconds(150), done: .milliseconds(400), look: .milliseconds(50), clear: .milliseconds(200))
+        corner.times = quick
         return corner
+    }
+
+    private func item(_ id: String, _ provider: AgentProvider, _ state: AgentState = .idle, started: Double = 0, model: String = "") -> AgentItem {
+        var pane = PaneInfo(hostID: "host-\(id)", hostLabel: "mac", paneID: id, session: "main", windowName: "w", cwd: "/tmp", backendKind: .native, windowID: "w-\(id)")
+        pane.startedAt = Date(timeIntervalSince1970: started)
+        var item = AgentItem(key: "host-\(id):\(id)", pane: pane, provider: provider, state: state, displayName: id)
+        item.model = model
+        return item
+    }
+
+    /// A tab with Claude Code and the character of the test.
+    private func start(_ first: AgentItem) throws -> Rig {
+        for (family, color) in [("gpt", NSColor.cyan), ("gemini", .magenta)] { try put(color, "awake.png", in: family) }
+        let rig = try Rig(plan: .init(program: .blank), item: first)
+        rig.stage.cornerDefaults = defaults
+        rig.main.skins = SkinFolder(folder)
+        (rig.main.appState.config.skin, rig.main.appState.config.cornerCharacter) = ("s", true)
+        rig.main.showCorner()
+        rig.stage.corner?.times = quick
+        return rig
+    }
+
+    private func set(_ item: AgentItem, in rig: Rig) {
+        rig.slot(item.displayName).updateMetadata(from: item)
+        rig.stage.refreshTabBar()
     }
 
     func testTheStateOfAnAgentIsTheOneOfItsDot() {
@@ -82,10 +120,21 @@ final class CornerTests: SplitTestCase {
         }
     }
 
-    func testTextCountsOnlyInTheCorner() {
-        // Ten columns and ten rows of 10 points. The corner is two of each.
-        func isText(_ rows: [String]) -> Bool {
-            CornerCharacter.isText((rows + Array(repeating: "", count: 10 - rows.count)).joined(separator: "\n"), below: 20, of: NSSize(width: 100, height: 100), columns: 10)
+    func testWhatTheUserHasToDoComesFirst() {
+        func mood(_ states: AgentState...) -> Skin.Mood { Skin.Mood(ofAll: states.map { item("p", .claude, $0) }) }
+        XCTAssertEqual(mood(.idle, .done, .running, .waiting), .ask)
+        XCTAssertEqual(mood(.done, .running, .idle), .work)
+        XCTAssertEqual(mood(.idle, .done), .done)
+        XCTAssertEqual(mood(.idle, .idle), .awake)
+        XCTAssertEqual(mood(), .awake)
+    }
+
+    func testTextCountsOnlyBelowIt() {
+        // Ten columns and ten rows of 10 points.
+        func isText(_ rows: [String], _ x: CGFloat = 80, _ y: CGFloat = 0) -> Bool {
+            CornerCharacter.isText(
+                (rows + Array(repeating: "", count: 10 - rows.count)).joined(separator: "\n"), in: NSRect(x: x, y: y, width: 20, height: 20), of: NSSize(width: 100, height: 100), columns: 10
+            )
         }
         XCTAssertFalse(isText([]))
         XCTAssertFalse(isText(["12345678", "12345678  "]))
@@ -96,20 +145,49 @@ final class CornerTests: SplitTestCase {
         XCTAssertFalse(isText(["中文中文"]))
         XCTAssertTrue(isText(["中文中文中"]))
         XCTAssertFalse(isText(["e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}"]))
-        XCTAssertFalse(CornerCharacter.isText("123", below: 20, of: NSSize(width: 100, height: 100), columns: 0))
+        // In the middle.
+        XCTAssertTrue(isText(["", "", "", "    x"], 40, 30))
+        XCTAssertFalse(isText(["1234567890", "", "", "1234  7890", "1234  7890", "1234567890"], 40, 30))
+        XCTAssertFalse(CornerCharacter.isText("123", in: NSRect(x: 80, y: 0, width: 20, height: 20), of: NSSize(width: 100, height: 100), columns: 0))
+    }
+
+    func testThePlaceIsAPartOfTheWindowAndNeverOutside() {
+        let area = NSRect(x: 6, y: 6, width: 1000, height: 600)
+        XCTAssertEqual(CornerSpot.usual.frame(in: area), NSRect(x: 924, y: 524, width: 72, height: 72))
+        let middle = CornerSpot(of: NSRect(x: 400, y: 300, width: 72, height: 72), in: area)
+        XCTAssertEqual(middle.frame(in: area).origin, NSPoint(x: 400, y: 300))
+        for size in [NSSize(width: 400, height: 250), NSSize(width: 2400, height: 1400), NSSize(width: 60, height: 40)] {
+            let other = NSRect(origin: area.origin, size: size)
+            for spot in [middle, .usual, CornerSpot(x: 0, y: 1)] {
+                let frame = spot.frame(in: other)
+                if size.width > 100 { XCTAssertTrue(other.contains(frame), "\(spot) \(size)") } else { XCTAssertEqual(frame.minX, other.minX + 10) }
+            }
+        }
+        // Near an edge, and a little outside.
+        XCTAssertEqual(CornerSpot(of: NSRect(x: 30, y: 20, width: 72, height: 72), in: area), CornerSpot(x: 0, y: 1))
+        XCTAssertEqual(CornerSpot(of: NSRect(x: 932, y: 530, width: 72, height: 72), in: area), .usual)
+        XCTAssertEqual(CornerSpot(of: NSRect(x: 30, y: 300, width: 72, height: 72), in: area).x, 0)
+
+        CornerSpot(x: 0.25, y: 0.5).write(defaults)
+        XCTAssertEqual(CornerSpot.read(defaults), CornerSpot(x: 0.25, y: 0.5))
+        defaults.set([7.0, -3.0], forKey: "nekox.corner.v1")
+        XCTAssertEqual(CornerSpot.read(defaults), CornerSpot(x: 1, y: 0))
+        defaults.set(["x"], forKey: "nekox.corner.v1")
+        XCTAssertEqual(CornerSpot.read(defaults), .usual)
     }
 
     func testItMovesOnceWhenTheStateChangesAndNotForAMoment() async throws {
         let rig = try Rig(plan: .init(program: .blank))
         defer { rig.end() }
-        let card = try card(rig), corner = make()
-        func show(_ agent: CornerCharacter.Agent?, mayMove: Bool = true, isCovered: Bool = false) { corner.show(agent, on: card, isCovered: isCovered, mayMove: mayMove) }
+        let (stage, cards) = try stage(rig), corner = make()
+        func show(_ agent: CornerCharacter.Agent?, mayMove: Bool = true, isCovered: Bool = false) {
+            corner.show(agent, over: cards, in: stage, mayMove: mayMove) { _ in isCovered }
+        }
         try show(agent(.awake))
         try await wait("the first picture") { corner.shown?.mood == .awake }
         XCTAssertEqual(corner.moves, 0)
         XCTAssertEqual(corner.view.frame.size, NSSize(width: 72, height: 72))
-        XCTAssertNil(corner.view.hitTest(NSPoint(x: corner.view.frame.midX, y: corner.view.frame.midY)))
-        XCTAssertEqual(corner.view.image?.height, 72 * Int(card.window?.backingScaleFactor ?? 2))
+        XCTAssertEqual(corner.view.image?.height, 72 * Int(stage.window?.backingScaleFactor ?? 2))
 
         // Back again at once.
         try show(agent(.work))
@@ -126,28 +204,33 @@ final class CornerTests: SplitTestCase {
         XCTAssertEqual(corner.moves, 1)
 
         // The user looks on, so the turn that has ended counts as read at once.
-        try show(agent(.awake, turns: 2))
+        try show(agent(.awake, turns: ["k": 2]))
         try await wait("done") { corner.shown?.mood == .done }
-        try show(agent(.awake, turns: 2))
+        try show(agent(.awake, turns: ["k": 2]))
         try await wait("awake again") { corner.shown?.mood == .awake }
+        // Another pane comes, and has not finished anything.
+        var before = corner.moves
+        try show(agent(.awake, turns: ["k": 2, "other": 9]))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(corner.moves, before)
 
         // It waits for the user without moving again, and nothing is left that runs.
-        let before = corner.moves
-        try show(agent(.ask, turns: 2))
+        before = corner.moves
+        try show(agent(.ask, turns: ["k": 2]))
         try await wait("asks") { corner.shown?.mood == .ask }
         try await Task.sleep(for: .milliseconds(1200))
         XCTAssertEqual(corner.moves, before + 1)
         XCTAssertEqual(corner.view.layer?.sublayers?.first?.animationKeys() ?? [], [])
-        try show(agent(.ask, turns: 2), isCovered: true)
-        let covered = corner.moves
-        try await Task.sleep(for: .milliseconds(800))
-        XCTAssertEqual(corner.moves, covered)
+        try show(agent(.ask, turns: ["k": 2]), isCovered: true)
         XCTAssertTrue(corner.view.isCovered)
+        try show(agent(.work, turns: ["k": 2]), isCovered: true)
+        try await wait("work") { corner.shown?.mood == .work }
+        XCTAssertEqual(corner.moves, before + 1)
 
         // Without movement only the picture changes.
-        try show(agent(.work, turns: 2), mayMove: false)
-        try await wait("work") { corner.shown?.mood == .work }
-        XCTAssertEqual(corner.moves, covered)
+        try show(agent(.ask, turns: ["k": 2]), mayMove: false)
+        try await wait("asks") { corner.shown?.mood == .ask }
+        XCTAssertEqual(corner.moves, before + 1)
 
         show(nil)
         XCTAssertNil(corner.view.superview)
@@ -159,54 +242,216 @@ final class CornerTests: SplitTestCase {
         try Data("broken".utf8).write(to: folder.appending(path: "s/claude/ask.png"))
         let rig = try Rig(plan: .init(program: .blank))
         defer { rig.end() }
-        let card = try card(rig), corner = make()
+        let (stage, cards) = try stage(rig), corner = make()
         XCTAssertEqual(try character().pictures(for: .awake).map(\.lastPathComponent), ["awake.png"])
         try put(.gray, "idle.png")
         XCTAssertEqual(try character().pictures(for: .awake).map(\.lastPathComponent), ["idle.png"])
         for mood in [Skin.Mood.work, .ask] {
-            corner.show(try agent(mood, key: "\(mood)"), on: card, isCovered: false, mayMove: true)
+            corner.show(try agent(mood, key: "\(mood)"), over: cards, in: stage, mayMove: true) { _ in false }
             try await wait("\(mood)") { corner.shown?.mood == mood }
             XCTAssertEqual(corner.shown?.file.lastPathComponent, "awake.png")
         }
-        corner.show(nil, on: nil, isCovered: false, mayMove: false)
+        corner.end()
     }
 
-    func testItIsFaintWhileThereIsTextBelow() async throws {
-        let rig = try Rig(plan: .init(program: .blank))
+    func testItIsFaintWhileThereIsTextBelowWhereverItIs() async throws {
+        let rig = try start(item("p-1", .claude))
         defer { rig.end() }
+        let corner = try XCTUnwrap(rig.stage.corner)
         try await wait("a size") { rig.pane("p-1").size.count == 2 }
-        let card = try card(rig), corner = make(), columns = rig.pane("p-1").size[0]
-        try await wait("the columns") { card.terminalOutput?.columns == columns }
-        corner.show(try agent(.awake), on: card, isCovered: false, mayMove: true)
+        let size = rig.pane("p-1").size
+        try await wait("the picture") { corner.view.image != nil }
         rig.pane("p-1").write("\u{1B}[2J\u{1B}[Hshort")
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertFalse(corner.isFaint)
-        rig.pane("p-1").write("\u{1B}[2;1H" + String(repeating: "x", count: columns))
+        rig.pane("p-1").write("\u{1B}[2;1H" + String(repeating: "x", count: size[0]))
         try await wait("faint") { corner.isFaint }
         XCTAssertEqual(corner.view.opacity, CornerCharacter.faint)
-        rig.pane("p-1").write("\u{1B}[2J")
-        try await wait("clear again") { !corner.isFaint }
-        corner.show(nil, on: nil, isCovered: false, mayMove: false)
+
+        // The mouse makes it clear.
+        corner.view.mouseEntered(with: try mouse(.mouseMoved, .zero, in: rig))
+        XCTAssertEqual(corner.view.opacity, 1)
+        corner.view.mouseExited(with: try mouse(.mouseMoved, .zero, in: rig))
+        XCTAssertEqual(corner.view.opacity, CornerCharacter.faint)
+
+        // At the lower left there is no text, and while it is dragged it is clear.
+        try drag(corner, to: NSPoint(x: 20, y: 20), in: rig) { XCTAssertEqual(corner.view.opacity, 1) }
+        try await wait("clear there") { !corner.isFaint }
+        rig.pane("p-1").write("\u{1B}[\(size[1] - 1);1Htext")
+        try await wait("faint there") { corner.isFaint }
+    }
+
+    // MARK: The mouse
+
+    private func mouse(_ type: NSEvent.EventType, _ point: NSPoint, in rig: Rig, count: Int = 1) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: rig.stage.view.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: rig.main.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: count, pressure: 1
+        ))
+    }
+
+    /// By its middle, which is drawn. `point` is where its lower left would come to lie.
+    private func drag(_ corner: CornerCharacter, to point: NSPoint, in rig: Rig, meanwhile: () throws -> Void = {}) throws {
+        let start = NSPoint(x: corner.view.frame.midX + 10, y: corner.view.frame.midY + 10), by = NSPoint(x: point.x - corner.view.frame.minX, y: point.y - corner.view.frame.minY)
+        XCTAssertTrue(rig.stage.view.hitTest(rig.stage.view.convert(start, to: rig.stage.view.superview)) === corner.view)
+        corner.view.mouseDown(with: try mouse(.leftMouseDown, start, in: rig))
+        for part in [0.3, 0.7, 1] { corner.view.mouseDragged(with: try mouse(.leftMouseDragged, NSPoint(x: start.x + by.x * part, y: start.y + by.y * part), in: rig)) }
+        XCTAssertTrue(corner.view.isDragging)
+        try meanwhile()
+        corner.view.mouseUp(with: try mouse(.leftMouseUp, NSPoint(x: start.x + by.x, y: start.y + by.y), in: rig))
+        XCTAssertFalse(corner.view.isDragging)
+    }
+
+    func testItStaysWhereTheUserPutsIt() async throws {
+        let rig = try start(item("p-1", .claude))
+        defer { rig.end() }
+        let corner = try XCTUnwrap(rig.stage.corner), view = corner.view, area = try stage(rig).view.frame, usual = view.frame
+        try await wait("the picture") { view.image != nil }
+        XCTAssertEqual(usual, CornerSpot.usual.frame(in: area))
+
+        // A hand that shakes does not drag it.
+        let middle = NSPoint(x: usual.midX + 10, y: usual.midY + 10)
+        view.mouseDown(with: try mouse(.leftMouseDown, middle, in: rig))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, NSPoint(x: middle.x - 2, y: middle.y), in: rig))
+        view.mouseUp(with: try mouse(.leftMouseUp, middle, in: rig))
+        XCTAssertEqual(view.frame, usual)
+
+        // Somebody types meanwhile.
+        let terminal = try XCTUnwrap(rig.slot("p-1").nsView?.window?.firstResponder as? NSTextInputClient)
+        try drag(corner, to: NSPoint(x: 300, y: 200), in: rig) { terminal.insertText("typed", replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        XCTAssertTrue(rig.main.window?.firstResponder === terminal as AnyObject)
+        try await wait("what was typed") { rig.pane("p-1").typed.contains("typed") }
+        XCTAssertEqual(view.frame.origin, NSPoint(x: 300, y: 200))
+
+        // It is the same part of a smaller window.
+        let part = CornerSpot.read(defaults)
+        rig.main.window?.setContentSize(NSSize(width: 800, height: 420))
+        rig.main.window?.layoutIfNeeded()
+        let small = try stage(rig).view.frame
+        XCTAssertNotEqual(small, area)
+        XCTAssertEqual(view.frame, part.frame(in: small))
+        XCTAssertTrue(small.contains(view.frame))
+
+        // Far outside is the corner there.
+        try drag(corner, to: NSPoint(x: -500, y: -500), in: rig)
+        XCTAssertEqual(CornerSpot.read(defaults), CornerSpot(x: 0, y: 1))
+        // Another start of the app.
+        let next = make(), (host, cards) = try stage(rig)
+        next.show(try agent(.awake), over: cards, in: host, mayMove: true) { _ in false }
+        XCTAssertEqual(next.view.frame, view.frame)
+        next.end()
+
+        view.mouseDown(with: try mouse(.leftMouseDown, NSPoint(x: view.frame.midX, y: view.frame.midY), in: rig, count: 2))
+        XCTAssertEqual(view.frame, CornerSpot.usual.frame(in: small))
+        XCTAssertEqual(CornerSpot.read(defaults), .usual)
+    }
+
+    func testTheTerminalGetsTheMouseWhereNothingIsDrawn() async throws {
+        let rig = try start(item("p-1", .claude))
+        defer { rig.end() }
+        let corner = try XCTUnwrap(rig.stage.corner), view = corner.view, root = rig.stage.view
+        try await wait("the picture") { view.image != nil }
+        func hit(_ x: CGFloat, _ y: CGFloat) -> NSView? { root.hitTest(root.convert(NSPoint(x: view.frame.minX + x, y: view.frame.minY + y), to: root.superview)) }
+        XCTAssertTrue(hit(18, 54) === view)
+        XCTAssertTrue(hit(54, 18) === view)
+        let through = try XCTUnwrap(hit(18, 18))
+        XCTAssertTrue(through.isDescendant(of: try XCTUnwrap(stage(rig).cards.first)))
+        XCTAssertFalse(view.acceptsFirstResponder)
+        XCTAssertTrue(view.acceptsFirstMouse(for: nil))
+        // While something else is there it is not in the way.
+        view.setCovered(true)
+        XCTAssertFalse(hit(54, 54) === view)
+    }
+
+    // MARK: One for a tab
+
+    func testAnotherPaneWithTheFocusChangesNothing() async throws {
+        let first = item("p-1", .claude, started: 1), rig = try start(first), stage = rig.stage
+        defer { rig.end() }
+        let corner = try XCTUnwrap(stage.corner)
+        rig.take(.split)
+        // Axon tells of the older one later.
+        set(item("p-2", .codex, started: 0), in: rig)
+        try await wait("the picture") { corner.view.image != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let (loads, moves, decodes, image, frame) = (corner.loads, corner.moves, CornerPictures.shared.decodes, corner.view.image, corner.view.frame)
+        let tab = try XCTUnwrap(rig.main.tabPool.activeTab), ids = tab.dockedSlots.keys.sorted { $0.uuidString < $1.uuidString }
+        XCTAssertEqual(ids.count, 2)
+        for round in 0 ..< 100 {
+            rig.main.tabPool.focusDockedPane(paneID: ids[round % 2], in: tab.id)
+            stage.refreshUI()
+            stage.refreshTabBar()
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual([corner.loads, corner.moves, CornerPictures.shared.decodes], [loads, moves, decodes])
+        XCTAssertTrue(corner.view.image === image)
+        XCTAssertEqual(corner.view.frame, frame)
+        XCTAssertEqual(corner.shown?.file.deletingLastPathComponent().lastPathComponent, "claude")
+        func all(_ view: NSView) -> Int { (view is CornerView ? 1 : 0) + view.subviews.map(all).reduce(0, +) }
+        XCTAssertEqual(all(stage.view), 1)
+    }
+
+    func testTheTabHasTheStateOfAllItsPanesAndAnotherCharacterOnlyWhenTheFirstAgentIsGone() async throws {
+        let rig = try start(item("p-1", .claude, started: 1)), stage = rig.stage
+        defer { rig.end() }
+        let corner = try XCTUnwrap(stage.corner)
+        func family() -> String? { corner.shown?.file.deletingLastPathComponent().lastPathComponent }
+        rig.take(.split)
+        XCTAssertEqual(family() ?? "claude", "claude")
+        set(item("p-2", .codex, .running, started: 2), in: rig)
+        try await wait("the other one works") { corner.shown?.mood == .work }
+        set(item("p-1", .claude, .waiting, started: 1), in: rig)
+        try await wait("this one asks") { corner.shown?.mood == .ask }
+        XCTAssertEqual(family(), "claude")
+        set(item("p-1", .claude, started: 1), in: rig)
+        try await wait("the other one still works") { corner.shown?.mood == .work }
+
+        // Another model. That it is not told for a moment is nothing new.
+        set(item("p-1", .claude, started: 1, model: "google/gemini-4-neon"), in: rig)
+        try await wait("Gemini") { family() == "gemini" }
+        set(item("p-1", .claude, started: 1), in: rig)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(family(), "gemini")
+
+        // Only a shell is left there.
+        set(item("p-1", .shell, started: 3), in: rig)
+        try await wait("the next one") { family() == "gpt" }
+        // And a new agent there is not the first one any more.
+        set(item("p-1", .claude, started: 4), in: rig)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(family(), "gpt")
+        rig.take(.close)
+        stage.refreshTabBar()
+        try await wait("the last one") { family() == "claude" }
+        set(item("p-1", .shell, started: 5), in: rig)
+        XCTAssertNil(corner.view.superview)
+    }
+
+    func testTheSamePictureIsReadOnce() async throws {
+        let pictures = CornerPictures(), file = try character().awake
+        async let a = pictures.first(of: [file], height: 144)
+        async let b = pictures.first(of: [file], height: 144)
+        let both = await [a, b]
+        XCTAssertTrue(both[0] != nil && both[0] === both[1])
+        let again = await pictures.first(of: [file], height: 144)
+        XCTAssertTrue(again === both[0])
+        XCTAssertEqual(pictures.decodes, 1)
+        pictures.forget()
+        _ = await pictures.first(of: [file], height: 144)
+        XCTAssertEqual(pictures.decodes, 2)
     }
 
     func testTheStageShowsItOnlyIfItIsWantedAndMakesRoom() async throws {
-        let first = AgentItem(
-            key: "host-p-1:p-1", pane: PaneInfo(hostID: "host-p-1", hostLabel: "mac", paneID: "p-1", session: "main", windowName: "w", cwd: "/tmp", backendKind: .native, windowID: "w-p-1"),
-            provider: .claude, state: .running, displayName: "w"
-        )
-        let rig = try Rig(plan: .init(program: .blank), item: first), stage = rig.stage
+        let first = item("p-1", .claude, .running), off = try Rig(plan: .init(program: .blank), item: first)
+        off.stage.refreshTabBar()
+        XCTAssertNil(off.stage.corner)
+        off.end()
+
+        let rig = try start(first), stage = rig.stage
         defer { rig.end() }
-        XCTAssertNil(stage.corner)
-        stage.refreshTabBar()
-        XCTAssertNil(stage.corner)
-
-        rig.main.skins = SkinFolder(folder)
-        (rig.main.appState.config.skin, rig.main.appState.config.cornerCharacter) = ("s", true)
-        rig.main.showCorner()
         try await wait("the character") { stage.corner?.shown?.mood == .work }
-        XCTAssertTrue(try stage.corner?.view.isDescendant(of: card(rig)) == true)
-
-        stage.showNotificationToast(NotificationEvent(itemKey: "", title: "t", body: "b", reason: .unreadDone, paneID: ""), durationMs: 60000)
+        func notify() { stage.showNotificationToast(NotificationEvent(itemKey: "", title: "t", body: "b", reason: .unreadDone, paneID: ""), durationMs: 60000) }
+        notify()
         XCTAssertEqual(stage.corner?.view.isCovered, true)
         stage.dismissToastForTesting()
         try await wait("it is back") { stage.corner?.view.isCovered == false }
@@ -217,9 +462,11 @@ final class CornerTests: SplitTestCase {
         rig.pane("p-1").write("Welcome")
         try await wait("the agent is there") { stage.corner?.view.isCovered == false }
 
-        // The other pane is a shell.
-        rig.take(.split)
-        try await wait("none for a shell") { stage.corner?.view.superview == nil }
+        // At the lower left it is in nobody's way.
+        try drag(XCTUnwrap(stage.corner), to: NSPoint(x: 20, y: 20), in: rig)
+        notify()
+        XCTAssertEqual(stage.corner?.view.isCovered, false)
+        stage.dismissToastForTesting()
 
         rig.main.appState.config.skin = SkinFolder.none
         rig.main.showCorner()
