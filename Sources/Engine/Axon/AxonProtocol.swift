@@ -325,16 +325,33 @@ public struct AxonPaneSleep: Codable, Sendable, Equatable, Hashable {
     public var state: State
     /// Why it did not wake up.
     public var error: String?
+    /// If that is because of this, the user can want it all the same.
+    public var change: AxonEnvChange?
     /// The size of the screen that a peek gives.
     public var cols: Int
     public var rows: Int
 
-    public init(state: State, error: String? = nil, cols: Int = 80, rows: Int = 24) {
+    public init(state: State, error: String? = nil, change: AxonEnvChange? = nil, cols: Int = 80, rows: Int = 24) {
         self.state = state
         self.error = error
+        self.change = change
         self.cols = cols
         self.rows = rows
     }
+}
+
+/// In what the environment of an agent would differ from the one that it had.
+public struct AxonEnvChange: Codable, Sendable, Equatable, Hashable {
+    /// The variables. None if it could not be read.
+    public var names: [String]
+    /// Stands for just this change.
+    public var code: String
+}
+
+/// How it is once somebody has asked for it. `sleep` is nil if it was awake already.
+public struct AxonWakeAnswer: Decodable, Sendable {
+    public var sleep: AxonPaneSleep.State?
+    public var change: AxonEnvChange?
 }
 
 /// Typed while an agent woke up, and nobody knows whether it has arrived. It is there until the user has seen it.

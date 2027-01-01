@@ -463,6 +463,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private(set) var unsentBar: UnsentBar?
     /// Closed here. The list can still have it for a moment.
     private var closedUnsent: AxonUnsentText?
+    /// Typed for an agent that is not there any more, and that nothing has got. By pane: another terminal can show that next.
+    private static var leftovers: [String: (text: String, isDoubtful: Bool)] = [:]
     private let sleepers: AxonSleepers
     private var hiddenSince: Task<Void, Never>?
     /// Counts what Axon says of the stream.
@@ -599,6 +601,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// It is for one pane. Whatever this terminal is connected to, no other pane gets it.
     private static func transmit(_ data: Data, of typeAhead: TypeAhead?, through slot: AxonTerminalSlot?, _ done: @escaping @Sendable (Delivery) -> Void) {
         guard let slot, let typeAhead, slot.typeAhead === typeAhead, let paneKey = typeAhead.paneKey, paneKey == slot.streamPaneKey, paneKey == slot.target.key else { return done(.notSent) }
+        // The agent can have ended while nobody looked. The shell that is left is the same launch, and would run it.
+        if let agent = typeAhead.agent, agent != slot.target.provider {
+            done(.notSent)
+            return slot.keepUnsentInput()
+        }
         let underWay = slot.inputUnderWay
         underWay.withLock { $0 += 1 }
         slot.transmit(data) { delivery in
@@ -659,6 +666,20 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         typeAhead = nil
         settlePastes()
         if lost.isDoubtful { onDoubtfulInput?(lost.characters) } else if lost.characters > 0 { onUnsentInput?(lost.characters) }
+        if lost.files > 0 { onUnsentFiles?() }
+    }
+
+    /// What it was typed for is not there any more. Nothing else gets it, and the user has it to look at.
+    private func keepUnsentInput() {
+        guard let typeAhead else { return }
+        let text = typeAhead.unsentText, lost = typeAhead.giveUp()
+        self.typeAhead = nil
+        settlePastes()
+        if !text.isEmpty {
+            let before = Self.leftovers[target.key]
+            Self.leftovers[target.key] = ((before?.text ?? "") + text, lost.isDoubtful || before?.isDoubtful == true)
+        }
+        showUnsent()
         if lost.files > 0 { onUnsentFiles?() }
     }
 
@@ -1176,7 +1197,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             let new = SleepCover(frame: viewportContainerView.bounds)
             new.onRetry = { [weak self] in
                 guard let self else { return }
-                self.wake()
+                self.wake(despite: self.cover?.change)
                 self.focus(in: self.viewportContainerView.window)
             }
             new.onMouseDown = { [weak self] in
@@ -1193,7 +1214,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             return new
         }()
         awaitsScreen = false
-        cover.show(waking != nil || sleep.state == .waking ? .waking : sleep.state == .failed ? .cannot : .asleep)
+        cover.show(waking != nil || sleep.state == .waking ? .waking : sleep.state == .failed ? .cannot : .asleep, because: sleep.change)
         setLoading(false)
         showLastScreen(of: sleep)
     }
@@ -1224,26 +1245,28 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     }
 
     /// The user wants it back. Its terminal is shown when Axon says that it can be typed into.
-    func wake() {
+    /// `despite`: the user has just read that its environment has changed in this way.
+    func wake(despite change: AxonEnvChange? = nil) {
         guard !didTerminate, waking == nil, isAsleep else { return }
         let key = target.key, endpoint = endpoint, sleepers = sleepers
         lastWake += 1
         let number = lastWake
         waking = Task { @MainActor [weak self] in
-            let state: AxonPaneSleep.State?
-            do { state = try await sleepers.wake(endpoint, key) } catch {
+            let answer: AxonWakeAnswer
+            do { answer = try await sleepers.wake(endpoint, key, change) } catch {
                 NSLog("Nekox axon cannot wake %@: %@", key, "\(error)")
-                state = .failed
+                answer = AxonWakeAnswer(sleep: .failed, change: nil)
             }
             guard let self, number == lastWake, !didTerminate else { return }
             waking = nil
             // The list can be faster.
             guard sleep != nil else { return }
-            guard let state else {
+            guard let state = answer.sleep else {
                 sleep = nil
                 return wokeUp()
             }
             sleep?.state = state
+            sleep?.change = answer.change
             present()
             if state == .waking { connect() }
         }
@@ -1252,14 +1275,22 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
 
     /// Typed for an agent that woke up, and maybe lost.
     private func showUnsent() {
-        guard didStart, !didTerminate, let unsent = target.unsent, unsent != closedUnsent, !unsent.text.isEmpty else {
+        let unsent = target.unsent.flatMap { $0 != closedUnsent && !$0.text.isEmpty ? $0 : nil }
+        let key = target.key, leftover = Self.leftovers[key]
+        guard didStart, !didTerminate, let text = unsent?.text ?? leftover?.text else {
             unsentBar?.removeFromSuperview()
             unsentBar = nil
             return
         }
+        // One after the other, if there are both.
         let bar = unsentBar ?? UnsentBar()
-        bar.show(unsent.text, in: palette)
-        bar.onClose = { [weak self] in self?.closeUnsent(unsent) }
+        bar.show(text, isDoubtful: unsent != nil || leftover?.isDoubtful == true, in: palette)
+        bar.onClose = { [weak self] in
+            if let unsent { self?.closeUnsent(unsent) } else {
+                Self.leftovers[key] = nil
+                self?.showUnsent()
+            }
+        }
         guard unsentBar == nil else { return }
         bar.attach(to: viewportContainerView)
         unsentBar = bar
@@ -1339,7 +1370,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     @discardableResult
     private func hold(_ put: (TypeAhead) -> Bool) -> Bool {
         if let typeAhead, put(typeAhead) { return true }
-        let new = TypeAhead.agent(target.key)
+        let new = TypeAhead.agent(target.key, target.provider)
         guard put(new) else { return false }
         takeUnsentInput(new)
         return true
@@ -1668,7 +1699,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private func holdUntilItIsBack() {
         guard target.provider.isAgent else { return }
         launchBefore = launchBefore ?? launch
-        takeUnsentInput(.agent(target.key))
+        takeUnsentInput(.agent(target.key, target.provider))
     }
 
     func resumeStream() async {
@@ -1997,7 +2028,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 // Something else runs there now, and what the user has typed was not for that.
                 if let launchBefore, launchBefore != now {
                     self.launchBefore = nil
-                    dropUnsentInput()
+                    keepUnsentInput()
                 }
                 launch = now
             }

@@ -78,6 +78,9 @@ final class SleepCover: NSView {
     private var sizes: [Pose: CGSize] = [:]
     private var catsAreDark: Bool?
     private let box = NSView(), label = NSTextField(labelWithString: ""), caret = CALayer()
+    private let why = NSTextField(labelWithString: "")
+    /// It cannot wake up because of this, and the user can want it all the same.
+    private(set) var change: AxonEnvChange?
     private let retry = NSButton()
     private var palette: NekoxThemePalette?
     private(set) var typed = ""
@@ -116,6 +119,11 @@ final class SleepCover: NSView {
         label.cell?.usesSingleLineMode = true
         box.addSubview(label)
         addSubview(box)
+        why.font = .systemFont(ofSize: 12.5)
+        why.alignment = .center
+        why.lineBreakMode = .byTruncatingTail
+        why.isHidden = true
+        addSubview(why)
         retry.isBordered = false
         retry.wantsLayer = true
         retry.layer?.cornerRadius = 8
@@ -175,12 +183,28 @@ final class SleepCover: NSView {
             retry.contentTintColor = onBlue
             retry.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-            retry.attributedTitle = NSAttributedString(string: " " + L10n.s("重试", "Try Again"), attributes: [
-                .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: onBlue,
-            ])
+            why.textColor = new.textPrimary.nsColor
+            nameButton()
             loadCats(isDark: new.bgTerminal.relativeLuminance < 0.4)
         }
         write()
+    }
+
+    private func nameButton() {
+        guard let color = retry.contentTintColor else { return }
+        let name = change == nil ? L10n.s("重试", "Try Again") : L10n.s("仍要唤醒", "Wake Anyway")
+        retry.attributedTitle = NSAttributedString(string: " " + name, attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: color,
+        ])
+        retry.setAccessibilityLabel(name)
+    }
+
+    /// In a few words, so that the user knows what the button accepts.
+    static func words(for change: AxonEnvChange) -> String {
+        guard !change.names.isEmpty else { return L10n.s("读不到启动环境", "Cannot read its environment") }
+        let first = change.names.prefix(2).joined(separator: L10n.s("、", ", ")), more = change.names.count - 2
+        let names = more > 0 ? first + L10n.s(" 等 \(change.names.count) 项", " and \(more) more") : first
+        return L10n.s("启动环境变了：", "Environment changed: ") + names
     }
 
     private func loadCats(isDark: Bool) {
@@ -199,7 +223,20 @@ final class SleepCover: NSView {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    func show(_ next: Stage) {
+    /// `change` is why it cannot, if the user can decide about that.
+    func show(_ next: Stage, because change: AxonEnvChange? = nil) {
+        let change = next == .cannot ? change : nil
+        if change != self.change {
+            self.change = change
+            why.stringValue = change.map { Self.words(for: $0) } ?? ""
+            // There is not always room for all of them.
+            let names = change.flatMap { $0.names.isEmpty ? nil : $0.names.joined(separator: "\n") }
+            (why.toolTip, retry.toolTip) = (names, names)
+            why.isHidden = change == nil
+            nameButton()
+            setAccessibilityHelp(change.map { Self.words(for: $0) })
+            needsLayout = true
+        }
         guard next != stage else { return }
         let before = stage
         stage = next
@@ -309,12 +346,14 @@ final class SleepCover: NSView {
         still {
             veil.frame = bounds
             // In a small split it gets smaller.
-            let scale = min(1, bounds.width / 320, bounds.height / 340)
+            let rows = CGFloat((box.isHidden ? 0 : 32) + (retry.isHidden ? 0 : box.isHidden ? 29 : 41) + (why.isHidden ? 0 : 27))
+            let room = why.isHidden ? 1 : max(0.1, (bounds.height - rows - 10) / 160)
+            let scale = min(1, bounds.width / 320, bounds.height / 340, room)
             let middle = CGPoint(x: bounds.midX, y: bounds.midY)
             glow.frame = CGRect(x: middle.x - 330 * scale, y: middle.y - 250 * scale, width: 660 * scale, height: 500 * scale)
             // In a very small one, what is below the cat comes first.
-            let gap = Self.gap * scale, rows = (box.isHidden ? 0 : 32) + (retry.isHidden ? 0 : box.isHidden ? 29 : 41)
-            let bottom = max(middle.y - Self.place * scale / 2, gap + CGFloat(rows) + 6)
+            let gap = Self.gap * scale
+            let bottom = max(middle.y - Self.place * scale / 2, gap + rows + 6)
             for (pose, cat) in cats {
                 let ratio = sizes[pose].map { $0.height / $0.width } ?? 0
                 cat.bounds = CGRect(x: 0, y: 0, width: pose.width * scale, height: pose.width * scale * ratio)
@@ -329,7 +368,12 @@ final class SleepCover: NSView {
             caret.frame = CGRect(x: 11 + width, y: 8.5, width: 7, height: 15)
             let button = NSSize(width: ceil(retry.intrinsicContentSize.width) + 28, height: 29)
             // What was typed stays in sight, also when it cannot get up.
-            let below = box.isHidden ? top : box.frame.minY - 12
+            var below = box.isHidden ? top : box.frame.minY - 12
+            if !why.isHidden {
+                let width = min(ceil(why.intrinsicContentSize.width) + 4, max(20, bounds.width - 32))
+                why.frame = NSRect(x: round(middle.x - width / 2), y: round(below - 17), width: width, height: 17)
+                below -= 27
+            }
             retry.frame = NSRect(x: round(middle.x - button.width / 2), y: round(below - button.height), width: button.width, height: button.height)
         }
     }

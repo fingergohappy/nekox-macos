@@ -6,7 +6,7 @@ import AppKit
 final class UnsentBar: NSView {
     var onClose: (() -> Void)?
     private(set) var text = ""
-    private let title = NSTextField(labelWithString: L10n.s("可能没有送到", "May not have arrived"))
+    private let title = NSTextField(labelWithString: "")
     private let label = NSTextField(wrappingLabelWithString: "")
     private let copyButton = NSButton(), closeButton = NSButton()
 
@@ -51,7 +51,6 @@ final class UnsentBar: NSView {
         ] + [copyButton, closeButton].flatMap { [$0.widthAnchor.constraint(equalToConstant: 22), $0.heightAnchor.constraint(equalToConstant: 22)] })
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(title.stringValue)
     }
 
     @available(*, unavailable)
@@ -70,8 +69,11 @@ final class UnsentBar: NSView {
         ])
     }
 
-    func show(_ text: String, in palette: NekoxThemePalette?) {
+    /// `isDoubtful`: it can have arrived all the same.
+    func show(_ text: String, isDoubtful: Bool, in palette: NekoxThemePalette?) {
         self.text = text
+        title.stringValue = isDoubtful ? L10n.s("可能没有送到", "May not have arrived") : L10n.s("没有发送", "Not sent")
+        setAccessibilityLabel(title.stringValue)
         // Its beginning tells what it was, and the rest can be copied.
         label.stringValue = String(text.prefix(600)).trimmingCharacters(in: .newlines)
         guard let palette else { return }

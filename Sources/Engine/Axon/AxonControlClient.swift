@@ -5,14 +5,17 @@ import UniformTypeIdentifiers
 
 /// What a terminal asks of Axon for a pane that sleeps.
 public struct AxonSleepers: Sendable {
-    let wake: @Sendable (AxonEndpoint, String) async throws -> AxonPaneSleep.State?
+    /// The last one is the change that the user has seen and accepts.
+    let wake: @Sendable (AxonEndpoint, String, AxonEnvChange?) async throws -> AxonWakeAnswer
     /// As many rows as it has, with their colours.
     let screen: @Sendable (AxonEndpoint, String, Int) async throws -> String
     /// The user has dealt with what may not have arrived.
     let seen: @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void
 
     public init(
-        wake: @escaping @Sendable (AxonEndpoint, String) async throws -> AxonPaneSleep.State? = { try await AxonControlClient(endpoint: $0).wake(paneKey: $1) },
+        wake: @escaping @Sendable (AxonEndpoint, String, AxonEnvChange?) async throws -> AxonWakeAnswer = {
+            try await AxonControlClient(endpoint: $0).wake(paneKey: $1, despite: $2)
+        },
         screen: @escaping @Sendable (AxonEndpoint, String, Int) async throws -> String = { try await AxonControlClient(endpoint: $0).peekPane(paneKey: $1, lines: $2, ansi: true) },
         seen: @escaping @Sendable (AxonEndpoint, String, AxonUnsentText) async throws -> Void = { try await AxonControlClient(endpoint: $0).unsentIsSeen(paneKey: $1, at: $2.at) }
     ) {
@@ -970,13 +973,11 @@ public actor AxonControlClient {
     }
 
     /// Returns once its new process is there. That it can be typed into comes with `pane.sleep`.
-    /// How it is then: nil if it was awake already.
     @discardableResult
-    public func wake(paneKey: String) async throws -> AxonPaneSleep.State? {
-        struct Answer: Decodable { let sleep: AxonPaneSleep.State? }
-        let k = Self.escapePathSegment(paneKey)
-        let data = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/wake", body: Data("{}".utf8), timeoutSeconds: Self.sleepTimeoutSeconds)
-        return try JSONDecoder().decode(Answer.self, from: data).sleep
+    public func wake(paneKey: String, despite change: AxonEnvChange? = nil) async throws -> AxonWakeAnswer {
+        let k = Self.escapePathSegment(paneKey), body = try JSONEncoder().encode(change.map { ["despite": $0.code] } ?? [:])
+        let data = try await request(method: "POST", pathAndQuery: "/v1/panes/\(k)/wake", body: body, timeoutSeconds: Self.sleepTimeoutSeconds)
+        return try JSONDecoder().decode(AxonWakeAnswer.self, from: data)
     }
 
     public func unsentIsSeen(paneKey: String, at: String) async throws {

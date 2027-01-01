@@ -78,6 +78,7 @@ final class TypeAhead: @unchecked Sendable {
     /// So many characters may not have arrived. None if it was only a key such as Return.
     private var doubt: @Sendable (Int) -> Void = { _ in }
     private var _paneKey: String?
+    private var _agent: AgentProvider?
     private var held: [Item] = []
     /// The pane takes keys.
     private var isOpen = false
@@ -147,9 +148,10 @@ final class TypeAhead: @unchecked Sendable {
 
     /// For an agent that has to wake up first. Axon keeps what it gets for it until then, so nothing has to wait here once there is a
     /// connection. Every agent can tell a paste from keys.
-    static func agent(_ paneKey: String) -> TypeAhead {
+    static func agent(_ paneKey: String, _ agent: AgentProvider) -> TypeAhead {
         let new = TypeAhead { $1(.notSent) }
         new._paneKey = paneKey
+        new._agent = agent
         new.isReading = true
         new.knowsPastes = true
         new.keepsPlaceOfFiles = true
@@ -157,6 +159,8 @@ final class TypeAhead: @unchecked Sendable {
     }
 
     var isForAgent: Bool { lock.withLock { keepsPlaceOfFiles } }
+    /// Only this one may get it. Nil if it is for whatever runs there.
+    var agent: AgentProvider? { lock.withLock { _agent } }
 
     /// Something that was typed before can still come.
     var isWaitingForMore: Bool { lock.withLock { isWaiting } }
@@ -194,6 +198,7 @@ final class TypeAhead: @unchecked Sendable {
                 files += other.files
                 knowsPastes = knowsPastes || other.knowsPastes
                 keepsPlaceOfFiles = keepsPlaceOfFiles || other.keepsPlaceOfFiles
+                _agent = _agent ?? other._agent
                 filesInDoubt.formUnion(other.filesInDoubt)
                 isReading = isReading || other.isReading
                 isWaiting = isWaiting && other.isWaiting
@@ -333,6 +338,29 @@ final class TypeAhead: @unchecked Sendable {
 
     /// How many characters are still here.
     var unsent: Int { lock.withLock { Self.characters(of: held) } }
+
+    /// The same as text that the user can read and copy. Return is a new line, and other keys are left out.
+    var unsentText: String {
+        lock.withLock {
+            held.reduce(into: "") { text, item in
+                switch item.content {
+                case let .paste(pasted, _): text += pasted
+                case let .keys(data) where data.first == 0x1B: break
+                case let .keys(data):
+                    for character in String(decoding: data, as: UTF8.self) {
+                        switch character {
+                        case "\r", "\n", "\r\n": text += "\n"
+                        case "\t": text += "\t"
+                        case "\u{7F}", "\u{8}": _ = text.popLast()
+                        case let other where other.unicodeScalars.contains { $0.value < 0x20 }: break
+                        case let other: text.append(other)
+                        }
+                    }
+                case .files: break
+                }
+            }
+        }
+    }
 
     private static func characters(of items: [Item]) -> Int {
         items.reduce(0) { sum, item in
