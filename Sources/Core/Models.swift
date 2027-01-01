@@ -210,6 +210,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var skin = ""
     /// Whether they move.
     public var skinMotion = true
+    /// Whether one in the corner of the terminal shows what its agent does. Without a skin it is the cat.
+    public var cornerCharacter = false
 
     mutating func implyAxonSocket() {
         axonSocketPath = Self.defaultAxonSocketPath
@@ -700,6 +702,8 @@ public struct AgentItem: Sendable, Equatable, Hashable, Identifiable {
     public var parentPaneKey: String?
     /// The last turn of a headless agent ended without a result, and it has nothing new to do yet.
     public var hasFailed = false
+    /// The one that answers, as Axon names it. Empty: not known.
+    public var model = ""
 
     public var canPersist: Bool {
         isAxonBacked && provider.isAgent && !isWorker

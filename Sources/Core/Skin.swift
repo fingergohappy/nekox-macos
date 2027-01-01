@@ -26,6 +26,9 @@ public struct Skin: Identifiable, Equatable, Sendable {
         public let author: String
     }
 
+    /// What an agent does, in the corner of its terminal.
+    public enum Mood: Sendable { case awake, work, ask, done }
+
     /// In seconds.
     public struct Rhythm: Equatable, Sendable {
         /// Between two small movements.
@@ -97,6 +100,19 @@ public struct Skin: Identifiable, Equatable, Sendable {
 }
 
 extension Skin.Character {
+    /// For whoever has no skin, and for models that the skin has no picture for.
+    static let cat = Bundle.main.resourceURL.map { $0.appending(path: "Corner").resolvingSymlinksInPath() }.flatMap { Skin.Character(folder: $0, root: $0, author: "") }
+
+    func pictures(for mood: Skin.Mood) -> [URL] {
+        let own = switch mood {
+        case .awake: [URL]()
+        case .work: work
+        case .ask: ask
+        case .done: done
+        }
+        return own.isEmpty ? [awake] : own
+    }
+
     /// Nil if it has no picture of it awake.
     init?(folder: URL, root: URL, author: String) {
         let found = SkinFile.pictures(in: folder, root: root)
@@ -208,6 +224,9 @@ final class SkinPicture {
         let all = (0 ..< count).map { Self.delay(of: source, at: $0) }, seconds = all.reduce(0, +)
         delays = seconds <= Self.mostSeconds && Double(count) / seconds <= Self.mostPerSecond ? all : []
     }
+
+    /// Over in a moment, so it can be played where somebody works.
+    var isShort: Bool { !delays.isEmpty && delays.reduce(0, +) <= 1.05 }
 
     /// As browsers do it: what claims to be faster than can be shown takes a tenth of a second.
     private static func delay(of source: CGImageSource, at index: Int) -> Double {

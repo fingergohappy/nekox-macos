@@ -4,9 +4,11 @@ struct SkinSettingsSection: View {
     let folder: SkinFolder
     let selected: String
     let moves: Bool
+    let isInCorner: Bool
     let palette: NekoxThemePalette
     let onSelect: (String) -> Void
     let onMove: (Bool) -> Void
+    let onCorner: (Bool) -> Void
     @State private var skins: [Skin] = []
 
     var body: some View {
@@ -21,8 +23,9 @@ struct SkinSettingsSection: View {
                         .font(.system(size: 11))
                 }
             }
+            Toggle(L10n.s("终端右上角显示", "Show in the Corner of the Terminal"), isOn: Binding(get: { isInCorner }, set: { onCorner($0) }))
             Toggle(L10n.s("动画", "Animation"), isOn: Binding(get: { moves }, set: { onMove($0) }))
-                .disabled(shown == nil)
+                .disabled(shown == nil && !isInCorner)
             Button(L10n.s("打开文件夹", "Open Folder"), action: open)
         }
         .onAppear { skins = folder.all() }

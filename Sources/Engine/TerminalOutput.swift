@@ -38,7 +38,12 @@ final class TerminalOutput: @unchecked Sendable {
     init(writesOnMain: Bool = false, write: @escaping @Sendable (Data) -> Void, resize: @escaping @Sendable (InMemoryTerminalViewport) -> Void) {
         let input = Input(isOnMain: writesOnMain, write)
         self.input = input
-        session = InMemoryTerminalSession(write: { input.send($0) }, resize: resize)
+        let grid = Grid()
+        self.grid = grid
+        session = InMemoryTerminalSession(write: { input.send($0) }, resize: {
+            grid.columns = Int($0.columns)
+            resize($0)
+        })
         input.output = self
     }
 
@@ -55,7 +60,7 @@ final class TerminalOutput: @unchecked Sendable {
             reader = wantsScheme ? reader ?? Reader() : nil
             reader?.see(_pane)
         }
-        lookForText(in: data)
+        tellWhoWaits(for: data)
     }
 
     // MARK: The first text
@@ -68,14 +73,34 @@ final class TerminalOutput: @unchecked Sendable {
     }
 
     /// The terminal has the data already, so this keeps nothing back.
-    private func lookForText(in data: Data) {
-        let tell: (@Sendable () -> Void)? = lock.withLock {
-            guard firstText?.watch.findsText(in: data) == true else { return nil }
+    private func tellWhoWaits(for data: Data) {
+        let (first, next): ((@Sendable () -> Void)?, (@Sendable () -> Void)?) = lock.withLock {
+            defer { nextOutput = nil }
+            guard firstText?.watch.findsText(in: data) == true else { return (nil, nextOutput) }
             defer { firstText = nil }
-            return firstText?.tell
+            return (firstText?.tell, nextOutput)
         }
-        tell?()
+        first?()
+        next?()
     }
+
+    private var nextOutput: (@Sendable () -> Void)?
+
+    /// Calls `tell` once, after the terminal has got the next output, on the thread that brought it. Nil: nobody waits.
+    func whenOutputComes(_ tell: (@Sendable () -> Void)?) { lock.withLock { nextOutput = tell } }
+
+    private final class Grid: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _columns = 0
+        var columns: Int {
+            get { lock.withLock { _columns } }
+            set { lock.withLock { _columns = newValue } }
+        }
+    }
+
+    private let grid: Grid
+    /// How many the terminal has. 0: not known yet.
+    var columns: Int { grid.columns }
 
     var lastReceived: ContinuousClock.Instant? { lock.withLock { _lastReceived } }
 

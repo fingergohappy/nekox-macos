@@ -1116,9 +1116,11 @@ public struct SettingsView: View {
         }
 
         SkinSettingsSection(
-            folder: model.skins, selected: model.config.skin, moves: model.config.skinMotion, palette: chrome,
+            folder: model.skins, selected: model.config.skin, moves: model.config.skinMotion,
+            isInCorner: model.config.cornerCharacter, palette: chrome,
             onSelect: { id in onUpdateConfig { $0.skin = id } },
-            onMove: { moves in onUpdateConfig { $0.skinMotion = moves } }
+            onMove: { moves in onUpdateConfig { $0.skinMotion = moves } },
+            onCorner: { isShown in onUpdateConfig { $0.cornerCharacter = isShown } }
         )
 
         Section(L10n.s("推荐自动适配搭配", "Recommended Adaptive Pairs")) {

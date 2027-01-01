@@ -117,3 +117,17 @@ public enum ModelFamily: String, CaseIterable, Sendable {
         return words
     }
 }
+
+extension ModelFamily {
+    /// Axon says which model answers. Until then a program with models of its own tells it.
+    init?(running item: AgentItem) {
+        if item.model.isEmpty { self.init(command: item.provider.rawValue) } else { self.init(model: item.model) }
+    }
+}
+
+extension Skin.Mood {
+    /// As the dot in the sidebar.
+    init(of item: AgentItem) {
+        self = item.isWaitingForConfirmation ? .ask : item.isUnreadCompletion ? .done : item.state == .running ? .work : .awake
+    }
+}

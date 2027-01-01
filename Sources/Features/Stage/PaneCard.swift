@@ -54,7 +54,20 @@ final class PaneCard: NSView {
         (terminal as? LinkTerminalView)?.onUse = { [weak self] in
             self?.picture.release()
             self?.startView?.end()
+            self?.onRead?()
         }
+    }
+
+    /// The user has scrolled or typed, so something else can be there now.
+    var onRead: (() -> Void)?
+    var isStarting: Bool { startView != nil }
+    var terminalOutput: TerminalOutput? { (terminal as? LinkTerminalView)?.output }
+
+    /// In the corner at the top right, above the terminal and below its frame.
+    func place(_ view: NSView, size: CGFloat, margin: CGFloat) {
+        view.frame = NSRect(x: clipView.bounds.maxX - size - margin, y: clipView.bounds.maxY - size - margin, width: size, height: size)
+        view.autoresizingMask = [.minXMargin, .minYMargin]
+        clipView.addSubview(view)
     }
 
     private weak var startView: AgentStartView?

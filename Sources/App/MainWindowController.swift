@@ -388,6 +388,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         super.init(window: window)
         window.delegate = self
+        showCorner()
 
         // Replace router with full weak-self action dispatcher now that `self` is initialized.
         let activeRouter = FocusRouter(
@@ -869,10 +870,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
         ]) { $0.notices.sightChanged() }
+        // The user can have changed the pictures in the Finder.
+        on(.default, [NSApplication.didBecomeActiveNotification]) { if $0.appState.config.cornerCharacter { $0.showCorner() } }
         // There can be one for every frame, and a window that closes is still there.
         on(.default, [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification]) { $0.checkSightSoon() }
         on(NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification]) { $0.notices.sightChanged() }
         screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
+    }
+
+    /// Reads the folder of the skin again, and only if its character is wanted.
+    func showCorner() {
+        let config = appState.config
+        stageViewController.cornerLook = config.cornerCharacter ? .init(skin: skins.skin(config.skin), moves: config.skinMotion) : nil
     }
 
     /// Always after the last one of many changes.
@@ -2712,6 +2721,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         activeFocusRouter?.shortcutRegistry = shortcutRegistry
         onShortcutsDidChange?(shortcutRegistry)
         if quickTerminalHotKey != nil { registerQuickTerminalHotKey() }
+        showCorner()
         applySwitches()
         model?.sync(config: current, activeSelection: themeRegistry.selection)
         sidebarNav.sync(with: appState.projection)

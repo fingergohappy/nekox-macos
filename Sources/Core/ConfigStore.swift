@@ -139,6 +139,9 @@ public struct ConfigStore: Sendable {
         if let skinMotion = try optionalBool(table, key: "skin_motion") {
             config.skinMotion = skinMotion
         }
+        if let cornerCharacter = try optionalBool(table, key: "corner_character") {
+            config.cornerCharacter = cornerCharacter
+        }
         if let glowEnabled = try optionalBool(table, key: "terminal_focus_glow") {
             config.terminalFocusGlow = glowEnabled
         }
@@ -300,6 +303,9 @@ public struct ConfigStore: Sendable {
         }
         if !normalized.skinMotion {
             lines.append("skin_motion = false")
+        }
+        if normalized.cornerCharacter {
+            lines.append("corner_character = true")
         }
         if !normalized.terminalFocusGlow {
             lines.append("terminal_focus_glow = false")
