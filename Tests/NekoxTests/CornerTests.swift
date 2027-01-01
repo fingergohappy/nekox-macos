@@ -55,7 +55,7 @@ final class CornerTests: SplitTestCase {
         return (host, cards)
     }
 
-    private let quick = CornerCharacter.Times(settle: .milliseconds(150), done: .milliseconds(400), look: .milliseconds(50), clear: .milliseconds(200))
+    private let quick = CornerCharacter.Times(settle: .milliseconds(150), done: .milliseconds(400), look: .milliseconds(50), rest: .zero, clear: .milliseconds(200))
 
     private func make() -> CornerCharacter {
         let corner = CornerCharacter(defaults: defaults)
@@ -282,6 +282,70 @@ final class CornerTests: SplitTestCase {
         try await wait("clear there") { !corner.isFaint }
         rig.pane("p-1").write("\u{1B}[\(size[1] - 1);1Htext")
         try await wait("faint there") { corner.isFaint }
+    }
+
+    func testWhoeverTypesIsNotKeptWaiting() async throws {
+        let rig = try start(item("p-1", .claude))
+        defer {
+            UserActivity.forget()
+            rig.end()
+        }
+        let corner = try XCTUnwrap(rig.stage.corner), pane = rig.pane("p-1")
+        try await wait("a size") { pane.size.count == 2 }
+        UserActivity.forget()
+        try await Task.sleep(for: .seconds(2))
+
+        // Each key gives some output, up to the edge.
+        var before = corner.looks
+        for _ in 0 ..< 30 {
+            UserActivity.noteKey()
+            pane.write("\u{1B}[2;1H" + String(repeating: "x", count: pane.size[0]))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(corner.looks, before)
+        XCTAssertFalse(corner.isFaint)
+        try await wait("faint after the last key") { corner.isFaint }
+
+        // Without news there is nothing to look for.
+        try await Task.sleep(for: .seconds(1))
+        before = corner.looks
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertEqual(corner.looks, before)
+
+        // A program that writes all the time does not keep it from looking, but is seldom looked at.
+        for _ in 0 ..< 70 {
+            pane.write("\u{1B}[3;1Hx")
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue((2 ... 4).contains(corner.looks - before), "\(corner.looks - before)")
+    }
+
+    func testItRestsBetweenTwoMovements() async throws {
+        let rig = try Rig(plan: .init(program: .blank))
+        defer { rig.end() }
+        let (stage, cards) = try stage(rig), corner = make(), other = UUID()
+        corner.times.rest = .seconds(3)
+        func show(_ mood: Skin.Mood, _ tab: UUID) async throws {
+            corner.show(.init(tab: tab, key: "k", mood: mood, turns: [:], character: try character()), over: cards, in: stage, mayMove: true) { _ in false }
+            try await wait("\(mood)") { corner.shown?.mood == mood }
+        }
+        try await show(.awake, tab)
+        try await show(.work, tab)
+        XCTAssertEqual(corner.moves, 1)
+        // The picture changes all the same.
+        try await show(.ask, tab)
+        XCTAssertEqual(corner.moves, 1)
+        // Another tab has its own, and this one is not forgotten meanwhile.
+        try await show(.awake, other)
+        try await show(.work, other)
+        XCTAssertEqual(corner.moves, 2)
+        try await show(.ask, tab)
+        try await show(.work, tab)
+        XCTAssertEqual(corner.moves, 2)
+        try await Task.sleep(for: .seconds(3))
+        try await show(.ask, tab)
+        XCTAssertEqual(corner.moves, 3)
+        corner.end()
     }
 
     // MARK: The mouse

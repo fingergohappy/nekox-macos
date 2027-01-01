@@ -70,6 +70,10 @@ final class CornerCharacter {
         /// The user who looks on has read at once what is done, so it is shown for so long.
         var done = Duration.seconds(6)
         var look = Duration.milliseconds(400)
+        /// To look takes the terminal a moment. While a program writes it is looked at once in `busy`, and while somebody types not at all.
+        var calm = Duration.milliseconds(300), busy = Duration.seconds(3)
+        /// From one movement in a tab to the next. What changes meanwhile changes only the picture.
+        var rest = Duration.seconds(10)
         /// The place has to be free for so long.
         var clear = Duration.milliseconds(1500)
     }
@@ -81,6 +85,10 @@ final class CornerCharacter {
     private(set) var isFaint = false
     /// How often it has moved.
     private(set) var moves = 0
+    private var lastMoves: [UUID: ContinuousClock.Instant] = [:]
+    /// How often it has looked for text, and when.
+    private(set) var looks = 0
+    private var lastLook: ContinuousClock.Instant?
     /// How often it has asked for a picture.
     private(set) var loads = 0
     private var agent: Agent?
@@ -147,7 +155,7 @@ final class CornerCharacter {
         (cards, below) = ([], [])
         view.removeFromSuperview()
         view.clear()
-        (agent, shown, isFaint) = (nil, nil, false)
+        (agent, shown, isFaint, lastLook) = (nil, nil, false, nil)
     }
 
     // MARK: The place
@@ -181,6 +189,7 @@ final class CornerCharacter {
         below = found
         for entry in below { entry.card?.onRead = { [weak self] in self?.textMayHaveChanged() } }
         listen()
+        lastLook = nil
         if isFirst { look(isFirst: true) } else { textMayHaveChanged() }
     }
 
@@ -215,7 +224,10 @@ final class CornerCharacter {
     }
 
     private func move(_ found: CornerPicture) {
-        guard mayMove, !view.isCovered, !view.isDragging, isSeen(view.window) else { return }
+        guard mayMove, !view.isCovered, !view.isDragging, isSeen(view.window), let tab = agent?.tab else { return }
+        lastMoves = lastMoves.filter { .now - $0.value < times.rest }
+        guard lastMoves[tab] == nil else { return }
+        lastMoves[tab] = .now
         moves += 1
         guard found.isFilm else { return view.nudge() }
         view.play(found.file, height: found.image.height, then: found.image)
@@ -240,14 +252,25 @@ final class CornerCharacter {
     private func textMayHaveChanged() {
         guard looking == nil, view.superview != nil else { return }
         looking = Task { [weak self, times] in
-            guard (try? await Task.sleep(for: times.look)) != nil, let self else { return }
+            guard (try? await Task.sleep(for: times.look)) != nil else { return }
+            while self?.isBusy == true {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+            }
+            guard let self else { return }
             looking = nil
             listen()
             look(isFirst: false)
         }
     }
 
+    private var isBusy: Bool {
+        if UserActivity.isTyping { return true }
+        guard let lastLook, .now - lastLook < times.busy else { return false }
+        return below.contains { $0.card?.terminalOutput?.lastReceived.map { .now - $0 < times.calm } ?? false }
+    }
+
     private func look(isFirst: Bool) {
+        (looks, lastLook) = (looks + 1, .now)
         if isTextBelow {
             clearing?.cancel()
             clearing = nil

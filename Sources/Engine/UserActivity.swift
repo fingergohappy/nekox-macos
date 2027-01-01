@@ -7,20 +7,24 @@ enum UserActivity {
     /// So long after a key or a click, what the app does is because of it.
     static let span: Duration = .seconds(1)
 
-    private static var last: ContinuousClock.Instant?
+    private static var last: ContinuousClock.Instant?, lastKey: ContinuousClock.Instant?
     private static var monitor: Any?
 
     static var isRecent: Bool { last.map { $0.duration(to: .now) < span } ?? false }
 
+    /// What can wait waits until the keys are over.
+    static var isTyping: Bool { lastKey.map { $0.duration(to: .now) < span } ?? false }
+
     static func note() { last = .now }
-    static func forget() { last = nil }
+    static func noteKey() { (last, lastKey) = (.now, .now) }
+    static func forget() { (last, lastKey) = (nil, nil) }
 
     static func watch() {
         guard monitor == nil else { return }
         let types: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown, .scrollWheel]
         monitor = NSEvent.addLocalMonitorForEvents(matching: types) { event in
             // What is left of a movement goes on by itself.
-            if event.type != .scrollWheel || event.momentumPhase.isEmpty { MainActor.assumeIsolated { note() } }
+            if event.type != .scrollWheel || event.momentumPhase.isEmpty { MainActor.assumeIsolated { event.type == .keyDown ? noteKey() : note() } }
             return event
         }
         // The keys and clicks that lead to these do not come through the app.
