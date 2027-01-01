@@ -25,6 +25,8 @@ public struct Skin: Identifiable, Equatable, Sendable {
         /// Empty: as awake.
         public let idle, work, ask, done: [URL]
         public let author: String
+        /// Another one as soon as one of the files is another one, also under the same name.
+        let stamp: Int
     }
 
     /// What an agent does, in the corner of its terminal.
@@ -138,7 +140,7 @@ extension Skin.Character {
         func any(_ kind: String) -> [URL] { Array(([found[kind]].compactMap { $0 } + all(kind)).prefix(Skin.limit)) }
         self.init(
             awake: awake, sleep: found["sleep"], gestures: all("sleep"), half: found["half"], wakings: all("wake"),
-            idle: any("idle"), work: any("work"), ask: any("ask"), done: any("done"), author: author
+            idle: any("idle"), work: any("work"), ask: any("ask"), done: any("done"), author: author, stamp: SkinFile.stamp(of: found)
         )
     }
 }
@@ -148,6 +150,33 @@ enum SkinFile {
     /// Of several with one name the first counts.
     static let kinds = ["webp", "png", "gif", "jpg", "jpeg"]
     static let largest = 20_000_000
+    /// A folder can have any number of files in it. No more than so many names are looked at.
+    static let mostNames = 10000
+    private static let uses: Set<Substring> = ["awake", "idle", "work", "ask", "done", "sleep", "half", "wake"]
+
+    /// Those that are not hidden, in any order.
+    static func names(in folder: URL, most: Int = mostNames) -> [String] {
+        guard let stream = opendir(folder.path) else { return [] }
+        defer { closedir(stream) }
+        var names: [String] = []
+        for _ in 0 ..< most {
+            guard let entry = readdir(stream) else { break }
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self) }
+            if !name.hasPrefix(".") { names.append(name) }
+        }
+        return names
+    }
+
+    static func stamp(of files: [String: URL]) -> Int {
+        var hasher = Hasher()
+        for (name, file) in files.sorted(by: { $0.key < $1.key }) {
+            var about = stat()
+            hasher.combine(name)
+            guard stat(file.path, &about) == 0 else { continue }
+            for value in [Int64(about.st_ino), about.st_size, Int64(about.st_mtimespec.tv_sec), Int64(about.st_mtimespec.tv_nsec)] { hasher.combine(value) }
+        }
+        return hasher.finalize()
+    }
 
     /// Where the file really is. Nil if that is outside of `root`, or if it is no ordinary file.
     static func find(_ name: String, in folder: URL, root: URL) -> URL? {
@@ -160,10 +189,12 @@ enum SkinFile {
 
     /// By their names without the ending.
     static func pictures(in folder: URL, root: URL) -> [String: URL] {
+        // A folder that is somewhere else is not even opened.
+        guard (folder.resolvingSymlinksInPath().path + "/").hasPrefix(root.path + "/") else { return [:] }
         var found: [String: (rank: Int, file: URL)] = [:]
-        for name in ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() where !name.hasPrefix(".") {
+        for name in names(in: folder).sorted() {
             let path = name.lowercased() as NSString, key = path.deletingPathExtension
-            guard let rank = kinds.firstIndex(of: path.pathExtension), found[key].map({ rank < $0.rank }) ?? true,
+            guard uses.contains(key.prefix { $0 != "-" }), let rank = kinds.firstIndex(of: path.pathExtension), found[key].map({ rank < $0.rank }) ?? true,
                   let file = find(name, in: folder, root: root) else { continue }
             found[key] = (rank, file)
         }
@@ -193,7 +224,7 @@ public struct SkinFolder: Sendable {
 
     /// Reads the lists and no picture.
     public func all() -> [Skin] {
-        let folders = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        let folders = SkinFile.names(in: url, most: 200).map { url.appending(path: $0, directoryHint: .isDirectory) }
         return folders.compactMap(Skin.init).filter { $0.id != Self.none }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -273,14 +304,7 @@ final class SkinPicture {
     }
 
     /// The first of them that can be read.
-    static func first(of pictures: [Skin.Picture], height: Int) async -> Still? {
-        await Task.detached(priority: .userInitiated) {
-            for picture in pictures {
-                if let image = SkinPicture(picture.file)?.frame(height: height) { return Still(picture: picture, image: image, color: color(of: image)) }
-            }
-            return nil
-        }.value
-    }
+    static func first(of pictures: [Skin.Picture], height: Int) async -> Still? { await SkinDecoder.windows.first(of: pictures, height: height) }
 
     /// The colour that it is known by, for a little light behind it. Nil if it is grey.
     static func color(of image: CGImage) -> ThemeColorHex? {
@@ -314,5 +338,65 @@ final class SkinPicture {
         let scale = 0.9 / max(best.red, best.green, best.blue)
         let parts = [best.red, best.green, best.blue].map { Int((min(1, $0 * scale) * 255).rounded()) }
         return ThemeColorHex(parsing: String(format: "#%02X%02X%02X", parts[0], parts[1], parts[2]))
+    }
+}
+
+/// Opens pictures one after the other: each takes a core and some memory for a moment. Whoever goes through a list quickly has left most of
+/// them before it is their turn, and then they are not opened.
+actor SkinDecoder {
+    static let windows = SkinDecoder(), corner = SkinDecoder()
+
+    /// How many have been opened.
+    private(set) var count = 0
+
+    func first(of pictures: [Skin.Picture], height: Int) -> SkinPicture.Still? {
+        for picture in pictures {
+            guard let image = open(picture.file)?.frame(height: height) else { continue }
+            return .init(picture: picture, image: image, color: SkinPicture.color(of: image))
+        }
+        return nil
+    }
+
+    func open(_ file: URL) -> SkinPicture? {
+        guard !Task.isCancelled else { return nil }
+        count += 1
+        return SkinPicture(file)
+    }
+}
+
+/// Reads the folders where nobody waits for it: they can be large, or on a disk that is slow.
+@MainActor
+final class SkinReader {
+    private static let queue = DispatchQueue(label: "nekox.skins", qos: .userInitiated, attributes: .concurrent)
+    /// Each only once at a time.
+    private var reading: [URL: Task<Skin?, Never>] = [:]
+    private var last: (place: URL, skin: Skin?)?
+
+    private static func place(_ id: String, in folder: SkinFolder) -> URL { folder.url.appending(path: id) }
+
+    /// What the config names, if that is known already. Nil: not yet, or no pictures.
+    func known(_ id: String, in folder: SkinFolder) -> Skin? {
+        if id.isEmpty { return .cat }
+        guard id != SkinFolder.none, let last, last.place == Self.place(id, in: folder) else { return nil }
+        return last.skin
+    }
+
+    /// As it is now. Nil: no pictures.
+    func read(_ id: String, in folder: SkinFolder) async -> Skin? {
+        guard !id.isEmpty, id != SkinFolder.none else { return folder.chosen(id) }
+        let place = Self.place(id, in: folder)
+        if let task = reading[place] { return await task.value }
+        let task = Task { await Self.away { folder.chosen(id) } }
+        reading[place] = task
+        let skin = await task.value
+        reading[place] = nil
+        last = (place, skin)
+        return skin
+    }
+
+    static func all(in folder: SkinFolder) async -> [Skin] { await away { folder.all() } }
+
+    private static func away<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { done in queue.async { done.resume(returning: work()) } }
     }
 }

@@ -120,6 +120,8 @@ final class AgentStartView: NSView {
     private let store = SkinPictures()
     private var timeout: Task<Void, Never>?
     var onEnd: (() -> Void)?
+    /// Looks at all that it gets, until there is text.
+    private weak var output: TerminalOutput?
 
     init(_ start: AgentStart, palette: NekoxThemePalette) {
         super.init(frame: .zero)
@@ -142,11 +144,29 @@ final class AgentStartView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit { output?.whenTextComes(nil) }
+
     override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    /// Ends with the first text there, also if that has come already.
+    func wait(for output: TerminalOutput) {
+        self.output?.whenTextComes(nil)
+        self.output = output
+        output.whenTextComes { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.end() }
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.end() }
+            }
+        }
+        if output.viewportText?.contains(where: { !$0.isWhitespace }) == true { end() }
+    }
 
     /// At once: it may not lie over text.
     func end() {
         timeout?.cancel()
+        output?.whenTextComes(nil)
+        output = nil
         guard superview != nil else { return }
         removeFromSuperview()
         onEnd?()

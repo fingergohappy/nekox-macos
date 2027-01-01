@@ -38,10 +38,13 @@ final class SkinTests: XCTestCase {
             ("pi --models 'gemini-*'", nil), ("pi \"compare --model gemini\"", nil), ("pi -- --model gemini", nil),
             ("ANTHROPIC_MODEL=kimi-k2 claude", .kimi), ("env ANTHROPIC_BASE_URL=https://x.y claude", nil), ("FOO=1 claude", .claude),
             ("", nil), ("zsh", nil), ("python train.py --model qwen3", nil),
+            // The short names of users.
+            ("cl", .claude), ("clt --resume", .claude), ("cltt", .claude), ("~/bin/cl", .claude), ("claude-dev", .claude), ("cx", .gpt), ("cxy", .gpt),
+            ("clear", nil), ("clang a.c", nil), ("clang-format", nil), ("cloc .", nil), ("click", nil), ("clojure", nil), ("clickhouse", nil), ("cxxfilt", nil),
         ]
         for (command, family) in known { XCTAssertEqual(ModelFamily(command: command), family, command) }
         for command in ["pi", "agy", "opencode", "claude", "A=b codex"] { XCTAssertTrue(ModelFamily.isAgent(command: command), command) }
-        for command in ["", "zsh", "env", "python a.py"] { XCTAssertFalse(ModelFamily.isAgent(command: command), command) }
+        for command in ["", "zsh", "env", "python a.py", "clear", "clang", "cloc", "/usr/bin/clang++", "cls", "cxx"] { XCTAssertFalse(ModelFamily.isAgent(command: command), command) }
     }
 
     private func picture(_ color: NSColor = .orange, width: Int = 400, height: Int = 500) throws -> Data {
@@ -151,6 +154,59 @@ final class SkinTests: XCTestCase {
         XCTAssertEqual(try rhythm(#"{"shortest":20,"longest":40,"half":1.5}"#), Skin.Rhythm(pause: 20 ... 40, half: 1.5))
         XCTAssertEqual(try rhythm(#"{"shortest":-1,"longest":1e9,"half":0}"#), Skin.Rhythm(pause: 2 ... 600, half: 0.1))
         XCTAssertEqual(try rhythm(#"{"shortest":30,"longest":3,"half":99}"#), Skin.Rhythm(pause: 30 ... 30, half: 5))
+    }
+
+    func testAFolderWithAnyNumberOfFilesKeepsNobodyWaiting() async throws {
+        let many = folder.appending(path: "s/claude")
+        try put("{}", "s/skin.json")
+        try put(try picture(), "s/claude/awake.png")
+        try put(try picture(), "s/gpt/awake.png")
+        for (number, family) in (Array(repeating: "claude", count: 20000) + Array(repeating: "gpt", count: 3000)).enumerated() {
+            XCTAssertEqual(close(open(folder.appending(path: "s/\(family)/\(number).png").path, O_CREAT | O_WRONLY, 0o600)), 0)
+        }
+        XCTAssertEqual(SkinFolder(folder).skin("s")?.character(for: .gpt)?.awake.deletingLastPathComponent().lastPathComponent, "gpt")
+        XCTAssertTrue((SkinFile.mostNames - 2 ... SkinFile.mostNames).contains(SkinFile.names(in: many).count))
+
+        var config = NekoxConfig.defaults()
+        (config.hosts, config.skin, config.cornerCharacter, config.axonSocketPath, config.axonURL) = ([], "s", false, "", "")
+        let main = MainWindowController(config: config, hiddenStore: HiddenStore(fileURL: nil))
+        defer { main.shutdown() }
+        main.skins = SkinFolder(folder)
+        let begun = ContinuousClock.now
+        main.appState.config.cornerCharacter = true
+        main.showCorner()
+        let taken = ContinuousClock.now - begun
+        XCTAssertLessThan(taken, .milliseconds(20))
+        // The cat is there until then.
+        XCTAssertEqual(main.stageViewController.cornerLook?.skin, .cat)
+        main.openAgentLauncher(host: HostConfig(id: "mac", label: "mac", local: true), sessionName: "s", cwd: "~", isAxon: true)
+        let launcher = try XCTUnwrap(main.agentLauncher)
+        XCTAssertEqual(launcher.skin, .cat)
+        for _ in 0 ..< 200 where launcher.skin == .cat { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(launcher.skin?.id, "s")
+        XCTAssertEqual(main.stageViewController.cornerLook?.skin.id, "s")
+        // The next time it is known at once.
+        main.openAgentLauncher(host: HostConfig(id: "mac", label: "mac", local: true), sessionName: "s", cwd: "~", isAxon: true)
+        XCTAssertEqual(main.agentLauncher?.skin?.id, "s")
+        main.appState.config.skin = SkinFolder.none
+        main.openAgentLauncher(host: HostConfig(id: "mac", label: "mac", local: true), sessionName: "s", cwd: "~", isAxon: true)
+        XCTAssertNil(main.agentLauncher?.skin)
+    }
+
+    func testWhatTheUserHasPassedIsNotOpened() async throws {
+        for number in 0 ..< 12 { try put(try picture(width: 2000, height: 2000), "\(number).png") }
+        let store = SkinPictures(), before = await SkinDecoder.windows.count
+        var last: Task<Void, Never>?
+        for number in 0 ..< 12 {
+            last?.cancel()
+            let file = folder.appending(path: "\(number).png")
+            last = Task { await store.show([.init(file: file, author: ""), .init(file: file, author: "")], height: 400) }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        await last?.value
+        XCTAssertEqual(store.shown?.picture.file.lastPathComponent, "11.png")
+        let count = await SkinDecoder.windows.count - before
+        XCTAssertLessThan(count, 6)
     }
 
     func testNothingOutsideOfTheSkinIsOpened() throws {

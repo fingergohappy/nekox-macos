@@ -72,6 +72,9 @@ final class TerminalOutput: @unchecked Sendable {
         lock.withLock { firstText = tell.map { (TextWatch(), $0) } }
     }
 
+    /// Whether somebody still waits for it.
+    var isWatchedForText: Bool { lock.withLock { firstText != nil } }
+
     /// The terminal has the data already, so this keeps nothing back.
     private func tellWhoWaits(for data: Data) {
         let (first, next): ((@Sendable () -> Void)?, (@Sendable () -> Void)?) = lock.withLock {

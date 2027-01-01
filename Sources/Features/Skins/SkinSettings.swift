@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SkinSettingsSection: View {
     let folder: SkinFolder
+    /// The selected one, before all others have been read.
+    let known: Skin?
     let selected: String
     let moves: Bool
     let isInCorner: Bool
@@ -9,7 +11,10 @@ struct SkinSettingsSection: View {
     let onSelect: (String) -> Void
     let onMove: (Bool) -> Void
     let onCorner: (Bool) -> Void
-    @State private var skins: [Skin] = []
+    @State private var found: [Skin]?
+    /// Goes up when the user comes back from the Finder.
+    @State private var visits = 0
+    private var skins: [Skin] { found ?? [known].compactMap { $0 }.filter { !$0.id.isEmpty } }
 
     var body: some View {
         Section(L10n.s("角色皮肤", "Character Skin")) {
@@ -31,9 +36,11 @@ struct SkinSettingsSection: View {
             }
             Button(L10n.s("打开文件夹", "Open Folder"), action: open)
         }
-        .onAppear { skins = folder.all() }
-        // The user comes back from the Finder.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in skins = folder.all() }
+        .task(id: visits) {
+            let all = await SkinReader.all(in: folder)
+            if !Task.isCancelled { found = all }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in visits += 1 }
     }
 
     private func open() {

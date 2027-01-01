@@ -990,8 +990,8 @@ public final class StageViewController: NSViewController {
 
     /// Tests have their own.
     var cornerDefaults = UserDefaults.standard
-    /// Who stands for a tab. It stays the same one until it is gone, whatever pane the user is in.
-    private var tabAgents: [UUID: (key: String, provider: AgentProvider, family: ModelFamily?)] = [:]
+    /// Who stands for a tab: the one that was started first, whatever pane the user is in.
+    private var tabAgents: [UUID: (key: String, provider: AgentProvider, started: Date?, family: ModelFamily?)] = [:]
 
     func updateCorner() {
         guard let cornerLook else {
@@ -1013,16 +1013,21 @@ public final class StageViewController: NSViewController {
 
     private func cornerAgent(of tab: ManagedTab, skin: Skin) -> CornerCharacter.Agent? {
         let agents = pool.items(of: tab).filter(\.provider.isAgent), known = tabAgents[tab.id]
-        // The one that was started first.
-        guard let first = agents.first(where: { $0.key == known?.key }) ?? agents.min(by: { $0.pane.startedAt ?? .distantFuture < $1.pane.startedAt ?? .distantFuture }) else {
+        let oldest = agents.min { $0.pane.startedAt ?? .distantFuture < $1.pane.startedAt ?? .distantFuture }
+        // Nobody takes its place who was started in the same moment, or as long as it is not told when.
+        let same = agents.first { $0.key == known?.key }.flatMap { same in
+            same.pane.startedAt.flatMap { mine in oldest?.pane.startedAt.map { mine <= $0 } } ?? true ? same : nil
+        }
+        guard let first = same ?? oldest else {
             tabAgents[tab.id] = nil
             return nil
         }
         var family = ModelFamily(running: first)
-        // Its model is not told for a moment.
-        if first.model.isEmpty, let known, known.key == first.key, known.provider == first.provider { family = known.family }
+        // Its model is not told for a moment. Another agent in the same pane has its own.
+        if first.model.isEmpty, let known, known.key == first.key, known.provider == first.provider,
+           known.started == nil || first.pane.startedAt == nil || known.started == first.pane.startedAt { family = known.family }
         if known == nil { tabAgents = tabAgents.filter { entry in pool.tabs.contains { $0.id == entry.key } } }
-        tabAgents[tab.id] = (first.key, first.provider, family)
+        tabAgents[tab.id] = (first.key, first.provider, first.pane.startedAt ?? (known?.key == first.key ? known?.started : nil), family)
         guard let character = skin.character(for: family) else { return nil }
         return .init(
             tab: tab.id, key: first.key, mood: Skin.Mood(ofAll: agents),
@@ -2333,6 +2338,7 @@ public final class StageViewController: NSViewController {
         let card = PaneCard(slot: slot, contentView: contentView)
         card.willResize = { [weak self] in self?.hold($0) }
         card.onStarted = { [weak self] in self?.updateCorner() }
+        card.onNewOutput = { [weak self] in self?.corner?.place() }
         let id = slot.id
         card.onMouseDown = { [weak self] in
             guard let self, let tab = pool.activeTab else { return }

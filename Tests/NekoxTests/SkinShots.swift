@@ -247,7 +247,7 @@ final class SkinShots: SplitTestCase {
         executionTimeAllowance = 240
         let (_, skins, skin) = try folders()
         let was = L10n.shared.language
-        defer { L10n.shared.language = was; SkinPlace.chosen = .above }
+        defer { L10n.shared.language = was }
         for mode in ["dark", "light"] {
             let rig = try Rig(command: Self.script, hasTheme: true), main = rig.main
             defer { rig.end() }
@@ -270,28 +270,24 @@ final class SkinShots: SplitTestCase {
                 try await Task.sleep(for: .milliseconds(700))
                 try shoot("\(name)-\(mode)", main.window, main)
             }
-            for place in [SkinPlace.above, .inside] {
-                SkinPlace.chosen = place
-                let model = try open(Self.presets, skin: skin.id)
-                for (index, name) in ["claude", "codex", "agy", "pi"].enumerated() {
-                    model.select(index)
-                    try await Task.sleep(for: .milliseconds(700))
-                    try shoot("launcher-\(place)-\(name)-\(mode)", main.window, main)
-                }
-                let other = try open(Self.pi, skin: skin.id)
-                for (index, name) in ["unknown", "gemini", "deepseek"].enumerated() {
-                    other.select(index)
-                    try await Task.sleep(for: .milliseconds(700))
-                    try shoot("pi-\(place)-\(name)-\(mode)", main.window, main)
-                }
-                // With templates it is as high as it gets.
-                let full = try open(Self.presets, skin: skin.id)
-                full.setTemplates(.loaded((1 ... 7).map { AgentTemplate(id: "\($0)", name: "审查 PR \($0)", command: "pi --model deepseek/deepseek-v4-pro", place: AgentTemplatePlace(sessionId: "s", sessionName: "shop", cwd: "/Users/a/code/shop")) }))
+            let model = try open(Self.presets, skin: skin.id)
+            for (index, name) in ["claude", "codex", "agy", "pi"].enumerated() {
+                model.select(index)
                 try await Task.sleep(for: .milliseconds(700))
-                try shoot("launcher-\(place)-templates-\(mode)", main.window, main)
+                try shoot("launcher-\(name)-\(mode)", main.window, main)
             }
-            // A window that is too narrow for both.
-            SkinPlace.chosen = .above
+            let other = try open(Self.pi, skin: skin.id)
+            for (index, name) in ["unknown", "gemini", "deepseek"].enumerated() {
+                other.select(index)
+                try await Task.sleep(for: .milliseconds(700))
+                try shoot("pi-\(name)-\(mode)", main.window, main)
+            }
+            // With templates it is as high as it gets.
+            let full = try open(Self.presets, skin: skin.id)
+            full.setTemplates(.loaded((1 ... 7).map { AgentTemplate(id: "\($0)", name: "审查 PR \($0)", command: "pi --model deepseek/deepseek-v4-pro", place: AgentTemplatePlace(sessionId: "s", sessionName: "shop", cwd: "/Users/a/code/shop")) }))
+            try await Task.sleep(for: .milliseconds(700))
+            try shoot("launcher-templates-\(mode)", main.window, main)
+            // A window that is too low for both.
             main.window?.setFrame(NSRect(x: 0, y: 0, width: 860, height: 560), display: true)
             _ = try open(Self.presets, skin: skin.id)
             try await Task.sleep(for: .milliseconds(700))

@@ -98,12 +98,23 @@ final class CornerCharacter {
     private var mayMove = false
     private weak var stage: NSView?
     private var isTaken: (NSRect) -> Bool = { _ in false }
-    private var change: Task<Void, Never>?, loading: Task<Void, Never>?
-    private var looking: Task<Void, Never>?, clearing: Task<Void, Never>?
+    private var change: Task<Void, Never>?, loading: Task<Void, Never>?, looking: Task<Void, Never>?
+    /// What `change` waits to show.
+    private var goal: Goal?
+    /// There has been no text below it since then.
+    private var clearSince: ContinuousClock.Instant?
     var isSeen: (NSWindow?) -> Bool = { WindowSight($0).isSeen && ScreenWatch.shared.isOn }
+
+    private struct Goal: Equatable {
+        let mood: Skin.Mood
+        /// Shown as done first.
+        let isDone: Bool
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        // Without it nobody knows whether somebody types.
+        UserActivity.watch()
         view.area = { [weak self] in self?.stage?.frame }
         view.onDrop = { [weak self] in self?.drop(at: $0) }
         view.onAttention = { [weak self] in self?.showOpacity(isFaded: true) }
@@ -120,22 +131,26 @@ final class CornerCharacter {
         place(isFirst: isNew)
         guard let old = agent, next.tab == old.tab, next.key == old.key, next.character == old.character else {
             change?.cancel()
-            (agent, mood, turns) = (next, next.mood, next.turns)
+            (agent, mood, turns, goal) = (next, next.mood, next.turns, nil)
             return load(moves: false)
         }
         agent = next
         // Panes that came or went have not finished anything.
         turns = Dictionary(uniqueKeysWithValues: next.turns.map { ($0.key, turns[$0.key] ?? $0.value) })
         guard next.mood != old.mood || next.turns != old.turns else { return }
-        let isDone = next.mood == .awake && next.turns.contains { $0.value > turns[$0.key] ?? $0.value }
+        let goal = Goal(mood: next.mood, isDone: next.mood == .awake && next.turns.contains { $0.value > turns[$0.key] ?? $0.value })
+        // Other agents that finish meanwhile do not make it wait longer.
+        guard goal != self.goal else { return }
+        self.goal = goal
         change?.cancel()
         change = Task { [weak self, times] in
             guard (try? await Task.sleep(for: times.settle)) != nil else { return }
-            if isDone {
+            self?.goal = nil
+            if goal.isDone {
                 self?.become(.done)
                 guard (try? await Task.sleep(for: times.done)) != nil else { return }
             }
-            self?.become(next.mood)
+            self?.become(goal.mood)
         }
     }
 
@@ -149,9 +164,9 @@ final class CornerCharacter {
     }
 
     private func leave() {
-        for task in [change, loading, looking, clearing] { task?.cancel() }
-        (change, loading, looking, clearing) = (nil, nil, nil, nil)
-        below.forEach { ignore($0.card) }
+        for task in [change, loading, looking] { task?.cancel() }
+        (change, loading, looking, goal, clearSince) = (nil, nil, nil, nil, nil)
+        below.forEach(ignore)
         (cards, below) = ([], [])
         view.removeFromSuperview()
         view.clear()
@@ -163,9 +178,11 @@ final class CornerCharacter {
     private struct Card { weak var card: PaneCard? }
     private struct Below: Equatable {
         weak var card: PaneCard?
-        /// The part of the card that it lies on, from the top left.
+        /// A terminal can get another one, as when tmux has to be started in another way.
+        weak var output: TerminalOutput?
+        /// The part of the card that it lies on.
         let part: NSRect
-        static func == (a: Below, b: Below) -> Bool { a.card === b.card && a.part == b.part }
+        static func == (a: Below, b: Below) -> Bool { a.card === b.card && a.output === b.output && a.part == b.part }
     }
 
     private var cards: [Card] = []
@@ -180,17 +197,20 @@ final class CornerCharacter {
         let found = cards.compactMap { entry -> Below? in
             guard let card = entry.card, card.window != nil else { return nil }
             let part = card.convert(view.bounds, from: view).intersection(card.bounds)
-            guard !part.isEmpty else { return nil }
-            return Below(card: card, part: NSRect(x: part.minX, y: card.isFlipped ? part.minY : card.bounds.maxY - part.maxY, width: part.width, height: part.height))
+            return part.isEmpty ? nil : Below(card: card, output: card.terminalOutput, part: part)
         }
         view.setCovered(isTaken(frame) || found.contains { $0.card?.isStarting == true })
         guard found != below else { return }
-        for old in below where !found.contains(where: { $0.card === old.card }) { ignore(old.card) }
+        below.forEach(ignore)
         below = found
         for entry in below { entry.card?.onRead = { [weak self] in self?.textMayHaveChanged() } }
         listen()
-        lastLook = nil
-        if isFirst { look(isFirst: true) } else { textMayHaveChanged() }
+        (lastLook, clearSince) = (nil, nil)
+        guard isFirst else { return textMayHaveChanged() }
+        guard isBusy else { return look(isFirst: true) }
+        // Nobody knows yet what is there.
+        setFaint(true, isFirst: true)
+        textMayHaveChanged()
     }
 
     /// Nil: where it usually is.
@@ -238,21 +258,24 @@ final class CornerCharacter {
     /// Only once for each look: a program that writes all the time is not looked at each time.
     private func listen() {
         for entry in below {
-            entry.card?.terminalOutput?.whenOutputComes { [weak self] in
+            entry.output?.whenOutputComes { [weak self] in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.textMayHaveChanged() } }
             }
         }
     }
 
-    private func ignore(_ card: PaneCard?) {
-        card?.terminalOutput?.whenOutputComes(nil)
-        card?.onRead = nil
+    private func ignore(_ entry: Below) {
+        entry.output?.whenOutputComes(nil)
+        entry.card?.onRead = nil
     }
 
-    private func textMayHaveChanged() {
+    private func textMayHaveChanged() { lookSoon(after: times.look) }
+
+    /// The only way to the text of a terminal besides the first look, and it waits as long as somebody types.
+    private func lookSoon(after time: Duration) {
         guard looking == nil, view.superview != nil else { return }
-        looking = Task { [weak self, times] in
-            guard (try? await Task.sleep(for: times.look)) != nil else { return }
+        looking = Task { [weak self] in
+            guard (try? await Task.sleep(for: time)) != nil else { return }
             while self?.isBusy == true {
                 guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
             }
@@ -266,22 +289,19 @@ final class CornerCharacter {
     private var isBusy: Bool {
         if UserActivity.isTyping { return true }
         guard let lastLook, .now - lastLook < times.busy else { return false }
-        return below.contains { $0.card?.terminalOutput?.lastReceived.map { .now - $0 < times.calm } ?? false }
+        return below.contains { $0.output?.lastReceived.map { .now - $0 < times.calm } ?? false }
     }
 
     private func look(isFirst: Bool) {
         (looks, lastLook) = (looks + 1, .now)
-        if isTextBelow {
-            clearing?.cancel()
-            clearing = nil
-            setFaint(true, isFirst: isFirst)
-        } else if isFaint, clearing == nil {
-            clearing = Task { [weak self, times] in
-                guard (try? await Task.sleep(for: times.clear)) != nil, let self else { return }
-                clearing = nil
-                if !isTextBelow { setFaint(false, isFirst: false) }
-            }
+        guard !isTextBelow else {
+            clearSince = nil
+            return setFaint(true, isFirst: isFirst)
         }
+        guard isFaint else { return }
+        let since = clearSince ?? .now
+        clearSince = since
+        if .now - since >= times.clear { setFaint(false, isFirst: false) } else { lookSoon(after: times.clear) }
     }
 
     private func setFaint(_ isFaint: Bool, isFirst: Bool) {
@@ -297,8 +317,12 @@ final class CornerCharacter {
 
     private var isTextBelow: Bool {
         below.contains { entry in
-            guard let card = entry.card, let output = card.terminalOutput, let text = output.viewportText else { return false }
-            return Self.isText(text, in: entry.part, of: card.bounds.size, columns: output.columns)
+            guard let card = entry.card, let terminal = card.terminalView, let output = entry.output, let text = output.viewportText else { return false }
+            // It can be smaller than its card, or larger: another device decides then.
+            let whole = terminal.bounds, part = terminal.convert(entry.part, from: card).intersection(whole)
+            guard !part.isEmpty else { return false }
+            let top = terminal.isFlipped ? part.minY - whole.minY : whole.maxY - part.maxY
+            return Self.isText(text, in: NSRect(x: part.minX - whole.minX, y: top, width: part.width, height: part.height), of: whole.size, columns: output.columns)
         }
     }
 
@@ -346,6 +370,13 @@ final class CornerPicture: @unchecked Sendable {
     init(file: URL, image: CGImage, isFilm: Bool) { (self.file, self.image, self.isFilm) = (file, image, isFilm) }
 }
 
+extension SkinDecoder {
+    func picture(_ file: URL, height: Int) -> CornerPicture? {
+        guard let picture = open(file), let image = picture.frame(height: height) else { return nil }
+        return CornerPicture(file: file, image: image, isFilm: picture.isShort)
+    }
+}
+
 /// The few pictures that come again and again, each read once for all tabs and windows. One takes 80 KB.
 @MainActor
 final class CornerPictures {
@@ -373,10 +404,7 @@ final class CornerPictures {
         }
         if let task = reading[key] { return await task.value }
         decodes += 1
-        let task = Task.detached(priority: .userInitiated) { () -> CornerPicture? in
-            guard let picture = SkinPicture(key.file), let image = picture.frame(height: key.height) else { return nil }
-            return CornerPicture(file: key.file, image: image, isFilm: picture.isShort)
-        }
+        let task = Task(priority: .userInitiated) { await SkinDecoder.corner.picture(key.file, height: key.height) }
         reading[key] = task
         let picture = await task.value
         // Forgotten in the meantime: the file can be another one by now.
@@ -446,8 +474,12 @@ final class CornerView: NSView {
         }
     }
 
+    /// For a moment it is seen somewhere else, or in another shape, than where it will be. The terminal gets the mouse until then.
+    private var isMoving: Bool { layer?.animation(forKey: Self.glideKey) != nil || figure.animation(forKey: Self.hopKey) != nil }
+    private static let glideKey = "nekox.corner.glide", hopKey = "nekox.corner.hop"
+
     func isDrawn(at point: NSPoint) -> Bool {
-        guard !isHidden, !isCovered, bounds.contains(point), let image else { return false }
+        guard !isHidden, !isCovered, !isMoving, bounds.contains(point), let image else { return false }
         let scale = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
         let size = NSSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
         guard let context = CGContext(
@@ -496,7 +528,7 @@ final class CornerView: NSView {
         let glide = CABasicAnimation(keyPath: "position")
         (glide.fromValue, glide.toValue) = (NSPoint(x: old.minX - frame.minX, y: old.minY - frame.minY), NSPoint.zero)
         (glide.isAdditive, glide.duration, glide.timingFunction) = (true, 0.16, CAMediaTimingFunction(name: .easeOut))
-        layer?.add(glide, forKey: "nekox.corner.glide")
+        layer?.add(glide, forKey: Self.glideKey)
     }
 
     // MARK: The picture
@@ -560,7 +592,7 @@ final class CornerView: NSView {
         let hop = CAAnimationGroup()
         hop.animations = [keys("transform.scale.y", [1, 0.93, 1.05, 0.98, 1]), keys("transform.scale.x", [1, 1.04, 0.97, 1.01, 1])]
         (hop.duration, hop.preferredFrameRateRange) = (0.6, Self.calm)
-        figure.add(hop, forKey: "nekox.corner.hop")
+        figure.add(hop, forKey: Self.hopKey)
     }
 
     /// Once, one frame after the other. No more of them are in memory than the one that is shown.
@@ -568,12 +600,15 @@ final class CornerView: NSView {
         film?.cancel()
         let last = Still(image: still)
         film = Task.detached(priority: .userInitiated) { [weak self] in
-            guard let picture = SkinPicture(file) else { return }
+            // The file can be another one than when it was looked at.
+            guard let picture = SkinPicture(file), picture.isShort else { return }
             var next = ContinuousClock.now
+            let end = next + .milliseconds(1500)
             for (index, delay) in picture.delays.enumerated() {
                 let frame = picture.frame(index, height: height).map(Still.init)
                 guard !Task.isCancelled, await self?.take(frame) != nil else { return }
                 next += .seconds(delay)
+                guard next < end, .now < end else { break }
                 guard (try? await Task.sleep(until: next, tolerance: .milliseconds(5), clock: .continuous)) != nil else { return }
             }
             await self?.take(last)

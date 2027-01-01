@@ -148,6 +148,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     var themePicker: ThemePickerModel? { if case let .themePicker(model) = activeOverlay { model } else { nil } }
     /// Where the characters are. Tests have a folder of their own.
     var skins = SkinFolder.standard
+    let skinReader = SkinReader()
+    private var skinCheck: Task<Void, Never>?
     /// By host in Axon, so the launcher has its numbers at once. Every opening asks again.
     private var templatesByHost: [String: [AgentTemplate]] = [:]
     /// The latest request for the templates of a host. The answers to earlier ones do not count.
@@ -878,11 +880,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         screenObserver = ScreenWatch.shared.observe { [weak self] in self?.notices.sightChanged() }
     }
 
-    /// Reads the folder of the skin again, and only if its character is wanted.
+    /// Reads the folder of the skin again. Until that is done the corner has what it had before, or the cat.
     func showCorner() {
-        CornerPictures.shared.forget()
-        let config = appState.config
-        stageViewController.cornerLook = config.cornerCharacter ? skins.chosen(config.skin).map { .init(skin: $0, moves: config.skinMotion) } : nil
+        let id = appState.config.skin, folder = skins
+        showCorner(id == SkinFolder.none ? nil : skinReader.known(id, in: folder) ?? stageViewController.cornerLook?.skin ?? .cat)
+        skinCheck?.cancel()
+        skinCheck = Task { [weak self, skinReader] in
+            let skin = await skinReader.read(id, in: folder)
+            guard !Task.isCancelled, let self, !didShutdown else { return }
+            showCorner(skin)
+        }
+    }
+
+    private func showCorner(_ skin: Skin?) {
+        let config = appState.config, skin = config.cornerCharacter ? skin : nil
+        if skin != stageViewController.cornerLook?.skin { CornerPictures.shared.forget() }
+        stageViewController.cornerLook = skin.map { .init(skin: $0, moves: config.skinMotion) }
     }
 
     /// Always after the last one of many changes.
@@ -2170,7 +2183,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             isOnline: isOnline,
             userPresets: appState.config.agentPresets
         )
-        model.skin = skins.chosen(appState.config.skin)
+        let skin = appState.config.skin, folder = skins
+        if skin != SkinFolder.none {
+            model.skin = skinReader.known(skin, in: folder) ?? .cat
+            Task { [weak model, skinReader] in
+                let read = await skinReader.read(skin, in: folder)
+                if model?.skin != read { model?.skin = read }
+            }
+        }
         if let axonHostID, isOnline, let known = templatesByHost[axonHostID] {
             model.setTemplates(.loaded(known))
         }
@@ -2412,6 +2432,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let winName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "agent"
             : preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The launcher is gone before the pane is there.
+        let start = AgentStart(command: preset.command, name: preset.name, skin: model.skin)
 
         Task { @MainActor [weak self, weak model] in
             guard let self else { return }
@@ -2464,7 +2486,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 } else {
                     await self.appState.refreshNow()
                 }
-                if stillActive { self.showCreatedItem(key: createdKey, start: AgentStart(command: preset.command, name: preset.name, skin: model?.skin)) }
+                if stillActive { self.showCreatedItem(key: createdKey, start: start) }
             } catch {
                 model?.isSubmitting = false
                 model?.errorMessage = error.localizedDescription
@@ -2545,6 +2567,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 activeSelection: themeRegistry.selection
             )
             model.skins = skins
+            model.skinReader = skinReader
             model.voice = voice
             model.desktop = desktopCenter?.control
             model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }

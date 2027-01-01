@@ -67,17 +67,18 @@ public enum ModelFamily: String, CaseIterable, Sendable {
     private enum Agent {
         case claude, codex, gemini, other
 
+        /// Short names are those that users give to Claude Code and Codex, as `cl`, `cltt` or `cx`. These are other programs.
+        private static let others: Set<String> = ["clj", "cls", "clip", "cloc", "clid", "clex", "cxx"]
+
         init?(program: String) {
-            switch AgentLauncherModel.iconKind(for: (program as NSString).lastPathComponent) {
-            case .claude: self = .claude
-            case .codex: self = .codex
-            case .agy, .pi: self = .other
-            case .opencode, .editor, .shell:
-                switch (program as NSString).lastPathComponent {
-                case "gemini": self = .gemini
-                case "opencode": self = .other
-                default: return nil
-                }
+            let name = (program as NSString).lastPathComponent.lowercased(), isShort = name.count <= 4 && !Self.others.contains(name)
+            switch name {
+            case _ where name.contains("claude") || isShort && name.hasPrefix("cl"): self = .claude
+            case _ where name.hasPrefix("codex") || isShort && name.hasPrefix("cx"): self = .codex
+            case "gemini": self = .gemini
+            case "pi", "opencode": self = .other
+            case _ where name.hasPrefix("agy") || name.hasPrefix("pi-"): self = .other
+            default: return nil
             }
         }
 

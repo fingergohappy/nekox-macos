@@ -215,7 +215,6 @@ public struct AgentLauncherView: View {
     public let onDeleteTemplate: (AgentTemplate) -> Void
     public let onOpenPresetSettings: () -> Void
     public let onDismiss: () -> Void
-    var skinPlace = SkinPlace.chosen
     @State private var pictures = SkinPictures()
 
     private static let width: CGFloat = 460
@@ -224,11 +223,9 @@ public struct AgentLauncherView: View {
         OverlayBackdrop(palette: palette, alignment: .top, onDismiss: onDismiss) {
             if let skin = model.skin {
                 let found = skin.pictures(for: ModelFamily(command: model.selectedCommand))
-                LauncherWithSkin(
-                    place: skinPlace, pictures: found, store: pictures, width: Self.width, palette: palette
-                ) { room in card(room: room) }
+                LauncherWithSkin(pictures: found, store: pictures, width: Self.width, palette: palette) { card }
             } else {
-                card(room: 0)
+                card
                     .frame(maxWidth: Self.width)
                     .padding(.horizontal, 24)
                     .padding(.top, OverlayMetrics.top)
@@ -237,33 +234,22 @@ public struct AgentLauncherView: View {
         }
     }
 
-    /// `room` stays free on the right, above the footer.
-    private func card(room: CGFloat) -> some View {
+    private var card: some View {
         OverlayGlassCard(palette: palette) {
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                    OverlayDivider(palette: palette)
-                    list
+                header
+                OverlayDivider(palette: palette)
+                list
 
-                    if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 8)
-                    }
+                if let errorMessage = model.errorMessage, !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.readable(palette.stateDanger).swiftUIColor)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
                 }
-                .padding(.trailing, room)
 
                 footer
-            }
-            .background(alignment: .bottomTrailing) {
-                if room > 0 {
-                    SkinGlow(color: pictures.shown?.color, palette: palette)
-                        .frame(width: room * 2.2, height: room * 1.8)
-                        .offset(x: room * 0.55, y: room * 0.3)
-                }
             }
         }
     }

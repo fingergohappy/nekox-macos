@@ -368,8 +368,12 @@ class LinkTerminalView: TerminalView {
             output?.showCursor(showsCursor)
             output?.isDark = { [weak self] in self?.isDark }
             output?.shade = Shade(ownPalette?.isDark, else: controller.map { TerminalColors.shade(of: $0) })
+            onNewOutput?()
         }
     }
+
+    /// `output` is another one.
+    var onNewOutput: (() -> Void)?
 
     /// Where its text is.
     fileprivate(set) weak var surface: TerminalSurface?

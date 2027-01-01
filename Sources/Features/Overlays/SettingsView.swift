@@ -142,6 +142,7 @@ public final class SettingsViewModel {
     @ObservationIgnored var findLocalPairing: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
     public weak var settingsWindow: NSWindow?
     var skins = SkinFolder.standard
+    var skinReader = SkinReader()
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
     var desktop: DesktopControl?
@@ -1116,7 +1117,7 @@ public struct SettingsView: View {
         }
 
         SkinSettingsSection(
-            folder: model.skins, selected: model.config.skin, moves: model.config.skinMotion,
+            folder: model.skins, known: model.skinReader.known(model.config.skin, in: model.skins), selected: model.config.skin, moves: model.config.skinMotion,
             isInCorner: model.config.cornerCharacter, palette: chrome,
             onSelect: { id in onUpdateConfig { $0.skin = id } },
             onMove: { moves in onUpdateConfig { $0.skinMotion = moves } },

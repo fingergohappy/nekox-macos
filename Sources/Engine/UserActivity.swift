@@ -9,6 +9,7 @@ enum UserActivity {
 
     private static var last: ContinuousClock.Instant?, lastKey: ContinuousClock.Instant?
     private static var monitor: Any?
+    private static var observers: [any NSObjectProtocol] = []
 
     static var isRecent: Bool { last.map { $0.duration(to: .now) < span } ?? false }
 
@@ -24,12 +25,23 @@ enum UserActivity {
         let types: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown, .scrollWheel]
         monitor = NSEvent.addLocalMonitorForEvents(matching: types) { event in
             // What is left of a movement goes on by itself.
-            if event.type != .scrollWheel || event.momentumPhase.isEmpty { MainActor.assumeIsolated { event.type == .keyDown ? noteKey() : note() } }
+            if event.type != .scrollWheel || event.momentumPhase.isEmpty {
+                // With ⌘ it is a command and no text.
+                let isKey = event.type == .keyDown && !event.modifierFlags.contains(.command)
+                MainActor.assumeIsolated { isKey ? noteKey() : note() }
+            }
             return event
         }
         // The keys and clicks that lead to these do not come through the app.
         for name in [NSWindow.didBecomeKeyNotification, NSApplication.didBecomeActiveNotification, NSMenu.didSendActionNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in MainActor.assumeIsolated { note() } }
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in MainActor.assumeIsolated { note() } })
         }
+    }
+
+    /// For tests: as before anybody has asked for it.
+    static func unwatch() {
+        monitor.map(NSEvent.removeMonitor)
+        observers.forEach(NotificationCenter.default.removeObserver)
+        (monitor, observers) = (nil, [])
     }
 }
