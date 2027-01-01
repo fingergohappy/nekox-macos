@@ -168,19 +168,20 @@ final class SkinShots: SplitTestCase {
             XCTAssertEqual(rig.stage.corner?.view.isCovered, true)
             try shoot("corner-pictures-dark", main.window, main)
             model.toggle()
+            model.connect(to: nil)
             try await Task.sleep(for: .milliseconds(400))
             XCTAssertEqual(rig.stage.corner?.view.isCovered, false)
 
             let pill = try XCTUnwrap(Mirror(reflecting: rig.stage).descendant("reconnectingPill") as? NSView)
-            for _ in 0 ..< 5 where pill.isHidden {
-                rig.pane("p-1").disconnect()
-                for _ in 0 ..< 30 where pill.isHidden { try await Task.sleep(for: .milliseconds(50)) }
-            }
-            if pill.isHidden { print("SKINNOTE no reconnect notice") } else {
-                XCTAssertEqual(rig.stage.corner?.view.isCovered, true)
-                try await Task.sleep(for: .milliseconds(300))
-                try shoot("corner-reconnect-dark", main.window, main)
-            }
+            rig.pane("p-1").plan.isAway = true
+            rig.pane("p-1").disconnect()
+            try await wait("the notice") { !pill.isHidden }
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(rig.stage.corner?.view.isCovered, true)
+            try shoot("corner-reconnect-dark", main.window, main)
+            rig.pane("p-1").plan.isAway = false
+            try await wait("the connection") { pill.isHidden }
+            XCTAssertEqual(rig.stage.corner?.view.isCovered, false)
             try await Task.sleep(for: .seconds(2))
 
             // Three panes have one. It is that of the oldest agent, and says that another one waits for the user.

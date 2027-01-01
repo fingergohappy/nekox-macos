@@ -479,7 +479,10 @@ final class CornerView: NSView {
     // MARK: The picture
 
     var image: CGImage? { figure.contents.map { $0 as! CGImage } }
-    var opacity: Float { figure.opacity }
+    /// As long as nothing else is there.
+    private(set) var opacity: Float = 1
+    /// How much of it the user sees.
+    var seen: Float { figure.opacity }
 
     func set(_ image: CGImage?) {
         film?.cancel()
@@ -493,32 +496,32 @@ final class CornerView: NSView {
         (isDragging, isHovered) = (false, false)
         figure.removeAllAnimations()
         layer?.removeAllAnimations()
-        quiet {
-            figure.opacity = 1
-            layer?.opacity = 1
-        }
+        opacity = 1
+        quiet { figure.opacity = 1 }
     }
 
     /// Something else is there.
     func setCovered(_ isCovered: Bool) {
         guard isCovered != self.isCovered else { return }
         self.isCovered = isCovered
-        fade(layer, to: isCovered ? 0 : 1)
+        fade()
     }
 
     func setOpacity(_ opacity: Float, isFaded: Bool) {
-        guard opacity != figure.opacity else { return }
-        guard isFaded else { return quiet { figure.opacity = opacity } }
-        fade(figure, to: opacity)
+        guard opacity != self.opacity else { return }
+        self.opacity = opacity
+        guard isFaded else { return quiet { figure.opacity = isCovered ? 0 : opacity } }
+        fade()
     }
 
-    private func fade(_ layer: CALayer?, to opacity: Float) {
-        guard let layer else { return }
+    private func fade() {
+        let opacity = isCovered ? 0 : opacity
+        guard opacity != figure.opacity else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
-        (fade.fromValue, fade.toValue, fade.duration) = (layer.presentation()?.opacity ?? layer.opacity, opacity, 0.2)
+        (fade.fromValue, fade.toValue, fade.duration) = (figure.presentation()?.opacity ?? figure.opacity, opacity, 0.2)
         fade.preferredFrameRateRange = Self.calm
-        quiet { layer.opacity = opacity }
-        layer.add(fade, forKey: "nekox.corner.fade")
+        quiet { figure.opacity = opacity }
+        figure.add(fade, forKey: "nekox.corner.fade")
     }
 
     private static let calm = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)

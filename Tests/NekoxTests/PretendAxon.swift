@@ -36,6 +36,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         var isReadOnly = false
         /// Several Macs have the pane open, and all of them may type, as with the real one.
         var isShared = false
+        /// Nobody gets a connection.
+        var isAway = false
         /// What the program writes each time that it has painted for a new size.
         var says = ""
     }
@@ -211,7 +213,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + ms / 1000, execute: body)
     }
 
-    func connect() async throws {}
+    func connect() async throws { if pane.plan.isAway { throw AxonQuicError.streamClosed } }
 
     func send(_ frame: AxonTermFrame) async throws {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }

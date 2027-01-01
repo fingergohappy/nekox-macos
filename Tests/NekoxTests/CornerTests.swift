@@ -223,6 +223,9 @@ final class CornerTests: SplitTestCase {
         XCTAssertEqual(corner.view.layer?.sublayers?.first?.animationKeys() ?? [], [])
         try show(agent(.ask, turns: ["k": 2]), isCovered: true)
         XCTAssertTrue(corner.view.isCovered)
+        XCTAssertEqual(corner.view.seen, 0)
+        corner.view.setOpacity(CornerCharacter.faint, isFaded: true)
+        XCTAssertEqual(corner.view.seen, 0)
         try show(agent(.work, turns: ["k": 2]), isCovered: true)
         try await wait("work") { corner.shown?.mood == .work }
         XCTAssertEqual(corner.moves, before + 1)
