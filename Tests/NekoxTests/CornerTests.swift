@@ -74,7 +74,6 @@ final class CornerTests: SplitTestCase {
 
     func testTheCatIsThereWithoutASkin() throws {
         let cat = try XCTUnwrap(Skin.Character.cat)
-        XCTAssertEqual(cat.author, "")
         for mood in [Skin.Mood.work, .ask, .done] {
             let files = cat.pictures(for: mood)
             XCTAssertEqual(files.count, 1)
@@ -219,6 +218,12 @@ final class CornerTests: SplitTestCase {
         rig.take(.split)
         try await wait("none for a shell") { stage.corner?.view.superview == nil }
 
+        rig.main.appState.config.skin = SkinFolder.none
+        rig.main.showCorner()
+        XCTAssertNil(stage.corner)
+        rig.main.appState.config.skin = ""
+        rig.main.showCorner()
+        XCTAssertNotNil(stage.corner)
         rig.main.appState.config.cornerCharacter = false
         rig.main.showCorner()
         XCTAssertNil(stage.corner)

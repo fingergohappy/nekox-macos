@@ -14,8 +14,9 @@ struct SkinSettingsSection: View {
     var body: some View {
         Section(L10n.s("角色皮肤", "Character Skin")) {
             VStack(alignment: .leading, spacing: 4) {
-                Picker(L10n.s("皮肤", "Skin"), selection: Binding(get: { shown?.id ?? "" }, set: { onSelect($0) })) {
-                    Text(L10n.s("无", "None")).tag("")
+                Picker(L10n.s("皮肤", "Skin"), selection: Binding(get: { isOff ? SkinFolder.none : shown?.id ?? "" }, set: { onSelect($0) })) {
+                    Text(L10n.s("黑猫", "Black Cat")).tag("")
+                    Text(L10n.s("无", "None")).tag(SkinFolder.none)
                     ForEach(skins) { Text($0.name).tag($0.id) }
                 }
                 if let shown, !shown.author.isEmpty {
@@ -24,8 +25,9 @@ struct SkinSettingsSection: View {
                 }
             }
             Toggle(L10n.s("终端右上角显示", "Show in the Corner of the Terminal"), isOn: Binding(get: { isInCorner }, set: { onCorner($0) }))
+                .disabled(isOff)
             Toggle(L10n.s("动画", "Animation"), isOn: Binding(get: { moves }, set: { onMove($0) }))
-                .disabled(shown == nil && !isInCorner)
+                .disabled(isOff)
             Button(L10n.s("打开文件夹", "Open Folder"), action: open)
         }
         .onAppear { skins = folder.all() }
@@ -38,7 +40,9 @@ struct SkinSettingsSection: View {
         if let shown { NSWorkspace.shared.activateFileViewerSelecting([shown.folder]) } else { NSWorkspace.shared.open(folder.url) }
     }
 
-    /// One that was taken out of the folder counts as none.
+    private var isOff: Bool { selected == SkinFolder.none }
+
+    /// Nil for one that was taken out of the folder: then it is the cat.
     private var shown: Skin? { skins.first { $0.id == selected } }
 
     @ViewBuilder private func author(of skin: Skin) -> some View {

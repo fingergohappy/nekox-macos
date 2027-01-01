@@ -980,8 +980,7 @@ public final class StageViewController: NSViewController {
 
     /// Nil: there is none.
     struct CornerLook {
-        /// Nil: the cat.
-        let skin: Skin?
+        let skin: Skin
         let moves: Bool
     }
 
@@ -1001,7 +1000,7 @@ public final class StageViewController: NSViewController {
         let item = (slot as? any TmuxSlotHandle)?.target, card = slot.flatMap { cards[$0.id] }
         let agent = item.flatMap { item -> CornerCharacter.Agent? in
             let family = ModelFamily(running: item)
-            guard item.provider.isAgent, let character = cornerLook.skin?.character(for: family) ?? Skin.Character.cat else { return nil }
+            guard item.provider.isAgent, let character = cornerLook.skin.character(for: family) else { return nil }
             return .init(key: item.key, mood: Skin.Mood(of: item), turns: item.pane.doneRev, character: character)
         }
         corner.show(

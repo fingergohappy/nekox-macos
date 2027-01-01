@@ -206,11 +206,11 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var desktopControl = false
     /// Once a day. Nothing is loaded or installed by that.
     public var checksForUpdates = true
-    /// The folder of the characters that appear with the agents. Empty: none.
+    /// The folder of the characters that appear with the agents. Empty: the cat of Nekox. `SkinFolder.none`: no pictures.
     public var skin = ""
     /// Whether they move.
     public var skinMotion = true
-    /// Whether one in the corner of the terminal shows what its agent does. Without a skin it is the cat.
+    /// Whether one in the corner of the terminal shows what its agent does.
     public var cornerCharacter = false
 
     mutating func implyAxonSocket() {

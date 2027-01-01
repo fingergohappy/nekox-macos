@@ -76,6 +76,13 @@ final class SkinTests: XCTestCase {
         for none in ["", "broken", "missing", "../\(folder.lastPathComponent)/b", ".."] { XCTAssertNil(skins.skin(none), none) }
         XCTAssertEqual(SkinFolder(folder.appending(path: "nowhere")).all(), [])
 
+        // Without a choice, and for a skin that is gone, it is the cat.
+        for id in ["", "broken", "missing"] { XCTAssertEqual(skins.chosen(id), .cat, id) }
+        XCTAssertEqual(skins.chosen("b")?.id, "b")
+        try put("{}", "none/skin.json")
+        XCTAssertNil(skins.chosen(SkinFolder.none))
+        XCTAssertEqual(skins.all().map(\.id), ["a", "b"])
+
         for name in ["claude/awake.png", "default/awake.png", "gpt/sleep.png"] { try put(try picture(), "b/\(name)") }
         let skin = try XCTUnwrap(skins.skin("b"))
         XCTAssertEqual([skin.name, skin.author, skin.link?.absoluteString, skin.license], ["Girls", "A", "https://example.com/a", "L"])
@@ -95,6 +102,27 @@ final class SkinTests: XCTestCase {
         // What is changed counts the next time.
         try put(try picture(), "b/kimi/awake.png")
         XCTAssertEqual(skins.skin("b")?.character(for: .kimi)?.author, "A")
+    }
+
+    func testTheCatStepsInWhereASkinHasNoPicture() async throws {
+        try put("{}", "s/skin.json")
+        try put(try picture(), "s/claude/awake.png")
+        let skin = try XCTUnwrap(SkinFolder(folder).skin("s")), cat = try XCTUnwrap(Skin.Character.cat)
+        XCTAssertEqual(skin.character(for: .gpt), cat)
+        XCTAssertEqual(skin.character(for: nil), cat)
+        XCTAssertNotEqual(skin.character(for: .claude), cat)
+        try put("no picture", "s/claude/awake.png")
+        let shown = await SkinPicture.first(of: skin.pictures(for: .claude), height: 250)
+        XCTAssertEqual(shown?.picture, .init(file: cat.awake, author: ""))
+    }
+
+    func testTheCatIsThereForEveryModelAndHasNoAuthor() async throws {
+        for family in ModelFamily.allCases.map(Optional.some) + [nil] { XCTAssertEqual(Skin.cat.character(for: family), Skin.Character.cat) }
+        XCTAssertEqual(AgentStart(command: "pi", name: "Pi", skin: .cat)?.pictures.map(\.author), [""])
+        XCTAssertNil(AgentStart(command: "zsh", name: "Shell", skin: .cat))
+        XCTAssertNil(AgentStart(command: "pi", name: "Pi", skin: nil))
+        let shown = await SkinPicture.first(of: Skin.cat.pictures(for: nil), height: 480)
+        XCTAssertEqual(shown?.image.height, 480)
     }
 
     func testTheNamesOfThePicturesSayWhatTheyAreFor() throws {

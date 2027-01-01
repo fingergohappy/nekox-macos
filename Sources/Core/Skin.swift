@@ -54,12 +54,21 @@ public struct Skin: Identifiable, Equatable, Sendable {
     private let characters: [ModelFamily: Character]
     private let other: Character?
 
-    /// For a model that is not known, or has no folder here, it is `default`.
-    public func character(for family: ModelFamily?) -> Character? { family.flatMap { characters[$0] } ?? other }
+    /// For a model that is not known, or has no folder here, it is `default`, and without that the cat of Nekox.
+    public func character(for family: ModelFamily?) -> Character? { family.flatMap { characters[$0] } ?? other ?? Character.cat }
 
     /// Awake. The next one counts if one cannot be read.
     public func pictures(for family: ModelFamily?) -> [Picture] {
-        [family.flatMap { characters[$0] }, other].compactMap { $0 }.map { Picture(file: $0.awake, author: $0.author) }
+        [family.flatMap { characters[$0] }, other, Character.cat].compactMap { $0 }.map { Picture(file: $0.awake, author: $0.author) }
+    }
+
+    /// Of Nekox itself, for every model. It is there unless the user chooses something else, and steps in where a skin has no picture.
+    public static let cat = Skin()
+
+    private init() {
+        (id, name, author, link, license, rhythm) = ("", "", "", nil, "", Rhythm())
+        folder = Character.catFolder
+        (characters, other) = ([:], nil)
     }
 
     /// Nil if the folder has no list that can be read. Reads no picture.
@@ -101,8 +110,8 @@ public struct Skin: Identifiable, Equatable, Sendable {
 }
 
 extension Skin.Character {
-    /// For whoever has no skin, and for models that the skin has no picture for.
-    static let cat = Bundle.main.resourceURL.map { $0.appending(path: "Corner").resolvingSymlinksInPath() }.flatMap { Skin.Character(folder: $0, root: $0, author: "", needsAwake: false) }
+    fileprivate static let catFolder = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appending(path: "Cat", directoryHint: .isDirectory).resolvingSymlinksInPath()
+    static let cat = Skin.Character(folder: catFolder, root: catFolder, author: "")
 
     func pictures(for mood: Skin.Mood) -> [URL] {
         let own = switch mood {
@@ -114,11 +123,10 @@ extension Skin.Character {
         return own.isEmpty ? [awake] : own
     }
 
-    /// Nil if it has no picture of it awake. Without the need for one, nothing is shown then.
-    init?(folder: URL, root: URL, author: String, needsAwake: Bool = true) {
+    /// Nil if it has no picture of it awake.
+    init?(folder: URL, root: URL, author: String) {
         let found = SkinFile.pictures(in: folder, root: root)
-        guard !found.isEmpty, found["awake"] != nil || !needsAwake else { return nil }
-        let awake = found["awake"] ?? folder.appending(path: "awake.webp")
+        guard let awake = found["awake"] else { return nil }
         func all(_ kind: String) -> [URL] {
             let numbers = found.keys.compactMap { name -> (Int, String)? in
                 guard name.hasPrefix(kind + "-"), let number = Int(name.dropFirst(kind.count + 1)), number > 0 else { return nil }
@@ -186,10 +194,15 @@ public struct SkinFolder: Sendable {
     /// Reads the lists and no picture.
     public func all() -> [Skin] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
-        return folders.compactMap(Skin.init).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return folders.compactMap(Skin.init).filter { $0.id != Self.none }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// Nil for an empty name: no skin.
+    /// In the config, for no pictures at all.
+    public static let none = "none"
+
+    /// What the config names. The cat for an empty name, and for a skin that is gone. Nil: no pictures.
+    public func chosen(_ id: String) -> Skin? { id == Self.none ? nil : skin(id) ?? .cat }
+
     public func skin(_ id: String) -> Skin? {
         guard !id.isEmpty, !id.contains("/"), !id.hasPrefix(".") else { return nil }
         return Skin(folder: url.appending(path: id, directoryHint: .isDirectory))

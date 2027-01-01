@@ -881,7 +881,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Reads the folder of the skin again, and only if its character is wanted.
     func showCorner() {
         let config = appState.config
-        stageViewController.cornerLook = config.cornerCharacter ? .init(skin: skins.skin(config.skin), moves: config.skinMotion) : nil
+        stageViewController.cornerLook = config.cornerCharacter ? skins.chosen(config.skin).map { .init(skin: $0, moves: config.skinMotion) } : nil
     }
 
     /// Always after the last one of many changes.
@@ -2169,7 +2169,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             isOnline: isOnline,
             userPresets: appState.config.agentPresets
         )
-        model.skin = skins.skin(appState.config.skin)
+        model.skin = skins.chosen(appState.config.skin)
         if let axonHostID, isOnline, let known = templatesByHost[axonHostID] {
             model.setTemplates(.loaded(known))
         }

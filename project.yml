@@ -48,7 +48,7 @@ targets:
       - path: Resources/DocumentViewer
         buildPhase: resources
         type: folder
-      - path: Resources/Corner
+      - path: Resources/Cat
         buildPhase: resources
         type: folder
     info:

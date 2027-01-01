@@ -237,9 +237,11 @@ final class SkinShots: SplitTestCase {
                 model.setTemplates(.loaded([]))
                 return model
             }
-            _ = try open(Self.presets, skin: "")
-            try await Task.sleep(for: .milliseconds(700))
-            try shoot("off-\(mode)", main.window, main)
+            for (name, id) in [("off", SkinFolder.none), ("cat", "")] {
+                _ = try open(Self.presets, skin: id)
+                try await Task.sleep(for: .milliseconds(700))
+                try shoot("\(name)-\(mode)", main.window, main)
+            }
             for place in [SkinPlace.above, .inside] {
                 SkinPlace.chosen = place
                 let model = try open(Self.presets, skin: skin.id)
@@ -326,7 +328,7 @@ final class SkinShots: SplitTestCase {
         for mode in ["dark", "light"] {
             let look = NSAppearance(named: mode == "dark" ? .darkAqua : .aqua)
             NSApp.appearance = look
-            for id in ["", skin.id] {
+            for (name, id) in [("cat", ""), ("none", SkinFolder.none), ("chosen", skin.id)] {
                 var config = NekoxConfig.defaults()
                 config.skin = id
                 let model = SettingsViewModel(initialTab: .appearance, config: config, activeSelection: .preset("crisp-\(mode)"))
@@ -335,7 +337,7 @@ final class SkinShots: SplitTestCase {
                 settings.present(relativeTo: nil, appearance: look)
                 settings.window?.setContentSize(NSSize(width: 760, height: 820))
                 try await Task.sleep(for: .milliseconds(900))
-                try shoot("settings-\(id.isEmpty ? "none" : "chosen")-\(mode)", settings.window)
+                try shoot("settings-\(name)-\(mode)", settings.window)
                 settings.close()
             }
         }

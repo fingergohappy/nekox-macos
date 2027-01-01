@@ -104,7 +104,8 @@ final class CornerCharacter {
         loading?.cancel()
         let mood = mood, last = shown?.file, height = Int(Self.size * (card?.window?.backingScaleFactor ?? 2))
         let all = agent.character.pictures(for: mood), others = all.filter { $0 != last }
-        let files = [(others.isEmpty ? all : others).randomElement(), agent.character.awake].compactMap { $0 }
+        // The next one counts if one cannot be read.
+        let files = [(others.isEmpty ? all : others).randomElement(), agent.character.awake].compactMap { $0 } + (Skin.Character.cat?.pictures(for: mood) ?? [])
         loading = Task { [weak self] in
             let found = await Task.detached(priority: .userInitiated) { () -> Found? in
                 for file in files {
