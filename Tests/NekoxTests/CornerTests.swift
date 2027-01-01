@@ -47,7 +47,7 @@ final class CornerTests: SplitTestCase {
     private func make() -> CornerCharacter {
         let corner = CornerCharacter()
         corner.isSeen = { _ in true }
-        corner.times = .init(settle: .milliseconds(150), done: .milliseconds(400), askAgain: .milliseconds(300), look: .milliseconds(50), clear: .milliseconds(200))
+        corner.times = .init(settle: .milliseconds(150), done: .milliseconds(400), look: .milliseconds(50), clear: .milliseconds(200))
         return corner
     }
 
@@ -131,10 +131,13 @@ final class CornerTests: SplitTestCase {
         try show(agent(.awake, turns: 2))
         try await wait("awake again") { corner.shown?.mood == .awake }
 
-        // It asks again, and only it.
+        // It waits for the user without moving again, and nothing is left that runs.
         let before = corner.moves
         try show(agent(.ask, turns: 2))
-        try await wait("asks again") { corner.moves >= before + 3 }
+        try await wait("asks") { corner.shown?.mood == .ask }
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(corner.moves, before + 1)
+        XCTAssertEqual(corner.view.layer?.sublayers?.first?.animationKeys() ?? [], [])
         try show(agent(.ask, turns: 2), isCovered: true)
         let covered = corner.moves
         try await Task.sleep(for: .milliseconds(800))

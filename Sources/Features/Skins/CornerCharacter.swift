@@ -1,7 +1,7 @@
 import AppKit
 
 /// A small character in the corner of the terminal that the user is in. What it does tells what the agent does.
-/// It moves for a moment when that changes, and otherwise stands still, so it costs nothing.
+/// It moves for a moment when that changes, and otherwise stands still: whatever moves all the time keeps WindowServer busy.
 @MainActor
 final class CornerCharacter {
     static let size: CGFloat = 72, margin: CGFloat = 10
@@ -24,7 +24,6 @@ final class CornerCharacter {
         var settle = Duration.seconds(1)
         /// The user who looks on has read at once what is done, so it is shown for so long.
         var done = Duration.seconds(6)
-        var askAgain = Duration.seconds(15)
         var look = Duration.milliseconds(400)
         /// The corner has to be free for so long.
         var clear = Duration.milliseconds(1500)
@@ -42,7 +41,7 @@ final class CornerCharacter {
     /// How many of its turns have been shown as done.
     private var turns: UInt64 = 0
     private var mayMove = false
-    private var change: Task<Void, Never>?, loading: Task<Void, Never>?, again: Task<Void, Never>?
+    private var change: Task<Void, Never>?, loading: Task<Void, Never>?
     private var looking: Task<Void, Never>?, clearing: Task<Void, Never>?
     var isSeen: (NSWindow?) -> Bool = { WindowSight($0).isSeen && ScreenWatch.shared.isOn }
 
@@ -50,7 +49,6 @@ final class CornerCharacter {
     func show(_ next: Agent?, on card: PaneCard?, isCovered: Bool, mayMove: Bool) {
         guard let next, let card else { return leave() }
         self.mayMove = mayMove
-        if !mayMove { again?.cancel(); again = nil }
         view.setCovered(isCovered || card.isStarting)
         guard card === self.card, next.key == agent?.key, next.character == agent?.character else {
             leave()
@@ -85,8 +83,8 @@ final class CornerCharacter {
     }
 
     private func leave() {
-        for task in [change, loading, again, looking, clearing] { task?.cancel() }
-        (change, loading, again, looking, clearing) = (nil, nil, nil, nil, nil)
+        for task in [change, loading, looking, clearing] { task?.cancel() }
+        (change, loading, looking, clearing) = (nil, nil, nil, nil)
         output?.whenOutputComes(nil)
         card?.onRead = nil
         view.removeFromSuperview()
@@ -99,8 +97,6 @@ final class CornerCharacter {
     /// Reads it where nobody waits for it. Only the one that is shown is kept.
     private func load(moves: Bool) {
         guard let agent else { return }
-        again?.cancel()
-        again = nil
         loading?.cancel()
         let mood = mood, last = shown?.file, height = Int(Self.size * (card?.window?.backingScaleFactor ?? 2))
         let all = agent.character.pictures(for: mood), others = all.filter { $0 != last }
@@ -116,9 +112,7 @@ final class CornerCharacter {
             guard !Task.isCancelled, let self else { return }
             shown = found.map { (mood, $0.file) }
             view.set(found?.image)
-            guard let found else { return }
-            if moves { move(found) }
-            if mood == .ask { askAgain(found) }
+            if moves, let found { move(found) }
         }
     }
 
@@ -127,16 +121,6 @@ final class CornerCharacter {
         let image: CGImage
         /// It moves by itself, and is over in a moment.
         let isFilm: Bool
-    }
-
-    private func askAgain(_ found: Found) {
-        guard mayMove else { return }
-        again = Task { [weak self, times] in
-            while (try? await Task.sleep(for: times.askAgain, tolerance: .seconds(1))) != nil {
-                guard let self else { return }
-                move(found)
-            }
-        }
     }
 
     private func move(_ found: Found) {
