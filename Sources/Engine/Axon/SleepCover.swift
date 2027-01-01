@@ -326,6 +326,14 @@ final class SleepCover: NSView, WatchedCat {
     /// Whether anything moves here.
     var isMoving: Bool { cat.isMoving }
 
+    /// Also the eye sees no more of it.
+    var onGone: (() -> Void)?
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if superview == nil { onGone?() }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         focusWatch = window?.observe(\.firstResponder) { [weak self] _, _ in
@@ -384,7 +392,7 @@ final class SleepCover: NSView, WatchedCat {
     func leave() {
         onRetry = nil
         onMouseDown = nil
-        guard !reducesMotion(), sight == .seen else { return removeFromSuperview() }
+        guard !reducesMotion(), watch.mayMove, sight == .seen else { return removeFromSuperview() }
         isLeaving = true
         // The pictures of a cat that gets up can still be on their way.
         cat.finish()

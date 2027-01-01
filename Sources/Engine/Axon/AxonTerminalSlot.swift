@@ -447,6 +447,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var awaitsScreen = false
     private var hasLastScreen = false
     private(set) var cover: SleepCover?
+    private weak var leavingCover: SleepCover?
+    /// Until the eye sees no more of it.
+    var isUnderCat: Bool { cover != nil || leavingCover?.superview != nil }
+    /// The cat has come, or is gone.
+    var onCat: (() -> Void)?
     private var box = SleepBox()
     /// The agent is up, and what is in the box goes there, through this stream.
     private var delivery: (epoch: UInt64, stream: UInt32)?
@@ -1197,8 +1202,10 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             new.takeDrops(for: terminalView)
             new.show(box, composed: composed)
             if let palette { new.paint(palette) }
+            new.onGone = { [weak self] in self?.onCat?() }
             self.cover = new
             settlePastes()
+            onCat?()
             return new
         }()
         awaitsScreen = false
@@ -1326,6 +1333,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         self.cover = nil
         awaitsScreen = false
         box = SleepBox()
+        leavingCover = cover
         if slowly { cover.leave() } else { cover.removeFromSuperview() }
         settlePastes()
     }

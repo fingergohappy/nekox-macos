@@ -1177,6 +1177,61 @@ final class CornerTests: SplitTestCase {
         XCTAssertNil(stage.corner)
     }
 
+    private func asleep(_ item: AgentItem, _ state: AxonPaneSleep.State = .asleep) -> AgentItem {
+        var item = item
+        item.sleep = AxonPaneSleep(state: state)
+        return item
+    }
+
+    func testItLeavesForTheCatOfAnAgentThatSleeps() async throws {
+        for (name, color) in [("work-type-1", NSColor.red), ("work-type-2", .yellow)] { try put(color, "\(name).png") }
+        let first = item("p-1", .claude, .running, started: 1), rig = try await start(first), stage = rig.stage
+        defer { rig.end() }
+        let corner = try XCTUnwrap(stage.corner), slot = rig.slot("p-1")
+        func isGone() -> Bool { corner.view.superview == nil && !corner.isWaiting }
+        try await wait("it works") { corner.shown?.mood == .work && rig.pane("p-1").size.count == 2 }
+        // The user wants it to sleep, and the list does not say so yet.
+        slot.goesToSleep()
+        XCTAssertNotNil(slot.cover)
+        XCTAssertTrue(isGone())
+        for state in [AxonPaneSleep.State.ending, .asleep, .failed, .waking] {
+            set(asleep(first, state), in: rig)
+            stage.view.needsLayout = true
+            stage.view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(isGone(), "\(state)")
+        }
+        // It is up, but its screen is not there yet.
+        set(item("p-1", .claude, .waiting, started: 1), in: rig)
+        if slot.isUnderCat { XCTAssertTrue(isGone()) }
+        try await wait("the cat is gone") { !slot.isUnderCat }
+        try await wait("it has the state of now") { corner.view.superview != nil && corner.shown?.mood == .ask }
+    }
+
+    func testBesideAnAgentThatSleepsItStandsForTheOthers() async throws {
+        let first = item("p-1", .claude, .waiting, started: 1), rig = try await start(first), stage = rig.stage
+        defer { rig.end() }
+        let corner = try XCTUnwrap(stage.corner), second = item("p-2", .codex, .running, started: 2)
+        func family() -> String? { corner.shown?.file.deletingLastPathComponent().lastPathComponent }
+        func isGone() -> Bool { corner.view.superview == nil && !corner.isWaiting }
+        rig.take(.split)
+        set(second, in: rig)
+        try await wait("the first one asks") { corner.shown?.mood == .ask && family() == "claude" }
+        set(asleep(first), in: rig)
+        try await wait("the other one works") { corner.shown?.mood == .work && family() == "gpt" }
+        XCTAssertFalse(corner.view.isCovered)
+        // It would lie on the cat.
+        try drag(corner, to: NSPoint(x: 20, y: 20), in: rig)
+        try await wait("no room there") { isGone() }
+        set(first, in: rig)
+        try await wait("the first one is back") { corner.view.superview != nil && family() == "claude" }
+        set(asleep(second), in: rig)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNotNil(corner.view.superview, "that cat is somewhere else")
+        set(asleep(first), in: rig)
+        XCTAssertTrue(isGone(), "nobody is left")
+    }
+
     func testOnlyWhatIsOpenInItsOwnTabCountsForIt() async throws {
         let rig = try await start(item("p-1", .claude, .running)), stage = rig.stage, pool = rig.main.tabPool
         defer { rig.end() }

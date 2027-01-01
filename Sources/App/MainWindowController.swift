@@ -916,6 +916,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Reads the folder of the skin again. Until that is done the corner has what it had before, or the cat.
     func showCorner() {
         let id = appState.config.skin, folder = skins
+        // That of an agent that sleeps is always there, and moves as the others do.
+        CatWatch.shared.mayMove = appState.config.skinMotion
         showCorner(id == SkinFolder.none ? nil : skinReader.known(id, in: folder) ?? stageViewController.cornerLook?.skin ?? .cat)
         skinCheck?.cancel()
         skinCheck = Task { [weak self, skinReader] in

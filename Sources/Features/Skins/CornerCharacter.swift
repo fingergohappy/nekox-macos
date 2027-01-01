@@ -87,6 +87,10 @@ final class CornerCharacter {
     let view = CornerView()
     var times = Times()
     var idleSeconds: @MainActor () -> Double = UserActivity.idleSeconds
+    /// The user has put it somewhere.
+    var onDrop: () -> Void = {}
+    /// Whether it waits for anything. For tests.
+    var isWaiting: Bool { [change, loading, looking, acting].contains { $0 != nil } }
     /// How often another pose was shown, and how often of that together with news of the terminal.
     private(set) var beats = 0, sharedBeats = 0
     private var acting: Task<Void, Never>?
@@ -241,6 +245,7 @@ final class CornerCharacter {
         place()
         if mayMove { view.glide(from: old) }
         showOpacity(isFaded: true)
+        onDrop()
     }
 
     // MARK: The picture

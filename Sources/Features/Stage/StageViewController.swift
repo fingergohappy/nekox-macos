@@ -955,7 +955,7 @@ public final class StageViewController: NSViewController {
     override public func viewDidLayout() {
         super.viewDidLayout()
         moveLoadingOverlay()
-        corner?.place()
+        placeCorner()
         let size = stageHost.bounds.size
         guard size.width > 10, size.height > 10, size != lastFittedStageSize else { return }
         if isHoldingStageReflow || view.window?.inLiveResize == true {
@@ -1036,16 +1036,38 @@ public final class StageViewController: NSViewController {
         guard isViewLoaded else { return }
         let corner = corner ?? CornerCharacter(defaults: cornerDefaults)
         self.corner = corner
+        corner.onDrop = { [weak self] in self?.placeCorner() }
         corner.show(
-            pool.activeTab.flatMap { cornerAgent(of: $0, skin: cornerLook.skin) },
+            pool.activeTab.flatMap { cornerAgent(of: $0, skin: cornerLook.skin) }.flatMap { isCatInCorner ? nil : $0 },
             over: pool.activeSurfaceSlots().compactMap { cards[$0.id] }, in: stageHost,
             mayMove: cornerLook.moves && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             isTaken: { [weak self] in self?.isCornerTaken($0) ?? false }
         )
     }
 
+    /// The cat of an agent that sleeps is where the character would be. That does not wait behind it, it goes.
+    private var isCatInCorner: Bool {
+        let cats = pool.activeSurfaceSlots().compactMap { cards[$0.id] }.filter { $0.isUnderCat && $0.window != nil }
+        guard !cats.isEmpty else { return false }
+        let place = CornerSpot.read(cornerDefaults).frame(in: stageHost.frame)
+        return cats.contains { $0.convert($0.bounds, to: view).intersects(place) }
+    }
+
+    /// After the panes, the window or the character have moved.
+    private func placeCorner() {
+        guard let corner else { return }
+        corner.place()
+        // It may have to go, or can come back.
+        if pool.activeSurfaceSlots().contains(where: { cards[$0.id]?.isUnderCat == true }) { updateCorner() }
+    }
+
     private func cornerAgent(of tab: ManagedTab, skin: Skin) -> CornerCharacter.Agent? {
-        let agents = pool.items(of: tab).filter(\.provider.isAgent), known = tabAgents[tab.id]
+        let all = pool.items(of: tab).filter(\.provider.isAgent), known = tabAgents[tab.id]
+        let covered = Set(pool.activeSurfaceSlots().compactMap { $0 as? AxonTerminalSlot }.filter(\.isUnderCat).map(\.target.key))
+        // Whoever sleeps or wakes up has a cat of its own.
+        let agents = all.filter { $0.sleep == nil && !covered.contains($0.key) }
+        // What is known of it still counts when it is back.
+        if agents.isEmpty, !all.isEmpty { return nil }
         let oldest = agents.min { $0.pane.startedAt ?? .distantFuture < $1.pane.startedAt ?? .distantFuture }
         // Nobody takes its place who was started in the same moment, or as long as it is not told when.
         let same = agents.first { $0.key == known?.key }.flatMap { same in
@@ -2347,7 +2369,7 @@ public final class StageViewController: NSViewController {
             }
             panes.onPlaced = { [weak self] in
                 self?.moveLoadingOverlay()
-                self?.corner?.place()
+                self?.placeCorner()
             }
             panes.translatesAutoresizingMaskIntoConstraints = false
             stageHost.addSubview(panes)

@@ -57,6 +57,7 @@ final class PaneCard: NSView {
             self?.onRead?()
         }
         (slot as? AxonTerminalSlot)?.onCopyMode = { [weak self] in self?.onCoverChange?() }
+        (slot as? AxonTerminalSlot)?.onCat = { [weak self] in self?.onCoverChange?() }
         (terminal as? LinkTerminalView)?.onNewOutput = { [weak self] in
             guard let self else { return }
             if let output = terminalOutput { startView?.wait(for: output) }
@@ -68,7 +69,9 @@ final class PaneCard: NSView {
     var onRead: (() -> Void)?
     var isStarting: Bool { startView?.superview != nil }
     /// Something else lies over the terminal.
-    var isTerminalCovered: Bool { isStarting || (slot as? AxonTerminalSlot)?.isInCopyMode == true }
+    var isTerminalCovered: Bool { isStarting || (slot as? AxonTerminalSlot)?.isInCopyMode == true || isUnderCat }
+    /// Its agent sleeps or wakes up.
+    var isUnderCat: Bool { (slot as? AxonTerminalSlot)?.isUnderCat == true }
     var onCoverChange: (() -> Void)?
     /// The terminal goes on with another `terminalOutput`.
     var onNewOutput: (() -> Void)?

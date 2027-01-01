@@ -193,6 +193,22 @@ final class SleepCatTests: XCTestCase {
         }
     }
 
+    /// The same switch as for the characters.
+    func testNothingMovesWithoutAnimation() async throws {
+        let room = room(), cover = room.covers[0]
+        try await wait("it moves") { cover.cat.isAnimated }
+        room.watch.mayMove = false
+        assertRests(cover, "asleep")
+        cover.show(.waking)
+        XCTAssertEqual(cover.cat.act, .stands)
+        XCTAssertFalse(cover.isMoving || cover.cat.isAnimated)
+        room.watch.mayMove = true
+        XCTAssertTrue(cover.isMoving)
+        room.watch.mayMove = false
+        cover.leave()
+        XCTAssertNil(cover.superview, "at once")
+    }
+
     // MARK: - What it does
 
     func testAsleepItLiesStillAndMovesNowAndThen() async throws {

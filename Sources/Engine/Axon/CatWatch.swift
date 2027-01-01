@@ -33,6 +33,8 @@ final class CatWatch {
     private var timer: Task<Void, Never>?
     private(set) var isUserAway = false
     private var isUpdating = false, isStale = false
+    /// The user wants characters that move.
+    var mayMove = true { didSet { if mayMove != oldValue { update() } } }
 
     /// After so many seconds without a key or the mouse, nobody looks.
     var idleLimit = 300.0
@@ -77,7 +79,7 @@ final class CatWatch {
         repeat {
             isStale = false
             let all = cats.allObjects.compactMap { $0 as? any WatchedCat }.map { ($0, $0.sight) }
-            let ready = all.filter { $0.1 == .seen && $0.0.wantsToMove }.map(\.0)
+            let ready = mayMove ? all.filter { $0.1 == .seen && $0.0.wantsToMove }.map(\.0) : []
             watchUser(!ready.isEmpty)
             let chosen = isUserAway ? nil : Self.choose(from: ready.filter(\.isWaking), last) ?? Self.choose(from: ready, last)
             if let chosen { last = chosen }
