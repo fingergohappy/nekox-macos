@@ -615,7 +615,9 @@ final class SidebarClickTests: XCTestCase {
             sidebar.state.applyAxonWorkers([AxonWorker(workerKey: "local:w-1", state: state, parentPaneKey: "local:%a0")])
             sidebar.nav.sync(with: sidebar.state.projection)
             pump(sidebar.host)
-            XCTAssertEqual(labels(in: sidebar.window).contains("失败"), state == "failed", state)
+            let labels = labels(in: sidebar.window)
+            XCTAssertEqual(labels.contains("Claude，失败"), state == "failed", state)
+            XCTAssertEqual(labels.contains("Claude，工作中"), state == "running", state)
         }
     }
 

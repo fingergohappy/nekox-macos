@@ -6,6 +6,24 @@ import SwiftUI
 public enum ProviderIconAssets {
     private static var cache: [SidebarIconKind: NSImage] = [:]
     private static var missed = Set<SidebarIconKind>()
+    private static var grays: [SidebarIconKind: NSImage] = [:]
+
+    /// The same without its colors.
+    static func gray(_ kind: SidebarIconKind) -> NSImage? {
+        if let cached = grays[kind] { return cached }
+        guard let image = image(for: kind) else { return nil }
+        let gray = NSImage(size: image.size, flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            image.draw(in: rect)
+            context.setBlendMode(.saturation)
+            context.setFillColor(gray: 0.5, alpha: 1)
+            context.fill(rect)
+            image.draw(in: rect, from: .zero, operation: .destinationIn, fraction: 1)
+            return true
+        }
+        grays[kind] = gray
+        return gray
+    }
 
     public static func image(for kind: SidebarIconKind) -> NSImage? {
         guard let resourceName = kind.bundledAssetName else { return nil }
@@ -111,20 +129,33 @@ public struct ProviderIconView: View {
     public let kind: SidebarIconKind
     public let palette: NekoxThemePalette
     public var compact: Bool = false
+    /// What the agent does. Nil where that is not shown, and for a terminal.
+    public var status: AgentStatus?
 
-    public init(kind: SidebarIconKind, palette: NekoxThemePalette, compact: Bool = false) {
+    public init(kind: SidebarIconKind, palette: NekoxThemePalette, compact: Bool = false, status: AgentStatus? = nil) {
+        self.status = status
         self.kind = kind
         self.palette = palette
         self.compact = compact
     }
 
     public var body: some View {
-        let fg = kind.foregroundColor(in: palette)
-        let brandImage = ProviderIconAssets.image(for: kind)
+        let isIdle = status == .idle
+        let fg = isIdle ? palette.textSecondary.swiftUIColor : kind.foregroundColor(in: palette)
+        let brandImage = isIdle ? ProviderIconAssets.gray(kind) : ProviderIconAssets.image(for: kind)
+        icon(brandImage: brandImage, color: fg, opacity: isIdle ? palette.isDark ? 0.8 : 0.55 : 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(kind.label(status))
+            .accessibilityHidden(status == nil)
+    }
+
+    @ViewBuilder
+    private func icon(brandImage: NSImage?, color fg: Color, opacity: Double) -> some View {
         if compact {
-            bareIcon(brandImage: brandImage, fallbackColor: fg, boxSize: 13, symbolSize: 11, glyphSize: 11)
+            bareIcon(brandImage: brandImage, fallbackColor: fg, boxSize: 13, symbolSize: 11, glyphSize: 11).opacity(opacity)
         } else {
             bareIcon(brandImage: brandImage, fallbackColor: fg, boxSize: 13, symbolSize: 11.5, glyphSize: 12)
+                .opacity(opacity)
                 .frame(width: 20, height: 20)
                 .background(
                     RoundedRectangle(cornerRadius: 5.5, style: .continuous)

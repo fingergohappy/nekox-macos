@@ -591,8 +591,9 @@ final class PushedUpdatesTests: XCTestCase {
         await pause(400)
         let times = [begin] + updates.withLock { $0 }
         XCTAssertGreaterThanOrEqual(times.count, 6, "every 0.2 seconds at the latest")
-        // Without a pause there is one every 0.2 seconds. A Mac that is busy leaves pauses, and each lets one more through.
-        XCTAssertLessThanOrEqual(times.count, 12 + pauses, "not every single one of \(sent)")
+        // Without a pause there is one every 0.2 seconds. A Mac that is busy leaves pauses, and each lets one more through. Those on the way to
+        // the client are not counted here, so there is room for some.
+        XCTAssertLessThanOrEqual(times.count, max(12, sent / 10) + pauses, "not every single one of \(sent)")
         XCTAssertLessThan(zip(times, times.dropFirst()).map { $1 - $0 }.max() ?? .seconds(9), .milliseconds(450))
         let shown = await client.currentSnapshots().flatMap(\.items).first { $0.key == "mac:p-1" }?.state
         XCTAssertEqual(shown, sent.isMultiple(of: 2) ? .running : .waiting, "also the last one")
@@ -723,6 +724,43 @@ final class PushedUpdatesTests: XCTestCase {
         XCTAssertNil(id("renamed"))
         projector.take(try event(21, "topology.delta", delta([Self.pane("far:p-4")])))
         XCTAssertEqual(projector.windowsByKey["far:w-p-4"]?.sessionId, "s-1", "the pane came back")
+    }
+
+    /// A new session is told without a window, and how many it has is never told.
+    func testTheWindowsOfASessionAreCounted() throws {
+        var projector = AxonTopologyProjector()
+        projector.replace(with: Self.topology([Self.pane("mac:p-1"), Self.pane("far:p-1")]))
+        func count(_ name: String) -> UInt32? { projector.sessionsByKey["mac:\(name)"]?.windowCount }
+        func add(_ key: String, session: String, at seq: Int64) throws {
+            let panes = try JSONSerialization.jsonObject(with: JSONEncoder().encode([Self.pane(key, session: session)]))
+            projector.take(try event(seq, "topology.delta", ["upsertedPanes": panes, "removedPaneKeys": [] as [String], "reason": "x"]))
+        }
+        projector.take(try event(11, "session.created", ["hostId": "mac", "sessionId": "s-2", "name": "new"]))
+        try add("mac:p-2", session: "new", at: 12)
+        XCTAssertEqual(count("new"), 1)
+        try add("mac:p-3", session: "new", at: 13)
+        try add("mac:p-3", session: "new", at: 14)
+        XCTAssertEqual([count("new"), count("work")], [2, 1])
+        projector.take(try event(15, "pane.exited", ["paneKey": "mac:p-2", "reason": "x"]))
+        XCTAssertEqual(count("new"), 1)
+        projector.take(try event(16, "pane.exited", ["paneKey": "mac:p-3", "reason": "x"]))
+        XCTAssertNil(count("new"))
+        XCTAssertEqual([count("work"), projector.sessionsByKey["far:work"]?.windowCount], [1, 1])
+    }
+
+    func testTwoSessionsWithTheSameName() throws {
+        var projector = AxonTopologyProjector()
+        var topology = Self.topology([Self.pane("mac:p-1"), Self.pane("mac:p-2")])
+        topology.sessions.append(AxonSessionSummary(hostId: "mac", sessionId: "s-2", name: "work", windowCount: 1))
+        topology.windows[1].sessionId = "s-2"
+        projector.replace(with: topology)
+        func ids() -> [String] { projector.makeSnapshots().flatMap(\.items).sorted { $0.key < $1.key }.map(\.pane.sessionID) }
+        XCTAssertEqual(ids(), ["s-1", "s-2"])
+        for (seq, key) in [(11, "mac:p-1"), (12, "mac:p-2")] {
+            let panes = try JSONSerialization.jsonObject(with: JSONEncoder().encode([Self.pane(key, state: .waiting)]))
+            projector.take(try event(Int64(seq), "topology.delta", ["upsertedPanes": panes, "removedPaneKeys": [] as [String], "reason": "x"]))
+            XCTAssertEqual(ids(), ["s-1", "s-2"])
+        }
     }
 
     /// All of its panes are told to be gone, one by one, and nothing of the window itself.

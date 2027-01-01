@@ -2170,6 +2170,15 @@ public struct AxonTopologyProjector: Sendable {
         }
     }
 
+    /// Events tell of windows, but not how many a session has.
+    private mutating func countWindows() {
+        let counts = Dictionary(windowsByKey.values.map { ("\($0.hostId):\($0.sessionId)", UInt32(1)) }, uniquingKeysWith: +)
+        for (key, session) in sessionsByKey {
+            let count = counts["\(session.hostId):\(session.sessionId)"] ?? 0
+            if session.windowCount != count { sessionsByKey[key]?.windowCount = count }
+        }
+    }
+
     /// Only a window with several panes has a layout of its own that is told.
     private mutating func addMissingWindow(of pane: AxonPaneSummary) {
         let key = "\(pane.hostID):\(pane.windowId)"
@@ -2264,6 +2273,7 @@ public struct AxonTopologyProjector: Sendable {
                 if let host = hostsByID[hostID], host.isTrustworthyOnline { remove(removedKey, now: now) }
             }
             nameSessions(of: payload.upsertedPanes)
+            countWindows()
         case "pane.state":
             guard let payload = try? event.payload.decode(AxonPaneStateEvent.self),
                   var pane = panesByKey[payload.paneKey]
@@ -2329,10 +2339,12 @@ public struct AxonTopologyProjector: Sendable {
                 panesByKey[k] = pane
             }
             nameSessions(of: panesByKey.values.filter { $0.hostID == payload.hostId && $0.windowId == payload.windowId })
+            countWindows()
         case "pane.exited":
             guard let payload = try? event.payload.decode(AxonPaneExitedEvent.self) else { return .none }
             pruneRecentlyExited(now: now)
             remove(payload.paneKey, now: now)
+            countWindows()
         case "pane.read":
             guard let payload = try? event.payload.decode(AxonPaneReadEvent.self),
                   var pane = panesByKey[payload.paneKey]
@@ -2743,9 +2755,9 @@ public struct AxonTopologyProjector: Sendable {
                     return lhs.paneId < rhs.paneId
                 }
                 .map { pane in
-                    let sessionID = sessionsByKey["\(host.id):\(pane.session)"]?.sessionId
-                        ?? windowsByKey["\(host.id):\(pane.windowId)"]?.sessionId
-                        ?? ""
+                    // Two sessions can have the same name, so the window knows better.
+                    let window = windowsByKey["\(host.id):\(pane.windowId)"]?.sessionId ?? ""
+                    let sessionID = window.isEmpty ? sessionsByKey["\(host.id):\(pane.session)"]?.sessionId ?? "" : window
                     return pane.toAgentItem(hostLabel: hostLabel, sessionID: sessionID)
                 }
 

@@ -641,7 +641,8 @@ private struct StatusBarPopoverRow: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        let glyphState: AgentState = (entry.state == .idle) ? .done : entry.state
+        // Only what is not idle, or done and not yet seen, is listed.
+        let status = AgentStatus(entry.state, unreadDone: true)
 
         Button(action: onSelect) {
             HStack(spacing: 9) {
@@ -659,9 +660,10 @@ private struct StatusBarPopoverRow: View {
                                     lineWidth: 0.5
                                 )
                         )
-                    ProviderIconView(kind: entry.iconKind, palette: palette, compact: true)
+                    ProviderIconView(kind: entry.iconKind, palette: palette, compact: true, status: status)
                 }
                 .frame(width: 24, height: 24)
+                .ring(of: status, palette, cornerRadius: 6.5)
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(entry.displayName)
@@ -682,7 +684,7 @@ private struct StatusBarPopoverRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 5) {
-                    AgentStatusGlyph(state: glyphState, palette: palette, size: 11)
+                    AgentStatusCat(status: status, palette: palette)
                     if !entry.hostLabel.isEmpty {
                         Text(entry.hostLabel)
                             .font(.system(size: 9.5, weight: .medium, design: .monospaced))

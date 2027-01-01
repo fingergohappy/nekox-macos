@@ -100,7 +100,7 @@ public actor AxonControlClient {
     private let urlSession: URLSession
     private let hasOwnSession: Bool
     private var patientSessions: [TimeInterval: URLSession] = [:]
-    private var projector = AxonTopologyProjector()
+    private(set) var projector = AxonTopologyProjector()
     private var streamTask: Task<Void, Never>?
     private var projectionCoalesceTask: Task<Void, Never>?
     private let projectionCoalesceDelay: Duration = .milliseconds(50)
