@@ -1511,7 +1511,7 @@ public final class StageViewController: NSViewController {
                 isActive: tab.id == pool.activeTabID,
                 paneCount: tab.paneCount,
                 iconKind: item.map { SidebarIconKind.resolve(for: $0) },
-                state: item?.state,
+                status: item.flatMap { AgentStatus($0) },
                 isLoading: tab.kind != .localNative && (activeSlot?.isLoading ?? false),
                 backendKind: item?.pane.backendKind ?? .tmux,
                 isPersisted: item?.persisted ?? false

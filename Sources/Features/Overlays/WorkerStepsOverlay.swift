@@ -96,7 +96,8 @@ struct WorkerStepsOverlay: View {
 
     private var header: some View {
         HStack(spacing: 9) {
-            ProviderIconView(kind: SidebarIconKind.resolve(for: model.item), palette: palette)
+            ProviderIconView(kind: SidebarIconKind.resolve(for: model.item), palette: palette, status: AgentStatus(model.item))
+                .ring(of: AgentStatus(model.item), palette, cornerRadius: 5.5, isWorker: model.item.isWorker)
             Text(model.item.displayName)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary.swiftUIColor)
@@ -106,7 +107,7 @@ struct WorkerStepsOverlay: View {
                 .foregroundStyle(palette.textSecondary.swiftUIColor)
                 .lineLimit(1)
             Spacer()
-            AgentStatusGlyph(state: model.item.state, palette: palette, size: 13)
+            AgentStatusCat(status: AgentStatus(model.item), palette: palette, size: 15)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

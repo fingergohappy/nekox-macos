@@ -15,7 +15,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
     public let isActive: Bool
     public let paneCount: Int
     public let iconKind: SidebarIconKind?
-    public let state: AgentState?
+    public let status: AgentStatus?
     public let isLoading: Bool
     public let backendKind: PaneBackendKind
     public let isPersisted: Bool
@@ -28,7 +28,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
         isActive: Bool,
         paneCount: Int = 1,
         iconKind: SidebarIconKind? = nil,
-        state: AgentState? = nil,
+        status: AgentStatus? = nil,
         isLoading: Bool = false,
         backendKind: PaneBackendKind = .tmux,
         isPersisted: Bool = false
@@ -40,7 +40,7 @@ public struct TabBarItemModel: Identifiable, Equatable, Sendable {
         self.isActive = isActive
         self.paneCount = paneCount
         self.iconKind = iconKind
-        self.state = state
+        self.status = status
         self.isLoading = isLoading
         self.backendKind = backendKind
         self.isPersisted = isPersisted
@@ -505,6 +505,9 @@ private struct TabChipView: View {
             }
 
             leadingGlyph
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(statusLabel)
+                .accessibilityHidden(statusLabel.isEmpty)
                 .opacity(showCommandBadges && tabIndex != nil ? 0.15 : 1.0)
 
             Text(tab.title)
@@ -627,6 +630,7 @@ private struct TabChipView: View {
             }
         }
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .help([tab.title, statusLabel].filter { !$0.isEmpty }.joined(separator: "\n"))
         .animation(.easeOut(duration: 0.20), value: tab.isActive)
         .animation(.easeOut(duration: 0.16), value: isTerminalFocused)
         .onTapGesture(perform: onSelect)
@@ -636,6 +640,8 @@ private struct TabChipView: View {
             }
         }
     }
+
+    private var statusLabel: String { tab.iconKind?.label(tab.status) ?? "" }
 
     @ViewBuilder
     private var leadingGlyph: some View {
@@ -648,24 +654,30 @@ private struct TabChipView: View {
                         ? palette.textPrimary.swiftUIColor.opacity(0.80)
                         : palette.textMuted.swiftUIColor
                 )
-        case .committedTmux:
-            if let state = tab.state, state != .idle {
-                AgentStatusGlyph(state: state, palette: palette, size: 11)
+        case .committedTmux, .preview:
+            if let status = tab.status {
+                Group {
+                    if status.hasCat {
+                        // There is no room for both.
+                        AgentStatusCat(status: status, palette: palette, size: 13)
+                    } else {
+                        ProviderIconView(kind: tab.iconKind ?? .shell, palette: palette, compact: true, status: status)
+                            .ring(of: status, palette, cornerRadius: 4)
+                    }
+                }
+                // The ring has room in every state, so that no tab moves when one changes.
+                .padding(.horizontal, 1.5)
             } else if let icon = tab.iconKind {
                 ProviderIconView(kind: icon, palette: palette, compact: true)
+                    .opacity(tab.kind == .preview ? 0.82 : 1)
+            } else if tab.kind == .preview {
+                Circle()
+                    .fill(palette.textMuted.swiftUIColor)
+                    .frame(width: 6, height: 6)
             } else {
                 Image(systemName: "terminal")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.textMuted.swiftUIColor)
-            }
-        case .preview:
-            if let icon = tab.iconKind {
-                ProviderIconView(kind: icon, palette: palette, compact: true)
-                    .opacity(0.82)
-            } else {
-                Circle()
-                    .fill(palette.color(of: tab.state ?? .idle).swiftUIColor)
-                    .frame(width: 6, height: 6)
             }
         }
     }

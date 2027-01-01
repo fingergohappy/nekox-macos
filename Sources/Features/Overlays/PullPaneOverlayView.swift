@@ -121,10 +121,8 @@ struct PullPaneOverlayView: View {
         let window = item.pane.windowName == title ? "" : item.pane.windowName
 
         return HStack(spacing: 9) {
-            AgentStatusGlyph(state: item.state, palette: palette, size: 12)
-                .fixedSize()
-
-            ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette)
+            ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette, status: AgentStatus(item))
+                .ring(of: AgentStatus(item), palette, cornerRadius: 5.5, isWorker: item.isWorker)
                 .fixedSize()
 
             VStack(alignment: .leading, spacing: 1.5) {
@@ -155,6 +153,8 @@ struct PullPaneOverlayView: View {
                     .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            AgentStatusCat(status: AgentStatus(item), palette: palette)
 
             if !item.isAxonBacked {
                 Text(item.pane.paneID)

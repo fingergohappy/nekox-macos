@@ -16,7 +16,7 @@ NekoX（Go + Bubble Tea + Kitty）验证了“多主机树状盯盘 + 全键盘�
 2. **全键盘第一公民**：鼠标可用，但**所有高频操作必须 100% 纯键盘闭环**；中文 IME 激活时侧边栏单键导航（`j`/`k`/`h`/`l` 等）照样秒响应；焦点在右侧终端时除全局热键外 100% 键位无损直通 `libghostty`。
 3. **零迁移兼容现有生态**：直接对接现有 `tmux` 会话、共享 `~/.config/nekox/config.toml` 与 `~/.config/nekox/hidden.json`，沿用零抓屏 Hook 变量（`@nx_state`、`@nx_state_ts`、`@nx_state_msg`）。
 4. **多 Tab 常驻 Surface + `tmux -CC` 流式引擎，全窗口 0ms 瞬切**：右侧采用 **VS Code / Zed 式混合顶部 Tab 栏**——`j/k` 扫盘复用单一斜体**预览 Tab**，按 `Enter`/`l`/`t` 固化为独立 Tab，按 `⌘T` 新开本机原生 Tab。远端 tmux 会话主走 **`tmux -CC`（Control Mode）** 实时分流至各 pane 的 `AppTerminalView`（隐藏 Tab 调 `setSurfaceVisible(false)` 停 GPU 渲染保缓冲），实现**全机器全窗口 0ms 瞬切、零闪烁、单 pane 独立视图与实时事件推送**；`tmux < 3.1` 或 Mosh 自动降级为 grouped `_nx_` PTY。
-5. **零抓屏状态驱动**：绝不调用 `tmux capture-pane` 或屏幕正则猜状态，完全由生命周期 Hook 写入 tmux pane 变量驱动 `waiting` / `running` / `done` / `idle`。普通终端保持克制素雅，Agent 带品牌徽标与实时状态动效，层次分明。
+5. **零抓屏状态驱动**：绝不调用 `tmux capture-pane` 或屏幕正则猜状态，完全由生命周期 Hook 写入 tmux pane 变量驱动 `waiting` / `running` / `done` / `idle`。普通终端保持克制素雅，Agent 带品牌徽标与状态，层次分明。
 6. **清冷原生视觉 + 热门主题预设**：摒弃发黄纸色，默认采用苹果风 **Nekox Crisp Light / Dark**（浅色纯白 `#FFFFFF` + 冷灰侧栏 `#F5F6F8`；深色碳黑 `#111214` + 石墨侧栏 `#181A1E`；钴蓝/青色焦点指示条），并内置 **12 套热门主题预设** + `GhosttyTheme` 485 套扩展，按 `T` 即可全键盘实时预览并热切换 UI 与所有 `libghostty` 画布。
 
 ---
@@ -209,10 +209,11 @@ enum FocusZone: Equatable {
      - `工作中`：运行中的平铺一组，不带标题；停止运行 15 秒后才离开；树里收起的子 Agent 不列；
      - 后两页互不排斥：未读又接着运行的两页都有；`z` / `c` 在这两页不起作用。状态是单值，所以运行中与待处理不会同时成立，只在停下后的 15 秒里两页都有；
      - **选中块换行**：前进方向的边先到、后面的边跟上，所以中途会拉长；两条边各用一个弹簧，叠加在同一个图层的位置和大小上，由系统播放，Nekox 自己不逐帧计算。中途再按时从当前的位置和速度接着走，只留最新的一组动画。移动途中只有这个图层在变，行不重绘；停下并到达后，行才换上自己的选中样式（标题加粗也在这时）。行的位置在排版时记下，按键时直接用它滚动和移动。列表内容变化、目标不在视野内、焦点不在侧栏或系统开了“减弱动态效果”时直接到位；
-     - **视觉层级**：Coding Agent 保留彩色品牌徽标 + 状态图标（全部静止，不做循环动画）；普通 tmux 终端（`zsh` / `nvim` / `htop` / `docker`）采用**低饱和单色小图标 + 极简标题**，信息齐全但不抢 Agent 注意力。
+     - **Agent 的状态**：只有一处画法 `AgentStatus.swift`，侧栏、标签、菜单栏、搜索、拉入 Pane、步骤、派单关系图共用。工作中：徽标外一圈工作色描边（无头 Agent 是虚线）；空闲：徽标变灰变淡，标题不变；待处理、未读、失败：右边出现小猫头（原色带红点 / 绿色笑眼 / 橙色垂耳），其余时候右边什么都没有。全部静止，不做动画也不淡入：窗口里只要有东西一直在动，macOS 就会不停重画整个屏幕；
+     - **视觉层级**：Coding Agent 保留彩色品牌徽标；普通 tmux 终端（`zsh` / `nvim` / `htop` / `docker`）采用**低饱和单色小图标 + 极简标题**，信息齐全但不抢 Agent 注意力。
   4. **底栏 (`28pt`)**：在线主机数和工作中的 Agent 数，右侧是快捷键帮助。
 - **右侧混合 Tab 栏 (`44pt`)**：
-  - 固化 tmux Tab：正体标题 + 轻量主机小标（如 `linux` / `mini`）+ 状态点；
+  - 固化 tmux Tab：正体标题 + 轻量主机小标（如 `linux` / `mini`）；徽标同侧栏，有小猫时由它代替徽标，悬停提示写明是哪种 Agent 和状态；
   - 本机原生终端 Tab：单色 `>_` 终端图标 + `local · zsh`（支持 `⌘D` 分屏角标）；
   - 预览 Tab：**斜体标题 + 虚线淡描边**，提醒用户它会被下一次 `j/k` 替换，按 `Enter`/`t` 可固化；
   - 右侧常驻：`+ ⌘T` 新建按钮 + 焦点提示胶囊（`⌥L 进入终端` / `TERMINAL · ⌥H 回列表`）+ Zen 模式下显示 `◆ N 待处理`。
@@ -234,7 +235,7 @@ enum FocusZone: Equatable {
 | `text.secondary` | `#64748B` | `#8B93A3` | 副标题、session 名、普通终端图标 |
 | `text.muted` | `#94A3B8` | `#5C6474` | 输入框占位文字、装饰图标。对比度不足 4.5，要读的字用 `text.secondary` |
 | `state.waiting` | `#EA580C` | `#FB923C` | 提醒：重连中、隐藏项、配置出错（Orange） |
-| `state.running` | `#0891B2` | `#22D3EE` | 运行中图标（Cyan，静止） |
+| `state.running` | `#0891B2` | `#22D3EE` | 工作中的描边（Cyan） |
 | `state.done` | `#16A34A` | `#34D399` | 完成未读 / 就绪（Emerald） |
 | `state.danger` | `#DC2626` | `#F87171` | 待处理的 Agent、错误、`K` 关闭 Pane（Red） |
 | `brand.shell` | `#64748B` | `#8B93A3` | 普通终端 / 编辑器（克制中性灰） |
@@ -272,7 +273,7 @@ enum FocusZone: Equatable {
 - 卡片 `OverlayGlassCard`（圆角 `16pt`，贴顶的离顶 `52pt`），标题前 `OverlayIconTile`，列表行 `.overlayRow`（圆角 `8pt`，选中为 `bg.selected` 加强调色描边），输入框 `.overlayField`，按钮 `OverlayButton`（高 `32pt`，键写在按钮里）。
 - 底部 `OverlayFooter`：键帽加两三个字，最右是 `Esc`；放不下时从后面的开始省去。空列表用 `OverlayEmptyText`，一句话。高度跟着行数走的列表包在 `OverlayListHeight` 里。
 - 颜色只取自主题，遮罩和阴影除外。实心强调色上的字用 `textOnAccent`，薄底色用 `veil`。
-- 状态的名称和颜色只有一处：`AgentState.title` 和 `palette.color(of:)`。待处理红、工作中青、未读绿、空闲灰。写成文字时用 `palette.readable(_:)`：浅色主题里压深到对比度 4.5，圆点和底色不变。
+- 状态的名称和颜色只有一处：`AgentState.title` 和 `palette.color(of:)`，失败在 `AgentStatus`。待处理红、工作中青、未读绿、失败橙、空闲灰。写成文字时用 `palette.readable(_:)`：浅色主题里压深到对比度 4.5，圆点和底色不变。
 - 界面上不写解释性文字，中英文都走 `L10n.s`。
 
 ### 5.6 桌面控制

@@ -25,50 +25,6 @@ extension NekoxThemePalette {
     }
 }
 
-/// Eight spokes around a free middle.
-private struct Spokes: Shape {
-    func path(in rect: CGRect) -> Path {
-        let size = min(rect.width, rect.height), width = max(1.25, size * 0.145), length = max(2.6, size * 0.27)
-        let spoke = Path(roundedRect: CGRect(x: -width / 2, y: -size / 2, width: width, height: length), cornerRadius: width / 2)
-        var path = Path()
-        for at in 0 ..< 8 {
-            path.addPath(spoke, transform: CGAffineTransform(translationX: rect.midX, y: rect.midY).rotated(by: CGFloat(at) * .pi / 4))
-        }
-        return path
-    }
-}
-
-/// It never moves. Whatever moves in a window, however small, makes macOS put the whole screen together again for every frame.
-public struct AgentStatusGlyph: View {
-    public let state: AgentState
-    public let palette: NekoxThemePalette
-    public var size: CGFloat = 13
-
-    public init(state: AgentState, palette: NekoxThemePalette, size: CGFloat = 13) {
-        self.state = state
-        self.palette = palette
-        self.size = size
-    }
-
-    public var body: some View {
-        let color = palette.color(of: state).swiftUIColor
-        ZStack {
-            switch state {
-            case .waiting:
-                Circle().fill(color.opacity(0.26))
-                Circle().fill(color).frame(width: max(5.5, size * 0.58), height: max(5.5, size * 0.58))
-            case .running:
-                Spokes().fill(color)
-            case .done:
-                Circle().fill(color).frame(width: min(6.5, max(5, size * 0.54)), height: min(6.5, max(5, size * 0.54)))
-            case .idle:
-                Circle().stroke(color, lineWidth: 1.25).frame(width: max(4.5, size * 0.42), height: max(4.5, size * 0.42))
-            }
-        }
-        .frame(width: size, height: size)
-    }
-}
-
 public struct AgentRowView: View {
     public let projected: ProjectedItem
     public let palette: NekoxThemePalette
@@ -193,6 +149,7 @@ public struct AgentRowView: View {
         let item = projected.item
         let iconKind = SidebarIconKind.resolve(for: item)
         let isAgent = item.provider.isAgent
+        let status = AgentStatus(item)
         let subtitle = treeIndent == nil && isAgent ? item.plainSummary : ""
         let hostKey = item.key.prefix { $0 != ":" }
         let isOnOtherHost = projected.listedUnder.map { $0.prefix { $0 != ":" } != hostKey }
@@ -211,7 +168,7 @@ public struct AgentRowView: View {
                     // It has no window: only an outline.
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(
-                            palette.textSecondary.swiftUIColor.opacity(0.55),
+                            palette.textSecondary.swiftUIColor.opacity(status == .running ? 0 : 0.55),
                             style: StrokeStyle(lineWidth: 1, dash: [2.5, 2])
                         )
                 } else {
@@ -237,9 +194,10 @@ public struct AgentRowView: View {
                             y: 0.5
                         )
                 }
-                ProviderIconView(kind: iconKind, palette: palette, compact: true)
+                ProviderIconView(kind: iconKind, palette: palette, compact: true, status: status)
             }
             .frame(width: 22, height: 22)
+            .ring(of: status, palette, cornerRadius: 6, isWorker: item.isWorker)
             .fixedSize()
 
             VStack(alignment: .leading, spacing: 1.5) {
@@ -336,18 +294,7 @@ public struct AgentRowView: View {
                         .fixedSize()
                 }
 
-                if item.hasFailed {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.readable(palette.stateWaiting).swiftUIColor)
-                        .frame(width: 12, height: 12)
-                        .fixedSize()
-                        .accessibilityLabel(L10n.s("失败", "Failed"))
-                } else if item.state != .idle || item.unreadDone {
-                    let glyphState: AgentState = (item.state == .idle && item.unreadDone) ? .done : item.state
-                    AgentStatusGlyph(state: glyphState, palette: palette, size: 12)
-                        .fixedSize()
-                }
+                AgentStatusCat(status: status, palette: palette)
 
                 if projected.isHidden {
                     HiddenBadgeView(palette: palette)

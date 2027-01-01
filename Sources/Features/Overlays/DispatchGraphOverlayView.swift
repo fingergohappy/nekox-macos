@@ -433,7 +433,8 @@ private struct DispatchGraphCard: View, Equatable {
         return HStack(spacing: 9 * scale) {
             Group {
                 if let item = node.item {
-                    ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette)
+                    ProviderIconView(kind: SidebarIconKind.resolve(for: item), palette: palette, status: AgentStatus(item))
+                        .ring(of: AgentStatus(item), palette, cornerRadius: 5.5, isWorker: item.isWorker)
                 } else {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .medium))
@@ -459,7 +460,7 @@ private struct DispatchGraphCard: View, Equatable {
 
             if let item = node.item {
                 VStack(alignment: .trailing, spacing: 4 * scale) {
-                    AgentStatusGlyph(state: item.state, palette: palette, size: 11 * scale)
+                    AgentStatusCat(status: AgentStatus(item), palette: palette, size: 14 * scale)
                     if let started = item.pane.startedAt {
                         TimelineView(.periodic(from: .now, by: 60)) { context in
                             Text(AgentRowView.openFor(since: started, now: context.date))
