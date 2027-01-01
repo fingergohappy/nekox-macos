@@ -206,6 +206,8 @@ public struct NekoxConfig: Sendable, Equatable, Codable {
     public var desktopControl = false
     /// Once a day. Nothing is loaded or installed by that.
     public var checksForUpdates = true
+    /// The folder of the characters that appear with the agents. Empty: none.
+    public var skin = ""
 
     mutating func implyAxonSocket() {
         axonSocketPath = Self.defaultAxonSocketPath

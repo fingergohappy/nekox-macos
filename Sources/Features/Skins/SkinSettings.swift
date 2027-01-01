@@ -1,0 +1,39 @@
+import SwiftUI
+
+struct SkinSettingsSection: View {
+    let folder: SkinFolder
+    let selected: String
+    let palette: NekoxThemePalette
+    let onSelect: (String) -> Void
+    @State private var skins: [Skin] = []
+
+    var body: some View {
+        Section(L10n.s("角色皮肤", "Character Skin")) {
+            VStack(alignment: .leading, spacing: 4) {
+                Picker(L10n.s("皮肤", "Skin"), selection: Binding(get: { shown?.id ?? "" }, set: onSelect)) {
+                    Text(L10n.s("无", "None")).tag("")
+                    ForEach(skins) { Text($0.name).tag($0.id) }
+                }
+                if let shown, !shown.author.isEmpty {
+                    author(of: shown)
+                        .font(.system(size: 11))
+                }
+            }
+        }
+        .onAppear { skins = folder.all() }
+    }
+
+    /// One that was taken out of the folder counts as none.
+    private var shown: Skin? { skins.first { $0.id == selected } }
+
+    @ViewBuilder private func author(of skin: Skin) -> some View {
+        if let link = skin.link {
+            Link(skin.author, destination: link)
+                .foregroundStyle(palette.readable(palette.borderFocusSidebar).swiftUIColor)
+                .help(skin.license.isEmpty ? link.absoluteString : "\(link.absoluteString)\n\(skin.license)")
+        } else {
+            Text(skin.author)
+                .foregroundStyle(palette.textSecondary.swiftUIColor)
+        }
+    }
+}

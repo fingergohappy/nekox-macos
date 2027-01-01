@@ -133,6 +133,9 @@ public struct ConfigStore: Sendable {
         if let checksForUpdates = try optionalBool(table, key: "check_for_updates") {
             config.checksForUpdates = checksForUpdates
         }
+        if let skin = try optionalString(table, key: "skin") {
+            config.skin = skin
+        }
         if let glowEnabled = try optionalBool(table, key: "terminal_focus_glow") {
             config.terminalFocusGlow = glowEnabled
         }
@@ -288,6 +291,9 @@ public struct ConfigStore: Sendable {
         }
         if !normalized.checksForUpdates {
             lines.append("check_for_updates = false")
+        }
+        if !normalized.skin.isEmpty {
+            lines.append("skin = \(tomlQuote(normalized.skin))")
         }
         if !normalized.terminalFocusGlow {
             lines.append("terminal_focus_glow = false")

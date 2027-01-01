@@ -963,6 +963,12 @@ public final class StageViewController: NSViewController {
         return tab
     }
 
+    /// In the pane that was just made for it, if that is in front.
+    func show(_ start: AgentStart, in item: AgentItem) {
+        guard let tab = pool.activeTab, let slot = pool.activeSlot(for: tab) as? any TmuxSlotHandle, slot.target.key == item.key else { return }
+        cards[slot.id]?.show(start, palette: tabPalette)
+    }
+
     public func activateTab(id: UUID, focusTerminal: Bool = true) {
         pool.activateTab(id: id)
         renderActiveTab(focusTerminal: focusTerminal)

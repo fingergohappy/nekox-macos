@@ -144,7 +144,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
     var isShowingOverlay: Bool { activeOverlay != nil }
+    var agentLauncher: AgentLauncherModel? { if case let .agentLauncher(model) = activeOverlay { model } else { nil } }
     var themePicker: ThemePickerModel? { if case let .themePicker(model) = activeOverlay { model } else { nil } }
+    /// Where the characters are. Tests have a folder of their own.
+    var skins = SkinFolder.standard
     /// By host in Axon, so the launcher has its numbers at once. Every opening asks again.
     private var templatesByHost: [String: [AgentTemplate]] = [:]
     /// The latest request for the templates of a host. The answers to earlier ones do not count.
@@ -2157,6 +2160,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             isOnline: isOnline,
             userPresets: appState.config.agentPresets
         )
+        model.skin = skins.skin(appState.config.skin)
         if let axonHostID, isOnline, let known = templatesByHost[axonHostID] {
             model.setTemplates(.loaded(known))
         }
@@ -2292,7 +2296,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 // Not if the user has left in the meantime.
                 guard self.isActive(source) else { return }
                 self.clearOverlayState()
-                self.showCreatedItem(key: started.paneKey)
+                self.showCreatedItem(key: started.paneKey, start: AgentStart(command: template.command, name: template.name, skin: launcher.skin))
             } catch {
                 let message = Self.templateMessage(for: error)
                 if let dialog, self?.isActive(dialog) == true {
@@ -2450,7 +2454,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 } else {
                     await self.appState.refreshNow()
                 }
-                if stillActive { self.showCreatedItem(key: createdKey) }
+                if stillActive { self.showCreatedItem(key: createdKey, start: AgentStart(command: preset.command, name: preset.name, skin: model?.skin)) }
             } catch {
                 model?.isSubmitting = false
                 model?.errorMessage = error.localizedDescription
@@ -2458,12 +2462,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func showCreatedItem(key: String) {
+    func showCreatedItem(key: String, start: AgentStart? = nil) {
         revealCreatedItem(key: key)
         if let item = sidebarNav.selectItem(key: key, appState: appState, persist: true)
             ?? appState.projection.allItems.first(where: { $0.key == key })
         {
             handleSidebarCommand(.commitAndFocus(item))
+            if let start { stageViewController.show(start, in: item) }
         } else {
             focusSidebar()
         }
@@ -2529,6 +2534,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
                 config: appState.config,
                 activeSelection: themeRegistry.selection
             )
+            model.skins = skins
             model.voice = voice
             model.desktop = desktopCenter?.control
             model.onDesktopPage = { [weak self] in self?.loadDesktopCenter() }

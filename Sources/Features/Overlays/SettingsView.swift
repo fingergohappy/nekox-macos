@@ -141,6 +141,7 @@ public final class SettingsViewModel {
     /// Tests have another one.
     @ObservationIgnored var findLocalPairing: () async -> Result<PairingPayload, PairingFailure> = PairingURIHelper.discoverLocalAxonPairing
     public weak var settingsWindow: NSWindow?
+    var skins = SkinFolder.standard
     var voice: VoiceCoordinator?
     let microphone = VoiceMicrophoneName()
     var desktop: DesktopControl?
@@ -1112,6 +1113,10 @@ public struct SettingsView: View {
                     supportsOpacity: false
                 )
             }
+        }
+
+        SkinSettingsSection(folder: model.skins, selected: model.config.skin, palette: chrome) { id in
+            onUpdateConfig { $0.skin = id }
         }
 
         Section(L10n.s("推荐自动适配搭配", "Recommended Adaptive Pairs")) {

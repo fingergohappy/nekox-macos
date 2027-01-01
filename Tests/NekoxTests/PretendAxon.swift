@@ -12,6 +12,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case flood
         /// All of the screen after a new size, and something that turns all the time.
         case agent
+        /// Nothing yet, as one that has only just started.
+        case blank
     }
 
     struct Plan {
@@ -253,6 +255,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             // As zsh was measured, and an agent that takes its time.
             case .shell, .flood: after(100) { [weak self] in self?.repaint(count) }
             case .agent: after(40) { [weak self] in self?.repaint(count) }
+            case .blank: break
             }
         }
     }
@@ -313,6 +316,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
 
     /// The first row is a rule from edge to edge, so that it shows for which width it was painted.
     private func screen() -> String {
+        if pane.plan.program == .blank { return "" }
         let cols = min(painted.cols, size.cols)
         return String(repeating: "=", count: cols) + "\r\nfor \(painted.cols)x\(painted.rows)\r\n$ "
     }
@@ -330,7 +334,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
     private func start() {
         let every: Int
         switch pane.plan.program {
-        case .shell: return
+        case .shell, .blank: return
         case .flood: every = 4
         case .agent: every = 80
         }

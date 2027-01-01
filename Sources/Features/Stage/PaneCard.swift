@@ -51,7 +51,31 @@ final class PaneCard: NSView {
             ])
         }
         // What they click, scroll or write into has to be what they see.
-        (terminal as? LinkTerminalView)?.onUse = { [weak self] in self?.picture.release() }
+        (terminal as? LinkTerminalView)?.onUse = { [weak self] in
+            self?.picture.release()
+            self?.startView?.end()
+        }
+    }
+
+    private weak var startView: AgentStartView?
+
+    /// Only while the terminal is empty. It goes with the first text, and the terminal has that by then.
+    func show(_ start: AgentStart, palette: NekoxThemePalette) {
+        guard startView == nil, let output = (terminal as? LinkTerminalView)?.output else { return }
+        let view = AgentStartView(start, palette: palette)
+        output.whenTextComes { [weak view] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { view?.end() }
+            } else {
+                DispatchQueue.main.async { view?.end() }
+            }
+        }
+        // What came before nobody has told.
+        guard output.viewportText?.contains(where: { !$0.isWhitespace }) != true else { return output.whenTextComes(nil) }
+        view.frame = clipView.bounds
+        view.autoresizingMask = [.width, .height]
+        clipView.addSubview(view)
+        startView = view
     }
 
     @available(*, unavailable)

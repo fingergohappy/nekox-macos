@@ -55,6 +55,26 @@ final class TerminalOutput: @unchecked Sendable {
             reader = wantsScheme ? reader ?? Reader() : nil
             reader?.see(_pane)
         }
+        lookForText(in: data)
+    }
+
+    // MARK: The first text
+
+    private var firstText: (watch: TextWatch, tell: @Sendable () -> Void)?
+
+    /// Calls `tell` once, as soon as the terminal has got something that can be read, on the thread that brought it. Nil: nobody waits.
+    func whenTextComes(_ tell: (@Sendable () -> Void)?) {
+        lock.withLock { firstText = tell.map { (TextWatch(), $0) } }
+    }
+
+    /// The terminal has the data already, so this keeps nothing back.
+    private func lookForText(in data: Data) {
+        let tell: (@Sendable () -> Void)? = lock.withLock {
+            guard firstText?.watch.findsText(in: data) == true else { return nil }
+            defer { firstText = nil }
+            return firstText?.tell
+        }
+        tell?()
     }
 
     var lastReceived: ContinuousClock.Instant? { lock.withLock { _lastReceived } }
@@ -253,6 +273,32 @@ final class TerminalOutput: @unchecked Sendable {
         func send(_ data: Data) {
             if let output, let isDark = TerminalOutput.isDark(saidBy: data) { output.ghosttySays(isDark) } else { inOrder { $0(data) } }
         }
+    }
+}
+
+/// Whether a program has written something that can be read, and not only told the terminal how to behave.
+struct TextWatch {
+    private enum State { case text, escape, control, string, endOfString }
+    private var state = State.text
+
+    mutating func findsText(in data: Data) -> Bool {
+        for byte in data {
+            switch state {
+            case .text:
+                if byte == 0x1B { state = .escape } else if byte > 0x20, byte != 0x7F { return true }
+            case .escape, .endOfString:
+                switch byte {
+                case UInt8(ascii: "["): state = .control
+                case UInt8(ascii: "]"), UInt8(ascii: "P"), UInt8(ascii: "X"), UInt8(ascii: "^"), UInt8(ascii: "_"): state = .string
+                // With more to come.
+                case 0x1B, 0x20 ... 0x2F: state = .escape
+                default: state = .text
+                }
+            case .control: if 0x40 ... 0x7E ~= byte { state = .text }
+            case .string: if byte == 0x07 { state = .text } else if byte == 0x1B { state = .endOfString }
+            }
+        }
+        return false
     }
 }
 
