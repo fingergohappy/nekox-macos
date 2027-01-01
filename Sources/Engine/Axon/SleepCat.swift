@@ -102,10 +102,12 @@ final class SleepCat {
         }
     }
 
-    enum Gesture: String, CaseIterable { case ear, tail, paw }
+    enum Gesture: String, CaseIterable { case breath = "sleep", ear, tail, paw }
+    /// So many seconds it lies still between two small movements. Anything that moves makes the system put the whole screen together again
+    /// for each new picture, so what goes on all the time is never cheap.
+    static let rest = 20.0 ... 40.0
     static let wakings = ["wake-1", "wake-2"]
-    /// For the breath, which goes on and on. Without it the system draws the whole screen as often as it can, although few pictures are new:
-    /// that was about 5 % of a core, and with it nothing that could be measured.
+    /// For a breath, which is slow and has few pictures.
     static let calm = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 10)
     /// For what is over in a moment: a small movement, and the cat that waits until its agent is up.
     static let quick = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
@@ -116,8 +118,7 @@ final class SleepCat {
     private(set) var act = Act.nothing
     private(set) var isDark = true
     private var life: Task<Void, Never>?
-    private var breath: CatFilm?
-    private var isGestureNext = false
+    private var hasRested = false
     private(set) var lastGesture: Gesture?
     /// For tests.
     var pause: (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0), tolerance: .milliseconds(100)) }
@@ -141,7 +142,7 @@ final class SleepCat {
         let before = act, sameTone = isDark == self.isDark
         (act, self.isDark) = (next, isDark)
         life?.cancel()
-        (life, breath, isGestureNext) = (nil, nil, false)
+        (life, hasRested) = (nil, false)
         // It gets up from where it lies, and that stays until the first picture of it is there.
         if case .wakes(isUp: false) = next, before == .sleeps || before == .lies, sameTone {
             return live { await $0.getUp() }
@@ -189,40 +190,33 @@ final class SleepCat {
 
     // MARK: - Asleep
 
-    /// A few breaths, then a small movement, and so on.
+    /// It lies still, and now and then there is one small movement.
     private func sleepOn() async -> Double? {
-        guard isGestureNext else {
-            if breath == nil {
-                let film = await loaded("sleep")
-                guard !Task.isCancelled else { return nil }
-                breath = film
-            }
-            guard let breath else { return nil }
-            let count = Int.random(in: 1 ... 3), length = Double.random(in: 3.8 ... 4.4)
-            breathe(breath, seconds: length, count: count)
-            isGestureNext = true
-            return length * Double(count)
+        guard hasRested else {
+            // The system leaves a movement on its layer when it is over.
+            quiet { stop(body, patch) }
+            hasRested = true
+            return .random(in: Self.rest)
         }
-        let gesture = Gesture.allCases.filter { $0 != lastGesture }.randomElement() ?? .ear
-        guard let film = await loaded(gesture.rawValue), !Task.isCancelled, let still = breath?.tracks["cat"]?.first else { return nil }
-        (lastGesture, isGestureNext) = (gesture, false)
-        make(film, over: still)
-        return film.lasts + 0.2
+        let gesture = Gesture.allCases.filter { $0 != lastGesture }.randomElement() ?? .breath
+        guard let film = await loaded(gesture.rawValue), let still = await loaded("sleep", limit: 1)?.tracks["cat"]?.first, !Task.isCancelled else { return nil }
+        (lastGesture, hasRested) = (gesture, false)
+        return (gesture == .breath ? breathe(film) : make(film, over: still)) + 0.1
     }
 
-    private func breathe(_ film: CatFilm, seconds: Double, count: Int) {
-        guard let up = film.tracks["cat"], up.count > 1 else { return }
+    /// Both say how many seconds it takes.
+    private func breathe(_ film: CatFilm) -> Double {
+        guard let up = film.tracks["cat"], up.count > 1 else { return 0 }
+        let seconds = Double.random(in: 3.8 ... 4.4)
         // In, and out the same way. So few pictures are enough, because the back moves by less than two points.
         let frames = up + up.dropLast().reversed()
         let starts = up.map(\.start) + up.dropFirst().reversed().map { 1 - $0.start }
-        let breath = flip(frames, starts: starts.map { $0 * seconds }, lasts: seconds, rate: Self.calm)
-        breath.repeatCount = Float(count)
-        body.add(breath, forKey: "nekox.cat.breath")
+        body.add(flip(frames, starts: starts.map { $0 * seconds }, lasts: seconds, rate: Self.calm), forKey: "nekox.cat.breath")
+        return seconds
     }
 
-    /// A small movement of one part, between two breaths.
-    private func make(_ film: CatFilm, over still: CatFilm.Frame) {
-        guard let frames = film.tracks["patch"], let first = frames.first else { return }
+    private func make(_ film: CatFilm, over still: CatFilm.Frame) -> Double {
+        guard let frames = film.tracks["patch"], let first = frames.first else { return 0 }
         quiet {
             let rest = flip([still.without(first.place)], starts: [0], lasts: film.lasts, rate: Self.quick)
             body.add(rest, forKey: "nekox.cat.rest")
@@ -230,6 +224,7 @@ final class SleepCat {
             patch.contents = nil
             patch.add(flip(frames, starts: frames.map(\.start), lasts: film.lasts, rate: Self.quick), forKey: "nekox.cat.gesture")
         }
+        return film.lasts
     }
 
     // MARK: - Awake
@@ -292,9 +287,9 @@ final class SleepCat {
 
     private func film(_ name: String, limit: Int = .max) -> CatFilm? { CatFilm.load("\(name)-\(isDark ? "dark" : "light")", limit: limit) }
 
-    private func loaded(_ name: String) async -> CatFilm? {
+    private func loaded(_ name: String, limit: Int = .max) async -> CatFilm? {
         let name = "\(name)-\(isDark ? "dark" : "light")"
-        return await Task.detached(priority: .userInitiated) { CatFilm.load(name) }.value
+        return await Task.detached(priority: .userInitiated) { CatFilm.load(name, limit: limit) }.value
     }
 
     private func show(_ film: CatFilm?, in layer: CALayer, also part: CatFilm.Frame? = nil) {

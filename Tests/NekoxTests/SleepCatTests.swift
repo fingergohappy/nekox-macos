@@ -29,6 +29,8 @@ final class SleepCatTests: XCTestCase {
                 let tab = NSView(frame: NSRect(x: i % 2 * 400, y: i / 2 * 300, width: 400, height: 300)), field = NSTextField(string: "")
                 let cover = SleepCover(frame: tab.bounds, watch: watch)
                 cover.reducesMotion = { [unowned self] in reduces }
+                // It rests for a moment only.
+                cover.cat.pause = { try await Task.sleep(for: .seconds($0 < 20 ? $0 : 0.3)) }
                 cover.paint(ThemePresets.crispDark)
                 cover.show(.asleep)
                 tab.addSubview(field)
@@ -82,7 +84,7 @@ final class SleepCatTests: XCTestCase {
             let room = room(), cover = room.covers[0]
             func tell(_ name: Notification.Name) { (name == NSWorkspace.activeSpaceDidChangeNotification ? room.workspace : room.center).post(name: name, object: nil) }
             XCTAssertTrue(cover.isMoving, what)
-            try await wait("it breathes") { cover.cat.isAnimated }
+            try await wait("it moves") { cover.cat.isAnimated }
             change(&room.sight)
             tell(name)
             assertRests(cover, what)
@@ -94,7 +96,7 @@ final class SleepCatTests: XCTestCase {
 
     func testItRestsWhenTheScreenIsLockedOrOff() async throws {
         let room = room(), cover = room.covers[0]
-        try await wait("it breathes") { cover.cat.isAnimated }
+        try await wait("it moves") { cover.cat.isAnimated }
         room.isLocked = true
         room.distributed.post(name: .init("com.apple.screenIsLocked"), object: nil)
         assertRests(cover, "locked")
@@ -111,7 +113,7 @@ final class SleepCatTests: XCTestCase {
 
     func testInAnotherTabNoPictureIsLeftAndItIsThereAtOnceWhenTheTabComesBack() async throws {
         let room = room(), cover = room.covers[0]
-        try await wait("it breathes") { cover.cat.isAnimated }
+        try await wait("it moves") { cover.cat.isAnimated }
         room.tabs[0].isHidden = true
         XCTAssertFalse(cover.isMoving)
         XCTAssertFalse(cover.cat.isAnimated)
@@ -141,7 +143,7 @@ final class SleepCatTests: XCTestCase {
         try await wait("the user is back") { cover.isMoving }
     }
 
-    /// With a window of the system, and what it says itself. It does not tell a test that another window of the same test covers one.
+    /// With a window of the system, and what it says itself. Another window of a test cannot cover it: `HideWindows.m` makes them transparent.
     func testARealWindowThatIsMinimized() async throws {
         try XCTSkipUnless(ScreenWatch.shared.isOn, "needs a screen")
         let room = room(isReal: true), cover = room.covers[0], window = room.window
@@ -193,21 +195,42 @@ final class SleepCatTests: XCTestCase {
 
     // MARK: - What it does
 
-    func testItBreathesAndMakesASmallMovementNowAndThen() async throws {
-        let cat = SleepCat()
-        var waits: [Double] = [], gestures: [SleepCat.Gesture] = []
+    func testAsleepItLiesStillAndMovesNowAndThen() async throws {
+        let cat = SleepCat(), content = try XCTUnwrap(room(cats: 0).window.contentView)
+        // A layer that is nowhere loses its animations at once.
+        content.wantsLayer = true
+        content.layer?.addSublayer(cat.layer)
+        defer { cat.layer.removeFromSuperlayer() }
+        var rests = 0, gestures: [SleepCat.Gesture] = []
         cat.pause = { [unowned cat] seconds in
-            waits.append(seconds)
-            if let last = cat.lastGesture, waits.count.isMultiple(of: 2) { gestures.append(last) }
+            if rests == gestures.count {
+                XCTAssertTrue((20 ... 40).contains(seconds), "\(seconds)")
+                XCTAssertFalse(cat.isAnimated, "nothing is left of \(String(describing: cat.lastGesture))")
+                rests += 1
+            } else {
+                XCTAssertLessThan(seconds, 5)
+                XCTAssertTrue(cat.isAnimated)
+                if let last = cat.lastGesture { gestures.append(last) }
+            }
             try await Task.sleep(for: .milliseconds(1))
         }
         cat.play(.sleeps, isDark: true)
-        try await wait("some of them") { gestures.count >= 40 }
+        try await wait("some of them", seconds: 20) { gestures.count >= 40 }
         cat.play(.nothing, isDark: true)
         for (a, b) in zip(gestures, gestures.dropFirst()) { XCTAssertNotEqual(a, b) }
         XCTAssertEqual(Set(gestures).count, SleepCat.Gesture.allCases.count)
-        for breath in stride(from: 0, to: waits.count, by: 2) { XCTAssertGreaterThan(waits[breath], 3.5, "no timer that comes often") }
         XCTAssertEqual(cat.bytes, 0)
+    }
+
+    /// Whatever stays on a layer keeps the system busy with the whole screen.
+    func testNothingIsLeftOfAMovement() async throws {
+        let room = room(), cat = room.covers[0].cat
+        XCTAssertFalse(cat.isAnimated)
+        let bytes = cat.bytes
+        try await wait("it moves") { cat.isAnimated }
+        try await wait("it is over") { !cat.isAnimated }
+        XCTAssertTrue(room.covers[0].isMoving, "and there will be another one")
+        XCTAssertEqual(cat.bytes, bytes, "the same single picture as before")
     }
 
     func testItGetsUpOnceAndThenWaits() async throws {
@@ -228,11 +251,7 @@ final class SleepCatTests: XCTestCase {
 
     func testWokenInTheMiddleOfAMovementItGetsUp() async throws {
         let room = room(), cover = room.covers[0], cat = cover.cat
-        // Without a pause, a breath is followed by a movement at once. After that it waits.
-        cat.pause = { [unowned cat] _ in try await Task.sleep(for: cat.lastGesture == nil ? .milliseconds(1) : .seconds(20)) }
-        cover.show(.waking)
-        cover.show(.asleep)
-        try await wait("a small movement") { cat.isAnimated(as: "nekox.cat.gesture") }
+        try await wait("a small movement") { cat.isAnimated }
         cover.show(.waking)
         try await wait("it gets up") { cat.isAnimated(as: "nekox.cat.up") }
         for key in ["gesture", "rest", "breath"] { XCTAssertFalse(cat.isAnimated(as: "nekox.cat." + key), key) }
@@ -254,11 +273,11 @@ final class SleepCatTests: XCTestCase {
 
     func testInAnotherThemeItMovesOn() async throws {
         let room = room(), cover = room.covers[0]
-        try await wait("it breathes") { cover.cat.isAnimated }
+        try await wait("it moves") { cover.cat.isAnimated }
         XCTAssertTrue(cover.cat.isDark)
         cover.paint(ThemePresets.crispLight)
         XCTAssertFalse(cover.cat.isDark)
-        try await wait("it breathes again") { cover.cat.isAnimated(as: "nekox.cat.breath") }
+        try await wait("it moves again") { cover.cat.isAnimated }
         cover.show(.waking)
         try await wait("it gets up") { cover.cat.isAnimated(as: "nekox.cat.up") }
         cover.paint(ThemePresets.crispDark)
@@ -309,7 +328,7 @@ final class SleepCatTests: XCTestCase {
                 try await Task.sleep(for: .seconds(20))
             }
             cat.play(.sleeps, isDark: true)
-            try await wait("it breathes") { waits }
+            try await wait("it lies there") { waits }
             lost = cat
         }
         try await wait("it is gone") { lost == nil }
@@ -321,7 +340,7 @@ final class SleepCatTests: XCTestCase {
         var bytes = 0
         for tone in ["light", "dark"] {
             XCTAssertGreaterThan(try XCTUnwrap(SleepCover.picture("cannot-\(tone)")).width, 400)
-            for name in ["sleep", "loop"] + SleepCat.Gesture.allCases.map(\.rawValue) + SleepCat.wakings {
+            for name in ["loop"] + SleepCat.Gesture.allCases.map(\.rawValue) + SleepCat.wakings {
                 let film = try XCTUnwrap(CatFilm.load("\(name)-\(tone)"), "\(name)-\(tone)")
                 for (track, frames) in film.tracks {
                     XCTAssertEqual(frames.map(\.start), frames.map(\.start).sorted(), "\(name) \(track)")
