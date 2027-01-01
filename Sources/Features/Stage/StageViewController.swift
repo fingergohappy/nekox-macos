@@ -223,9 +223,12 @@ private final class LoadingOverlayView: NSView {
     }
 }
 
-private final class ReconnectingPillView: NSView {
+final class ReconnectingPillView: NSView {
     private let spinner = NSProgressIndicator()
     private let label = NSTextField(labelWithString: "")
+    private(set) var isTurning = false {
+        didSet { isTurning ? spinner.startAnimation(nil) : spinner.stopAnimation(nil) }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -267,6 +270,14 @@ private final class ReconnectingPillView: NSView {
 
     private var visibilityGeneration: UInt64 = 0
 
+    /// At once. Only to hide it would leave the spinner turning.
+    func hideImmediately() {
+        visibilityGeneration &+= 1
+        isHidden = true
+        alphaValue = 1.0
+        isTurning = false
+    }
+
     func configure(palette: NekoxThemePalette, visible: Bool) {
         let accent = palette.stateWaiting.nsColor
         layer?.backgroundColor = palette.bgHeader.nsColor.withAlphaComponent(0.92).cgColor
@@ -282,13 +293,13 @@ private final class ReconnectingPillView: NSView {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             isHidden = !visible
             alphaValue = 1.0
-            visible ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
+            isTurning = visible
             return
         }
         if visible {
             alphaValue = 0.0
             isHidden = false
-            spinner.startAnimation(nil)
+            isTurning = true
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.16
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -304,7 +315,7 @@ private final class ReconnectingPillView: NSView {
                     guard let self, self.visibilityGeneration == gen else { return }
                     self.isHidden = true
                     self.alphaValue = 1.0
-                    self.spinner.stopAnimation(nil)
+                    self.isTurning = false
                 }
             })
         }
@@ -1716,7 +1727,7 @@ public final class StageViewController: NSViewController {
             pendingColdEntranceAfterLoading = false
             emptyPlaceholder.isHidden = false
             loadingOverlay.hideImmediately()
-            reconnectingPill.isHidden = true
+            reconnectingPill.hideImmediately()
             currentHoverURL = nil
             hoverLinkPill.configure(url: nil, palette: tabPalette)
             return
