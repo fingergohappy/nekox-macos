@@ -37,7 +37,7 @@ final class SkinShots: SplitTestCase {
     private func views<T: NSView>(_ kind: T.Type, in view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap { views(kind, in: $0) } }
 
     /// The window with what Ghostty has drawn, and above that the character of a start and the overlay.
-    private func shoot(_ name: String, _ window: NSWindow?, _ main: MainWindowController? = nil, corner: Corner? = nil) throws {
+    private func shoot(_ name: String, _ window: NSWindow?, _ main: MainWindowController? = nil) throws {
         let shots = try folders().shots
         let view = try XCTUnwrap(window?.contentView)
         view.layoutSubtreeIfNeeded()
@@ -59,7 +59,13 @@ final class SkinShots: SplitTestCase {
         for terminal in terminals(in: view) {
             if let drawn = self.picture(of: terminal) { NSGraphicsContext.current?.cgContext.draw(drawn, in: place(terminal)) }
         }
-        if let corner { draw(corner, in: place(corner.card)) }
+        for corner in views(CornerView.self, in: view) where !corner.isHidden && !corner.isCovered {
+            guard let context = NSGraphicsContext.current?.cgContext, let layer = corner.layer else { continue }
+            context.saveGState()
+            context.translateBy(x: place(corner).minX, y: place(corner).minY)
+            layer.render(in: context)
+            context.restoreGState()
+        }
         for part in above {
             part.isHidden = false
             part.layoutSubtreeIfNeeded()
@@ -67,38 +73,11 @@ final class SkinShots: SplitTestCase {
             part.cacheDisplay(in: part.bounds, to: drawn)
             drawn.draw(in: place(part), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
         }
-        if let corner, corner.isMarked {
-            let mark = NSBezierPath(rect: Self.corner(of: place(corner.card)))
-            mark.lineWidth = 1.5
-            mark.setLineDash([5, 3], count: 2, phase: 0)
-            NSColor.systemRed.setStroke()
-            mark.stroke()
-        }
         NSGraphicsContext.restoreGraphicsState()
         try XCTUnwrap(picture.representation(using: .png, properties: [:])).write(to: URL(filePath: "\(shots)/\(name).png"))
     }
 
-    // MARK: In the corner of a terminal. Only a sketch for the user: the app does not do this.
-
-    private struct Corner {
-        let card: NSView
-        let image: CGImage
-        var opacity = 1.0
-        /// Shows its place also where something else covers it.
-        var isMarked = false
-    }
-
-    /// In a picture, where up is more.
-    private static func corner(of card: NSRect) -> NSRect { NSRect(x: card.maxX - 82, y: card.maxY - 82, width: 72, height: 72) }
-
-    private func draw(_ corner: Corner, in card: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        context.saveGState()
-        context.setAlpha(corner.opacity)
-        context.interpolationQuality = .high
-        context.draw(corner.image, in: Self.corner(of: card))
-        context.restoreGState()
-    }
+    // MARK: In the corner of a terminal
 
     /// As Claude Code looks in the middle of its work, with text up to the right edge.
     private static func screen(_ columns: Int, _ rows: Int) -> String {
@@ -129,13 +108,11 @@ final class SkinShots: SplitTestCase {
 
     func testCornerPictures() async throws {
         executionTimeAllowance = 240
-        let (_, _, skin) = try folders()
-        let found = await SkinPicture.first(of: skin.pictures(for: .claude), height: 144)
-        let image = try XCTUnwrap(found?.image)
+        let (_, skins, skin) = try folders()
         let was = L10n.shared.language
         defer { L10n.shared.language = was }
         for mode in ["dark", "light"] {
-            let first = AgentItem(
+            var first = AgentItem(
                 key: "host-p-1:p-1",
                 pane: PaneInfo(hostID: "host-p-1", hostLabel: "mac", paneID: "p-1", session: "main", windowName: "购物车优惠", cwd: "/tmp", backendKind: .native, windowID: "w-p-1"),
                 provider: .claude, state: .running, displayName: "购物车优惠"
@@ -144,38 +121,54 @@ final class SkinShots: SplitTestCase {
             defer { rig.end() }
             L10n.shared.language = .zhHans
             dress(main, mode)
+            main.skins = skins
+            (main.appState.config.skin, main.appState.config.cornerCharacter) = (skin.id, true)
+            main.showCorner()
             try await Task.sleep(for: .seconds(2))
 
-            func fill(_ name: String) async throws {
+            /// `free`: so many columns on the right stay empty.
+            func fill(_ name: String, free: Int = 0) async throws {
                 let size = rig.pane(name).size
                 guard size.count == 2 else { return XCTFail("no size") }
-                rig.pane(name).write(Self.screen(size[0], size[1]))
-                try await Task.sleep(for: .milliseconds(700))
+                rig.pane(name).write(Self.screen(size[0] - free, size[1]))
+                try await Task.sleep(for: .seconds(3))
             }
-            func cards() -> [PaneCard] { views(PaneCard.self, in: rig.stage.view).filter { !$0.isHiddenOrHasHiddenAncestor && $0.window != nil } }
+            let slot = rig.slot("p-1")
+            for (name, state) in [("work", AgentState.running), ("ask", .waiting), ("done", .done), ("idle", .idle)] {
+                first.state = state
+                slot.updateMetadata(from: first)
+                rig.stage.updateCorner()
+                try await fill("p-1", free: 16)
+                XCTAssertEqual(rig.stage.corner?.isFaint, false)
+                try shoot("corner-\(name)-\(mode)", main.window, main)
+            }
+            first.state = .running
+            slot.updateMetadata(from: first)
+            rig.stage.updateCorner()
             try await fill("p-1")
-            let card = try XCTUnwrap(cards().first)
-            if mode == "dark" { try shoot("corner-1-full-dark", main.window, main, corner: Corner(card: card, image: image)) }
-            try shoot("corner-2-faint-\(mode)", main.window, main, corner: Corner(card: card, image: image, opacity: 0.25))
+            XCTAssertEqual(rig.stage.corner?.isFaint, true)
+            try shoot("corner-faint-\(mode)", main.window, main)
             guard mode == "dark" else { continue }
 
-            // Who else wants to be there.
-            let marked = Corner(card: card, image: image, opacity: 0.25, isMarked: true)
+            // It makes room for these.
             rig.stage.showNotificationToast(NotificationEvent(itemKey: "mac:p-8", title: "搜索排序", body: "测试都过了，等你看一下改动。", reason: .unreadDone, paneID: "p-8"), durationMs: 60000)
             try await Task.sleep(for: .milliseconds(900))
-            try shoot("corner-taken-toast-dark", main.window, main, corner: marked)
-            main.stageViewController.dismissToastForTesting()
+            XCTAssertEqual(rig.stage.corner?.view.isCovered, true)
+            try shoot("corner-toast-dark", main.window, main)
+            rig.stage.dismissToastForTesting()
 
             let sent = PaneImage(id: "a", name: "cart.png", url: "/a", date: Date()), data = try picture()
-            let model = main.appState.paneImages
-            model.connect(to: .init(images: { _ in [sent] }, paneKey: { _ in first.key }, data: { _ in data }))
-            model.focus(paneKey: first.key)
+            let model = main.appState.paneImages, key = first.key
+            model.connect(to: .init(images: { _ in [sent] }, paneKey: { _ in key }, data: { _ in data }))
+            model.focus(paneKey: key)
             try await Task.sleep(for: .milliseconds(500))
             if !model.isOpen { model.toggle() }
             try await Task.sleep(for: .milliseconds(1200))
-            XCTAssertTrue(model.isOpen)
-            try shoot("corner-taken-pictures-dark", main.window, main, corner: marked)
+            XCTAssertEqual(rig.stage.corner?.view.isCovered, true)
+            try shoot("corner-pictures-dark", main.window, main)
             model.toggle()
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(rig.stage.corner?.view.isCovered, false)
 
             let pill = try XCTUnwrap(Mirror(reflecting: rig.stage).descendant("reconnectingPill") as? NSView)
             for _ in 0 ..< 5 where pill.isHidden {
@@ -183,18 +176,21 @@ final class SkinShots: SplitTestCase {
                 for _ in 0 ..< 30 where pill.isHidden { try await Task.sleep(for: .milliseconds(50)) }
             }
             if pill.isHidden { print("SKINNOTE no reconnect notice") } else {
+                XCTAssertEqual(rig.stage.corner?.view.isCovered, true)
                 try await Task.sleep(for: .milliseconds(300))
-                try shoot("corner-taken-reconnect-dark", main.window, main, corner: marked)
+                try shoot("corner-reconnect-dark", main.window, main)
             }
             try await Task.sleep(for: .seconds(2))
 
             rig.take(.split)
             try await Task.sleep(for: .seconds(2))
-            for name in ["p-1", "p-2"] { try await fill(name) }
-            let both = cards()
-            XCTAssertEqual(both.count, 2)
-            let focused = both.first { card in (main.window?.firstResponder as? NSView)?.isDescendant(of: card) == true }
-            try shoot("corner-3-split-dark", main.window, main, corner: Corner(card: try XCTUnwrap(focused), image: image))
+            var second = rig.slot("p-2").target
+            (second.provider, second.state) = (.codex, .running)
+            rig.slot("p-2").updateMetadata(from: second)
+            rig.stage.updateCorner()
+            for name in ["p-1", "p-2"] { try await fill(name, free: 16) }
+            XCTAssertEqual(views(CornerView.self, in: rig.stage.view).count, 1)
+            try shoot("corner-split-dark", main.window, main)
         }
     }
 
