@@ -158,6 +158,9 @@ final class CornerTests: SplitTestCase {
         let rig = try Rig(plan: .init(program: .blank))
         defer { rig.end() }
         let card = try card(rig), corner = make()
+        XCTAssertEqual(try character().pictures(for: .awake).map(\.lastPathComponent), ["awake.png"])
+        try put(.gray, "idle.png")
+        XCTAssertEqual(try character().pictures(for: .awake).map(\.lastPathComponent), ["idle.png"])
         for mood in [Skin.Mood.work, .ask] {
             corner.show(try agent(mood, key: "\(mood)"), on: card, isCovered: false, mayMove: true)
             try await wait("\(mood)") { corner.shown?.mood == mood }

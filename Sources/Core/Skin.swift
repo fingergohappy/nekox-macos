@@ -21,8 +21,9 @@ public struct Skin: Identifiable, Equatable, Sendable {
         public let half: URL?
         /// How it can end when it wakes up.
         public let wakings: [URL]
-        /// In the corner of a terminal whose agent works, waits for the user, or is done and nobody has looked yet. Empty: as awake.
-        public let work, ask, done: [URL]
+        /// In the corner of a terminal whose agent has nothing to do, works, waits for the user, or is done and nobody has looked yet.
+        /// Empty: as awake.
+        public let idle, work, ask, done: [URL]
         public let author: String
     }
 
@@ -105,7 +106,7 @@ extension Skin.Character {
 
     func pictures(for mood: Skin.Mood) -> [URL] {
         let own = switch mood {
-        case .awake: [URL]()
+        case .awake: idle
         case .work: work
         case .ask: ask
         case .done: done
@@ -129,7 +130,7 @@ extension Skin.Character {
         func any(_ kind: String) -> [URL] { Array(([found[kind]].compactMap { $0 } + all(kind)).prefix(Skin.limit)) }
         self.init(
             awake: awake, sleep: found["sleep"], gestures: all("sleep"), half: found["half"], wakings: all("wake"),
-            work: any("work"), ask: any("ask"), done: any("done"), author: author
+            idle: any("idle"), work: any("work"), ask: any("ask"), done: any("done"), author: author
         )
     }
 }
