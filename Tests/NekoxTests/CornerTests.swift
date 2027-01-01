@@ -195,6 +195,12 @@ final class CornerTests: SplitTestCase {
         stage.dismissToastForTesting()
         try await wait("it is back") { stage.corner?.view.isCovered == false }
 
+        // It waits behind the picture of an agent that starts.
+        stage.show(try XCTUnwrap(AgentStart(command: "claude", name: "Claude", skin: SkinFolder(folder).skin("s"))), in: first)
+        XCTAssertEqual(stage.corner?.view.isCovered, true)
+        rig.pane("p-1").write("Welcome")
+        try await wait("the agent is there") { stage.corner?.view.isCovered == false }
+
         // The other pane is a shell.
         rig.take(.split)
         try await wait("none for a shell") { stage.corner?.view.superview == nil }

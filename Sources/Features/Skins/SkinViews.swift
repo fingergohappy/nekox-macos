@@ -119,6 +119,7 @@ final class AgentStartView: NSView {
 
     private let store = SkinPictures()
     private var timeout: Task<Void, Never>?
+    var onEnd: (() -> Void)?
 
     init(_ start: AgentStart, palette: NekoxThemePalette) {
         super.init(frame: .zero)
@@ -146,7 +147,9 @@ final class AgentStartView: NSView {
     /// At once: it may not lie over text.
     func end() {
         timeout?.cancel()
+        guard superview != nil else { return }
         removeFromSuperview()
+        onEnd?()
     }
 }
 

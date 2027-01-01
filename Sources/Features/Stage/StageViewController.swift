@@ -2312,6 +2312,7 @@ public final class StageViewController: NSViewController {
         cards.removeValue(forKey: slot.id)?.removeFromSuperview()
         let card = PaneCard(slot: slot, contentView: contentView)
         card.willResize = { [weak self] in self?.hold($0) }
+        card.onStarted = { [weak self] in self?.updateCorner() }
         let id = slot.id
         card.onMouseDown = { [weak self] in
             guard let self, let tab = pool.activeTab else { return }
