@@ -133,7 +133,7 @@ final class SkinShots: SplitTestCase {
                 rig.pane(name).write(Self.screen(size[0] - free, size[1]))
                 try await Task.sleep(for: .seconds(3))
             }
-            let slot = rig.slot("p-1")
+            let slot = rig.slot(first.displayName)
             for (name, state) in [("work", AgentState.running), ("ask", .waiting), ("done", .done), ("idle", .idle)] {
                 first.state = state
                 slot.updateMetadata(from: first)

@@ -225,7 +225,7 @@ final class SkinTests: XCTestCase {
             XCTAssertEqual(picture.delays.count, 2, kind)
             for (delay, right) in zip(picture.delays, [0.1, 0.25]) { XCTAssertEqual(delay, right, accuracy: 0.001, kind) }
             // Each frame is whole, in any order, and as large as it is shown.
-            for (index, isBlue) in [(1, true), (0, false), (1, true)] {
+            for (index, isBlue) in [(1, true), (0, false), (1, true), (0, false), (0, false)] {
                 let image = try XCTUnwrap(picture.frame(index, height: 25), kind), rep = NSBitmapImageRep(cgImage: image)
                 XCTAssertEqual([image.width, image.height], [20, 25], kind)
                 XCTAssertGreaterThan(rep.colorAt(x: 3, y: 12)?.redComponent ?? 0, 0.8, kind)

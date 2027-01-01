@@ -218,19 +218,25 @@ final class SkinPicture {
     let width, height: Int
     /// Seconds for each frame. Empty: it does not move.
     let delays: [Double]
-    private let source: CGImageSource
+    private let data: Data
+    private var source: CGImageSource
+    private var last = 0
+
+    private static func open(_ data: Data) -> CGImageSource? {
+        CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+    }
 
     /// Takes some milliseconds, so not on the main thread.
     init?(_ file: URL) {
         let kinds = ["org.webmproject.webp", "public.png", "com.compuserve.gif", "public.jpeg"]
         guard let data = SkinFile.read(file),
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let source = Self.open(data),
               let kind = CGImageSourceGetType(source) as String?, kinds.contains(kind),
               let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = values[kCGImagePropertyPixelWidth] as? Int, let height = values[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0, width <= Self.largest, height <= Self.largest
         else { return nil }
-        (self.source, self.width, self.height) = (source, width, height)
+        (self.data, self.source, self.width, self.height) = (data, source, width, height)
         let count = CGImageSourceGetCount(source)
         guard count > 1, count <= Self.mostFrames, max(width, height) <= Self.largestMoving else {
             delays = []
@@ -259,7 +265,10 @@ final class SkinPicture {
 
     /// As large as it is shown, in pixels.
     func frame(_ index: Int = 0, height shown: Int) -> CGImage? {
-        CGImageSourceCreateThumbnailAtIndex(source, index, [
+        // A WebP that goes back keeps what later frames have drawn.
+        if index < last, let again = Self.open(data) { source = again }
+        last = index
+        return CGImageSourceCreateThumbnailAtIndex(source, index, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: max(1, min(shown * max(width, height) / height, max(width, height))),
