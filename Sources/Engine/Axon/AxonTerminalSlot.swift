@@ -450,7 +450,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var delivery: (epoch: UInt64, stream: UInt32)?
     /// A part of it is on its way.
     private var isWriting = false
-    /// How often the user has got the rest back.
+    /// How often the user has got the rest back, or has gone to another pane.
     private var givenBack = 0
     /// The one of the box that it goes on with.
     private var conversation: String?
@@ -1134,6 +1134,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             sleep = next
             isSleepListed = next != nil
             (waking, isLeftOut, hasLastScreen) = (nil, false, false)
+            // The box and the cover are for this pane now.
+            delivery = nil
+            givenBack += 1
             return
         }
         if next != nil { isSleepListed = true } else if !isSleepListed { return }

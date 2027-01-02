@@ -386,6 +386,27 @@ final class SleepTests: XCTestCase {
         XCTAssertEqual(rig.pane.typed, "one")
     }
 
+    /// The user goes on to the next one while Axon is still asked for the first.
+    func testAnAnswerForAnotherPaneTakesNothingAway() async throws {
+        let rig = try makeRig(.asleep, .init(firstLate: 500))
+        type("for a", rig)
+        rig.asked.isBoxHeld = true
+        try await wait("a connection") { rig.slot.leaseMachine.canSendInteractive }
+        wakesUp(rig)
+        try await wait("Axon is asked") { rig.asked.asked.count == 1 }
+        await rig.slot.switchTarget(to: item(.asleep, "p-2"))
+        type("for b", rig)
+        try await wait("its connection") { rig.slot.leaseMachine.canSendInteractive }
+        for state in [AxonPaneSleep.State.waking, nil] { rig.slot.updateMetadata(from: item(state, "p-2")) }
+        rig.asked.isBoxHeld = false
+        try await pause()
+        XCTAssertEqual(rig.slot.cover?.typed, "for b", "its first picture is not there yet")
+        try await wait("it arrives") { rig.slot.cover == nil && rig.pane.typed == "for b" }
+        XCTAssertNil(rig.slot.unsentBar)
+        await rig.slot.switchTarget(to: item(nil))
+        XCTAssertEqual(rig.slot.unsentBar?.text, "for a")
+    }
+
     /// Axon has told which conversation it was only if the list has.
     func testNothingIsSentWithoutKnowingTheConversation() async throws {
         let rig = try makeRig(nil)
