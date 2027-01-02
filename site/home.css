@@ -28,7 +28,7 @@ h1, h2 { font-family: var(--round); font-weight: 800; font-size: clamp(46px, 7vw
 :lang(en) h1, :lang(en) h2 { font-size: clamp(42px, 6.1vw, 116px); }
 .facts { display: grid; gap: .5em; font-size: 1.18em; font-weight: 600; line-height: 1.5; text-wrap: balance; }
 .more { font-weight: 600; font-size: 1.05em; } .more.mono { font-family: var(--mono); }
-.fine { font-size: .85em; color: var(--deep); } .fine a { white-space: nowrap; }
+.fine { font-size: .85em; color: var(--deep); } .fine a, .fine span { white-space: nowrap; }
 .pill { display: inline-flex; width: max-content; align-items: center; gap: 12px; background: var(--ink); color: #fff; border-radius: 99px; padding: 9px 10px 9px 26px; font-weight: 600; white-space: nowrap; }
 .pill a { background: var(--glow); color: #06170e; border-radius: 99px; padding: 9px 24px; text-decoration: none; } .pill a:hover { background: #7ff5c3; }
 .doors { display: grid; gap: 14px; justify-items: center; } .repos { display: flex; align-items: center; gap: 1.1em; font-weight: 600; } .repos svg { width: 1.25em; fill: currentColor; margin-right: -.4em; } .repos a { text-decoration-thickness: 1.5px; }
