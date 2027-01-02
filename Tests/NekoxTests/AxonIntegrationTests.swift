@@ -73,6 +73,8 @@ final class AxonIntegrationTests: XCTestCase {
             AxonTermFrame(streamID: 8, payload: .output(Data("\u{1B}_Ga=T,f=100;AAAA\u{1B}\\".utf8))),
             AxonTermFrame(streamID: 9, payload: .streamState(AxonStreamState(state: .connected, paneKey: "node:p-1", instanceId: "i-1", leaseGranted: true, leaseGen: 3))),
             AxonTermFrame(streamID: 10, payload: .error(AxonStreamError(code: "lease_required", message: "lease lost"))),
+            AxonTermFrame(streamID: 11, payload: .confirmedInput(number: 258, Data("hi".utf8))),
+            AxonTermFrame(streamID: 12, payload: .inputWritten(258)),
         ]
 
         for frame in frames {

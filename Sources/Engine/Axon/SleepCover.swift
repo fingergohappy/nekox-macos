@@ -25,6 +25,8 @@ struct SleepBox {
     private(set) var text = ""
     /// Something was too much. From then on nothing is taken, or the next Return would send only the beginning.
     private(set) var isFull = false
+    /// So many of them are sent, and nobody has told yet whether they have arrived.
+    var underWay = 0
     var isEmpty: Bool { pieces.isEmpty }
 
     /// False if it does not take that.
@@ -75,11 +77,25 @@ struct SleepBox {
         return run.isEmpty ? pieces.prefix(1) : run
     }
 
-    mutating func remove(_ count: Int) { pieces.removeFirst(count) }
+    /// What was under way has arrived.
+    mutating func arrived() {
+        pieces.removeFirst(underWay)
+        underWay = 0
+    }
 
     /// As text that the user can read and copy. Return is a new line, and other keys are left out.
     var readable: String {
-        pieces.reduce(into: "") { text, piece in
+        // What is sent can be there, whatever the user has typed after that.
+        Self.readable(pieces.prefix(underWay)) + Self.readable(pieces.dropFirst(underWay))
+    }
+
+    private static func readable(_ pieces: ArraySlice<Piece>) -> String {
+        // Where the cursor is after one of those, nobody knows here. Too much is better than too little.
+        let knowsCursor = pieces.allSatisfy { piece in
+            if case .paste = piece { return true }
+            return piece.bytes.first.map { $0 >= 0x20 || [0x08, 0x0A, 0x0D].contains($0) } ?? true
+        }
+        return pieces.reduce(into: "") { text, piece in
             switch piece {
             case let .paste(pasted): text += pasted
             case let .text(data), let .key(data):
@@ -87,7 +103,7 @@ struct SleepBox {
                 case 0x1B?: break
                 case 0x0D?, 0x0A?: text += "\n"
                 case 0x09?: text += "\t"
-                case 0x7F?, 0x08?: _ = text.popLast()
+                case 0x7F?, 0x08?: if knowsCursor, text.last?.isNewline == false { text.removeLast() }
                 case let first? where first < 0x20: break
                 default: text += String(decoding: data, as: UTF8.self)
                 }

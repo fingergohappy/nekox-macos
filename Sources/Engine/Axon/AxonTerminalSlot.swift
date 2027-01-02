@@ -457,13 +457,17 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var delivery: (epoch: UInt64, stream: UInt32)?
     /// A part of it is on its way.
     private var isWriting = false
-    /// How often the user has got the rest back.
+    /// How often the user has got the rest back, or has gone to another pane.
     private var givenBack = 0
     /// The one of the box that it goes on with.
     private var conversation: String?
     /// The launch that the stream is of.
     private var instance: String?
-    private var hearsShown = false
+    private var hearsShown = false, confirmsInput = false
+    /// The last piece of the box that was sent, and the last that Axon has written.
+    private var sentNumber: UInt32 = 0, writtenNumber: UInt32 = 0
+    /// One that certainly or perhaps has not left this Mac.
+    private var notSent: (number: UInt32, fate: Delivery)?
     /// The stream has sent its first one.
     private var hasPicture = false
     /// What Axon was told last.
@@ -1144,6 +1148,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             sleep = next
             isSleepListed = next != nil
             (waking, isLeftOut, hasLastScreen) = (nil, false, false)
+            // The box and the cover are for this pane now.
+            delivery = nil
+            givenBack += 1
             return
         }
         if next != nil { isSleepListed = true } else if !isSleepListed { return }
@@ -1272,7 +1279,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// What is left in the box does not go anywhere by itself any more. The user has it to look at.
     private func giveBack(isDoubtful: Bool? = nil) {
         guard !box.isEmpty else { return }
-        let text = box.readable, isDoubtful = isDoubtful ?? isWriting
+        let text = box.readable, isDoubtful = isDoubtful ?? (box.underWay > 0)
         givenBack += 1
         box = SleepBox()
         cover?.show(box, composed: composed)
@@ -1398,17 +1405,18 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             var isKnown = false, hasText = false
             while !box.isEmpty {
                 if !isKnown {
-                    guard let instance, let conversation, (try? await sleepers.takesText(endpoint, key, instance, conversation)) == true else { break }
+                    guard confirmsInput, let instance, let conversation, (try? await sleepers.takesText(endpoint, key, instance, conversation)) == true else { break }
                     isKnown = true
                 }
                 let next = box.next, isKey = if case .key? = next.first { true } else { false }
                 if isKey, hasText { try? await Task.sleep(for: Self.beforeReturn) }
                 guard isSame() else { break }
                 isWriting = true
-                let fate = await write(next.reduce(into: Data()) { $0 += $1.bytes })
+                box.underWay = next.count
+                let fate = await write(next.reduce(into: Data()) { $0 += $1.bytes }, to: mine)
                 isWriting = false
                 guard givenBack == number else { break }
-                if fate == .sent { box.remove(next.count) } else {
+                if fate == .sent { box.arrived() } else {
                     giveBack(isDoubtful: fate == .unknown)
                     break
                 }
@@ -1427,8 +1435,24 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
-    private func write(_ data: Data) async -> Delivery {
-        await withCheckedContinuation { done in transmit(data) { done.resume(returning: $0) } }
+    private static let writtenWithin = Duration.seconds(10)
+
+    /// It has arrived only when Axon tells that. Before, Axon can still drop what has left this Mac.
+    private func write(_ data: Data, to mine: (epoch: UInt64, stream: UInt32)) async -> Delivery {
+        guard let sender = outboundSender else { return .notSent }
+        sentNumber &+= 1
+        let number = sentNumber, end = ContinuousClock.now + Self.writtenWithin
+        let frame = AxonTermFrame(streamID: mine.stream, payload: .confirmedInput(number: number, data))
+        // That can take as long as it likes, too.
+        sender.enqueue(frame) { [weak self] fate in
+            Task { @MainActor in if fate != .sent { self?.notSent = (number, fate) } }
+        }
+        while writtenNumber != number {
+            if let notSent, notSent.number == number { return notSent.fate }
+            guard !didTerminate, connectionEpoch == mine.epoch, leaseMachine.activeStreamID == mine.stream, .now < end else { return .unknown }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return .sent
     }
 
     /// Axon puts no agent to sleep whose terminal is on a screen.
@@ -2018,7 +2042,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             leaseMachine.apply(state: state, streamID: frame.streamID)
             switch state.state {
             case .connected:
-                (instance, hearsShown) = (state.instanceId, state.hearsShown == true)
+                (instance, hearsShown, confirmsInput) = (state.instanceId, state.hearsShown == true, state.confirmsInput == true)
                 tellShown()
                 setConnectionState(.connected)
                 syncViewportToServerIfNeeded()
@@ -2075,6 +2099,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             if isLoading, heldOutput == nil {
                 setLoading(false)
             }
+            return (.continue, false)
+        case let .inputWritten(number):
+            writtenNumber = number
             return (.continue, false)
         case let .error(err):
             leaseMachine.applyError(err, streamID: frame.streamID)

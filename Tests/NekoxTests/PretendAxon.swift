@@ -92,6 +92,10 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case brokenAfterKeys, brokenBeforeKeys
         /// The next keys arrive, but that is known only after some seconds, or not before the connection ends.
         case slowKeys, stuckKeys
+        /// Axon gets the next keys of a box, but the connection ends before the program has them. Or it has them, and nobody tells.
+        case droppedKeys, unconfirmedKeys
+        /// The next keys do not even leave this Mac, and nobody tells.
+        case jammedKeys
     }
 
     /// Shared by the test and the connections of one pane.
@@ -239,14 +243,14 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         if pane.plan.sending > 0 { try await Task.sleep(for: .milliseconds(Int(pane.plan.sending))) }
         if lock.withLock({ isStuck }) { try await waitUntilClosed() }
         if case .resize = frame.payload, pane.takeFate(.failed) != nil { throw AxonQuicError.streamClosed }
-        if case let .input(data) = frame.payload, pane.breaksAt == String(decoding: data, as: UTF8.self) {
+        if let data = keys(in: frame), pane.breaksAt == String(decoding: data, as: UTF8.self) {
             pane.breaksAt = nil
             close()
             throw AxonQuicError.streamClosed
         }
-        if case .input = frame.payload, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys) {
-            if fate != .lostKeys, fate != .brokenBeforeKeys { after(0) { [weak self] in self?.take(frame) } }
-            if fate == .stuckKeys { lock.withLock { isStuck = true } }
+        if keys(in: frame) != nil, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys, .jammedKeys) {
+            if ![.lostKeys, .brokenBeforeKeys, .jammedKeys].contains(fate) { after(0) { [weak self] in self?.take(frame) } }
+            if fate == .stuckKeys || fate == .jammedKeys { lock.withLock { isStuck = true } }
             // Also when the terminal has ended meanwhile.
             await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + (fate == .slowKeys ? 4 : 0.4)) { told.resume() } }
             switch fate {
@@ -254,12 +258,19 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             case .brokenAfterKeys, .brokenBeforeKeys:
                 close()
                 throw AxonQuicError.streamClosed
-            case .stuckKeys: try await waitUntilClosed()
+            case .stuckKeys, .jammedKeys: try await waitUntilClosed()
             default: return
             }
         }
         // What was sent arrives, also if the terminal ends right after it.
         after(pane.plan.delay) { self.take(frame) }
+    }
+
+    private func keys(in frame: AxonTermFrame) -> Data? {
+        switch frame.payload {
+        case let .input(data), let .confirmedInput(_, data): data
+        default: nil
+        }
     }
 
     private func waitUntilClosed() async throws {
@@ -289,13 +300,13 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
 
     fileprivate func loseLease() {
         mayType = false
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.instance, leaseGranted: false, leaseGen: nil, hearsShown: true)))
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.instance, leaseGranted: false, leaseGen: nil, hearsShown: true, confirmsInput: true)))
     }
 
     fileprivate func grant(_ number: UInt64) {
         let isGranted = !pane.plan.isReadOnly
         mayType = isGranted
-        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.instance, leaseGranted: isGranted, leaseGen: isGranted ? number : nil, hearsShown: true)))
+        answer(.streamState(AxonStreamState(state: .connected, paneKey: nil, instanceId: pane.instance, leaseGranted: isGranted, leaseGen: isGranted ? number : nil, hearsShown: true, confirmsInput: true)))
     }
 
     private func take(_ frame: AxonTermFrame) {
@@ -333,6 +344,13 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case let .input(data):
             pane.host.take(data, for: key, isAllowed: mayType)
             if mayType { pane.take(data) }
+        case let .confirmedInput(number, data):
+            guard mayType else { return answer(.error(AxonStreamError(code: "lease_required", message: "refused"))) }
+            let fate = pane.takeFate(.droppedKeys, .unconfirmedKeys)
+            if fate == .droppedKeys { return close() }
+            pane.host.take(data, for: key, isAllowed: true)
+            pane.take(data)
+            if fate == nil { answer(.inputWritten(number)) }
         default: break
         }
     }

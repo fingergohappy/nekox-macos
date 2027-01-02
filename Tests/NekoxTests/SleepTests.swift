@@ -402,6 +402,58 @@ final class SleepTests: XCTestCase {
         XCTAssertEqual(rig.pane.typed, "one")
     }
 
+    /// Axon has it, but that is not yet the terminal. Until Axon tells that it is written, the user keeps it.
+    func testWhatAxonDoesNotConfirmIsKept() async throws {
+        for (fate, arrives) in [(PretendAxon.Fate.droppedKeys, ""), (.unconfirmedKeys, "abc"), (.jammedKeys, "")] {
+            let rig = try makeRig(.asleep)
+            type("abc", rig)
+            try await wait("a connection") { rig.slot.leaseMachine.canSendInteractive }
+            rig.pane.nextFate = fate
+            wakesUp(rig)
+            try await wait("the user has it: \(fate)", seconds: 15) { rig.slot.unsentBar?.text == "abc" }
+            XCTAssertEqual(rig.slot.unsentBar?.accessibilityLabel(), L10n.s("可能没有送到", "May not have arrived"))
+            try await wait("an ordinary terminal") { rig.slot.cover == nil && rig.slot.leaseMachine.canSendInteractive }
+            try await pause(300)
+            XCTAssertEqual(rig.pane.typed, arrives, "nothing is sent again")
+            rig.slot.unsentBar?.close()
+        }
+    }
+
+    /// What was sent can be there. A key that comes later and is not sent takes nothing of that away.
+    func testAKeyAfterwardsDoesNotHideWhatIsInDoubt() async throws {
+        let rig = try makeRig(.asleep)
+        type("a", rig)
+        try await wait("a connection") { rig.slot.leaseMachine.canSendInteractive }
+        rig.pane.nextFate = .unconfirmedKeys
+        wakesUp(rig)
+        try await wait("it is there") { rig.pane.typed == "a" }
+        for key in ["\u{7F}", "b"] { type(key, rig) }
+        try await wait("the user has it", seconds: 15) { rig.slot.unsentBar?.text == "ab" }
+        XCTAssertEqual(rig.slot.unsentBar?.accessibilityLabel(), L10n.s("可能没有送到", "May not have arrived"))
+        XCTAssertEqual(rig.pane.typed, "a")
+    }
+
+    /// The user goes on to the next one while Axon is still asked for the first.
+    func testAnAnswerForAnotherPaneTakesNothingAway() async throws {
+        let rig = try makeRig(.asleep, .init(firstLate: 500))
+        type("for a", rig)
+        rig.asked.isBoxHeld = true
+        try await wait("a connection") { rig.slot.leaseMachine.canSendInteractive }
+        wakesUp(rig)
+        try await wait("Axon is asked") { rig.asked.asked.count == 1 }
+        await rig.slot.switchTarget(to: item(.asleep, "p-2"))
+        type("for b", rig)
+        try await wait("its connection") { rig.slot.leaseMachine.canSendInteractive }
+        for state in [AxonPaneSleep.State.waking, nil] { rig.slot.updateMetadata(from: item(state, "p-2")) }
+        rig.asked.isBoxHeld = false
+        try await pause()
+        XCTAssertEqual(rig.slot.cover?.typed, "for b", "its first picture is not there yet")
+        try await wait("it arrives") { rig.slot.cover == nil && rig.pane.typed == "for b" }
+        XCTAssertNil(rig.slot.unsentBar)
+        await rig.slot.switchTarget(to: item(nil))
+        XCTAssertEqual(rig.slot.unsentBar?.text, "for a")
+    }
+
     /// Axon has told which conversation it was only if the list has.
     func testNothingIsSentWithoutKnowingTheConversation() async throws {
         let rig = try makeRig(nil)
@@ -627,6 +679,12 @@ final class SleepTests: XCTestCase {
         XCTAssertEqual(shown("\r", "\u{7F}")[0], "⏎⌫", "that does not take the line back")
         XCTAssertEqual(shown("\u{1B}[A\u{1B}OB\u{1B}[1;5C", "\t", "\u{1B}", "\u{3}"), ["↑↓→⇥⎋⌃C", "\t"])
         XCTAssertEqual(shown("\u{1B}b")[0], "⌥b")
+        // Nobody knows here what a key takes away behind the cursor, or after the line is sent. Too much is better than too little.
+        XCTAssertEqual(shown("a", "\u{1B}[D", "\u{7F}")[1], "a")
+        XCTAssertEqual(shown("ab", "\u{7F}", "\u{1B}OD")[1], "ab")
+        XCTAssertEqual(shown("ab", "\u{1}", "\u{7F}")[1], "ab")
+        XCTAssertEqual(shown("a\t", "\u{7F}", "\u{7F}")[1], "a\t")
+        XCTAssertEqual(shown("ab\r", "\u{7F}", "\u{7F}", "cd\u{7F}")[1], "ab\nc")
     }
 
     // MARK: - How it looks
