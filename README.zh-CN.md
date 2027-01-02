@@ -141,7 +141,7 @@ cp -R axon/skills/* ~/.claude/skills/
 
 ### 3. 配对 Nekox iOS 端（可选）
 
-1. 在 iPhone 前往 App Store 下载 [**Nekox iOS 版**](https://apps.apple.com/app/id6849102298)。
+1. 在 iPhone 前往 App Store 下载 [**Nekox iOS 版**](https://apps.apple.com/app/id6849102298)（中国大陆区备案中，暂不能下载）。
 2. 确保 iPhone 与你的 Axon 节点处于同一局域网或 Tailscale 网络。
 3. 在终端执行 `axon pair`（或在 Nekox macOS **设置（`⌘,`）→ 手机** 中打开二维码），用 iOS 端扫码配对。
 
