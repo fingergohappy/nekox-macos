@@ -79,7 +79,12 @@ struct SleepBox {
 
     /// As text that the user can read and copy. Return is a new line, and other keys are left out.
     var readable: String {
-        pieces.reduce(into: "") { text, piece in
+        // Where the cursor is after one of those, nobody knows here. Too much is better than too little.
+        let knowsCursor = pieces.allSatisfy { piece in
+            if case .paste = piece { return true }
+            return piece.bytes.first.map { $0 >= 0x20 || [0x08, 0x0A, 0x0D].contains($0) } ?? true
+        }
+        return pieces.reduce(into: "") { text, piece in
             switch piece {
             case let .paste(pasted): text += pasted
             case let .text(data), let .key(data):
@@ -87,7 +92,7 @@ struct SleepBox {
                 case 0x1B?: break
                 case 0x0D?, 0x0A?: text += "\n"
                 case 0x09?: text += "\t"
-                case 0x7F?, 0x08?: _ = text.popLast()
+                case 0x7F?, 0x08?: if knowsCursor, text.last?.isNewline == false { text.removeLast() }
                 case let first? where first < 0x20: break
                 default: text += String(decoding: data, as: UTF8.self)
                 }

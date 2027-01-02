@@ -611,6 +611,12 @@ final class SleepTests: XCTestCase {
         XCTAssertEqual(shown("\r", "\u{7F}")[0], "⏎⌫", "that does not take the line back")
         XCTAssertEqual(shown("\u{1B}[A\u{1B}OB\u{1B}[1;5C", "\t", "\u{1B}", "\u{3}"), ["↑↓→⇥⎋⌃C", "\t"])
         XCTAssertEqual(shown("\u{1B}b")[0], "⌥b")
+        // Nobody knows here what a key takes away behind the cursor, or after the line is sent. Too much is better than too little.
+        XCTAssertEqual(shown("a", "\u{1B}[D", "\u{7F}")[1], "a")
+        XCTAssertEqual(shown("ab", "\u{7F}", "\u{1B}OD")[1], "ab")
+        XCTAssertEqual(shown("ab", "\u{1}", "\u{7F}")[1], "ab")
+        XCTAssertEqual(shown("a\t", "\u{7F}", "\u{7F}")[1], "a\t")
+        XCTAssertEqual(shown("ab\r", "\u{7F}", "\u{7F}", "cd\u{7F}")[1], "ab\nc")
     }
 
     // MARK: - How it looks
