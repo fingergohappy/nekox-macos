@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nekox skills: dispatch, reply, crew, lead</title>
+<meta name="description" content="Skills that let Claude Code, Codex, agy and pi hand each other work, report back and team up, with what each CLI already has and no protocol in between.">
+<link rel="canonical" href="https://fingergohappy.github.io/nekox-macos/en/skills.html">
+<link rel="alternate" hreflang="zh" href="https://fingergohappy.github.io/nekox-macos/skills.html">
+<link rel="alternate" hreflang="en" href="https://fingergohappy.github.io/nekox-macos/en/skills.html">
+<link rel="alternate" hreflang="x-default" href="https://fingergohappy.github.io/nekox-macos/en/skills.html">
+<meta property="og:title" content="Nekox skills: dispatch, reply, crew, lead">
+<meta property="og:description" content="Skills that let Claude Code, Codex, agy and pi hand each other work, report back and team up, with what each CLI already has and no protocol in between.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fingergohappy.github.io/nekox-macos/en/skills.html">
+<meta property="og:image" content="https://fingergohappy.github.io/nekox-macos/assets/card-en.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2fe99a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e2426" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="../assets/nekox-icon.png">
+<link rel="preload" href="../assets/fonts/ChironGoRound-heading.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add("js")</script>
+<link rel="stylesheet" href="../styles.css">
+<link rel="stylesheet" href="../flow.css">
+<noscript><style>.ghost { display: none; } .scene [data-on$="-"] { opacity: 1; transform: none; }</style></noscript>
+</head>
+<body class="page-skills">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="brand" href="./"><img src="../assets/nekox-icon.png" alt="" width="34" height="34">Nekox</a>
+  <nav aria-label="Pages">
+    <a href="keys.html">Shortcuts</a><a href="skills.html">Skills</a><a href="./#get">Download</a><a class="hub" href="https://github.com/fingergohappy/nekox-macos">GitHub</a><a href="../skills.html" id="lang" hreflang="zh" lang="zh-Hans">中文</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="paper intro">
+  <h1>Every CLI, natively together</h1>
+  <p>Mix Claude Code, Codex, agy and pi as you like. They work together through the skills, the command line and the hooks each CLI already has, with no protocol in between. Say what you want done, and the agent picks the skill.</p>
+  <p><a href="https://github.com/fingergohappy/nekox-macos#install-the-skills">How to install them</a></p>
+</section>
+
+<section class="dark" id="dispatch">
+  <div class="skill-head"><h2 class="mono">dispatch / reply</h2><p>Non-blocking messages</p></div>
+  <div class="talk" role="img" aria-label="Through axon, claude gives tasks to codex on Linux and to agy on a Raspberry Pi and goes on coding. Their reports come into its window by themselves, and nobody waits for anybody">
+  <svg class="ties"></svg>
+  <div class="desk a" data-busy="0.3-99"><header><img src="../assets/providers/claude.png" alt=""><b>claude</b><small>macOS</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p data-t="0.3"><i>Edited</i> export.go</p><p class="cmd" data-t="1">axon dispatch codex <b>"Review"</b></p><p class="cmd" data-t="2.4">axon dispatch agy <b>"Check Pi"</b></p><p data-t="4.2"><i>Edited</i> handler.go</p><p data-t="5.4"><i>Ran</i> go build ./...</p><p data-t="6.8"><i>Edited</i> export_test.go</p><p data-t="8.4"><i>Ran</i> go test ./export</p><p class="in" data-t="10"><b><em>DONE:</em> All good</b><small>axon channel read mac/5e1c…</small></p><p class="cmd" data-t="11">axon dispatch agy <b>"Check logs"</b></p><p class="in" data-t="11.9"><b><em>DONE:</em> 2 problems</b><small>axon channel read mac/91b0…</small></p><p data-t="12.8"><i>Edited</i> export.go:41</p><p data-t="13.6"><i>Edited</i> export.go:73</p><p class="cmd" data-t="14.5">axon dispatch codex <b>"Look again"</b></p><p data-t="16"><i>Ran</i> go test ./...</p><p data-t="17.4"><i>Edited</i> README.md</p><p class="in" data-t="18.7"><b><em>DONE:</em> Logs clean</b><small>axon channel read mac/c37d…</small></p><p class="in" data-t="22.1"><b><em>DONE:</em> No problems</b><small>axon channel read mac/91b0…</small></p></div></div></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="desk b" data-busy="3.8-9.2 17.3-19.5"><header><img src="../assets/providers/codex.png" alt=""><b>codex</b><small>Linux</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="3.8"><small>[axon] dispatch=7c1e… from=mac:p-4af3…</small><b>Review</b></p><p data-t="4.8"><i>Read</i> export.go</p><p data-t="6.2"><i>Ran</i> git diff main</p><p class="cmd" data-t="9">axon reply … <b>"DONE: 2 problems"</b></p><p class="in" data-t="17.3"><small>[axon] dispatch=e2a9… from=mac:p-4af3…</small><b>Look again</b></p><p data-t="18.3"><i>Read</i> export.go</p><p class="cmd" data-t="19.3">axon reply … <b>"DONE: No problems"</b></p></div></div></div>
+  <div class="desk c" data-busy="5.2-7.4 13.8-16.1"><header><img src="../assets/providers/agy.png" alt=""><b>agy</b><small>Raspberry Pi</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="5.2"><small>[axon] dispatch=b84d… from=mac:p-4af3…</small><b>Check Pi</b></p><p data-t="6.1"><i>Ran</i> docker ps</p><p class="cmd" data-t="7.2">axon reply … <b>"DONE: All good"</b></p><p class="in" data-t="13.8"><small>[axon] dispatch=0f6b… from=mac:p-4af3…</small><b>Check logs</b></p><p data-t="14.8"><i>Ran</i> journalctl -n 50</p><p class="cmd" data-t="15.9">axon reply … <b>"DONE: Logs clean"</b></p></div></div></div>
+  <b class="tag" data-tag="out">dispatch</b><b class="tag" data-tag="back">reply</b>
+  <span class="slip" data-at="1.2" data-to="b"><img src="../assets/providers/claude.png" alt="">Review</span>
+  <span class="slip" data-at="2.6" data-to="c"><img src="../assets/providers/claude.png" alt="">Check Pi</span>
+  <span class="slip" data-at="7.4" data-from="c"><img src="../assets/providers/agy.png" alt="">All good</span>
+  <span class="slip" data-at="9.3" data-from="b"><img src="../assets/providers/codex.png" alt="">2 problems</span>
+  <span class="slip" data-at="11.2" data-to="c"><img src="../assets/providers/claude.png" alt="">Check logs</span>
+  <span class="slip" data-at="14.7" data-to="b"><img src="../assets/providers/claude.png" alt="">Look again</span>
+  <span class="slip" data-at="16.1" data-from="c"><img src="../assets/providers/agy.png" alt="">Logs clean</span>
+  <span class="slip" data-at="19.5" data-from="b"><img src="../assets/providers/codex.png" alt="">No problems</span>
+</div>
+  <dl class="facts4">
+    <div><dt>Send and carry on</dt><dd>The task goes to the window of the other agent. The sender does not wait for it, and does not keep looking.</dd></div>
+    <div><dt>The answer comes by itself</dt><dd>When the work is done, the result goes straight into the conversation of the sender.</dd></div>
+    <div><dt>The same on every machine</dt><dd>On the same Mac or on a Linux server, it works alike.</dd></div>
+    <div><dt>It queues when the other is busy</dt><dd>It is delivered when the other is free, and never into the middle of what is being typed.</dd></div>
+    <div><dt>You hear when it stalls</dt><dd>If the other stops without an answer, waits for approval or quits, the sender is told.</dd></div>
+    <div><dt>Everything is on record</dt><dd>Task, questions and report stand in one Markdown document.</dd></div>
+  </dl>
+  <ul class="quotes"><li>“Have codex on Linux review the code”</li><li>“Hand this to claude in the other window”</li></ul>
+</section>
+
+<section class="glow-bg" id="crew">
+  <div class="skill-head"><h2 class="mono">crew / lead</h2><p>Swarm mode</p></div>
+  <div class="stage"><div class="hive" role="img" aria-label="One sentence goes to claude. Through axon it opens four new windows with codex, agy, pi and another claude, gives each a task, and shows that all is done when the reports are in">
+  <svg class="ties"></svg>
+  <div class="desk boss"><header><img src="../assets/providers/claude.png" alt=""><b>claude</b><small>lead</small></header>
+    <p class="ask">Finish the order export</p>
+    <div class="log"><div><p class="cmd" data-t="3">axon new --cmd <b>codex</b></p><p class="cmd" data-t="4.9">axon new --cmd <b>agy</b></p><p class="cmd" data-t="6.8">axon new --cmd <b>pi</b></p><p class="cmd" data-t="8.7">axon new --cmd <b>claude</b></p><p class="cmd" data-t="11.6">axon dispatch codex <b>"Build API"</b></p><p class="cmd" data-t="13.2">axon dispatch agy <b>"Add tests"</b></p><p class="cmd" data-t="14.8">axon dispatch pi <b>"Write docs"</b></p><p class="cmd" data-t="16.4">axon dispatch claude <b>"Web page"</b></p><p class="in" data-t="23.2"><b><em>DONE:</em> Tests pass</b></p><p class="in" data-t="24.1"><b><em>DONE:</em> API ready</b></p><p class="in" data-t="25.9"><b><em>DONE:</em> Docs updated</b></p><p class="in" data-t="27"><b><em>DONE:</em> Page ready</b></p></div></div>
+    <p class="now"><span data-now="plan"><u class="spin"></u>Splitting the work</span><span data-now="make"><u class="spin"></u>Creating agents</span><span data-now="send"><u class="spin"></u>Handing out tasks</span><span data-now="wait"><u class="spin"></u>Waiting for reports</span><span data-now="done">All done</span></p></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="slot m0"><b>+</b>New window</div>
+  <div class="mate m0" data-new="3" data-send="11.6" data-ready="21.5"><img src="../assets/providers/codex.png" alt=""><b>codex</b><span class="idle">Ready</span><span class="duty">Build API</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m1"><b>+</b>New window</div>
+  <div class="mate m1" data-new="4.9" data-send="13.2" data-ready="20.6"><img src="../assets/providers/agy.png" alt=""><b>agy</b><span class="idle">Ready</span><span class="duty">Add tests</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m2"><b>+</b>New window</div>
+  <div class="mate m2" data-new="6.8" data-send="14.8" data-ready="23.3"><img src="../assets/providers/pi.png" alt=""><b>pi</b><span class="idle">Ready</span><span class="duty">Write docs</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m3"><b>+</b>New window</div>
+  <div class="mate m3" data-new="8.7" data-send="16.4" data-ready="24.4"><img src="../assets/providers/claude.png" alt=""><b>claude</b><span class="idle">Ready</span><span class="duty">Web page</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <span class="slip make">+ codex</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Build API</span><span class="slip back"><img src="../assets/providers/codex.png" alt="">DONE</span>
+  <span class="slip make">+ agy</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Add tests</span><span class="slip back"><img src="../assets/providers/agy.png" alt="">DONE</span>
+  <span class="slip make">+ pi</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Write docs</span><span class="slip back"><img src="../assets/providers/pi.png" alt="">DONE</span>
+  <span class="slip make">+ claude</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Web page</span><span class="slip back"><img src="../assets/providers/claude.png" alt="">DONE</span>
+</div></div>
+  <div class="two">
+    <article><h3>crew works side by side</h3>
+      <p>Opens several agents at once, with different CLIs and models if you like.</p>
+      <dl class="shapes">
+        <div><dt>Delegate</dt><dd>One agent, one job</dd></div>
+        <div><dt>Split</dt><dd>One job in pieces, each agent in its own worktree</dd></div>
+        <div><dt>Duplicate</dt><dd>The same hard problem several times, to compare</dd></div>
+        <div><dt>review</dt><dd>The same change, one angle for each agent</dd></div>
+      </dl>
+      <ul class="quotes"><li>“Start a few agents to review this”</li><li>“Let pi do it as well”</li></ul>
+    </article>
+    <article><h3>lead keeps the overview</h3>
+      <p>You talk to lead only. It opens one agent for each task, briefs it, follows the work and reads the reports. What is yours to decide, it asks you.</p>
+      <img src="../assets/app/team-en.webp" width="1197" height="598" loading="lazy" alt="The dispatch graph: who has sent whom, and how far they are">
+      <ul class="quotes"><li>“Open a window and fix the expired login”</li><li>“Is the work you sent out done?”</li></ul>
+    </article>
+  </div>
+</section>
+
+<section class="paper" id="more">
+  <h2>More skills</h2>
+  <div class="three">
+    <article><h3 class="mono">axon</h3><p>Shows you screenshots, opens windows and splits, searches every machine and brings old sessions back.</p><ul class="quotes"><li>“Show me the screenshot”</li><li>“Open a window on Linux”</li></ul></article>
+    <article><h3 class="mono">axon-name</h3><p>Names the window after the work in it, so you find it in the sidebar.</p><ul class="quotes"><li>“Give this window a name”</li></ul></article>
+    <article><h3 class="mono">ui-test-lead</h3><p>Leads an agent that tests the UI in a real browser, checks every result and traces every defect.</p><ul class="quotes"><li>“Have the login tested”</li></ul></article>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p class="bye">Never leave the keyboard.</p>
+  <p><a class="btn" href="./#get">Download</a></p>
+  <p class="fine"><a href="https://github.com/fingergohappy/nekox-macos">Nekox</a> and <a href="https://github.com/fingergohappy/axon">Axon</a> are open source under MIT, built on SwiftUI and libghostty. Claude, Codex and other names and logos belong to their owners.</p>
+  <p class="fine"><a href="privacy.html">Privacy</a></p>
+</footer>
+<script src="../common.js"></script>
+<script src="../flow.js"></script>
+</body>
+</html>

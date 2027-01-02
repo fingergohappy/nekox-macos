@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nekox: Vibe, everywhere. A native macOS ADE built for the keyboard</title>
+<meta name="description" content="Claude Code, Codex, Antigravity and Pi from all your machines in one window, with vim keys, and on your iPhone when you leave the desk. The machines talk over Tailscale, with no server in between. Free and open source under MIT.">
+<link rel="canonical" href="https://fingergohappy.github.io/nekox-macos/en/">
+<link rel="alternate" hreflang="zh" href="https://fingergohappy.github.io/nekox-macos/">
+<link rel="alternate" hreflang="en" href="https://fingergohappy.github.io/nekox-macos/en/">
+<link rel="alternate" hreflang="x-default" href="https://fingergohappy.github.io/nekox-macos/en/">
+<meta property="og:title" content="Nekox: Vibe, everywhere. A native macOS ADE built for the keyboard">
+<meta property="og:description" content="Claude Code, Codex, Antigravity and Pi from all your machines in one window, with vim keys, and on your iPhone when you leave the desk. The machines talk over Tailscale, with no server in between. Free and open source under MIT.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fingergohappy.github.io/nekox-macos/en/">
+<meta property="og:image" content="https://fingergohappy.github.io/nekox-macos/assets/card-en.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2fe99a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e2426" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="../assets/nekox-icon.png">
+<link rel="preload" href="../assets/fonts/ChironGoRound-heading.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add("js")</script>
+<link rel="stylesheet" href="../home.css">
+<link rel="stylesheet" href="../flow.css">
+<noscript><style>.ghost { display: none; } .scene [data-on$="-"] { opacity: 1; transform: none; }</style></noscript>
+</head>
+<body class="page-index">
+<a class="skip" href="#home">Skip to content</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="neko" viewBox="0 0 400 300" overflow="visible"><defs><linearGradient id="fur" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a3e42"/><stop offset=".45" stop-color="#1d1f22"/><stop offset="1" stop-color="#121314"/></linearGradient></defs><path d="M38 300C16 200 24 96 52 24c5-13 17-15 26-6l64 62c38-11 78-11 116 0l64-62c9-9 21-7 26 6 28 72 36 176 14 276z" fill="url(#fur)"/><path d="M62 44c-14 40-20 84-20 128" fill="none" stroke="#6b7177" stroke-width="3" stroke-linecap="round" opacity=".7"/><path d="M74 52l44 42c-22 10-38 24-50 42-2-30 0-58 6-84zM326 52l-44 42c22 10 38 24 50 42 2-30 0-58-6-84z" fill="#0d1112" opacity=".55"/><g class="eyes" fill="none" stroke="#2fe99a" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"><g class="open"><path d="M112 128l40 28-40 28M172 196h48"/><circle cx="276" cy="154" r="17" fill="#2fe99a" stroke="none"/></g></g></symbol></svg>
+
+<main class="rail" id="rail">
+<section class="win w1 glow" id="home">
+  <div>
+    <p class="eye">Nekox, a native macOS ADE built for the keyboard</p>
+    <h1>Vibe, <br class="thin">everywhere.</h1>
+  </div>
+  <div class="doors">
+    <p class="pill">macOS <a href="#get">Download</a></p>
+    <p class="repos"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38l-.01-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg><a href="https://github.com/fingergohappy/nekox-macos">Nekox</a><a href="https://github.com/fingergohappy/axon">Axon</a></p>
+  </div>
+  <div class="shot"><i class="neko" aria-hidden="true"><svg viewBox="0 0 400 300"><use href="#neko"/></svg></i>
+    <video id="film" muted loop playsinline preload="metadata" width="1920" height="1088" poster="../assets/app/film-en.jpg" aria-label="A recording of Nekox: Tab goes to the agent that waits, Return allows its command, j and k move on, then the dispatch graph and the search across machines">
+      <source src="../assets/app/film-en.mp4" type="video/mp4">
+      <source src="../assets/app/film-en.webm" type="video/webm">
+    </video>
+    <button type="button" class="hold" id="hold" aria-label="Pause or play the recording"><svg class="no" viewBox="0 0 16 16"><path d="M3 1h4v14H3zM9 1h4v14H9z"/></svg><svg class="go" viewBox="0 0 16 16"><path d="M3 1l11 7-11 7z"/></svg></button>
+    <div class="pocket" id="pocket"><img src="../assets/app/phone-ask-en.webp" width="804" height="1748" alt="Nekox on the iPhone: the same request; when the Mac allows it, the phone shows it at once"><img src="../assets/app/phone-done-en.webp" width="804" height="1748" alt=""></div>
+  </div>
+</section>
+
+<section class="win w2 mist" id="keys">
+  <div>
+    <p class="eye">Keyboard first</p>
+    <h2>Never leave<br>the keyboard.</h2>
+  </div>
+  <div class="reel"><video id="reel" muted loop playsinline preload="metadata" width="1600" height="1056" poster="../assets/app/keys-en.jpg" aria-label="A recording of Nekox: j looks through the agents, Tab enters the one that waits, Return allows its command; Option-H goes back to the sidebar and Tab leads to the next">
+    <source src="../assets/app/keys-en.mp4" type="video/mp4">
+    <source src="../assets/app/keys-en.webm" type="video/webm">
+  </video></div>
+  <div>
+    <div class="caps"><kbd class="wide" data-cap="Tab">Tab</kbd><kbd data-cap="alt">⌥</kbd><kbd data-cap="enter">↵</kbd><button type="button" data-k="h" data-cap="h" aria-label="h, previous screen">h</button><button type="button" data-k="j" data-cap="j" aria-label="j, next screen">j</button><button type="button" data-k="k" data-cap="k" aria-label="k, previous screen">k</button><button type="button" data-k="l" data-cap="l" aria-label="l, next screen">l</button></div>
+    <p class="more"><a href="keys.html">All shortcuts</a></p>
+  </div>
+  <script defer src="../reach.js"></script>
+</section>
+
+<section class="win w3 glow" id="ios">
+  <div>
+  <div>
+    <p class="eye">Handoff and voice</p>
+    <h2>Leave the desk.<br>Stay in command.</h2>
+  </div>
+  <div class="facts"><p>Approve and chat from anywhere</p><p>Gemini Live: just say it</p><p>Quiet while you are at the Mac</p></div>
+  <p class="fine"><a href="https://apps.apple.com/app/id6849102298">Download the iOS app on the App Store</a></p>
+  </div>
+  <div class="duo"><img src="../assets/app/phone-ask-en.webp" width="804" height="1748" alt="Nekox on the iPhone: an agent asks to run the tests, with buttons to deny and allow"><img src="../assets/app/phone-live-en.webp" width="804" height="1748" alt="Asking Gemini Live for the state of things: the login page is done, the order export has two things to fix"></div>
+</section>
+
+<section class="win w4 coal" id="background">
+  <div>
+  <div>
+    <p class="eye">In the background</p>
+    <h2>You leave.<br>The work stays.</h2>
+  </div>
+  <div class="facts"><p>Light, and in sync on Mac and iPhone</p><p>Restart, and pick up where you left off</p></div>
+  </div>
+  <div class="stay" id="jobs"><img class="ghost" src="../assets/app/film-en.jpg" width="1920" height="1088" alt=""></div>
+</section>
+
+<section class="win w5 mist" id="mesh">
+  <div class="top">
+  <div>
+    <p class="eye">Connected by Tailscale</p>
+    <h2>Many machines. <br class="thin">One place.</h2>
+  </div>
+  <div class="facts"><p>Agents talk across machines</p><p>Decentralised and private</p></div>
+  </div>
+  <div class="map" id="map"><div class="scene" id="scene" role="img" aria-label="Nekox at the top, and below it a Mac, a Linux server and a Raspberry Pi, with an axon in each. In Nekox, claude is asked to have codex review the code and agy check the Raspberry Pi. agy asks to run a command, an iPhone allows it, and all is well there. codex finishes its review, and Nekox lists the 2 problems it found">
+  <div class="nx" data-node="nx">
+    <div class="nx-side">
+      <div class="nx-title"><i></i><i></i><i></i><b>Nekox</b></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macbook<small>local</small></h5><p class="sel"><em class="logo"><img src="../assets/providers/claude.png" alt=""></em>claude<span class="lamp"><u class="spin" data-on="2.9-6.4 17.2-18"></u><u class="dot good" data-on="18.7-"></u></span></p></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.500h.01M7 16.500h.01"/></svg>devbox<small>ssh</small></h5><p><em class="logo"><img src="../assets/providers/codex.png" alt=""></em>Code review<span class="lamp"><u class="spin" data-on="5.3-16"></u><u class="dot good" data-on="16-"></u></span></p></div>
+      <div class="host"><h5><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.500V6M15 2.500V6M9 18v3.500M15 18v3.500M2.5 9H6M2.5 15H6M18 9h3.500M18 15h3.5"/></svg>raspi<small>ssh</small></h5><p><em class="logo"><img src="../assets/providers/agy.png" alt=""></em>Pi check-up<span class="lamp"><u class="spin" data-on="6.4-7.6 12.7-14.2"></u><u class="dot ask" data-on="7.6-12.7"></u><u class="dot good" data-on="14.2-"></u></span></p></div>
+    </div>
+    <div class="nx-main">
+      <div class="nx-tab"><span><em class="logo"><img src="../assets/providers/claude.png" alt=""></em>claude</span></div>
+      <div class="term">
+        <p class="you rise" data-on="2-">Have codex review the code, and agy check the Pi</p>
+        <div class="tasks">
+          <p class="rise" data-on="5.3-"><b>codex</b><small>Linux</small><span class="lamp"><u data-on="5.3-16"><u class="spin on"></u>Reviewing</u><u class="warn" data-on="16-">2 problems</u></span></p>
+          <p class="rise" data-on="6.4-"><b>agy</b><small>Raspberry Pi</small><span class="lamp"><u data-on="6.4-7.6 12.7-15.5"><u class="spin on"></u>Checking</u><u class="warn" data-on="7.6-12.7">Needs approval</u><u class="fine-now" data-on="15.5-">All good</u></span></p>
+        </div>
+        <div class="found rise" data-on="18.7-"><h4>codex has finished: 2 problems found</h4><p><code>export.go:41</code>No limit on the page size</p><p><code>export.go:73</code>Time zones do not match</p></div>
+      </div>
+      <div class="nx-in"><span class="type" data-text="Have codex review the code, and agy check the Pi"></span></div>
+    </div>
+  </div>
+
+  <div class="mc" data-node="mac"><h4><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macOS</h4><p><em class="logo"><img src="../assets/providers/claude.png" alt=""></em><b>claude</b><span class="lamp"><u data-on="2.9-6.4"><u class="spin on"></u>Planning</u><u data-on="6.4-17.2">Waiting</u><u data-on="17.2-18.7"><u class="spin on"></u>Summing up</u><u class="fine-now" data-on="18.7-">Done</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+  <div class="mc" data-node="linux"><h4><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.500h.01M7 16.500h.01"/></svg>Linux</h4><p><em class="logo"><img src="../assets/providers/codex.png" alt=""></em><b>codex</b><span class="lamp"><u data-on="5.3-16"><u class="spin on"></u>Reviewing</u><u class="fine-now" data-on="16-">Done</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+  <div class="mc" data-node="pi"><h4><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.500V6M15 2.500V6M9 18v3.500M15 18v3.500M2.5 9H6M2.5 15H6M18 9h3.500M18 15h3.5"/></svg>Raspberry Pi</h4><p><em class="logo"><img src="../assets/providers/agy.png" alt=""></em><b>agy</b><span class="lamp"><u data-on="6.4-7.6 12.7-14.2"><u class="spin on"></u>Checking</u><u class="warn" data-on="7.6-12.7">Needs approval</u><u class="fine-now" data-on="14.2-">Done</u></span></p><footer><svg viewBox="0 0 24 24"><path d="M2 15.500C7 15.5 7.5 8 12.5 9.500S18 13 22 8"/></svg>axon</footer></div>
+
+  <i class="veil" data-on="8.1-13"></i>
+  <div class="ph" data-node="ph" data-on="8.1-13">
+    <div class="ph-top"><b>9:41</b><i></i><svg viewBox="0 0 54 14"><path d="M1 13V9M5 13V7M9 13V4M13 13V1" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><rect x="25" y="1.5" width="24" height="11" rx="3.4" fill="none" stroke="#8b9296"/><rect x="27" y="3.5" width="17" height="7" rx="1.8" fill="#fff"/></svg></div>
+    <div class="ph-head"><em class="logo"><img src="../assets/providers/agy.png" alt=""></em><b>Pi check-up</b><span class="lamp"><u class="spin" data-on="6.4-7.6 12.7-14.2"></u><u class="dot ask" data-on="7.6-12.7"></u><u class="dot good" data-on="14.2-"></u></span><small>raspi · agy</small></div>
+    <div class="ph-chat">
+      <p class="old"><b>agy</b>Last night's backup is done.</p>
+      <p class="mine rise" data-on="6.4-">See how the Raspberry Pi is doing</p>
+      <div class="ask-card rise" data-on="9.6-">
+        <h4><svg viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5.2-3.4 9-8 11-4.6-2-8-5.8-8-11V5z" fill="#ff9f0a"/><path d="M12 7v6M12 16.200v.2" stroke="#1a1408" stroke-width="2.4" stroke-linecap="round"/></svg>List the services</h4>
+        <code>docker ps</code>
+        <div class="choice"><span class="both" data-on="9.6-11.5"><s>Deny</s><s class="yes" data-tap="11.1">Allow</s></span><span class="allowed" data-on="11.5-">Allowed</span></div>
+      </div>
+    </div>
+    <div class="ph-bar"><i>+</i><span>Message</span></div>
+  </div>
+
+  <svg class="beams" id="beams"></svg>
+  <span class="say you" data-way="nx mac" data-t="2.1-2.9">New task</span>
+  <span class="say" data-way="mac linux" data-t="4.2-5.3"><img src="../assets/providers/claude.png" alt="">Review the code</span>
+  <span class="say" data-way="mac pi" data-t="4.9-6.4"><img src="../assets/providers/claude.png" alt="">Check the Pi</span>
+  <span class="say" data-way="pi ph" data-t="8.6-9.5"><img src="../assets/providers/agy.png" alt="">May I run this?</span>
+  <span class="say you" data-way="ph pi" data-t="11.8-12.7">Allow</span>
+  <span class="say" data-way="pi mac" data-t="14.2-15.5"><img src="../assets/providers/agy.png" alt="">All good</span>
+  <span class="say" data-way="linux mac" data-t="16-17.2"><img src="../assets/providers/codex.png" alt="">2 problems</span>
+  <span class="say" data-way="mac nx" data-t="18-18.7"><img src="../assets/providers/claude.png" alt="">Done</span>
+</div></div>
+</section>
+
+<section class="win w6 glow" id="skill">
+  <div class="top">
+  <div>
+    <p class="eye">Every CLI, natively together<span class="cli"><img src="../assets/providers/claude.png" alt="claude"><img src="../assets/providers/codex.png" alt="codex"><img src="../assets/providers/agy.png" alt="agy"><img src="../assets/providers/pi.png" alt="pi"></span></p>
+    <div class="stack"><h2 class="alt on" data-tab="dispatch">No waiting. <br class="thin">Answers arrive.</h2><h2 class="alt" data-tab="crew">One sentence. <br class="thin">A whole team.</h2></div>
+  </div>
+  <p class="more"><a href="skills.html">More skills</a></p>
+  </div>
+  <div class="tabbed">
+    <div class="tabs2" id="tabs2"><button type="button" data-show="dispatch" aria-pressed="true"><b>dispatch / reply</b>Non-blocking</button><button type="button" data-show="crew" aria-pressed="false"><b>crew / lead</b>Swarm mode</button></div>
+    <div class="stack">
+      <div class="alt on panel" data-tab="dispatch"><div class="talk" role="img" aria-label="Through axon, claude gives tasks to codex on Linux and to agy on a Raspberry Pi and goes on coding. Their reports come into its window by themselves, and nobody waits for anybody">
+  <svg class="ties"></svg>
+  <div class="desk a" data-busy="0.3-99"><header><img src="../assets/providers/claude.png" alt=""><b>claude</b><small>macOS</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p data-t="0.3"><i>Edited</i> export.go</p><p class="cmd" data-t="1">axon dispatch codex <b>"Review"</b></p><p class="cmd" data-t="2.4">axon dispatch agy <b>"Check Pi"</b></p><p data-t="4.2"><i>Edited</i> handler.go</p><p data-t="5.4"><i>Ran</i> go build ./...</p><p data-t="6.8"><i>Edited</i> export_test.go</p><p data-t="8.4"><i>Ran</i> go test ./export</p><p class="in" data-t="10"><b><em>DONE:</em> All good</b><small>axon channel read mac/5e1c…</small></p><p class="cmd" data-t="11">axon dispatch agy <b>"Check logs"</b></p><p class="in" data-t="11.9"><b><em>DONE:</em> 2 problems</b><small>axon channel read mac/91b0…</small></p><p data-t="12.8"><i>Edited</i> export.go:41</p><p data-t="13.6"><i>Edited</i> export.go:73</p><p class="cmd" data-t="14.5">axon dispatch codex <b>"Look again"</b></p><p data-t="16"><i>Ran</i> go test ./...</p><p data-t="17.4"><i>Edited</i> README.md</p><p class="in" data-t="18.7"><b><em>DONE:</em> Logs clean</b><small>axon channel read mac/c37d…</small></p><p class="in" data-t="22.1"><b><em>DONE:</em> No problems</b><small>axon channel read mac/91b0…</small></p></div></div></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="desk b" data-busy="3.8-9.2 17.3-19.5"><header><img src="../assets/providers/codex.png" alt=""><b>codex</b><small>Linux</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="3.8"><small>[axon] dispatch=7c1e… from=mac:p-4af3…</small><b>Review</b></p><p data-t="4.8"><i>Read</i> export.go</p><p data-t="6.2"><i>Ran</i> git diff main</p><p class="cmd" data-t="9">axon reply … <b>"DONE: 2 problems"</b></p><p class="in" data-t="17.3"><small>[axon] dispatch=e2a9… from=mac:p-4af3…</small><b>Look again</b></p><p data-t="18.3"><i>Read</i> export.go</p><p class="cmd" data-t="19.3">axon reply … <b>"DONE: No problems"</b></p></div></div></div>
+  <div class="desk c" data-busy="5.2-7.4 13.8-16.1"><header><img src="../assets/providers/agy.png" alt=""><b>agy</b><small>Raspberry Pi</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="5.2"><small>[axon] dispatch=b84d… from=mac:p-4af3…</small><b>Check Pi</b></p><p data-t="6.1"><i>Ran</i> docker ps</p><p class="cmd" data-t="7.2">axon reply … <b>"DONE: All good"</b></p><p class="in" data-t="13.8"><small>[axon] dispatch=0f6b… from=mac:p-4af3…</small><b>Check logs</b></p><p data-t="14.8"><i>Ran</i> journalctl -n 50</p><p class="cmd" data-t="15.9">axon reply … <b>"DONE: Logs clean"</b></p></div></div></div>
+  <b class="tag" data-tag="out">dispatch</b><b class="tag" data-tag="back">reply</b>
+  <span class="slip" data-at="1.2" data-to="b"><img src="../assets/providers/claude.png" alt="">Review</span>
+  <span class="slip" data-at="2.6" data-to="c"><img src="../assets/providers/claude.png" alt="">Check Pi</span>
+  <span class="slip" data-at="7.4" data-from="c"><img src="../assets/providers/agy.png" alt="">All good</span>
+  <span class="slip" data-at="9.3" data-from="b"><img src="../assets/providers/codex.png" alt="">2 problems</span>
+  <span class="slip" data-at="11.2" data-to="c"><img src="../assets/providers/claude.png" alt="">Check logs</span>
+  <span class="slip" data-at="14.7" data-to="b"><img src="../assets/providers/claude.png" alt="">Look again</span>
+  <span class="slip" data-at="16.1" data-from="c"><img src="../assets/providers/agy.png" alt="">Logs clean</span>
+  <span class="slip" data-at="19.5" data-from="b"><img src="../assets/providers/codex.png" alt="">No problems</span>
+</div></div>
+      <div class="alt panel" data-tab="crew"><div class="hive" role="img" aria-label="One sentence goes to claude. Through axon it opens four new windows with codex, agy, pi and another claude, gives each a task, and shows that all is done when the reports are in">
+  <svg class="ties"></svg>
+  <div class="desk boss"><header><img src="../assets/providers/claude.png" alt=""><b>claude</b><small>lead</small></header>
+    <p class="ask">Finish the order export</p>
+    <div class="log"><div><p class="cmd" data-t="3">axon new --cmd <b>codex</b></p><p class="cmd" data-t="4.9">axon new --cmd <b>agy</b></p><p class="cmd" data-t="6.8">axon new --cmd <b>pi</b></p><p class="cmd" data-t="8.7">axon new --cmd <b>claude</b></p><p class="cmd" data-t="11.6">axon dispatch codex <b>"Build API"</b></p><p class="cmd" data-t="13.2">axon dispatch agy <b>"Add tests"</b></p><p class="cmd" data-t="14.8">axon dispatch pi <b>"Write docs"</b></p><p class="cmd" data-t="16.4">axon dispatch claude <b>"Web page"</b></p><p class="in" data-t="23.2"><b><em>DONE:</em> Tests pass</b></p><p class="in" data-t="24.1"><b><em>DONE:</em> API ready</b></p><p class="in" data-t="25.9"><b><em>DONE:</em> Docs updated</b></p><p class="in" data-t="27"><b><em>DONE:</em> Page ready</b></p></div></div>
+    <p class="now"><span data-now="plan"><u class="spin"></u>Splitting the work</span><span data-now="make"><u class="spin"></u>Creating agents</span><span data-now="send"><u class="spin"></u>Handing out tasks</span><span data-now="wait"><u class="spin"></u>Waiting for reports</span><span data-now="done">All done</span></p></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="slot m0"><b>+</b>New window</div>
+  <div class="mate m0" data-new="3" data-send="11.6" data-ready="21.5"><img src="../assets/providers/codex.png" alt=""><b>codex</b><span class="idle">Ready</span><span class="duty">Build API</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m1"><b>+</b>New window</div>
+  <div class="mate m1" data-new="4.9" data-send="13.2" data-ready="20.6"><img src="../assets/providers/agy.png" alt=""><b>agy</b><span class="idle">Ready</span><span class="duty">Add tests</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m2"><b>+</b>New window</div>
+  <div class="mate m2" data-new="6.8" data-send="14.8" data-ready="23.3"><img src="../assets/providers/pi.png" alt=""><b>pi</b><span class="idle">Ready</span><span class="duty">Write docs</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m3"><b>+</b>New window</div>
+  <div class="mate m3" data-new="8.7" data-send="16.4" data-ready="24.4"><img src="../assets/providers/claude.png" alt=""><b>claude</b><span class="idle">Ready</span><span class="duty">Web page</span><span class="st"><em class="fresh">New</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <span class="slip make">+ codex</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Build API</span><span class="slip back"><img src="../assets/providers/codex.png" alt="">DONE</span>
+  <span class="slip make">+ agy</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Add tests</span><span class="slip back"><img src="../assets/providers/agy.png" alt="">DONE</span>
+  <span class="slip make">+ pi</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Write docs</span><span class="slip back"><img src="../assets/providers/pi.png" alt="">DONE</span>
+  <span class="slip make">+ claude</span><span class="slip task"><img src="../assets/providers/claude.png" alt="">Web page</span><span class="slip back"><img src="../assets/providers/claude.png" alt="">DONE</span>
+</div></div>
+    </div>
+  </div>
+</section>
+
+<section class="win w7 coal" id="tools">
+  <div>
+    <p class="eye">Handy tools</p>
+    <h2>All in<br>one window.</h2>
+  </div>
+  <div class="t-list" id="t-list"><button type="button" data-show="pic" aria-pressed="true"><i>Pictures</i><b>Screenshots come to you</b><s></s></button><button type="button" data-show="paste" aria-pressed="false"><i>Remote paste</i><b>Copy here, paste there</b><s></s></button><button type="button" data-show="doc" aria-pressed="false"><i>Markdown</i><b>Open a plan and read</b><s></s></button><button type="button" data-show="note" aria-pressed="false"><i>Notes</i><b>Mark it. It gets fixed</b><s></s></button><button type="button" data-show="find" aria-pressed="false"><i>Search</i><b>Every machine, one search</b><s></s></button></div>
+  <div class="t-box"><div class="app" id="app" data-ch="pic" role="img" aria-label="Five scenes in the Nekox window: an agent sends a screenshot of a login page, and a click enlarges it; a screenshot of this Mac is pasted to Codex on devbox, which sees the garbled text and fixes it; Command-click on a file name opens a Markdown plan; a sentence is marked, a note goes to the agent, and the text is changed; a search for export finds results on every machine, and one of them leads straight to its agent">
+  <div class="t-win">
+    <div class="t-side"><div class="t-title"><u></u><u></u><u></u><b>Nekox</b></div><div class="t-sel"></div>
+      <h5><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>macbook<small>local</small></h5><p data-row="login"><em class="t-logo"><img src="../assets/providers/claude.png" alt=""></em><b>Login page</b><span class="t-lamp"><u class="t-dot"></u></span></p><p data-row="plan"><em class="t-logo"><img src="../assets/providers/claude.png" alt=""></em><b>Order export</b><span class="t-lamp"><u class="t-dot"></u><u class="spin"></u></span></p>
+      <h5><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/></svg>devbox<small>ssh</small></h5><p data-row="export"><em class="t-logo"><img src="../assets/providers/codex.png" alt=""></em><b>Export endpoint</b><span class="t-lamp"><u class="t-dot"></u><u class="spin"></u></span></p><p data-row="review"><em class="t-logo"><img src="../assets/providers/agy.png" alt=""></em><b>Endpoint review</b><span class="t-lamp"><u class="t-dot"></u></span></p>
+      <h5><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>raspi<small>ssh</small></h5><p data-row="pi"><em class="t-logo"><img src="../assets/providers/agy.png" alt=""></em><b>Nightly backup</b><span class="t-lamp"><u class="t-dot"></u></span></p></div>
+    <div class="t-main">
+      <div class="t-tabs"><span data-in="pic"><em class="t-logo"><img src="../assets/providers/claude.png" alt=""></em>Login page</span><span data-in="paste"><em class="t-logo"><img src="../assets/providers/codex.png" alt=""></em>Export endpoint</span><span data-in="doc note find"><em class="t-logo"><img src="../assets/providers/claude.png" alt=""></em>Order export</span><span class="t-went"><em class="t-logo"><img src="../assets/providers/agy.png" alt=""></em>Nightly backup</span></div>
+      <div class="t-panes">
+        <div class="t-pane" data-in="pic"><p class="you" data-t="pic .5">Restyle the login page and show me</p><p data-t="pic 1.3"><i>Update</i>(src/pages/Login.tsx)</p><p class="res" data-t="pic 1.3">64 lines added, 31 removed</p><pre class="cut" data-t="pic 1.5">- &lt;form className="login"&gt;</pre><pre class="add" data-t="pic 1.5">+ &lt;form className="card card--login"&gt;
++   &lt;Logo size={40} /&gt;</pre><p data-t="pic 2.4"><i>Bash</i>(pnpm test login)</p><p class="res" data-t="pic 2.4">18 passed (1.9s)</p><p data-t="pic 3.3"><i>Bash</i>(axon send login-page.png)</p><p class="res" data-t="pic 3.3">Sent</p><p class="says" data-t="pic 5">Done. The screenshot is on your screen.</p></div>
+        <div class="t-pane" data-in="paste"><p><i>Edited</i> internal/order/export.go (+132 -8)</p><p class="says">The export endpoint is ready. Tests pass.</p><p class="you" data-t="paste 7.2"><b>[Image #1]</b> It opens like this. Why?</p><p data-t="paste 8.4"><i>Edited</i> internal/order/export.go (+1 -0)</p><pre class="add" data-t="paste 8.4">+ w.Write([]byte("\xEF\xBB\xBF"))</pre><p data-t="paste 9.5"><i>Ran</i> go test ./internal/order</p><p class="res" data-t="paste 9.5">ok&nbsp; internal/order&nbsp; 0.8s</p><p class="says" data-t="paste 10.6">The spreadsheet guessed the encoding wrong. Fixed, export it again.</p></div>
+        <div class="t-pane" data-in="doc note find"><p class="you" data-t="doc .5">Write a plan for the order export</p><p data-t="doc 1.3"><i>Write</i>(docs/export.md)</p><p class="res" data-t="doc 1.3">86 lines written</p><p class="says" data-t="doc 2.1">The plan is ready: <a>docs/export.md</a></p></div>
+        <div class="t-pane t-went"><p class="you" data-t="">Back up export every night</p><p data-t=""><i>Bash</i>(rsync -a export/ /mnt/backup/)</p><p class="res" data-t="">1,284 files</p><p class="says" data-t="">export is backed up, 3.2 GB</p></div>
+      </div>
+      <div class="t-in"><span class="t-put"><b>[Image #1]</b><span>It opens like this. Why?</span></span><u></u></div>
+    </div>
+  </div>
+  <div class="t-shade" data-in="find"></div>
+  <div class="t-shot" data-in="pic"><div class="t-login"><div><u></u><b>Welcome back</b><small>Email</small><s></s><small>Password</small><s></s><em>Sign in</em></div></div><p>login-page.png<small>just now</small></p></div>
+  <div class="t-clip" data-in="paste"><table><tr><th>Order</th><th>Customer</th><th>City</th></tr><tr><td>A1042</td><td>JosÃ© NÃºÃ±ez</td><td>MÃ¡laga</td></tr><tr><td>A1043</td><td>JÃ¼rgen GroÃŸ</td><td>KÃ¶ln</td></tr><tr><td>A1044</td><td>ZoÃ« BrÃ»lÃ©</td><td>OrlÃ©ans</td></tr></table><p>Screenshot<small>macbook</small></p></div>
+  <div class="t-doc" data-in="doc note">
+    <div class="t-bar"><u></u><u></u><u></u><span>export.md</span></div>
+    <div class="t-body"><div class="t-view"><div class="t-page">
+      <h3>Order export</h3>
+      <p>Exports run in the background and end with a link. <mark class="t-mark"><span class="t-swap"><s>100,000 rows</s><b>50,000 rows</b></span> or fewer are streamed</mark>. The file name carries the time.</p>
+      <div class="t-room"><div class="t-field"><span class="t-type">Make it 50,000. 80,000 timed out</span><i></i><kbd>↵</kbd></div></div>
+      <svg class="t-chart" viewBox="0 0 640 170"><g class="line"><path d="M112 85h48M330 85h20V38h40M330 85h20v47h40M500 132h30"/><path d="M155 80l6 5-6 5M385 33l6 5-6 5M385 127l6 5-6 5M525 127l6 5-6 5"/></g><g class="box"><rect x="2" y="64" width="110" height="42"/><path d="M160 85l85-62 85 62-85 62z"/><rect x="391" y="17" width="110" height="42"/><rect x="391" y="111" width="110" height="42"/><rect x="531" y="111" width="107" height="42"/></g><g class="word"><text x="57" y="90">Submit</text><text x="245" y="90" class="old">Over 100,000?</text><text x="245" y="90" class="new">Over 50,000?</text><text x="446" y="43">Stream</text><text x="446" y="137">Queue</text><text x="584" y="137">Send a link</text><text x="366" y="31" class="small">no</text><text x="366" y="150" class="small">yes</text></g></svg>
+      <h4>Timing</h4>
+      <table><tr><th>Rows</th><th>Time</th><th>Memory</th></tr><tr><td>1,000</td><td>0.4 s</td><td>18 MB</td></tr><tr><td>48,213</td><td>6.1 s</td><td>21 MB</td></tr><tr><td>1,200,000</td><td>142 s</td><td>24 MB</td></tr></table>
+      <h4>Interface</h4>
+      <pre><i>func</i> (s *Service) <b>Export</b>(ctx context.Context) <i>error</i> {
+    rows, err := s.repo.StreamOrders(ctx, s.filter)
+    <i>if</i> err != <i>nil</i> {
+        <i>return</i> err
+    }
+    <i>return</i> s.csv.Write(rows)
+}</pre>
+      <h4>Rollout</h4>
+      <p>Internal accounts first, one day of watching, then everyone.</p>
+    </div></div>
+    <div class="t-notes"><h5>Notes<small>1</small></h5><div class="t-note"><q>100,000 rows or fewer are streamed</q><p><span class="t-state"><u></u><u></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Make it 50,000. 80,000 timed out</p></div></div></div>
+    <div class="t-foot"><small>macbook&nbsp; ~/api/docs/export.md</small><span><em class="t-logo"><img src="../assets/providers/claude.png" alt=""></em>Order export</span><b class="t-send"><s>Send 1</s><em>Sent</em></b></div>
+  </div>
+  <div class="t-find" data-in="find">
+    <div class="t-ask"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><span class="t-type">export</span><i></i><small>All Nodes</small></div>
+    <div class="t-hits"><div class="t-pick"></div><div class="t-hit"><p><em>Screen</em><b>Endpoint review</b><small>devbox / api</small></p><p>2. <mark>export</mark>.go:73 uses local time</p></div><div class="t-hit"><p><em>Screen</em><b>Export endpoint</b><small>devbox / api</small></p><p>Edited internal/order/<mark>export</mark>.go</p></div><div class="t-hit"><p><em>Chat</em><b>Order export</b><small>macbook / api</small></p><p>The plan is ready: docs/<mark>export</mark>.md</p></div><div class="t-hit"><p><em>Chat</em><b>Nightly backup</b><small>raspi / ops</small></p><p><mark>export</mark> is backed up, 3.2 GB</p></div></div>
+    <div class="t-looks"><div class="t-look"><h5>Endpoint review<small>devbox / api</small></h5><p>Two things to change:</p><p>1. export.go:41 has no page limit</p><p>2. <mark>export</mark>.go:73 uses local time</p></div><div class="t-look"><h5>Export endpoint<small>devbox / api</small></h5><p>Read internal/order/repo.go</p><p>Edited internal/order/<mark>export</mark>.go</p><p>+132 −8</p><p>Ran go test ./internal/order</p></div><div class="t-look"><h5>Order export<small>macbook / api</small></h5><p>Write a plan for the order export</p><p>The plan is ready: docs/<mark>export</mark>.md</p></div><div class="t-look"><h5>Nightly backup<small>raspi / ops</small></h5><p>Back up export every night</p><p>rsync -a export/ /mnt/backup/</p><p>1,284 files</p><p><mark>export</mark> is backed up, 3.2 GB</p></div></div>
+  </div>
+  <div class="t-keys"></div><u class="t-tap"></u><svg class="t-cur" viewBox="0 0 24 24"><path d="M5 2.5v17l4.6-4.2 2.9 6.6 3-1.3-2.9-6.5 6.200-.6z"/></svg>
+</div></div>
+  <script defer src="../scene.js"></script>
+  <script defer src="../tools.js"></script>
+</section>
+<section class="win w8" id="native">
+  <div class="half mist">
+  <div class="drop"><img src="../assets/app/quick-en.webp" width="1280" height="600" alt="The quick terminal that slides down from the top of the screen"></div>
+  <div>
+    <p class="eye">Native macOS</p>
+    <h2>Made for<br>the Mac.</h2>
+  </div>
+  </div>
+  <div class="half coal">
+  <div class="logos"><div><img src="../assets/providers/claude.png" width="84" height="84" alt="">claude</div><div><img src="../assets/providers/codex.png" width="84" height="84" alt="">codex</div><div><img src="../assets/providers/agy.png" width="84" height="84" alt="">agy</div><div><img src="../assets/providers/pi.png" width="84" height="84" alt="">pi</div></div>
+  <div>
+    <p class="eye">CLI, untouched</p>
+    <h2>Exactly as<br>it shipped.</h2>
+  </div>
+  </div>
+</section>
+
+<section class="win w9 glow" id="get">
+  <div>
+  <div>
+    <p class="eye">Two steps</p>
+    <h2>Get your <br class="thin">hands on it.</h2>
+  </div>
+  <ol class="steps">
+    <li><h3>Nekox</h3><p>The Mac app</p>
+      <div class="gets"><a href="https://github.com/fingergohappy/nekox-macos/releases/download/v0.4.0/Nekox-v0.4.0-macos-arm64.dmg">Apple</a><a href="https://github.com/fingergohappy/nekox-macos/releases/download/v0.4.0/Nekox-v0.4.0-macos-x86_64.dmg">Intel</a></div></li>
+    <li id="engine"><h3>Axon</h3><p>The engine. Every machine needs it</p>
+      <div class="shell"><code>curl -fsSL https://fingergohappy.github.io/nekox-macos/axon.sh | sh</code><button type="button">Copy</button></div>
+      <div class="shell"><code class="ask">Install Axon on this machine. Read https://<wbr>raw.githubusercontent.com/<wbr>fingergohappy/<wbr>axon/<wbr>main/<wbr>docs/<wbr>agent-install.md and follow it step by step.</code><button type="button">Copy</button></div></li>
+  </ol>
+  <p class="more"><a href="https://github.com/fingergohappy/nekox-macos#download--install">How to install</a></p>
+  <p class="fine">The terminal is powered by <a href="https://github.com/ghostty-org/ghostty">Ghostty</a>. Thank you. Open source under MIT.<br>Claude, Codex and other names and logos belong to their owners. <a href="privacy.html">Privacy</a></p>
+  </div>
+  <i class="neko" aria-hidden="true"><svg viewBox="0 0 400 300"><use href="#neko"/></svg></i>
+</section>
+</main>
+
+<nav class="dock" aria-label="Pages">
+  <button type="button" data-k="h" aria-label="Previous screen">h</button>
+  <div class="tabs" id="tabs"><a class="who" href="#home"><img src="../assets/nekox-icon.png" alt="" width="26" height="26"><span>Home</span></a><a href="#keys"><span>Keyboard</span></a><a href="#ios"><span>iPhone</span></a><a href="#background"><span>Background</span></a><a href="#mesh"><span>Machines</span></a><a href="#skill"><span>Teamwork</span></a><a href="#tools"><span>Tools</span></a><a href="#native"><span>Native</span></a><a href="#get"><span>Get</span></a></div>
+  <button type="button" data-k="l" aria-label="Next screen">l</button>
+  <a class="hub" href="https://github.com/fingergohappy/nekox-macos">GitHub</a>
+  <a href="../" id="lang" hreflang="zh" lang="zh-Hans">中文</a>
+</nav>
+<script src="../common.js"></script>
+<script src="../flow.js"></script>
+<script src="../index.js"></script>
+</body>
+</html>

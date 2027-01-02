@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-root="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nekox 的 skill：dispatch、reply、crew、lead</title>
+<meta name="description" content="让 Claude Code、Codex、agy 和 pi 互相派活、回报、组队的 skill，用的是各家 CLI 自己的功能，不加中间协议。">
+<link rel="canonical" href="https://fingergohappy.github.io/nekox-macos/skills.html">
+<link rel="alternate" hreflang="zh" href="https://fingergohappy.github.io/nekox-macos/skills.html">
+<link rel="alternate" hreflang="en" href="https://fingergohappy.github.io/nekox-macos/en/skills.html">
+<link rel="alternate" hreflang="x-default" href="https://fingergohappy.github.io/nekox-macos/en/skills.html">
+<meta property="og:title" content="Nekox 的 skill：dispatch、reply、crew、lead">
+<meta property="og:description" content="让 Claude Code、Codex、agy 和 pi 互相派活、回报、组队的 skill，用的是各家 CLI 自己的功能，不加中间协议。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fingergohappy.github.io/nekox-macos/skills.html">
+<meta property="og:image" content="https://fingergohappy.github.io/nekox-macos/assets/card-zh.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2fe99a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e2426" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="assets/nekox-icon.png">
+<link rel="preload" href="assets/fonts/ChironGoRound-heading.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add("js")</script>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="flow.css">
+<noscript><style>.ghost { display: none; } .scene [data-on$="-"] { opacity: 1; transform: none; }</style></noscript>
+</head>
+<body class="page-skills">
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="top">
+  <a class="brand" href="./"><img src="assets/nekox-icon.png" alt="" width="34" height="34">Nekox</a>
+  <nav aria-label="页面导航">
+    <a href="keys.html">快捷键</a><a href="skills.html">skill</a><a href="./#get">下载</a><a class="hub" href="https://github.com/fingergohappy/nekox-macos">GitHub</a><a href="en/skills.html" id="lang" hreflang="en" lang="en">English</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="paper intro">
+  <h1>各家 CLI，原生协作</h1>
+  <p>Claude Code、Codex、agy 和 pi 可以混着用。协作靠各家 CLI 自己的 skill、命令行和 hook，不加中间协议。直接说要做什么，agent 会选用合适的 skill。</p>
+  <p><a href="https://github.com/fingergohappy/nekox-macos/blob/main/README.zh-CN.md#安装-skill">安装方法</a></p>
+</section>
+
+<section class="dark" id="dispatch">
+  <div class="skill-head"><h2 class="mono">dispatch / reply</h2><p>无阻塞通信</p></div>
+  <div class="talk" role="img" aria-label="claude 用 axon 给 Linux 上的 codex 和树莓派上的 agy 派任务，自己接着写代码。两边做完，回报也由 axon 送进 claude 的窗口，谁也没有停下来等谁">
+  <svg class="ties"></svg>
+  <div class="desk a" data-busy="0.3-99"><header><img src="assets/providers/claude.png" alt=""><b>claude</b><small>macOS</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p data-t="0.3"><i>Edited</i> export.go</p><p class="cmd" data-t="1">axon dispatch codex <b>"review 代码"</b></p><p class="cmd" data-t="2.4">axon dispatch agy <b>"检查树莓派"</b></p><p data-t="4.2"><i>Edited</i> handler.go</p><p data-t="5.4"><i>Ran</i> go build ./...</p><p data-t="6.8"><i>Edited</i> export_test.go</p><p data-t="8.4"><i>Ran</i> go test ./export</p><p class="in" data-t="10"><b><em>DONE:</em> 运行正常</b><small>axon channel read mac/5e1c…</small></p><p class="cmd" data-t="11">axon dispatch agy <b>"看下日志"</b></p><p class="in" data-t="11.9"><b><em>DONE:</em> 发现 2 个问题</b><small>axon channel read mac/91b0…</small></p><p data-t="12.8"><i>Edited</i> export.go:41</p><p data-t="13.6"><i>Edited</i> export.go:73</p><p class="cmd" data-t="14.5">axon dispatch codex <b>"再看一遍"</b></p><p data-t="16"><i>Ran</i> go test ./...</p><p data-t="17.4"><i>Edited</i> README.md</p><p class="in" data-t="18.7"><b><em>DONE:</em> 日志没有异常</b><small>axon channel read mac/c37d…</small></p><p class="in" data-t="22.1"><b><em>DONE:</em> 没有问题了</b><small>axon channel read mac/91b0…</small></p></div></div></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="desk b" data-busy="3.8-9.2 17.3-19.5"><header><img src="assets/providers/codex.png" alt=""><b>codex</b><small>Linux</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="3.8"><small>[axon] dispatch=7c1e… from=mac:p-4af3…</small><b>review 代码</b></p><p data-t="4.8"><i>Read</i> export.go</p><p data-t="6.2"><i>Ran</i> git diff main</p><p class="cmd" data-t="9">axon reply … <b>"DONE: 发现 2 个问题"</b></p><p class="in" data-t="17.3"><small>[axon] dispatch=e2a9… from=mac:p-4af3…</small><b>再看一遍</b></p><p data-t="18.3"><i>Read</i> export.go</p><p class="cmd" data-t="19.3">axon reply … <b>"DONE: 没有问题了"</b></p></div></div></div>
+  <div class="desk c" data-busy="5.2-7.4 13.8-16.1"><header><img src="assets/providers/agy.png" alt=""><b>agy</b><small>树莓派</small><span class="st"><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></header><div class="log"><div><p class="in" data-t="5.2"><small>[axon] dispatch=b84d… from=mac:p-4af3…</small><b>检查树莓派</b></p><p data-t="6.1"><i>Ran</i> docker ps</p><p class="cmd" data-t="7.2">axon reply … <b>"DONE: 运行正常"</b></p><p class="in" data-t="13.8"><small>[axon] dispatch=0f6b… from=mac:p-4af3…</small><b>看下日志</b></p><p data-t="14.8"><i>Ran</i> journalctl -n 50</p><p class="cmd" data-t="15.9">axon reply … <b>"DONE: 日志没有异常"</b></p></div></div></div>
+  <b class="tag" data-tag="out">dispatch</b><b class="tag" data-tag="back">reply</b>
+  <span class="slip" data-at="1.2" data-to="b"><img src="assets/providers/claude.png" alt="">review 代码</span>
+  <span class="slip" data-at="2.6" data-to="c"><img src="assets/providers/claude.png" alt="">检查树莓派</span>
+  <span class="slip" data-at="7.4" data-from="c"><img src="assets/providers/agy.png" alt="">运行正常</span>
+  <span class="slip" data-at="9.3" data-from="b"><img src="assets/providers/codex.png" alt="">发现 2 个问题</span>
+  <span class="slip" data-at="11.2" data-to="c"><img src="assets/providers/claude.png" alt="">看下日志</span>
+  <span class="slip" data-at="14.7" data-to="b"><img src="assets/providers/claude.png" alt="">再看一遍</span>
+  <span class="slip" data-at="16.1" data-from="c"><img src="assets/providers/agy.png" alt="">日志没有异常</span>
+  <span class="slip" data-at="19.5" data-from="b"><img src="assets/providers/codex.png" alt="">没有问题了</span>
+</div>
+  <dl class="facts4">
+    <div><dt>派完接着干</dt><dd>任务送到对方窗口就算派完，派单的 agent 不用等，也不用反复去看。</dd></div>
+    <div><dt>回报自己到</dt><dd>对方做完，结果直接送进派单 agent 的对话。</dd></div>
+    <div><dt>跨机器一样用</dt><dd>同一台 Mac 或另一台 Linux，派法相同。</dd></div>
+    <div><dt>对方在忙就排队</dt><dd>对方空下来再送达，不会打断正在输入的内容。</dd></div>
+    <div><dt>停住了会提醒</dt><dd>对方没回报就停下、卡在确认或退出，派单的 agent 会收到通知。</dd></div>
+    <div><dt>来往都有记录</dt><dd>任务、追问和回报写在同一份 Markdown 文档里。</dd></div>
+  </dl>
+  <ul class="quotes"><li>「让 Linux 上的 codex review 代码」</li><li>「派给另一个窗口的 claude」</li></ul>
+</section>
+
+<section class="glow-bg" id="crew">
+  <div class="skill-head"><h2 class="mono">crew / lead</h2><p>蜂群模式</p></div>
+  <div class="stage"><div class="hive" role="img" aria-label="一句话交给 claude，它先用 axon 新建四个窗口，启动 codex、agy、pi 和另一个 claude，再给每个派一件任务，收齐回报后显示全部完成">
+  <svg class="ties"></svg>
+  <div class="desk boss"><header><img src="assets/providers/claude.png" alt=""><b>claude</b><small>lead</small></header>
+    <p class="ask">把订单导出做完</p>
+    <div class="log"><div><p class="cmd" data-t="3">axon new --cmd <b>codex</b></p><p class="cmd" data-t="4.9">axon new --cmd <b>agy</b></p><p class="cmd" data-t="6.8">axon new --cmd <b>pi</b></p><p class="cmd" data-t="8.7">axon new --cmd <b>claude</b></p><p class="cmd" data-t="11.6">axon dispatch codex <b>"写接口"</b></p><p class="cmd" data-t="13.2">axon dispatch agy <b>"补测试"</b></p><p class="cmd" data-t="14.8">axon dispatch pi <b>"更新文档"</b></p><p class="cmd" data-t="16.4">axon dispatch claude <b>"做页面"</b></p><p class="in" data-t="23.2"><b><em>DONE:</em> 测试全部通过</b></p><p class="in" data-t="24.1"><b><em>DONE:</em> 接口写好了</b></p><p class="in" data-t="25.9"><b><em>DONE:</em> 文档已更新</b></p><p class="in" data-t="27"><b><em>DONE:</em> 页面做好了</b></p></div></div>
+    <p class="now"><span data-now="plan"><u class="spin"></u>拆分任务</span><span data-now="make"><u class="spin"></u>新建 agent</span><span data-now="send"><u class="spin"></u>派发任务</span><span data-now="wait"><u class="spin"></u>等待回报</span><span data-now="done">全部完成</span></p></div>
+  <div class="relay"><svg viewBox="0 0 24 24"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg><b>axon</b></div>
+  <div class="slot m0"><b>+</b>新建窗口</div>
+  <div class="mate m0" data-new="3" data-send="11.6" data-ready="21.5"><img src="assets/providers/codex.png" alt=""><b>codex</b><span class="idle">等待任务</span><span class="duty">写接口</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m1"><b>+</b>新建窗口</div>
+  <div class="mate m1" data-new="4.9" data-send="13.2" data-ready="20.6"><img src="assets/providers/agy.png" alt=""><b>agy</b><span class="idle">等待任务</span><span class="duty">补测试</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m2"><b>+</b>新建窗口</div>
+  <div class="mate m2" data-new="6.8" data-send="14.8" data-ready="23.3"><img src="assets/providers/pi.png" alt=""><b>pi</b><span class="idle">等待任务</span><span class="duty">更新文档</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <div class="slot m3"><b>+</b>新建窗口</div>
+  <div class="mate m3" data-new="8.7" data-send="16.4" data-ready="24.4"><img src="assets/providers/claude.png" alt=""><b>claude</b><span class="idle">等待任务</span><span class="duty">做页面</span><span class="st"><em class="fresh">新建</em><u class="spin"></u><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></div>
+  <span class="slip make">+ codex</span><span class="slip task"><img src="assets/providers/claude.png" alt="">写接口</span><span class="slip back"><img src="assets/providers/codex.png" alt="">DONE</span>
+  <span class="slip make">+ agy</span><span class="slip task"><img src="assets/providers/claude.png" alt="">补测试</span><span class="slip back"><img src="assets/providers/agy.png" alt="">DONE</span>
+  <span class="slip make">+ pi</span><span class="slip task"><img src="assets/providers/claude.png" alt="">更新文档</span><span class="slip back"><img src="assets/providers/pi.png" alt="">DONE</span>
+  <span class="slip make">+ claude</span><span class="slip task"><img src="assets/providers/claude.png" alt="">做页面</span><span class="slip back"><img src="assets/providers/claude.png" alt="">DONE</span>
+</div></div>
+  <div class="two">
+    <article><h3>crew，分头干活</h3>
+      <p>一次开几个 agent，可以是不同的 CLI 和模型。</p>
+      <dl class="shapes">
+        <div><dt>委派</dt><dd>一个 agent 做一件事</dd></div>
+        <div><dt>拆分</dt><dd>一件事拆开，每个 agent 做一块，各用各的 worktree</dd></div>
+        <div><dt>同题</dt><dd>同一道难题各做一遍，再比较</dd></div>
+        <div><dt>review</dt><dd>同一份改动，每个 agent 只看一个角度</dd></div>
+      </dl>
+      <ul class="quotes"><li>「起几个 agent 分头审」</li><li>「让 pi 也做一遍」</li></ul>
+    </article>
+    <article><h3>lead，负责总控</h3>
+      <p>你只和它说话。它一个任务开一个 agent，交代清楚再派出去，跟进度，看回报。要你决定的事，它来问你。</p>
+      <img src="assets/app/team-zh.webp" width="1197" height="598" loading="lazy" alt="派单图：谁派了谁，做到哪一步">
+      <ul class="quotes"><li>「开个窗口去修登录过期」</li><li>「看下派出去的做完没有」</li></ul>
+    </article>
+  </div>
+</section>
+
+<section class="paper" id="more">
+  <h2>更多 skill</h2>
+  <div class="three">
+    <article><h3 class="mono">axon</h3><p>把截图送到你眼前，开窗口、分屏，搜索所有机器，恢复旧对话。</p><ul class="quotes"><li>「给我看看截图」</li><li>「在 Linux 上开个窗口」</li></ul></article>
+    <article><h3 class="mono">axon-name</h3><p>按正在做的事给窗口起名，在侧边栏里一眼认出来。</p><ul class="quotes"><li>「给窗口起个名」</li></ul></article>
+    <article><h3 class="mono">ui-test-lead</h3><p>带一个 agent 在真实浏览器里做 UI 测试，逐条核对结果，追查每个缺陷。</p><ul class="quotes"><li>「让它测一下登录」</li></ul></article>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p class="bye">手不离键，纵享丝滑。</p>
+  <p><a class="btn" href="./#get">下载</a></p>
+  <p class="fine"><a href="https://github.com/fingergohappy/nekox-macos">Nekox</a> 和 <a href="https://github.com/fingergohappy/axon">Axon</a> 都是 MIT 开源，基于 SwiftUI 和 libghostty。Claude、Codex 等名称和标志归各自公司所有。</p>
+  <p class="fine"><a href="privacy.html">隐私政策</a></p>
+</footer>
+<script src="common.js"></script>
+<script src="flow.js"></script>
+</body>
+</html>

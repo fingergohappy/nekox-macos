@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nekox keyboard shortcuts</title>
+<meta name="description" content="Every shortcut in Nekox: vim keys in the sidebar, splits, search, and copy mode in the terminal.">
+<link rel="canonical" href="https://fingergohappy.github.io/nekox-macos/en/keys.html">
+<link rel="alternate" hreflang="zh" href="https://fingergohappy.github.io/nekox-macos/keys.html">
+<link rel="alternate" hreflang="en" href="https://fingergohappy.github.io/nekox-macos/en/keys.html">
+<link rel="alternate" hreflang="x-default" href="https://fingergohappy.github.io/nekox-macos/en/keys.html">
+<meta property="og:title" content="Nekox keyboard shortcuts">
+<meta property="og:description" content="Every shortcut in Nekox: vim keys in the sidebar, splits, search, and copy mode in the terminal.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://fingergohappy.github.io/nekox-macos/en/keys.html">
+<meta property="og:image" content="https://fingergohappy.github.io/nekox-macos/assets/card-en.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2fe99a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e2426" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="../assets/nekox-icon.png">
+<link rel="preload" href="../assets/fonts/ChironGoRound-heading.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add("js")</script>
+<link rel="stylesheet" href="../styles.css">
+<link rel="stylesheet" href="../flow.css">
+<noscript><style>.ghost { display: none; } .scene [data-on$="-"] { opacity: 1; transform: none; }</style></noscript>
+</head>
+<body class="page-keys">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="brand" href="./"><img src="../assets/nekox-icon.png" alt="" width="34" height="34">Nekox</a>
+  <nav aria-label="Pages">
+    <a href="keys.html">Shortcuts</a><a href="skills.html">Skills</a><a href="./#get">Download</a><a class="hub" href="https://github.com/fingergohappy/nekox-macos">GitHub</a><a href="../keys.html" id="lang" hreflang="zh" lang="zh-Hans">中文</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="keys" id="keys">
+  <div class="head">
+    <h1>Shortcuts</h1>
+    <p>The sidebar uses plain vim keys, everything else uses modifiers. They work with any input method. Most shortcuts with <kbd>⌘</kbd>, <kbd>⌥</kbd> or <kbd>⌃</kbd> can be changed in Settings.</p>
+  </div>
+  <div class="layers" id="layers" role="tablist" aria-label="Modifiers"></div>
+  <div class="board" id="board"></div>
+  <ul class="klist" id="klist"></ul>
+  <p class="say" id="say" aria-live="polite"></p>
+</section>
+
+<section class="vim" id="vim">
+  <div class="text">
+    <h2>Copy mode</h2>
+    <p><kbd>⌥⌘Y</kbd> starts it. Move, search and select in the terminal output with vim keys. <kbd>y</kbd> copies and leaves.</p>
+    <dl class="moves">
+      <div><dt>Move</dt><dd><kbd>h j k l</kbd> <kbd>w b e</kbd> <kbd>0 ^ $</kbd> <kbd>g G</kbd> <kbd>⌃D ⌃U</kbd></dd></div>
+      <div><dt>Select</dt><dd><kbd>v</kbd> characters <kbd>V</kbd> lines <kbd>⌃V</kbd> block <kbd>o</kbd> other end</dd></div>
+      <div><dt>Search</dt><dd><kbd>/</kbd> <kbd>?</kbd> <kbd>n</kbd> <kbd>N</kbd></dd></div>
+    </dl>
+  </div>
+  <div>
+    <div class="pad" id="pad" tabindex="0" role="application" aria-label="A mock-up of copy mode. Move, select and copy with vim keys">
+      <div class="bar"><b>Order export</b><small>devbox · api</small></div>
+      <div class="lines" id="lines"></div>
+      <div class="mode" id="mode"></div>
+    </div>
+    <div class="hands vk" id="vk" aria-label="Keys of copy mode"></div>
+    <p class="note"><button type="button" id="vplay">Play</button><span>Click the terminal to try it yourself.</span></p>
+  </div>
+</section>
+
+<section class="all" id="all">
+  <div class="head">
+    <h2>The full list</h2>
+    <label class="sift"><span>Filter</span><input id="sift" type="search" autocomplete="off" spellcheck="false" placeholder="e.g. split"><kbd>/</kbd></label>
+  </div>
+  <div class="sheet" id="sheet"></div>
+  <p class="none-at-all" id="empty" hidden>No such shortcut.</p>
+</section>
+</main>
+
+<footer>
+  <p class="bye">Never leave the keyboard.</p>
+  <p><a class="btn" href="./#get">Download</a></p>
+  <p class="fine"><a href="https://github.com/fingergohappy/nekox-macos">Nekox</a> and <a href="https://github.com/fingergohappy/axon">Axon</a> are open source under MIT, built on SwiftUI and libghostty. Claude, Codex and other names and logos belong to their owners.</p>
+  <p class="fine"><a href="privacy.html">Privacy</a></p>
+</footer>
+<script src="../common.js"></script>
+<script src="../flow.js"></script>
+<script src="../keys.js"></script>
+</body>
+</html>
