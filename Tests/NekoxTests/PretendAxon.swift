@@ -90,6 +90,8 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
         case slowKeys, stuckKeys
         /// Axon gets the next keys of a box, but the connection ends before the program has them. Or it has them, and nobody tells.
         case droppedKeys, unconfirmedKeys
+        /// The next keys do not even leave this Mac, and nobody tells.
+        case jammedKeys
     }
 
     /// Shared by the test and the connections of one pane.
@@ -242,9 +244,9 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             close()
             throw AxonQuicError.streamClosed
         }
-        if keys(in: frame) != nil, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys) {
-            if fate != .lostKeys, fate != .brokenBeforeKeys { after(0) { [weak self] in self?.take(frame) } }
-            if fate == .stuckKeys { lock.withLock { isStuck = true } }
+        if keys(in: frame) != nil, let fate = pane.takeFate(.lateKeys, .lostKeys, .brokenAfterKeys, .brokenBeforeKeys, .slowKeys, .stuckKeys, .jammedKeys) {
+            if ![.lostKeys, .brokenBeforeKeys, .jammedKeys].contains(fate) { after(0) { [weak self] in self?.take(frame) } }
+            if fate == .stuckKeys || fate == .jammedKeys { lock.withLock { isStuck = true } }
             // Also when the terminal has ended meanwhile.
             await withCheckedContinuation { told in DispatchQueue.global().asyncAfter(deadline: .now() + (fate == .slowKeys ? 4 : 0.4)) { told.resume() } }
             switch fate {
@@ -252,7 +254,7 @@ final class PretendAxon: AxonTermTransport, @unchecked Sendable {
             case .brokenAfterKeys, .brokenBeforeKeys:
                 close()
                 throw AxonQuicError.streamClosed
-            case .stuckKeys: try await waitUntilClosed()
+            case .stuckKeys, .jammedKeys: try await waitUntilClosed()
             default: return
             }
         }

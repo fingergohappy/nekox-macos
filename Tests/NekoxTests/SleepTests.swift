@@ -388,7 +388,7 @@ final class SleepTests: XCTestCase {
 
     /// Axon has it, but that is not yet the terminal. Until Axon tells that it is written, the user keeps it.
     func testWhatAxonDoesNotConfirmIsKept() async throws {
-        for (fate, arrives) in [(PretendAxon.Fate.droppedKeys, ""), (.unconfirmedKeys, "abc")] {
+        for (fate, arrives) in [(PretendAxon.Fate.droppedKeys, ""), (.unconfirmedKeys, "abc"), (.jammedKeys, "")] {
             let rig = try makeRig(.asleep)
             type("abc", rig)
             try await wait("a connection") { rig.slot.leaseMachine.canSendInteractive }

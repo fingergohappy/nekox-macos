@@ -459,6 +459,8 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var hearsShown = false, confirmsInput = false
     /// The last piece of the box that was sent, and the last that Axon has written.
     private var sentNumber: UInt32 = 0, writtenNumber: UInt32 = 0
+    /// One that certainly or perhaps has not left this Mac.
+    private var notSent: (number: UInt32, fate: Delivery)?
     /// The stream has sent its first one.
     private var hasPicture = false
     /// What Axon was told last.
@@ -1426,9 +1428,12 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         sentNumber &+= 1
         let number = sentNumber, end = ContinuousClock.now + Self.writtenWithin
         let frame = AxonTermFrame(streamID: mine.stream, payload: .confirmedInput(number: number, data))
-        let fate = await withCheckedContinuation { done in sender.enqueue(frame) { done.resume(returning: $0) } }
-        guard fate == .sent else { return fate }
+        // That can take as long as it likes, too.
+        sender.enqueue(frame) { [weak self] fate in
+            Task { @MainActor in if fate != .sent { self?.notSent = (number, fate) } }
+        }
         while writtenNumber != number {
+            if let notSent, notSent.number == number { return notSent.fate }
             guard !didTerminate, connectionEpoch == mine.epoch, leaseMachine.activeStreamID == mine.stream, .now < end else { return .unknown }
             try? await Task.sleep(for: .milliseconds(5))
         }
