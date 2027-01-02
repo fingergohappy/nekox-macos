@@ -959,7 +959,8 @@ final class CornerTests: SplitTestCase {
         let rig = try await start(item("p-1", .claude))
         defer { rig.end() }
         let corner = try XCTUnwrap(rig.stage.corner), view = corner.view, root = rig.stage.view
-        try await wait("the picture") { view.image != nil }
+        // Until the skin is read the cat is there, which fills other parts.
+        try await wait("the picture") { view.image != nil && corner.shown?.file.path.hasPrefix(self.folder.path) == true }
         func hit(_ x: CGFloat, _ y: CGFloat) -> NSView? { root.hitTest(root.convert(NSPoint(x: view.frame.minX + x, y: view.frame.minY + y), to: root.superview)) }
         XCTAssertTrue(hit(18, 54) === view)
         XCTAssertTrue(hit(54, 18) === view)
