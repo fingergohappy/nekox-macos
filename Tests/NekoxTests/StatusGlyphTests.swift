@@ -120,8 +120,8 @@ final class StatusGlyphTests: XCTestCase {
         for palette in [ThemePresets.crispDark, ThemePresets.crispLight] {
             let covers = try AgentStatus.allCases.map { ($0, try cover(sign($0, palette)).values) }
             for (at, one) in covers.enumerated() {
-                // Who wakes up has the ring of who works, and both are told apart by the cat in the terminal.
-                for other in covers.dropFirst(at + 1) where !(one.0.hasRing && other.0.hasRing) {
+                // On purpose alike: who works and who wakes up, and the two sleepers that need the user.
+                for other in covers.dropFirst(at + 1) where !(one.0.hasRing && other.0.hasRing) && !(one.0.hasWarning && other.0.hasWarning) {
                     // In points of the screen. A cat has about 100.
                     let difference = zip(one.1, other.1).map { abs($0 - $1) }.reduce(0, +) / 4
                     XCTAssertGreaterThan(difference, 12, "\(one.0) and \(other.0), dark: \(palette.isDark)")
