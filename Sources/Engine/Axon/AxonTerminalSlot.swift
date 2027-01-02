@@ -456,7 +456,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     private var conversation: String?
     /// The launch that the stream is of.
     private var instance: String?
-    private var hearsShown = false
+    private var hearsShown = false, confirmsInput = false
+    /// The last piece of the box that was sent, and the last that Axon has written.
+    private var sentNumber: UInt32 = 0, writtenNumber: UInt32 = 0
     /// The stream has sent its first one.
     private var hasPicture = false
     /// What Axon was told last.
@@ -1386,14 +1388,14 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             var isKnown = false, hasText = false
             while !box.isEmpty {
                 if !isKnown {
-                    guard let instance, let conversation, (try? await sleepers.takesText(endpoint, key, instance, conversation)) == true else { break }
+                    guard confirmsInput, let instance, let conversation, (try? await sleepers.takesText(endpoint, key, instance, conversation)) == true else { break }
                     isKnown = true
                 }
                 let next = box.next, isKey = if case .key? = next.first { true } else { false }
                 if isKey, hasText { try? await Task.sleep(for: Self.beforeReturn) }
                 guard isSame() else { break }
                 isWriting = true
-                let fate = await write(next.reduce(into: Data()) { $0 += $1.bytes })
+                let fate = await write(next.reduce(into: Data()) { $0 += $1.bytes }, to: mine)
                 isWriting = false
                 guard givenBack == number else { break }
                 if fate == .sent { box.remove(next.count) } else {
@@ -1415,8 +1417,21 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
         }
     }
 
-    private func write(_ data: Data) async -> Delivery {
-        await withCheckedContinuation { done in transmit(data) { done.resume(returning: $0) } }
+    private static let writtenWithin = Duration.seconds(10)
+
+    /// It has arrived only when Axon tells that. Before, Axon can still drop what has left this Mac.
+    private func write(_ data: Data, to mine: (epoch: UInt64, stream: UInt32)) async -> Delivery {
+        guard let sender = outboundSender else { return .notSent }
+        sentNumber &+= 1
+        let number = sentNumber, end = ContinuousClock.now + Self.writtenWithin
+        let frame = AxonTermFrame(streamID: mine.stream, payload: .confirmedInput(number: number, data))
+        let fate = await withCheckedContinuation { done in sender.enqueue(frame) { done.resume(returning: $0) } }
+        guard fate == .sent else { return fate }
+        while writtenNumber != number {
+            guard !didTerminate, connectionEpoch == mine.epoch, leaseMachine.activeStreamID == mine.stream, .now < end else { return .unknown }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return .sent
     }
 
     /// Axon puts no agent to sleep whose terminal is on a screen.
@@ -2006,7 +2021,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             leaseMachine.apply(state: state, streamID: frame.streamID)
             switch state.state {
             case .connected:
-                (instance, hearsShown) = (state.instanceId, state.hearsShown == true)
+                (instance, hearsShown, confirmsInput) = (state.instanceId, state.hearsShown == true, state.confirmsInput == true)
                 tellShown()
                 setConnectionState(.connected)
                 syncViewportToServerIfNeeded()
@@ -2063,6 +2078,9 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
             if isLoading, heldOutput == nil {
                 setLoading(false)
             }
+            return (.continue, false)
+        case let .inputWritten(number):
+            writtenNumber = number
             return (.continue, false)
         case let .error(err):
             leaseMachine.applyError(err, streamID: frame.streamID)

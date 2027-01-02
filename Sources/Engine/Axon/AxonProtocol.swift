@@ -1420,6 +1420,8 @@ public struct AxonStreamState: Codable, Sendable, Equatable {
     public var leaseGen: UInt64?
     /// It takes the news whether the terminal is on a screen.
     public var hearsShown: Bool?
+    /// It tells when the input that asks for that is written.
+    public var confirmsInput: Bool?
     public var reason: String?
 
     public init(
@@ -1429,6 +1431,7 @@ public struct AxonStreamState: Codable, Sendable, Equatable {
         leaseGranted: Bool? = nil,
         leaseGen: UInt64? = nil,
         hearsShown: Bool? = nil,
+        confirmsInput: Bool? = nil,
         reason: String? = nil
     ) {
         self.state = state
@@ -1437,6 +1440,7 @@ public struct AxonStreamState: Codable, Sendable, Equatable {
         self.leaseGranted = leaseGranted
         self.leaseGen = leaseGen
         self.hearsShown = hearsShown
+        self.confirmsInput = confirmsInput
         self.reason = reason
     }
 }
@@ -1468,10 +1472,13 @@ public enum AxonTermPayload: Sendable, Equatable {
     case input(Data)
     /// Whether the terminal is on a screen now.
     case shown(Bool)
+    /// Input that `inputWritten` answers with the same number once the program has it.
+    case confirmedInput(number: UInt32, Data)
     case hydrateSnapshot(cursorX: UInt16, cursorY: UInt16, cols: UInt16, rows: UInt16, rawBytes: Data)
     case output(Data)
     case streamState(AxonStreamState)
     case error(AxonStreamError)
+    case inputWritten(UInt32)
 }
 
 public struct AxonTermFrame: Sendable, Equatable {
@@ -1494,10 +1501,12 @@ public struct AxonTermFrame: Sendable, Equatable {
     public static let typeResize: UInt8 = 0x05
     public static let typeInput: UInt8 = 0x06
     public static let typeShown: UInt8 = 0x07
+    public static let typeConfirmedInput: UInt8 = 0x08
     public static let typeHydrateSnapshot: UInt8 = 0x10
     public static let typeOutput: UInt8 = 0x11
     public static let typeStreamState: UInt8 = 0x12
     public static let typeError: UInt8 = 0x13
+    public static let typeInputWritten: UInt8 = 0x14
 
     private static let dec2026Start = Data("\u{1B}[?2026h".utf8)
     private static let dec2026End = Data("\u{1B}[?2026l".utf8)
@@ -1545,6 +1554,10 @@ public struct AxonTermFrame: Sendable, Equatable {
         case let .shown(isShown):
             frameType = Self.typeShown
             body = Data([isShown ? 1 : 0])
+        case let .confirmedInput(number, data):
+            frameType = Self.typeConfirmedInput
+            Self.appendBE(number, to: &body)
+            body.append(data)
         case let .hydrateSnapshot(cursorX, cursorY, cols, rows, rawBytes):
             try Self.validateSnapshot(cursorX: cursorX, cursorY: cursorY, cols: cols, rows: rows, rawBytes: rawBytes)
             frameType = Self.typeHydrateSnapshot
@@ -1563,6 +1576,9 @@ public struct AxonTermFrame: Sendable, Equatable {
         case let .error(err):
             frameType = Self.typeError
             body = try JSONEncoder().encode(err)
+        case let .inputWritten(number):
+            frameType = Self.typeInputWritten
+            Self.appendBE(number, to: &body)
         }
 
         guard body.count <= Self.maxPayloadLength else {
@@ -1602,8 +1618,10 @@ public struct AxonTermFrame: Sendable, Equatable {
         switch frameType {
         case typeUnsubscribe, typePause, typeResume:
             validLength = payloadLen == 0
-        case typeResize:
+        case typeResize, typeInputWritten:
             validLength = payloadLen == 4
+        case typeConfirmedInput:
+            validLength = payloadLen >= 4
         case typeShown:
             validLength = payloadLen == 1
         case typeHydrateSnapshot:
@@ -1658,6 +1676,8 @@ public struct AxonTermFrame: Sendable, Equatable {
             payload = .input(Data(body))
         case typeShown:
             payload = .shown(body[base] != 0)
+        case typeConfirmedInput:
+            payload = .confirmedInput(number: readUInt32BE(body, at: base), Data(body.dropFirst(4)))
         case typeHydrateSnapshot:
             let cx = readUInt16BE(body, at: base)
             let cy = readUInt16BE(body, at: base + 2)
@@ -1672,6 +1692,8 @@ public struct AxonTermFrame: Sendable, Equatable {
             payload = .streamState(try decodeJSON(AxonStreamState.self, from: Data(body)))
         case typeError:
             payload = .error(try decodeJSON(AxonStreamError.self, from: Data(body)))
+        case typeInputWritten:
+            payload = .inputWritten(readUInt32BE(body, at: base))
         default:
             throw AxonTermFrameError.unknownType(header.frameType)
         }

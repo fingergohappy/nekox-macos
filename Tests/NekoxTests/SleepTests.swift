@@ -386,6 +386,23 @@ final class SleepTests: XCTestCase {
         XCTAssertEqual(rig.pane.typed, "one")
     }
 
+    /// Axon has it, but that is not yet the terminal. Until Axon tells that it is written, the user keeps it.
+    func testWhatAxonDoesNotConfirmIsKept() async throws {
+        for (fate, arrives) in [(PretendAxon.Fate.droppedKeys, ""), (.unconfirmedKeys, "abc")] {
+            let rig = try makeRig(.asleep)
+            type("abc", rig)
+            try await wait("a connection") { rig.slot.leaseMachine.canSendInteractive }
+            rig.pane.nextFate = fate
+            wakesUp(rig)
+            try await wait("the user has it: \(fate)", seconds: 15) { rig.slot.unsentBar?.text == "abc" }
+            XCTAssertEqual(rig.slot.unsentBar?.accessibilityLabel(), L10n.s("可能没有送到", "May not have arrived"))
+            try await wait("an ordinary terminal") { rig.slot.cover == nil && rig.slot.leaseMachine.canSendInteractive }
+            try await pause(300)
+            XCTAssertEqual(rig.pane.typed, arrives, "nothing is sent again")
+            rig.slot.unsentBar?.close()
+        }
+    }
+
     /// The user goes on to the next one while Axon is still asked for the first.
     func testAnAnswerForAnotherPaneTakesNothingAway() async throws {
         let rig = try makeRig(.asleep, .init(firstLate: 500))
