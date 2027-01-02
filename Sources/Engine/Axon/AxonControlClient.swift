@@ -1000,6 +1000,10 @@ public actor AxonControlClient {
 
     /// Why an agent cannot sleep now, in the words of Nekox.
     @MainActor static func sleepRefusal(_ error: Error) -> String {
+        // An Axon that knows nothing of sleep has nothing to say about it.
+        if case AxonTransportError.httpStatus(code: 404, body: "") = error {
+            return L10n.s("这台机器的 Axon 还不支持休眠，请先更新", "Axon on this machine knows nothing of sleep yet. Update it first")
+        }
         guard let why = whyAwake(error) else { return extractServerErrorMessage(from: error) }
         return switch why {
         case "busy": L10n.s("它在干活，或者在等你回答", "It works, or it waits for your answer")

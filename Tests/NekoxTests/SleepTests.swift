@@ -723,6 +723,8 @@ final class SleepTests: XCTestCase {
         let child = AxonTransportError.httpStatus(code: 409, body: #"{"error":"RAW","awake":"child","program":"npm exec x"}"#)
         XCTAssertTrue(AxonControlClient.sleepRefusal(child).contains("npm exec x"))
         XCTAssertEqual(AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(code: 404, body: #"{"error":"RAW"}"#)), "RAW")
+        // An older Axon answers so, without a word.
+        XCTAssertFalse(AxonControlClient.sleepRefusal(AxonTransportError.httpStatus(code: 404, body: "")).contains("404"))
     }
 
     // MARK: - Letting it sleep
