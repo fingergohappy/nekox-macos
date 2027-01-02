@@ -403,6 +403,20 @@ final class SleepTests: XCTestCase {
         }
     }
 
+    /// What was sent can be there. A key that comes later and is not sent takes nothing of that away.
+    func testAKeyAfterwardsDoesNotHideWhatIsInDoubt() async throws {
+        let rig = try makeRig(.asleep)
+        type("a", rig)
+        try await wait("a connection") { rig.slot.leaseMachine.canSendInteractive }
+        rig.pane.nextFate = .unconfirmedKeys
+        wakesUp(rig)
+        try await wait("it is there") { rig.pane.typed == "a" }
+        for key in ["\u{7F}", "b"] { type(key, rig) }
+        try await wait("the user has it", seconds: 15) { rig.slot.unsentBar?.text == "ab" }
+        XCTAssertEqual(rig.slot.unsentBar?.accessibilityLabel(), L10n.s("可能没有送到", "May not have arrived"))
+        XCTAssertEqual(rig.pane.typed, "a")
+    }
+
     /// The user goes on to the next one while Axon is still asked for the first.
     func testAnAnswerForAnotherPaneTakesNothingAway() async throws {
         let rig = try makeRig(.asleep, .init(firstLate: 500))

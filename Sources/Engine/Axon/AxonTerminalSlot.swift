@@ -1264,7 +1264,7 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
     /// What is left in the box does not go anywhere by itself any more. The user has it to look at.
     private func giveBack(isDoubtful: Bool? = nil) {
         guard !box.isEmpty else { return }
-        let text = box.readable, isDoubtful = isDoubtful ?? isWriting
+        let text = box.readable, isDoubtful = isDoubtful ?? (box.underWay > 0)
         givenBack += 1
         box = SleepBox()
         cover?.show(box, composed: composed)
@@ -1395,10 +1395,11 @@ public final class AxonTerminalSlot: NSObject, TmuxSlotHandle, ConnectionStateRe
                 if isKey, hasText { try? await Task.sleep(for: Self.beforeReturn) }
                 guard isSame() else { break }
                 isWriting = true
+                box.underWay = next.count
                 let fate = await write(next.reduce(into: Data()) { $0 += $1.bytes }, to: mine)
                 isWriting = false
                 guard givenBack == number else { break }
-                if fate == .sent { box.remove(next.count) } else {
+                if fate == .sent { box.arrived() } else {
                     giveBack(isDoubtful: fate == .unknown)
                     break
                 }

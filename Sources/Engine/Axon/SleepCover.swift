@@ -25,6 +25,8 @@ struct SleepBox {
     private(set) var text = ""
     /// Something was too much. From then on nothing is taken, or the next Return would send only the beginning.
     private(set) var isFull = false
+    /// So many of them are sent, and nobody has told yet whether they have arrived.
+    var underWay = 0
     var isEmpty: Bool { pieces.isEmpty }
 
     /// False if it does not take that.
@@ -75,10 +77,19 @@ struct SleepBox {
         return run.isEmpty ? pieces.prefix(1) : run
     }
 
-    mutating func remove(_ count: Int) { pieces.removeFirst(count) }
+    /// What was under way has arrived.
+    mutating func arrived() {
+        pieces.removeFirst(underWay)
+        underWay = 0
+    }
 
     /// As text that the user can read and copy. Return is a new line, and other keys are left out.
     var readable: String {
+        // What is sent can be there, whatever the user has typed after that.
+        Self.readable(pieces.prefix(underWay)) + Self.readable(pieces.dropFirst(underWay))
+    }
+
+    private static func readable(_ pieces: ArraySlice<Piece>) -> String {
         // Where the cursor is after one of those, nobody knows here. Too much is better than too little.
         let knowsCursor = pieces.allSatisfy { piece in
             if case .paste = piece { return true }
